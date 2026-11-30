@@ -82,6 +82,8 @@ namespace NanaBox
         nlohmann::json m_ConnectedInstance;
         nlohmann::json ConnectedRequest(std::string const& Command, nlohmann::json Extra = nlohmann::json::object());
         void RefreshConnectedRuntime();
+        void SetConsoleState(wchar_t const* Key);
+        void RdpClientOnConnectorFailure(HRESULT Error);
 
         int OnCreate(
             LPCREATESTRUCT lpCreateStruct);
@@ -168,6 +170,8 @@ namespace NanaBox
         RECT m_RememberedMainWindowRect;
         LONG_PTR m_RememberedMainWindowStyle;
         std::wstring m_WindowTitle;
+        std::wstring m_ConsoleState;
+        HRESULT m_LastConnectorFailure = S_OK;
         bool m_MouseCaptureMode = false;
         bool m_VirtualMachineNeverConnected = false;
         bool m_VmmsCertificateCreationAttempted = false;

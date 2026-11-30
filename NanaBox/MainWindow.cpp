@@ -44,6 +44,16 @@ namespace winrt
 
 namespace
 {
+    void RecordConsoleEvent(WORD type, std::wstring const& text) noexcept
+    {
+        if (HANDLE source = ::RegisterEventSourceW(nullptr, L"NanaBox"))
+        {
+            LPCWSTR strings[] = {text.c_str()};
+            ::ReportEventW(source, type, 0, type == EVENTLOG_INFORMATION_TYPE ? 1001 : 1002,
+                nullptr, 1, 0, strings, nullptr);
+            ::DeregisterEventSource(source);
+        }
+    }
     winrt::fire_and_forget ShowOwnerCheckpoints(HWND window,winrt::Windows::UI::Xaml::FrameworkElement anchor,
         std::shared_ptr<NanaBox::NativeCheckpointOwnerQueue> queue)
     {
@@ -642,7 +652,7 @@ void NanaBox::MainWindow::OnTimer(
     {
         if (this->m_MirroredNetworking)
         {
-            std::wstring Title = this->m_WindowTitle + L" | Mirrored: " +
+            std::wstring Title = this->m_WindowTitle + (this->m_ConsoleState.empty() ? L"" : L" · " + this->m_ConsoleState) + L" | Mirrored: " +
                 (this->m_VirtualMachinePaused ? std::wstring(L"Paused") : this->m_MirroredNetworking->Status());
             this->SetWindowTextW(Title.c_str());
         }
@@ -1229,8 +1239,30 @@ void NanaBox::MainWindow::RdpClientOnRemoteDesktopSizeChange(
     }
 }
 
+void NanaBox::MainWindow::SetConsoleState(wchar_t const* Key)
+{
+    bool chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+    auto fallback = !wcscmp(Key, L"ConsoleConnected") ? (chinese ? L"控制台已连接" : L"Console connected") :
+        !wcscmp(Key, L"ConsoleConnecting") ? (chinese ? L"正在连接控制台" : L"Connecting console") :
+        (chinese ? L"控制台已断开" : L"Console disconnected");
+    this->m_ConsoleState = Mile::WinRT::GetLocalizedString((std::wstring(L"MainWindow/") + Key).c_str(), fallback).c_str();
+    this->SetWindowTextW((this->m_WindowTitle + L" · " + this->m_ConsoleState).c_str());
+}
+
+void NanaBox::MainWindow::RdpClientOnConnectorFailure(HRESULT Error)
+{
+    if (Error == this->m_LastConnectorFailure) return;
+    this->m_LastConnectorFailure = Error;
+    RecordConsoleEvent(EVENTLOG_ERROR_TYPE, Mile::FormatWideString(L"Console transport failed; process %lu; HRESULT 0x%08lX",
+        ::GetCurrentProcessId(), Error));
+}
+
 void NanaBox::MainWindow::RdpClientOnLoginComplete()
 {
+    this->SetConsoleState(L"ConsoleConnected");
+    this->m_LastConnectorFailure = S_OK;
+    RecordConsoleEvent(EVENTLOG_INFORMATION_TYPE, L"Console connected; process " + std::to_wstring(::GetCurrentProcessId()) +
+        L"; runtime " + std::wstring(winrt::to_hstring(this->m_VirtualMachineGuid).c_str()));
     this->m_VirtualMachineNeverConnected = true;
     if (this->m_RdpClientMode == RdpClientMode::EnhancedSession)
     {
@@ -1252,6 +1284,7 @@ void NanaBox::MainWindow::RdpClientOnLoginComplete()
 void NanaBox::MainWindow::RdpClientOnDisconnected(
     _In_ LONG DisconnectReason)
 {
+    this->SetConsoleState(L"ConsoleDisconnected");
     this->m_MouseCaptureMode = false;
     ::ClipCursor(nullptr);
 
@@ -1609,6 +1642,7 @@ void NanaBox::MainWindow::RdpClientUninitialize()
 
 void NanaBox::MainWindow::RdpClientConnect()
 {
+    this->SetConsoleState(L"ConsoleConnecting");
     winrt::check_hresult(::RDPBASE_CreateInstance(
         this->m_PlatformContext.get(),
         CLSID_RDPENCNamedPipeDirectConnector,
@@ -1646,7 +1680,7 @@ void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectionCompleted(
 void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectorError(
     _In_ HRESULT hrError)
 {
-    UNREFERENCED_PARAMETER(hrError);
+    this->m_Instance->RdpClientOnConnectorFailure(hrError);
 
     this->m_Instance->RdpClientOnDisconnected(
         exDiscReasonServerDeniedConnection);

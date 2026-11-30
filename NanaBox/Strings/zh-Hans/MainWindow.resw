@@ -255,4 +255,7 @@
   <data name="DisconnectAdapter" xml:space="preserve"><value>断开</value></data>
   <data name="NativeCheckpoints.AutomationProperties.Name" xml:space="preserve"><value>检查点</value></data>
   <data name="NativeCheckpoints.ToolTipService.ToolTip" xml:space="preserve"><value>创建与管理 NanaBox 检查点</value></data>
+  <data name="ConsoleConnecting" xml:space="preserve"><value>正在连接控制台</value></data>
+  <data name="ConsoleConnected" xml:space="preserve"><value>控制台已连接</value></data>
+  <data name="ConsoleDisconnected" xml:space="preserve"><value>控制台已断开</value></data>
 </root>

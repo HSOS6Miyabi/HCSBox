@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsNamespaceIdentity.h"
+#include <algorithm>
 
 namespace NanaBox
 {
@@ -13,16 +14,17 @@ inline HcsNamespaceIdentity ParseHcsNamespaceConfiguration(nlohmann::json const 
         !configuration.at("Version").is_number_integer())
         throw winrt::hresult_invalid_argument(L"A persisted HCS identity requires an explicit configuration version.");
     auto version = configuration.at("Version").get<std::uint64_t>();
-    if (version < 1 || version > 6)
+    if (version < 1 || version > 7)
         throw winrt::hresult_invalid_argument(L"Unsupported HCS identity configuration version.");
     if (!configuration.contains("HcsIdentity"))
     {
-        if (version == 6)
+        if (version >= 6)
             throw winrt::hresult_invalid_argument(L"A scoped configuration requires its persistent HCS identity.");
         return {};
     }
-    if (version != 6)
+    if (version < 6)
         throw winrt::hresult_invalid_argument(L"Scoped HCS identities require configuration version 6.");
+    if (version >= 7 && configuration.at("HcsIdentity").is_null()) return {};
     auto identity = HcsNamespaceIdentity::Parse(configuration.at("HcsIdentity"));
     identity.Validate();
     return identity;
@@ -35,12 +37,13 @@ inline void WriteHcsNamespaceConfiguration(nlohmann::json &configuration, HcsNam
         throw winrt::hresult_invalid_argument();
     if (identity.Scoped())
     {
-        configuration["Version"] = 6u;
+        configuration["Version"] = (std::max)(configuration.value("Version", 1u), 6u);
         configuration["HcsIdentity"] = identity.Describe();
     }
     else
     {
-        configuration.erase("HcsIdentity");
+        if (configuration.value("Version", 1u) >= 7) configuration["HcsIdentity"] = nullptr;
+        else configuration.erase("HcsIdentity");
         // Explicitly removing a namespace returns to the latest global schema;
         // other feature validators still determine their own minimum version.
         if (configuration.value("Version", 1u) == 6)

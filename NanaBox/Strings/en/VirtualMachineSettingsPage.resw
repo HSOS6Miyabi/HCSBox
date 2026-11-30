@@ -1206,4 +1206,6 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GpuDeploymentButton.Content" xml:space="preserve"><value>Inspect and export GPU driver packages</value></data>
   <data name="GuestGpuMaintenanceButton.Content" xml:space="preserve"><value>Review installed guest GPU packages</value></data>
   <data name="HcsNamespacesButton.Content" xml:space="preserve"><value>Manage HCS namespaces and VM identity</value></data>
+  <data name="NetworkRetainDeviceLabel" xml:space="preserve"><value>Keep an isolated device when disconnected</value></data>
+  <data name="NetworkRetainDeviceHelp" xml:space="preserve"><value>Keep the adapter present on its own private network, without a host port or uplink. The guest link may appear up. Reconnecting restores the selected network and the assigned MAC address.</value></data>
 </root>

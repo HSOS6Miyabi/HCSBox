@@ -7,6 +7,14 @@
 - Configuration Format: JSON (JavaScript Object Notation)
 - JSON Schema: [ConfigurationSchema.json](ConfigurationSchema.json)
 
+Version 7 supports `NetworkAdapters[].RetainDisconnectedDevice`. A disconnected
+adapter with this option remains present on an individually owned private
+network without a host port or uplink; the guest can still report its link up.
+The logical `Connected` state is separate from actual device presence. See
+[retained disconnected adapters](DisconnectedAdapters.md) for ownership and
+reconnection behavior. Version 7 always includes `HcsIdentity`: `null` for global
+identity or the existing namespace/kernel identity object for scoped identity.
+
 ```
 {
     "NanaBox": {

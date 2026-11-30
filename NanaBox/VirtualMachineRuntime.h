@@ -48,6 +48,7 @@ namespace NanaBox
 
         bool IsRunning() const noexcept { return m_VirtualMachineRunning; }
         bool IsPaused() const noexcept { return m_VirtualMachinePaused; }
+        bool IsNetworkDevicePresent(std::string const& Id) const { return m_NetworkDeviceIds.count(Id) != 0; }
         bool IsPowerTransitionPending() const noexcept { return m_PowerTransitionPending; }
         VirtualMachineConfiguration const& Configuration() const noexcept { return m_Configuration; }
         std::string const& RuntimeId() const noexcept { return m_VirtualMachineGuid; }
@@ -57,6 +58,7 @@ namespace NanaBox
         void ApplyDeviceConfiguration(VirtualMachineConfiguration& Configuration, std::wstring& Errors);
         void PublishPlan9Inventory();
         void AttachNetworkAdapter(NetworkAdapterConfiguration& Adapter);
+        void SetRetainedNetworkConnected(size_t Index, bool Connected);
         void ReleaseExitedResources();
 
         RuntimePresence m_Presence;
@@ -73,6 +75,7 @@ namespace NanaBox
         bool m_VirtualMachinePaused = false;
         bool m_PowerTransitionPending = false;
         std::set<std::string> m_UnverifiedNetworkAdapters;
+        std::set<std::string> m_NetworkDeviceIds;
         bool m_OwnsVmResources = false;
         UINT_PTR m_VirtualMachineGeneration = 0;
         winrt::handle m_VmMutex;

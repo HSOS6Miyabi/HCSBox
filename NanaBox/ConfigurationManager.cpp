@@ -14,6 +14,7 @@
 #include "KeyboardText.h"
 #include "ScsiTopology.h"
 #include "NetworkPortSettings.h"
+#include "DisconnectedNetworkStore.h"
 #include "HcsConfigurationOptions.h"
 #include "../GuestTool/WddmMapping.h"
 
@@ -93,7 +94,7 @@ nlohmann::json NanaBox::MakeHcsNetworkAdapterConfiguration(
 {
     nlohmann::json Result;
 
-    if (!Configuration.Connected)
+    if (!Configuration.Connected && !Configuration.RetainDisconnectedDevice)
     {
         Result["ConnectionState"] = "Disabled";
     }
@@ -707,7 +708,7 @@ std::string NanaBox::MakeHcsConfiguration(
             for (NanaBox::NetworkAdapterConfiguration const& NetworkAdapter
                 : Configuration.NetworkAdapters)
             {
-                if (!NetworkAdapter.Connected)
+                if (!NetworkAdapter.Connected && !NetworkAdapter.RetainDisconnectedDevice)
                 {
                     continue;
                 }
@@ -877,12 +878,26 @@ void NanaBox::ComputeNetworkCreateEndpoint(
     NanaBox::NetworkAdapterConfiguration& Configuration, bool PreserveAssignedMac)
 {
     auto RequestedMac = NanaBox::RequestedEndpointMacAddress(Configuration, PreserveAssignedMac);
+    if (Configuration.EndpointId.empty())
+    {
+        GUID endpoint{}; winrt::check_hresult(::CoCreateGuid(&endpoint));
+        Configuration.EndpointId = winrt::to_string(::FromGuid(endpoint));
+    }
     NanaBox::HcnNetwork NetworkHandle;
     winrt::guid SwitchId = NanaBox::NanaBoxSwitchId;
-    if (!Configuration.NetworkId.empty())
+    bool isolated = !Configuration.Connected && Configuration.RetainDisconnectedDevice;
+    if (isolated)
+    {
+        DisconnectedNetworkStore store(Configuration.EndpointId, true);
+        SwitchId = store.Ensure(Owner);
+        NetworkHandle = HcnOpenNetwork(SwitchId);
+    }
+    else if (!Configuration.NetworkId.empty())
     {
         SwitchId = winrt::guid(Configuration.NetworkId);
         auto Info = NanaBox::QueryHostNetwork(SwitchId);
+        if (std::wstring_view(Info.Name.c_str()).find(L"NanaBox.Disconnected.") == 0)
+            throw winrt::hresult_access_denied(L"An isolated adapter network cannot be selected as a connected network.");
         if (Info.Flags & NanaBox::HcnNetworkFlags::EnableFlowSteering)
             throw winrt::hresult_error(E_NOTIMPL, L"Mirrored networks require guest network synchronization.");
         NetworkHandle = NanaBox::HcnOpenNetwork(SwitchId);
@@ -1040,7 +1055,7 @@ void NanaBox::ComputeNetworkCreateEndpoint(
     Settings["SchemaVersion"]["Minor"] = 0;
     Settings["Owner"] = Owner;
     Settings["HostComputeNetwork"] = winrt::to_string(::FromGuid(SwitchId));
-    if (Configuration.PortSettings.Configured)
+    if (Configuration.PortSettings.Configured && !isolated)
     {
         NanaBox::ValidateNetworkPortSettings(Configuration.PortSettings);
         auto PortName = "NanaBox.Endpoint." + winrt::to_string(::FromGuid(EndpointId));
@@ -1050,7 +1065,7 @@ void NanaBox::ComputeNetworkCreateEndpoint(
 
     if (!RequestedMac.empty()) Settings["MacAddress"] = RequestedMac;
 
-    if (!Configuration.FirewallCreatorId.empty())
+    if (!Configuration.FirewallCreatorId.empty() && !isolated)
     {
         auto Creator = winrt::guid(Configuration.FirewallCreatorId);
         auto Network = NanaBox::QueryHostNetwork(SwitchId);
@@ -1093,7 +1108,7 @@ void NanaBox::ComputeNetworkDeleteEndpoint(
 
 void NanaBox::ComputeNetworkApplyPortSettings(std::string const& Owner, NetworkAdapterConfiguration const& Configuration)
 {
-    if (Configuration.PortSettings.Configured)
+    if (Configuration.PortSettings.Configured && Configuration.Connected)
         NanaBox::ConfigureOwnedEndpointPort(winrt::guid(Configuration.EndpointId), Owner,
             winrt::to_hstring(NanaBox::FromNetworkPortSettings(Configuration.PortSettings).dump()));
 }
@@ -1595,7 +1610,7 @@ NanaBox::VirtualMachineConfiguration NanaBox::DeserializeConfiguration(
     NanaBox::VirtualMachineConfiguration Result =
         NanaBox::ToVirtualMachineConfiguration(RootJson);
 
-    if (Result.Version < 1 || Result.Version > 6)
+    if (Result.Version < 1 || Result.Version > 7)
     {
         throw std::exception("Invalid Version");
     }
@@ -1627,6 +1642,7 @@ NanaBox::VirtualMachineConfiguration NanaBox::DeserializeConfiguration(
     {
         NanaBox::ValidateNetworkMacConfiguration(Adapter);
         if (!Adapter.MacAddressMode.empty()) Result.Version = (std::max)(Result.Version, 4u);
+        if (Adapter.RetainDisconnectedDevice) Result.Version = (std::max)(Result.Version, 7u);
     }
     for (auto const& Adapter : Result.NetworkAdapters) if (Adapter.PortSettings.Configured)
     {
@@ -1659,6 +1675,7 @@ std::string NanaBox::SerializeConfiguration(
     {
         NanaBox::ValidateNetworkMacConfiguration(Adapter);
         if (!Adapter.MacAddressMode.empty()) Normalized.Version = (std::max)(Normalized.Version, 4u);
+        if (Adapter.RetainDisconnectedDevice) Normalized.Version = (std::max)(Normalized.Version, 7u);
     }
     for (auto const& Adapter : Normalized.NetworkAdapters) if (Adapter.PortSettings.Configured)
     {

@@ -983,6 +983,7 @@ namespace
         if (AttachableOnly) ::AddPickerItem(Picker, ::GetSettingsString(L"DefaultNetworkChoice"), L"");
         for (auto const& Network : Networks)
         {
+            if (AttachableOnly && std::wstring_view(Network.Name.c_str()).find(L"NanaBox.Disconnected.") == 0) continue;
             bool Mirrored = (Network.Flags & NanaBox::HcnNetworkFlags::EnableFlowSteering) != 0;
             if (AttachableOnly && Mirrored) continue;
             auto Id = ::FromGuid(Network.Id);
@@ -2630,6 +2631,7 @@ namespace winrt::NanaBox::implementation
                 Configuration.EndpointId = Row.EndpointId;
                 Configuration.Connected =
                     Row.Connected.IsChecked().Value();
+                Configuration.RetainDisconnectedDevice = Row.RetainDisconnectedDevice.IsChecked().Value();
                 Configuration.MacAddress = winrt::to_string(Row.MacAddress.Text());
                 auto MacMode = winrt::to_string(winrt::unbox_value<winrt::hstring>(Row.MacAddressMode.Tag()));
                 if (Row.MacModeExplicit || MacMode != Row.InitialMacAddressMode || Configuration.MacAddress != Row.InitialMacAddress)
@@ -5564,6 +5566,9 @@ namespace winrt::NanaBox::implementation
             L"NetworkAdapterConnectedHelp",
             Configuration.Connected,
             false);
+        Row.RetainDisconnectedDevice = ::AddSettingCheckBox(
+            Row.Container, L"NetworkRetainDeviceLabel", L"NetworkRetainDeviceHelp",
+            Configuration.RetainDisconnectedDevice, this->m_MainWindow && Existing);
         winrt::StackPanel Advanced;
         Advanced.Spacing(8);
         Row.NetworkId = ::AddSettingTextBox(

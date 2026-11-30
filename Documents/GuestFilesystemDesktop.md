@@ -35,6 +35,11 @@ stages that flat manifest into a protected Program Files version directory and
 asks the staged native host to register its installed support. It does not create,
 start, stop or reconfigure a VM and does not change adapters, switches or bridges.
 
+The package builder already builds the native host. Run it once for a complete
+host package rather than preceding it with a separate application build; doing
+both can repeat the expensive release link. Native compilation uses one MSBuild
+node with compiler multiprocessing and node reuse disabled.
+
 The native `--guest-files-install-support` entry takes no extra paths or VM
 identities. It pins the installed executable, frontend, desktop helper and agent,
 checks the installed WinFsp library, publishes protected component locations and

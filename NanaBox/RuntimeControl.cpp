@@ -199,6 +199,8 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             for (auto const& Adapter : Runtime.Configuration().NetworkAdapters)
                 Adapters.push_back({{"Index", Adapters.size()}, {"EndpointId", Adapter.EndpointId},
                     {"Name", Adapter.Name}, {"NetworkId", Adapter.NetworkId}, {"Connected", Adapter.Connected},
+                    {"DevicePresent", Runtime.IsNetworkDevicePresent(Adapter.EndpointId)},
+                    {"RetainDisconnectedDevice", Adapter.RetainDisconnectedDevice},
                     {"MacAddress", Adapter.MacAddress},
                     {"MacAddressMode", NanaBox::UsesDynamicMacAddress(Adapter) ? "Dynamic" : "Static"},
                     {"ExplicitMacAddressMode", !Adapter.MacAddressMode.empty()}});

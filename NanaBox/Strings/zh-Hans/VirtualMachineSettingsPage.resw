@@ -1206,4 +1206,6 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GpuDeploymentButton.Content" xml:space="preserve"><value>检查与导出 GPU 驱动包</value></data>
   <data name="GuestGpuMaintenanceButton.Content" xml:space="preserve"><value>检查已安装的客体 GPU 部署包</value></data>
   <data name="HcsNamespacesButton.Content" xml:space="preserve"><value>管理 HCS 命名空间与虚拟机身份</value></data>
+  <data name="NetworkRetainDeviceLabel" xml:space="preserve"><value>断开时保留隔离网卡</value></data>
+  <data name="NetworkRetainDeviceHelp" xml:space="preserve"><value>将网卡保留在专用隔离网络中，该网络没有宿主端口或上联。客体中的链路可能仍显示接通；重新连接会恢复所选网络及原 MAC 地址。</value></data>
 </root>

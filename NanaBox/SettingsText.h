@@ -6,6 +6,8 @@ namespace NanaBox::SettingsText
 {
     struct Entry { std::wstring_view Key; wchar_t const* English; wchar_t const* Chinese; };
     inline constexpr Entry Strings[] = {
+        {L"NetworkRetainDeviceLabel", L"Keep an isolated device when disconnected", L"断开时保留隔离网卡"},
+        {L"NetworkRetainDeviceHelp", L"Keep the adapter present on its own private network, without a host port or uplink. The guest link may appear up. Reconnecting restores the selected network and the assigned MAC address.", L"将网卡保留在专用隔离网络中，该网络没有宿主端口或上联。客体中的链路可能仍显示接通；重新连接会恢复所选网络及原 MAC 地址。"},
         {L"CheckpointArtifactsButton.Text", L"Review checkpoint storage reclamation", L"审查检查点存储回收"},
         {L"LinuxGuestProfileButton.Content", L"Prepare offline Linux guest installation", L"准备离线 Linux 客体安装"},
         {L"LinuxGuestProfileExported", L"Installation profile exported. Copy it with the matching offline package into a protected root-owned guest directory, then run the package installer with --profile. No guest service was changed here.", L"已导出安装配置。请将其与匹配的离线安装包复制到客体中受保护的 root 所有目录，再使用 --profile 运行安装程序。此处未更改客体服务。"},

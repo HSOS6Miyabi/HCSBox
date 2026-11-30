@@ -36,7 +36,7 @@ if (-not $MSBuildPath) {
 }
 if (-not $MSBuildPath -or -not (Test-Path -LiteralPath $MSBuildPath -PathType Leaf)) { throw 'MSBuild was not found.' }
 $project = Join-Path $repository 'NanaBox\NanaBox.vcxproj'
-& $MSBuildPath $project /restore /t:Build /p:Configuration=Release "/p:Platform=$Architecture" /p:PreferredToolArchitecture=x64 /nologo /v:minimal
+& $MSBuildPath $project /restore /t:Build /m:1 /nr:false /p:MultiProcessorCompilation=false /p:Configuration=Release "/p:Platform=$Architecture" /p:PreferredToolArchitecture=x64 /nologo /v:minimal
 if ($LASTEXITCODE -ne 0) { throw "Native host build failed: $LASTEXITCODE" }
 $binaries = Join-Path $repository "Output\Binaries\Release\$Architecture"
 foreach ($file in @('NanaBox.exe', 'NanaBox.DesktopHost.exe', 'NanaBox.pri')) {

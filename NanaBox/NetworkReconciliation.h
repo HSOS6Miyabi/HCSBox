@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <type_traits>
+#include <cstddef>
 
 namespace NanaBox
 {
@@ -14,6 +16,7 @@ namespace NanaBox
     bool SameNetworkAdapter(Adapter const& A, Adapter const& B)
     {
         return SameNetworkPortSettings(A.PortSettings, B.PortSettings) && A.Connected == B.Connected &&
+            ((A.Connected && B.Connected) || A.RetainDisconnectedDevice == B.RetainDisconnectedDevice) &&
             UsesDynamicMacAddress(A) == UsesDynamicMacAddress(B) &&
             (UsesDynamicMacAddress(A) || A.MacAddress == B.MacAddress) && A.NetworkId == B.NetworkId &&
             A.FirewallCreatorId == B.FirewallCreatorId &&
@@ -23,12 +26,14 @@ namespace NanaBox
     }
 
     // Remove must set Connected=false only after HCS has detached the device.
-    // Add must set Connected=true only after both endpoint creation and HCS attachment.
-    // The result records the actual state even when one operation fails.
-    template<typename Adapter, typename Remove, typename Add, typename OnError>
+    // A two-argument Add receives the intended logical connection state; a
+    // retained private device remains Connected=false after attachment.
+    // CanReuse additionally verifies physical presence and policy state.
+    // Callbacks preserve the actual state when an operation fails.
+    template<typename Adapter, typename Remove, typename Add, typename OnError, typename CanReuse = std::nullptr_t>
     std::vector<Adapter> ReconcileNetworkAdapters(
         std::vector<Adapter> const& Previous, std::vector<Adapter> const& Desired,
-        Remove remove, Add add, OnError error)
+        Remove remove, Add add, OnError error, CanReuse canReuse = nullptr)
     {
         std::map<std::string, Adapter> Old, New;
         for (auto const& Item : Previous)
@@ -38,12 +43,18 @@ namespace NanaBox
             if (Item.EndpointId.empty() || !New.emplace(Item.EndpointId, Item).second)
                 throw std::invalid_argument("Invalid desired endpoint ID");
 
-        std::set<std::string> Failed;
+        std::set<std::string> Failed, Unchanged;
         for (auto& Entry : Old)
         {
             auto It = New.find(Entry.first);
-            if (It != New.end() && SameNetworkAdapter(Entry.second, It->second))
+            bool Reusable = true;
+            if constexpr (std::is_invocable_r_v<bool, CanReuse, Adapter const&, Adapter const&>)
+                if (It != New.end()) Reusable = canReuse(Entry.second, It->second);
+            if (It != New.end() && Reusable && SameNetworkAdapter(Entry.second, It->second))
+            {
+                Unchanged.insert(Entry.first);
                 continue;
+            }
             try { remove(Entry.second); }
             catch (...)
             {
@@ -61,7 +72,10 @@ namespace NanaBox
                 Result.push_back(It->second);
                 continue;
             }
-            if (It != Old.end() && SameNetworkAdapter(It->second, Item))
+            // A successful removal changes Old's logical state. That does not
+            // make the detached device eligible for reuse (notably when a
+            // connected retained NIC moves to its private network).
+            if (It != Old.end() && Unchanged.count(Item.EndpointId))
             {
                 // Display metadata can change without detaching the NIC or
                 // replacing its endpoint, MAC address or connection state.
@@ -70,11 +84,16 @@ namespace NanaBox
                 Result.push_back(Item);
                 continue;
             }
-            bool Connect = Item.Connected;
+            bool Attach = Item.Connected || Item.RetainDisconnectedDevice;
+            bool LogicalConnection = Item.Connected;
             Item.Connected = false;
-            if (Connect)
+            if (Attach)
             {
-                try { add(Item); }
+                try
+                {
+                    if constexpr (std::is_invocable_v<Add, Adapter&, bool>) add(Item, LogicalConnection);
+                    else add(Item);
+                }
                 catch (...) { error(Item, "Add"); }
             }
             Result.push_back(Item);

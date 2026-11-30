@@ -10,6 +10,7 @@
 #include "HcsConfigurationOptions.h"
 #include "CheckpointArtifactNative.h"
 #include "HcsNamespaceApi.h"
+#include "DisconnectedNetworkStore.h"
 #include <map>
 #include <Mile.Helpers.h>
 #include <Shlwapi.h>
@@ -174,6 +175,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         this->m_VirtualMachine = nullptr;
         this->m_VirtualMachineRunning = false;
         if (!Stopped) return;
+        this->m_NetworkDeviceIds.clear();
         for (auto const& Adapter : CreatedEndpoints)
         {
             try { NanaBox::ComputeNetworkDeleteEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter); } catch (...) {}
@@ -181,11 +183,22 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     });
     for (auto& Adapter : this->m_Configuration.NetworkAdapters)
     {
-        NanaBox::ComputeNetworkDeleteEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
-        if (Adapter.Connected)
+        try
         {
-            NanaBox::ComputeNetworkCreateEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter, !this->m_Configuration.SaveStateFile.empty());
-            CreatedEndpoints.push_back(Adapter);
+            NanaBox::ComputeNetworkDeleteEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
+            if (Adapter.Connected || Adapter.RetainDisconnectedDevice)
+            {
+                NanaBox::ComputeNetworkCreateEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter,
+                    Adapter.RetainDisconnectedDevice || !this->m_Configuration.SaveStateFile.empty());
+                CreatedEndpoints.push_back(Adapter);
+            }
+        }
+        catch (winrt::hresult_error const& error)
+        {
+            auto label = Adapter.Name.empty() ? Adapter.EndpointId : Adapter.Name;
+            auto target = !Adapter.Connected && Adapter.RetainDisconnectedDevice ? std::string("private isolation") : Adapter.NetworkId;
+            throw winrt::hresult_error(error.code(), L"Prepare network adapter " + winrt::to_hstring(label) +
+                L" (HCN network " + winrt::to_hstring(target) + L"): " + error.message());
         }
     }
 
@@ -234,6 +247,9 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         this->m_Configuration.Gpu);
 
     this->m_VirtualMachineRunning = true;
+    this->m_NetworkDeviceIds.clear();
+    for (auto const& adapter : this->m_Configuration.NetworkAdapters)
+        if (adapter.Connected || adapter.RetainDisconnectedDevice) this->m_NetworkDeviceIds.insert(adapter.EndpointId);
 
     nlohmann::json Properties = nlohmann::json::parse(
         winrt::to_string(this->m_VirtualMachine->GetProperties()));
@@ -320,6 +336,7 @@ void NanaBox::VirtualMachineRuntime::PublishPlan9Inventory()
 
 void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
 {
+    this->m_NetworkDeviceIds.clear();
     this->m_Presence.Reset();
     this->m_ProcessManager.reset();
     this->m_Plan9MountManager.reset();
@@ -583,11 +600,13 @@ bool NanaBox::VirtualMachineRuntime::AcceptExit(UINT_PTR Generation)
 
 void NanaBox::VirtualMachineRuntime::AttachNetworkAdapter(NetworkAdapterConfiguration& Adapter)
 {
+    bool logicalConnection = Adapter.Connected;
     Adapter.Connected = false;
     auto AttachedConfiguration = Adapter;
     AttachedConfiguration.Connected = true;
     NanaBox::ComputeSystemAddNetworkAdapter(this->m_VirtualMachine, AttachedConfiguration);
-    Adapter.Connected = true;
+    this->m_NetworkDeviceIds.insert(Adapter.EndpointId);
+    Adapter.Connected = logicalConnection;
     try
     {
         NanaBox::ComputeNetworkApplyPortSettings(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
@@ -599,6 +618,7 @@ void NanaBox::VirtualMachineRuntime::AttachNetworkAdapter(NetworkAdapterConfigur
         try
         {
             NanaBox::ComputeSystemRemoveNetworkAdapter(this->m_VirtualMachine, Adapter);
+            this->m_NetworkDeviceIds.erase(Adapter.EndpointId);
             Adapter.Connected = false;
             this->m_UnverifiedNetworkAdapters.erase(Adapter.EndpointId);
         }
@@ -612,12 +632,81 @@ void NanaBox::VirtualMachineRuntime::AttachNetworkAdapter(NetworkAdapterConfigur
     }
 }
 
+void NanaBox::VirtualMachineRuntime::SetRetainedNetworkConnected(size_t Index, bool Connected)
+{
+    auto original = this->m_Configuration.NetworkAdapters.at(Index);
+    auto desired = original; desired.Connected = Connected;
+    auto expected = ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
+    if (expected != this->m_PersistedConfigurationContent)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), L"Reload pending configuration changes first.");
+    auto owner = this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name);
+    if (!Connected)
+    {
+        // Verify/create the empty private destination before detaching a live
+        // port. No selected physical or host-connected switch is modified.
+        DisconnectedNetworkStore store(desired.EndpointId, true);
+        (void)store.Ensure(owner);
+    }
+    bool ownPause = Connected && desired.PortSettings.Configured && !this->m_VirtualMachinePaused;
+    if (ownPause) this->SetPaused(true);
+    auto resume = Mile::ScopeExitTaskHandler([&]()
+    { if (ownPause && this->m_UnverifiedNetworkAdapters.empty()) try { this->SetPaused(false); } catch (...) {} });
+    bool oldPresent = this->m_NetworkDeviceIds.count(original.EndpointId) != 0;
+    bool removed = !oldPresent, created = false;
+    try
+    {
+        if (oldPresent)
+        {
+            ComputeSystemRemoveNetworkAdapter(this->m_VirtualMachine, original);
+            this->m_NetworkDeviceIds.erase(original.EndpointId); removed = true;
+        }
+        ComputeNetworkDeleteEndpoint(owner, original);
+        ComputeNetworkCreateEndpoint(owner, desired, true); created = true;
+        this->AttachNetworkAdapter(desired);
+        auto updated = this->m_Configuration; updated.NetworkAdapters.at(Index) = desired;
+        auto content = SerializeConfiguration(updated);
+        ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, content, &expected);
+        this->m_Configuration = std::move(updated);
+        this->m_PersistedConfigurationContent = std::string("\xEF\xBB\xBF") + content;
+    }
+    catch (...)
+    {
+        auto failure = Mile::WinRT::ToHResultError();
+        if (!removed) throw;
+        try
+        {
+            if (created && this->m_NetworkDeviceIds.count(desired.EndpointId))
+            {
+                ComputeSystemRemoveNetworkAdapter(this->m_VirtualMachine, desired);
+                this->m_NetworkDeviceIds.erase(desired.EndpointId);
+            }
+            if (created) ComputeNetworkDeleteEndpoint(owner, desired);
+            if (oldPresent)
+            {
+                if (original.Connected && original.PortSettings.Configured && !this->m_VirtualMachinePaused)
+                { this->SetPaused(true); ownPause = true; }
+                ComputeNetworkCreateEndpoint(owner, original, true);
+                this->AttachNetworkAdapter(original);
+            }
+            this->m_Configuration.NetworkAdapters.at(Index) = original;
+        }
+        catch (...)
+        {
+            this->m_Configuration.NetworkAdapters.at(Index).Connected = false;
+            this->m_UnverifiedNetworkAdapters.insert(original.EndpointId);
+            throw winrt::hresult_error(failure.code(), failure.message() + L"\nRestore retained network device: " + Mile::WinRT::ToHResultError().message());
+        }
+        throw failure;
+    }
+}
+
 void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bool Connected)
 {
     if (!this->m_VirtualMachineRunning || this->m_PowerTransitionPending || !this->m_VirtualMachine)
         throw winrt::hresult_illegal_method_call();
     auto& Current = this->m_Configuration.NetworkAdapters.at(Index);
     if (Current.Connected == Connected) return;
+    if (Current.RetainDisconnectedDevice) { this->SetRetainedNetworkConnected(Index, Connected); return; }
     auto Expected = ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
     if (Expected != this->m_PersistedConfigurationContent)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
@@ -655,6 +744,7 @@ void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bo
     else
     {
         NanaBox::ComputeSystemRemoveNetworkAdapter(this->m_VirtualMachine, Current);
+        this->m_NetworkDeviceIds.erase(Current.EndpointId);
         this->m_UnverifiedNetworkAdapters.erase(Current.EndpointId);
     }
 
@@ -675,6 +765,7 @@ void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bo
             if (Connected)
             {
                 NanaBox::ComputeSystemRemoveNetworkAdapter(this->m_VirtualMachine, Desired);
+                this->m_NetworkDeviceIds.erase(Desired.EndpointId);
                 this->m_UnverifiedNetworkAdapters.erase(Desired.EndpointId);
             }
             else
@@ -858,18 +949,20 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
             this->m_Configuration.NetworkAdapters, Configuration.NetworkAdapters,
             [&](NanaBox::NetworkAdapterConfiguration& Adapter)
             {
-                if (Adapter.Connected)
+                if (this->m_NetworkDeviceIds.count(Adapter.EndpointId))
                 {
                     NanaBox::ComputeSystemRemoveNetworkAdapter(this->m_VirtualMachine, Adapter);
+                    this->m_NetworkDeviceIds.erase(Adapter.EndpointId);
                     Adapter.Connected = false;
                     this->m_UnverifiedNetworkAdapters.erase(Adapter.EndpointId);
                 }
                 NanaBox::ComputeNetworkDeleteEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
             },
-            [&](NanaBox::NetworkAdapterConfiguration& Adapter)
+            [&](NanaBox::NetworkAdapterConfiguration& Adapter, bool LogicalConnection)
             {
+                Adapter.Connected = LogicalConnection;
                 NanaBox::ComputeNetworkDeleteEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
-                NanaBox::ComputeNetworkCreateEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
+                NanaBox::ComputeNetworkCreateEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter, Adapter.RetainDisconnectedDevice);
                 try
                 {
                     this->AttachNetworkAdapter(Adapter);
@@ -881,7 +974,16 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
                     throw;
                 }
             },
-            ReportAdapter);
+            ReportAdapter,
+            [&](NanaBox::NetworkAdapterConfiguration const& Previous, NanaBox::NetworkAdapterConfiguration const& Desired)
+            {
+                // A failed retained-device attachment leaves the same logical
+                // disconnected configuration. Compare physical state as well
+                // so a later reload can repair it instead of skipping forever.
+                return !this->m_UnverifiedNetworkAdapters.count(Previous.EndpointId) &&
+                    (this->m_NetworkDeviceIds.count(Previous.EndpointId) != 0) ==
+                    (Desired.Connected || Desired.RetainDisconnectedDevice);
+            });
     }
 
     {

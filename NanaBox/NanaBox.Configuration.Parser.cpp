@@ -297,6 +297,7 @@ nlohmann::json NanaBox::FromNetworkAdapterConfiguration(
 
     NanaBox::ValidateNetworkMacConfiguration(Value);
     Result["Connected"] = Value.Connected;
+    if (Value.RetainDisconnectedDevice) Result["RetainDisconnectedDevice"] = true;
     if (!Value.MacAddressMode.empty()) Result["MacAddressMode"] = Value.MacAddressMode;
     if (Value.PortSettings.Configured) Result["PortSettings"] = NanaBox::FromNetworkPortSettings(Value.PortSettings);
     if(Value.HcsOptions.Configured)Result["HcsOptions"]=NanaBox::FromHcsNetworkAdapterOptions(Value.HcsOptions);
@@ -344,6 +345,11 @@ NanaBox::NetworkAdapterConfiguration NanaBox::ToNetworkAdapterConfiguration(
     nlohmann::json const& Value)
 {
     NanaBox::NetworkAdapterConfiguration Result;
+    if (Value.contains("RetainDisconnectedDevice"))
+    {
+        if (!Value.at("RetainDisconnectedDevice").is_boolean()) throw std::invalid_argument("RetainDisconnectedDevice must be Boolean");
+        Result.RetainDisconnectedDevice = Value.at("RetainDisconnectedDevice").get<bool>();
+    }
     if (Value.contains("PortSettings")) Result.PortSettings = NanaBox::ToNetworkPortSettings(Value.at("PortSettings"));
     if(Value.contains("HcsOptions"))Result.HcsOptions=NanaBox::ToHcsNetworkAdapterOptions(Value.at("HcsOptions"));
     Result.Name = Mile::Json::ToString(Mile::Json::GetSubKey(Value, "Name"));

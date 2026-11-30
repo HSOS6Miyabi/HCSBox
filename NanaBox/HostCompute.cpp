@@ -25,6 +25,7 @@
 #include "GpuDeploymentManagement.h"
 #include "HcsNamespaceManagement.h"
 #include "HcsLayerManagement.h"
+#include "ProtectedMachineMutex.h"
 #include <functional>
 #include <wbemidl.h>
 #include <oleauto.h>
@@ -1213,6 +1214,54 @@ LR"PS(    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
     catch { $process.Dispose(); throw }
     return [pscustomobject]@{Process=$process;Output=$output;Error=$errorRead}
 }
+)PS"
+LR"PS(
+function RestoreProtocolBindings($snapshot) {
+    $adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
+    $bindings = @(Get-NetAdapterBinding -Name '*' -AllBindings -IncludeHidden -ErrorAction Stop)
+    foreach ($saved in @($snapshot)) {
+        $adapter = @($adapters | Where-Object { [guid]$_.InterfaceGuid -eq [guid]$saved.InterfaceGuid })
+        if ($adapter.Count -ne 1) { throw 'Cannot identify the original host adapter for protocol recovery.' }
+        $binding = @($bindings | Where-Object { $_.Name -ceq $adapter[0].Name -and $_.ComponentID -eq $saved.ComponentID })
+        if ($binding.Count -ne 1) { throw 'Cannot identify the original host protocol binding.' }
+        if ([bool]$binding[0].Enabled -ne [bool]$saved.Enabled) {
+            Set-NetAdapterBinding -InputObject $binding[0] -Enabled ([bool]$saved.Enabled) -Confirm:$false -ErrorAction Stop
+        }
+    }
+}
+function InvokeProtectedProtocolMutation([scriptblock]$operation) {
+    $adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
+    $snapshot = @(Get-NetAdapterBinding -Name '*' -AllBindings -IncludeHidden -ErrorAction Stop |
+        Where-Object ComponentID -in @('ms_tcpip','ms_tcpip6') | ForEach-Object {
+            $binding = $_
+            $adapter = @($adapters | Where-Object Name -CEQ $binding.Name)
+            if ($adapter.Count -ne 1) { throw 'Cannot capture the host protocol recovery identity.' }
+            [pscustomobject]@{InterfaceGuid=[string]$adapter[0].InterfaceGuid;ComponentID=$binding.ComponentID;Enabled=[bool]$binding.Enabled}
+        })
+    if (!$snapshot.Count -or $snapshot.Count -gt 4096) { throw 'A bounded host protocol recovery snapshot is required.' }
+    $token = 'Local\NanaBox.ProtocolRecovery.' + [guid]::NewGuid().ToString('N')
+    $done = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token)
+    $ready = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token+'.Ready')
+    $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $snapshot -Depth 4 -Compress)))
+    $watchdog = '$ErrorActionPreference="Stop";function RestoreProtocolBindings {' + ${function:RestoreProtocolBindings}.ToString() + '};' +
+        '$snapshot=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("'+$payload+'")));' +
+        '$done=[Threading.EventWaitHandle]::OpenExisting("'+$token+'");$ready=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Ready");' +
+        '$null=$ready.Set();try{if(-not $done.WaitOne(20000)){for($i=0;$i -lt 6;$i++){try{RestoreProtocolBindings $snapshot;break}catch{Start-Sleep -Seconds 5}}}}finally{$ready.Dispose();$done.Dispose()}'
+    $watch = $null
+    try {
+        $watch = StartNetworkRecoveryWatchdog $watchdog
+        if (-not $ready.WaitOne(10000)) { throw 'Protocol recovery watchdog did not start; no network was created.' }
+        try { & $operation }
+        finally {
+            # Signal only after successful recovery; on failure the independent
+            # watchdog retains its retry responsibility after this process exits.
+            RestoreProtocolBindings $snapshot
+            $null = $done.Set()
+        }
+    } finally { $ready.Dispose();$done.Dispose();if ($watch) { $watch.Process.Dispose() } }
+}
+)PS"
+LR"PS(
 function NewProtectedExternalSwitch($name, $adapters) {
     $adapters = @($adapters)
     $configured = @($adapters | Where-Object { HasPhysicalHostConfiguration $_ })
@@ -1272,6 +1321,39 @@ function Rule($id, $name) {
 }
 try {
     $result = switch ($a.Action) {
+)PS"
+LR"PS(
+        'DisconnectedNetworkCreate' {
+            $id = [guid]$a.Id
+            $name = [string]$a.Name
+            $prefix = 'NanaBox.Disconnected.'
+            $endpoint = [guid]::Empty
+            if ($id -eq [guid]::Empty -or !$name.StartsWith($prefix,[StringComparison]::Ordinal) -or
+                ![guid]::TryParse($name.Substring($prefix.Length),[ref]$endpoint) -or $endpoint -eq [guid]::Empty) {
+                throw 'A generated isolated network and adapter identity are required.'
+            }
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class NanaBoxPrivateNetwork {
+    [DllImport("computenetwork.dll",CharSet=CharSet.Unicode)]
+    static extern int HcnCreateNetwork(ref Guid id,string settings,out IntPtr network,out IntPtr error);
+    [DllImport("computenetwork.dll")] static extern int HcnCloseNetwork(IntPtr network);
+    public static void Create(Guid id,string settings) {
+        IntPtr network=IntPtr.Zero,error=IntPtr.Zero;
+        try {
+            int status=HcnCreateNetwork(ref id,settings,out network,out error);
+            if(status<0) throw new InvalidOperationException("HCN private network creation failed: 0x"+status.ToString("X8")+" "+(error==IntPtr.Zero?"":Marshal.PtrToStringUni(error)));
+        } finally { if(network!=IntPtr.Zero) HcnCloseNetwork(network); if(error!=IntPtr.Zero) Marshal.FreeCoTaskMem(error); }
+    }
+}
+'@
+            $settings = ConvertTo-Json -InputObject @{SchemaVersion=@{Major=2;Minor=0};Type='Private';Name=$name} -Depth 5 -Compress
+            InvokeProtectedProtocolMutation { [NanaBoxPrivateNetwork]::Create($id,$settings) }
+            @{Success=$true;Id=[string]$id;Name=$name}
+        }
+)PS"
+LR"PS(
         'SwitchList' {
             @(Get-VMSwitch | ForEach-Object {
                 [pscustomobject]@{Id=[string]$_.Id; Name=$_.Name; Type=[string]$_.SwitchType; Adapter=$_.NetAdapterInterfaceDescription}
@@ -2675,6 +2757,13 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
 {
     auto Data = nlohmann::json::parse(winrt::to_string(Arguments));
     if (!Data.is_object()) throw winrt::hresult_invalid_argument();
+    auto lower = std::wstring(Action.c_str(), Action.size());
+    ::CharLowerBuffW(lower.data(), static_cast<DWORD>(lower.size()));
+    bool networkMutation = lower == L"disconnectednetworkcreate" || lower == L"switchcreate" || lower == L"switchdelete" ||
+        lower.starts_with(L"hostswitch") || (lower.starts_with(L"hostnic") && lower != L"hostniclist") ||
+        lower == L"hcncreate" || lower == L"hcnmodify" || lower == L"hcndelete";
+    std::unique_ptr<ProtectedMachineMutex> networkLock;
+    if (networkMutation) networkLock = std::make_unique<ProtectedMachineMutex>(L"Global\\NanaBox.HostNetwork.Mutation.v1");
     Data["Action"] = winrt::to_string(Action);
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsLayer"))
         return winrt::to_hstring(HcsLayers::Execute(Data).dump());
@@ -2782,5 +2871,5 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
     if(Vmms)Script+=CheckpointVmmsReferenceFunctions;
     Script += Vmms ? VmmsManagementScript : HostNetwork ? HostNetworkScript : ManagementScript;
     return winrt::to_hstring(nlohmann::json::parse(RunHostScript(Script, Vmms ? 30u * 60u * 1000u :
-        (Action == L"SwitchCreate" || Action == L"HostSwitchUplinks") ? 180000u : 60000u)).dump());
+        (Action == L"SwitchCreate" || Action == L"HostSwitchUplinks" || Action == L"DisconnectedNetworkCreate") ? 180000u : 60000u)).dump());
 }

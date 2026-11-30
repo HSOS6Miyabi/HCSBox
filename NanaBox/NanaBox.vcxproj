@@ -281,6 +281,8 @@
     <ClInclude Include="RuntimeControlProtocol.h" />
     <ClInclude Include="RuntimeStorageTrust.h" />
     <ClInclude Include="RuntimePresence.h" />
+    <ClInclude Include="DisconnectedNetworkStore.h" />
+    <ClInclude Include="ProtectedMachineMutex.h" />
     <ClInclude Include="GuestFilesystemRuntimeBinding.h" />
     <ClInclude Include="AbsolutePath.h" />
     <ClInclude Include="GuestFilesystemAccess.h" />

@@ -186,6 +186,7 @@ namespace winrt::NanaBox::implementation
             winrt::TextBox Name = nullptr;
             std::string EndpointId;
             winrt::CheckBox Connected = nullptr;
+            winrt::CheckBox RetainDisconnectedDevice = nullptr;
             bool PortConfigured = false;
             winrt::CheckBox AllowMacSpoofing = nullptr, AllowDhcpServer = nullptr, RouterGuard = nullptr;
             winrt::CheckBox VlanEnabled = nullptr, BandwidthEnabled = nullptr, AllowTeaming = nullptr;

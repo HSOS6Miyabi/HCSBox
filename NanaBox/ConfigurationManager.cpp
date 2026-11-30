@@ -662,6 +662,9 @@ std::string NanaBox::MakeHcsConfiguration(
                 Configuration.HcsIdentity.KernelName(Configuration.Name).c_str());
             nlohmann::json AccessSids;
             AccessSids.push_back(::GetCurrentProcessUserStringSid());
+            // A service-owned VM runs as SYSTEM; elevated interactive consoles
+            // must be able to attach without impersonating that worker.
+            AccessSids.push_back("S-1-5-32-544"); // Builtin Administrators.
             ConnectionOptions["AccessSids"] = AccessSids;
             VideoMonitor["ConnectionOptions"] = ConnectionOptions;
         }
@@ -675,6 +678,7 @@ std::string NanaBox::MakeHcsConfiguration(
                 Configuration.HcsIdentity.KernelName(Configuration.Name).c_str());
             nlohmann::json AccessSids;
             AccessSids.push_back(::GetCurrentProcessUserStringSid());
+            AccessSids.push_back("S-1-5-32-544"); // Same authority as runtime control.
             ConnectionOptions["AccessSids"] = AccessSids;
             EnhancedModeVideo["ConnectionOptions"] = ConnectionOptions;
         }

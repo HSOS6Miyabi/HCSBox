@@ -851,6 +851,15 @@ void ShowErrorMessageDialog(
     _In_opt_ HWND ParentWindowHandle,
     _In_ winrt::hresult_error const& Exception)
 {
+    // Retain diagnostics even when an elevated modal window cannot be read by
+    // an unelevated support tool. Event logging never changes the error path.
+    if (HANDLE source = ::RegisterEventSourceW(nullptr, L"NanaBox"))
+    {
+        auto detail = Mile::FormatWideString(L"[0x%08lX] - %s", static_cast<HRESULT>(Exception.code()), Exception.message().c_str());
+        LPCWSTR strings[] = {detail.c_str()};
+        ::ReportEventW(source, EVENTLOG_ERROR_TYPE, 0, 1000, nullptr, 1, 0, strings, nullptr);
+        ::DeregisterEventSource(source);
+    }
     ::ShowMessageDialog(
         ParentWindowHandle,
         Mile::WinRT::GetLocalizedString(

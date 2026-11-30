@@ -57,3 +57,21 @@ metadata only and never grants control authority. Existing runtimes acquire
 this publication support when started with the updated runtime; discovery does
 not restart them. Arbitrary third-party HCS or VMMS machines remain outside this
 NanaBox-owned runtime inventory.
+
+## Connect to a running machine
+
+A running or paused row offers Connect, including double-click activation.
+For service workers the connection window opens the existing console and routes
+power, network, checkpoint and reload operations through the authenticated
+owner channel. Requests retain the owner process creation time and runtime
+instance binding. Closing this window disconnects the console and leaves the
+worker running. A foreground NanaBox runtime reuses its existing window.
+The command-line form is NanaBox.exe --Connect followed by the configuration
+path; this mode fails if no matching live owner is available and never creates
+a replacement VM. Elevation preserves the connection mode.
+
+Service-created basic and enhanced console pipes authorize the owning account
+and Builtin Administrators, matching the elevated runtime-control authority.
+This allows interactive administrators to connect to SYSTEM-owned guests.
+Previously created console pipes keep their original access policy until the
+VM is restarted by its owner; opening a connection never restarts the guest.

@@ -109,6 +109,7 @@ int NanaBox::MainWindow::OnCreate(
         return -1;
     }
 
+    const wchar_t* initializationStage = L"Initialize runtime";
     try
     {
         this->m_CheckpointQueue=std::make_shared<NativeCheckpointOwnerQueue>(this->m_hWnd);
@@ -122,6 +123,7 @@ int NanaBox::MainWindow::OnCreate(
         this->m_RedirectKeyboardNavigation =
             this->m_Configuration.Keyboard.RedirectKeyCombinations;
 
+        initializationStage = L"Initialize RDP platform";
         winrt::check_hresult(::RDPBASE_CreateInstance(
             nullptr,
             CLSID_RDPRuntimeSTAContext,
@@ -131,11 +133,13 @@ int NanaBox::MainWindow::OnCreate(
         this->m_RdpNamedPipeCallbacks.attach(
             new NanaBox::RdpNamedPipeCallbacks(this));
 
+        initializationStage = L"Initialize RDP client";
         this->RdpClientInitialize();
     }
     catch (...)
     {
-        ::ShowErrorMessageDialog(Mile::WinRT::ToHResultError());
+        auto error = Mile::WinRT::ToHResultError();
+        ::ShowErrorMessageDialog(winrt::hresult_error(error.code(), std::wstring(initializationStage) + L": " + error.message().c_str()));
         return -1;
     }
 
@@ -148,6 +152,30 @@ void NanaBox::MainWindow::OnCommand(
     ATL::CWindow wndCtl)
 {
     UNREFERENCED_PARAMETER(wndCtl);
+
+    if (this->m_ConnectedRuntime)
+    {
+        std::string command;
+        using namespace NanaBox::MainWindowCommands;
+        switch (nID)
+        {
+        case PauseVirtualMachine: command = "Pause"; break;
+        case ResumeVirtualMachine: command = "Resume"; break;
+        case RestartVirtualMachine: command = "Restart"; break;
+        case ShutdownVirtualMachine: command = "Shutdown"; break;
+        case ConfirmedPowerOff: command = "ForcePowerOff"; break;
+        case ConfirmedForceRestart: command = "ForceRestart"; break;
+        case SaveVirtualMachine: command = "Save"; break;
+        case PowerOffVirtualMachine: RequestForcedPower(this->m_hWnd, false); return;
+        case ForceRestartVirtualMachine: RequestForcedPower(this->m_hWnd, true); return;
+        }
+        if (!command.empty())
+        {
+            try { this->ConnectedRequest(command); this->RefreshConnectedRuntime(); }
+            catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Mile::WinRT::ToHResultError()); }
+            return;
+        }
+    }
 
     switch (nID)
     {
@@ -583,6 +611,12 @@ void NanaBox::MainWindow::RequestNetworkDiagnostics(bool Retry, std::function<vo
 void NanaBox::MainWindow::OnTimer(
     UINT_PTR nIDEvent)
 {
+    if (nIDEvent == 4 && this->m_ConnectedRuntime)
+    {
+        try { this->RefreshConnectedRuntime(); }
+        catch (...) { this->m_VirtualMachineRunning = false; this->UpdatePowerControls(); }
+        return;
+    }
     if (nIDEvent == NanaBox::MainWindowTimerEvents::ClipboardInput)
     {
         if (!this->m_ClipboardInput.valid() ||
@@ -829,7 +863,12 @@ void NanaBox::MainWindow::UpdatePowerControls()
     Control->SetNetworkAdapters(this->m_Configuration.NetworkAdapters, Enabled,
         [this](size_t Index, bool Connected)
         {
-            try { this->SetNetworkAdapterConnected(Index, Connected); }
+            try
+            {
+                if (this->m_ConnectedRuntime)
+                { this->ConnectedRequest("SetNetworkConnection", {{"Index", Index}, {"Connected", Connected}}); this->RefreshConnectedRuntime(); }
+                else this->SetNetworkAdapterConnected(Index, Connected);
+            }
             catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Mile::WinRT::ToHResultError()); }
             this->UpdatePowerControls();
         });
@@ -852,6 +891,7 @@ LRESULT NanaBox::MainWindow::OnCheckpointWork(UINT,WPARAM,LPARAM,BOOL&)
     auto queue=this->m_CheckpointQueue;if(!queue)return 0;
     queue->Drain([this](nlohmann::json const& request)
     {
+        if (this->m_ConnectedRuntime) return this->ConnectedRequest("NativeCheckpoint", {{"Request", request}});
         if(this->m_VirtualMachineRestarting)throw winrt::hresult_error(E_PENDING,L"Finish the pending restart before checkpoint work.");
         auto generation=this->m_VirtualMachineGeneration;
         auto update=Mile::ScopeExitTaskHandler([this,generation]()
@@ -967,7 +1007,54 @@ BOOL NanaBox::MainWindow::OnQueryEndSession(
 
     // Notify the OS to prevent shut down because shut down automatically
     // without exiting NanaBox may corrupt the user's virtual machine.
-    return FALSE;
+    return this->m_ConnectedRuntime ? TRUE : FALSE;
+}
+
+nlohmann::json NanaBox::MainWindow::ConnectedRequest(std::string const& Command, nlohmann::json Extra)
+{
+    Extra["Version"] = 1; Extra["Command"] = Command;
+    Extra["ExpectedInstance"] = this->m_ConnectedInstance;
+    auto response = RequestRuntimeControlFromOwner(this->m_ConfigurationFilePath, Extra,
+        {this->m_ConnectedInstance.at("ProcessId").get<DWORD>(), this->m_ConnectedInstance.at("ProcessCreationTime").get<std::uint64_t>()});
+    if (!response.value("Success", false)) throw winrt::hresult_error(
+        static_cast<HRESULT>(response.value("HResult", static_cast<std::uint32_t>(E_FAIL))),
+        winrt::to_hstring(response.value("Message", std::string("Runtime operation failed."))));
+    return response;
+}
+
+void NanaBox::MainWindow::RefreshConnectedRuntime()
+{
+    auto status = RequestRuntimeControlFromOwner(this->m_ConfigurationFilePath, {{"Version", 1}, {"Command", "Status"}},
+        {this->m_ConnectedInstance.at("ProcessId").get<DWORD>(), this->m_ConnectedInstance.at("ProcessCreationTime").get<std::uint64_t>()}, 500);
+    if (!status.value("Success", false)) throw winrt::hresult_error(E_FAIL, L"The runtime status is unavailable.");
+    if (status.at("KernelId") != this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name))
+        throw winrt::hresult_access_denied();
+    auto state = status.at("State").get<std::string>();
+    auto previous = this->m_VirtualMachineGuid;
+    auto previousGeneration = this->m_VirtualMachineGeneration;
+    this->m_VirtualMachineGeneration = status.at("Generation").get<UINT_PTR>();
+    this->m_VirtualMachineRestarting = status.value("RestartPending", false);
+    this->m_VirtualMachineRunning = state == "Running" || state == "Paused" || state == "Stopping";
+    this->m_VirtualMachinePaused = state == "Paused";
+    this->m_PowerTransitionPending = state == "Stopping";
+    this->m_VirtualMachineGuid = status.value("RuntimeId", std::string());
+    if (this->m_VirtualMachineRunning) this->m_ConnectedInstance = RuntimeInstanceFromStatus(status);
+    for (auto const& adapter : status.at("NetworkAdapters"))
+    {
+        auto index = adapter.at("Index").get<std::size_t>();
+        if (index < this->m_Configuration.NetworkAdapters.size())
+            this->m_Configuration.NetworkAdapters[index].Connected = adapter.at("Connected").get<bool>();
+    }
+    this->UpdatePowerControls();
+    if (previous != this->m_VirtualMachineGuid || previousGeneration != this->m_VirtualMachineGeneration)
+    {
+        if (this->m_ClipboardInputStop) this->m_ClipboardInputStop->store(true);
+        if (this->m_PlatformContext)
+        {
+            if (this->m_RdpClient) this->RdpClientUninitialize();
+            if (this->m_VirtualMachineRunning) this->RdpClientInitialize();
+        }
+    }
 }
 
 void NanaBox::MainWindow::InitializeVirtualMachine()
@@ -977,6 +1064,8 @@ void NanaBox::MainWindow::InitializeVirtualMachine()
     {
         this->m_Configuration = DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath));
         auto status = RequestRuntimeControl(this->m_ConfigurationFilePath, {{"Version", 1}, {"Command", "Status"}}, 3000);
+        if (!status.value("Success", false) || (status.value("State", std::string()) != "Running" && status.value("State", std::string()) != "Paused"))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY), L"The selected virtual machine is not ready to connect.");
         this->m_ConnectedInstance = RuntimeInstanceFromStatus(status);
         this->RefreshConnectedRuntime();
         this->SetTimer(4, 2000);
@@ -998,6 +1087,12 @@ void NanaBox::MainWindow::InitializeVirtualMachine()
 
 void NanaBox::MainWindow::TryReloadVirtualMachine()
 {
+    if (this->m_ConnectedRuntime)
+    {
+        this->ConnectedRequest("Reload");
+        this->m_Configuration = DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath));
+        this->RefreshConnectedRuntime(); return;
+    }
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending)
         throw winrt::hresult_error(E_PENDING, L"The virtual machine is changing power state.");
     std::wstring Errors;
@@ -1560,6 +1655,6 @@ void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectorError(
 LRESULT NanaBox::MainWindow::OnProcessWork(UINT,WPARAM,LPARAM,BOOL&)
 {
     if(this->m_ProcessQueue)this->m_ProcessQueue->Drain([this](nlohmann::json const& request)
-    {if(this->m_VirtualMachineRestarting)throw winrt::hresult_error(E_PENDING);return this->ExecuteGuestProcessRequest(request);});
+    {if(this->m_ConnectedRuntime)return this->ConnectedRequest("GuestProcess",{{"Request",request}});if(this->m_VirtualMachineRestarting)throw winrt::hresult_error(E_PENDING);return this->ExecuteGuestProcessRequest(request);});
     return 0;
 }

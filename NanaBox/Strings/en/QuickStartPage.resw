@@ -172,4 +172,5 @@
   <data name="WorkspaceApplyConfiguration" xml:space="preserve"><value>Apply saved configuration</value></data>
   <data name="WorkspaceRuntimeUnavailable" xml:space="preserve"><value>Some registered virtual machines could not be refreshed. Their state remains unconfirmed.</value></data>
   <data name="WorkspaceStarting" xml:space="preserve"><value>Starting</value></data>
+  <data name="WorkspaceConnect" xml:space="preserve"><value>Connect</value></data>
 </root>

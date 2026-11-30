@@ -77,6 +77,7 @@ namespace
         {L"WorkspaceRefresh", L"Refresh", L"\u5237\u65b0"},
         {L"WorkspaceClear", L"Clear history", L"\u6e05\u9664\u5386\u53f2\u8bb0\u5f55"},
         {L"WorkspaceStart", L"Start", L"\u542f\u52a8"},
+        {L"WorkspaceConnect", L"Connect", L"连接"},
         {L"WorkspaceSettings", L"Settings", L"\u8bbe\u7f6e"},
         {L"WorkspaceFolder", L"Open folder", L"\u6253\u5f00\u6240\u5728\u6587\u4ef6\u5939"},
         {L"WorkspaceRemove", L"Remove from history", L"\u79fb\u9664\u5386\u53f2\u8bb0\u5f55"},
@@ -699,10 +700,12 @@ namespace winrt::NanaBox::implementation
         bool Valid = Selected && Found->Valid;
         bool Managed = Selected && Found->Managed;
         bool Stopped = Managed && Found->RuntimeState == "Stopped";
+        bool Connect = Selected && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused");
+        this->WorkspaceStartButtonText().Text(::WelcomeText(Connect ? L"WorkspaceConnect" : L"WorkspaceStart"));
         this->WorkspaceApplyConfigurationMenu().Text(::WelcomeText(L"WorkspaceApplyConfiguration"));
         this->WorkspaceApplyConfigurationMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceApplyConfigurationMenu().IsEnabled(Stopped && Valid);
-        this->WorkspaceStartButton().IsEnabled(Valid && (Managed ? Stopped : Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr));
+        this->WorkspaceStartButton().IsEnabled(Connect || (Valid && (Managed ? Stopped : Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr)));
         this->WorkspaceStopButton().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceStopButton().IsEnabled(Managed && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused"));
         this->QuickStartCreateVirtualMachineButton().Style(
@@ -734,6 +737,33 @@ namespace winrt::NanaBox::implementation
     void QuickStartPage::LaunchWorkspace(std::wstring const& Path)
     {
         if (!this->m_ConfigurationFilePath || Path.empty()) return;
+        auto selected = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
+            [&](auto const& entry) { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, Path); });
+        if (selected != this->m_Workspaces.end() && (selected->RuntimeState == "Running" || selected->RuntimeState == "Paused"))
+        {
+            // A foreground runtime already owns a connection window. Reuse it.
+            if (!selected->Managed)
+                for (auto const& runtime : ::NanaBox::RuntimePresence::Discover())
+                {
+                    auto path = winrt::to_hstring(runtime.at("ConfigurationPath").get<std::string>());
+                    if (!::NanaBox::WorkspaceHistory::SamePath(Path, path.c_str())) continue;
+                    struct WindowSearch { DWORD Process; HWND Window = nullptr; } search{runtime.at("ProcessId").get<DWORD>()};
+                    ::EnumWindows([](HWND window, LPARAM parameter) -> BOOL
+                    {
+                        auto& search = *reinterpret_cast<WindowSearch*>(parameter); DWORD pid = 0;
+                        ::GetWindowThreadProcessId(window, &pid); wchar_t name[80]{};
+                        ::GetClassNameW(window, name, 80);
+                        if (pid == search.Process && ::IsWindowVisible(window) && !wcscmp(name, L"NanaBoxMainWindow"))
+                        { search.Window = window; return FALSE; } return TRUE;
+                    }, reinterpret_cast<LPARAM>(&search));
+                    if (search.Window) { ::ShowWindow(search.Window, SW_RESTORE); ::SetForegroundWindow(search.Window); return; }
+                }
+            auto image = ::GetCurrentProcessModulePath();
+            auto command = ::QuoteCommandLineArgument(image) + L" --Connect " + ::QuoteCommandLineArgument(Path);
+            STARTUPINFOW startup{}; startup.cb = sizeof(startup); PROCESS_INFORMATION child{};
+            winrt::check_bool(::CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child));
+            ::CloseHandle(child.hThread); ::CloseHandle(child.hProcess); return;
+        }
         auto managed = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
             [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, Path); });
         if (managed != this->m_Workspaces.end())
@@ -808,6 +838,13 @@ namespace winrt::NanaBox::implementation
     winrt::fire_and_forget QuickStartPage::StartWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {
         auto lifetime = this->get_strong(); auto path = this->SelectedWorkspacePath();
+        auto running = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& entry)
+        { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path) && (entry.RuntimeState == "Running" || entry.RuntimeState == "Paused"); });
+        if (running != this->m_Workspaces.end())
+        {
+            try { this->LaunchWorkspace(path); } catch (...) { ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError()); }
+            co_return;
+        }
         auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
             [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
         if (found == this->m_Workspaces.end())

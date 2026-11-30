@@ -2070,6 +2070,7 @@ int WINAPI wWinMain(
             Information.lpFile = ApplicationName.c_str();
             auto Parameters = UnresolvedCommandLine.empty() ? std::wstring() :
                 ::QuoteCommandLineArgument(::GetAbsolutePath(UnresolvedCommandLine));
+            if (OptionsAndParameters.contains(L"Connect")) Parameters = L"--Connect " + Parameters;
             Information.lpParameters = Parameters.empty() ? nullptr : Parameters.c_str();
             winrt::check_bool(::ShellExecuteExW(&Information));
             ::WaitForSingleObjectEx(Information.hProcess, INFINITE, FALSE);
@@ -2161,7 +2162,7 @@ int WINAPI wWinMain(
     g_Module.Init(nullptr, hInstance);
     g_Module.AddMessageLoop(&MessageLoop);
 
-    NanaBox::MainWindow MainWindow(ConfigurationFilePath);
+    NanaBox::MainWindow MainWindow(ConfigurationFilePath, OptionsAndParameters.contains(L"Connect"));
     if (!MainWindow.Create(
         nullptr,
         MainWindow.rcDefault,

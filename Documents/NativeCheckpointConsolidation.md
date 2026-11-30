@@ -17,8 +17,34 @@ source exclusion. The primitive never invokes MergeVirtualDisk, rewrites parent
 locators or deletes source, parent, child or partial output files.
 
 The primitive and `NativeCheckpointConsolidation.cpp` transaction are wired into
-the coordinator and project, pending validation. The transaction keeps the stopped-VM
-ownership and protected catalog revision gates, then:
+the coordinator and project. The standalone-copy primitive has passed an
+isolated real-VHDX readback test in
+`Tests/CheckpointVhdxBranchReadback.Tests.ps1`: a 64 MiB dynamic parent, a
+selected differencing child and an external sibling each received distinct
+flushed sector markers. The test called the production `CreateStandalone`
+helper, then verified the standalone contained the parent and selected-child
+markers but not the sibling marker. It also verified the parent and external
+sibling retained their data and backing identities. This establishes the
+standalone-copy and branch-preservation behavior for that synthetic disk case.
+
+The stopped-VM `NativeCheckpoint` action was also exercised through the
+production runtime-service entry point using a synthetic dynamic VHDX and no
+VM start. The isolated graph sequence created A, B and C, restored B, then
+deleted B with `IncludeDescendants=false`. The resulting catalog retained A
+and C, reparented C to A, and pointed the active configuration at A. Sector
+readback confirmed the active restored state retained the base and A markers
+but not later B/C markers; C's retained branch contained the base, A and B
+markers but not C's later marker. This validates that cold graph/catalog
+transaction for this synthetic one-disk case.
+
+In this validation environment the empty/default bulk-storage location was
+rejected because `C:\ProgramData` is owned by the interactive user and grants
+an inheritable mutation ACE to BUILTIN\Users. No ACL was changed. The graph
+transaction therefore used a separate existing protected custom location;
+the default-location rejection remains an environment-specific finding and
+has not been rechecked against the pending fallback change.
+
+The transaction keeps the stopped-VM ownership and protected catalog revision gates, then:
 
 1. Persist a distinct `Consolidate` operation containing the exact current leaf,
    source identities, original configuration and fresh output intents before
@@ -41,9 +67,10 @@ parent. It does not promise immediate host-space reclamation: old backing files
 must remain until a separate provenance and dependency proof permits explicit
 cleanup. Application UI must describe that retention accurately.
 
-The primitive and future transaction require isolated fixture compilation,
-readback, external-branch preservation, disk-full and crash-boundary validation.
-No VM, host disk or production guest operation is implied by this source change.
+These tests do not cover RAM continuation, live-VM checkpoints, guest
+production consistency, crash recovery, or behavior with multiple virtual
+disks. No VM, host disk or production guest operation is implied by these
+synthetic tests.
 
 References: [CreateVirtualDisk](https://learn.microsoft.com/en-us/windows/win32/api/virtdisk/nf-virtdisk-createvirtualdisk),
 [creation parameters](https://learn.microsoft.com/en-us/windows/win32/api/virtdisk/ns-virtdisk-create_virtual_disk_parameters),

@@ -147,3 +147,9 @@ Updates preserve unrelated configuration and refuse edited or duplicate managed
 blocks. Uninstall removes only unchanged owned blocks; a separately installed
 offline GPU package retains its environment integration. This registration does
 not establish driver compatibility or prove that a GPU workload succeeds.
+
+On minimal guests without /sbin/ldconfig or /usr/sbin/ldconfig, Plan9 retains
+the managed login environment and skips the optional loader cache refresh.
+Its status reports an empty GpuLoaderCacheTool; this does not prove that vendor
+libraries load or that a GPU workload succeeds. A present tool that fails still
+produces an error with its exit status.

@@ -352,15 +352,32 @@ void nativeUnmount(const fs::path &p)
     if (umount2(p.c_str(), 0))
         sysfail("unmount " + p.string());
 }
+std::string loaderExecutable()
+{
+    for (const char *path : {"/sbin/ldconfig", "/usr/sbin/ldconfig"})
+    {
+        if (access(path, X_OK) == 0) return path;
+        if (errno != ENOENT && errno != ENOTDIR) sysfail(std::string("inspect loader tool ") + path);
+    }
+    return {};
+}
 void refreshLoader()
 {
+    auto executable = loaderExecutable();
+    if (executable.empty())
+    {
+        // Minimal guests can use the managed login/launch environment without
+        // a system loader cache utility. Do not report an otherwise mounted
+        // library share as failed merely because that optional utility is absent.
+        std::cerr << "Loader cache refresh skipped: ldconfig is unavailable; use the managed login environment.\n";
+        return;
+    }
     pid_t child = fork();
     if (child < 0)
         sysfail("fork ldconfig");
     if (!child)
     {
-        execl("/sbin/ldconfig", "ldconfig", "-X", nullptr);
-        execl("/usr/sbin/ldconfig", "ldconfig", "-X", nullptr);
+        execl(executable.c_str(), "ldconfig", "-X", nullptr);
         _exit(127);
     }
     int status;
@@ -372,7 +389,7 @@ void refreshLoader()
     if (rc < 0)
         sysfail("wait ldconfig");
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        fail("ldconfig failed");
+        fail(WIFEXITED(status) ? "ldconfig exited with status " + std::to_string(WEXITSTATUS(status)) : "ldconfig terminated before completion");
 }
 constexpr const char *Marker = "# Managed by NanaBox GuestTool\n";
 void managedFile(const fs::path &path, const std::string &contents, bool enable, bool &changed)
@@ -639,7 +656,7 @@ class Manager
                 row["Error"] = *e;
             list.push_back(row);
         }
-        return {{"Shares", list}};
+        return {{"Shares", list}, {"GpuLoaderCacheTool", loaderExecutable()}};
     }
     void syncGpu(const object &state)
     {

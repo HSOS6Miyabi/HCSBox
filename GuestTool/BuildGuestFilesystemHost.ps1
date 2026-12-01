@@ -43,12 +43,11 @@ foreach ($file in @('NanaBox.exe', 'NanaBox.DesktopHost.exe', 'NanaBox.pri')) {
     if (-not (Test-Path -LiteralPath (Join-Path $binaries $file) -PathType Leaf)) { throw "Required build output is missing: $file" }
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-# Build into the fresh package, rather than accidentally distributing an old
-# frontend executable left beside the source tree.
+# Copy only verified build outputs into the fresh package. The standalone cache
+# uses source, transitive header/search-directory and toolchain content hashes.
 $frontendArguments = @{Architecture=$Architecture.ToLowerInvariant(); OutputDirectory=$OutputDirectory}
 if ($WinFspSdkDirectory) { $frontendArguments.WinFspSdkDirectory = $WinFspSdkDirectory }
-& (Join-Path $PSScriptRoot 'BuildWindowsPlan9.ps1') @frontendArguments
-& (Join-Path $PSScriptRoot 'BuildGuestFilesystemSession.ps1') -Architecture $Architecture.ToLowerInvariant() -OutputDirectory $OutputDirectory
+& (Join-Path $PSScriptRoot 'BuildGuestFilesystemStandalone.ps1') @frontendArguments
 if (-not (Test-Path -LiteralPath (Join-Path $OutputDirectory 'nanabox-plan9-winfsp.exe') -PathType Leaf)) {
     throw 'The frontend builder did not produce the required executable.'
 }

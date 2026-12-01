@@ -511,4 +511,28 @@
     <ClInclude Include="HcnGuestNetworkNotificationRelay.h" />
     <ClInclude Include="NativeCheckpointProcessorRequirements.h" />
   </ItemGroup>
+  <!-- The metadata-only and final links must not overwrite each other's LTCG
+       object/IPDB pair. Keep all optimization settings for both link passes. -->
+  <Target Name="IsolateNanaBoxWinMdLinkCache" BeforeTargets="CreateWinMD"
+    Condition="'@(Link)' != '' and '$(GenerateBuildCompilePassWinMD)' == 'true' and '$(OnlyCreateWinMD)' == 'true'">
+    <ItemGroup>
+      <Link>
+        <NanaBoxFinalLtcgObject>%(Link.LinkTimeCodeGenerationObjectFile)</NanaBoxFinalLtcgObject>
+        <NanaBoxFinalProgramDatabase>%(Link.ProgramDatabaseFile)</NanaBoxFinalProgramDatabase>
+        <LinkTimeCodeGenerationObjectFile>$(IntDir)$(TargetName).WinMD.iobj</LinkTimeCodeGenerationObjectFile>
+        <ProgramDatabaseFile>$(IntDir)$(TargetName).WinMD.pdb</ProgramDatabaseFile>
+      </Link>
+    </ItemGroup>
+    <PropertyGroup><NanaBoxWinMdLinkCacheIsolated>true</NanaBoxWinMdLinkCacheIsolated></PropertyGroup>
+  </Target>
+  <Target Name="RestoreNanaBoxFinalLinkCache" AfterTargets="CreateWinMD"
+    Condition="'$(NanaBoxWinMdLinkCacheIsolated)' == 'true'">
+    <ItemGroup>
+      <Link>
+        <LinkTimeCodeGenerationObjectFile>%(Link.NanaBoxFinalLtcgObject)</LinkTimeCodeGenerationObjectFile>
+        <ProgramDatabaseFile>%(Link.NanaBoxFinalProgramDatabase)</ProgramDatabaseFile>
+      </Link>
+      <FileWrites Include="$(IntDir)$(TargetName).WinMD.iobj;$(IntDir)$(TargetName).WinMD.ipdb;$(IntDir)$(TargetName).WinMD.pdb" />
+    </ItemGroup>
+  </Target>
 </Project>

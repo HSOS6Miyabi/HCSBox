@@ -96,6 +96,113 @@ namespace
             { BuiltinAdmins, SE_GROUP_USE_FOR_DENY_ONLY },
             { HyperVAdmins, SE_GROUP_USE_FOR_DENY_ONLY },
         };
+        // These diagnostics contain token attributes and Win32 status only.
+        // Query independently so a failed elevation query cannot hide the type.
+        struct FixtureState { DWORD Elevated; TOKEN_TYPE Type; };
+        auto InspectFixtureToken = [](HANDLE Token, char const* Stage)
+        {
+            TOKEN_ELEVATION Elevation{}; TOKEN_TYPE Type{}; TOKEN_ELEVATION_TYPE ElevationType{}; DWORD Bytes = 0;
+            auto ElevationOk = ::GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Bytes);
+            auto ElevationError = ElevationOk ? ERROR_SUCCESS : ::GetLastError();
+            auto TypeOk = ::GetTokenInformation(Token, TokenType, &Type, sizeof(Type), &Bytes);
+            auto TypeError = TypeOk ? ERROR_SUCCESS : ::GetLastError();
+            auto ElevationTypeOk = ::GetTokenInformation(Token, TokenElevationType, &ElevationType, sizeof(ElevationType), &Bytes);
+            auto ElevationTypeError = ElevationTypeOk ? ERROR_SUCCESS : ::GetLastError();
+            std::cout << "Decoder fixture " << Stage << ": elevation=" << Elevation.TokenIsElevated
+                << " (query=" << ElevationError << "), type=" << static_cast<DWORD>(Type)
+                << " (query=" << TypeError << "), elevation-type=" << static_cast<DWORD>(ElevationType)
+                << " (query=" << ElevationTypeError << ").\n";
+            if (!ElevationOk || !TypeOk || !ElevationTypeOk)
+                throw std::runtime_error("Unsupported decoder fixture: token attribute query failed; see numeric diagnostics");
+            return FixtureState{ Elevation.TokenIsElevated, Type };
+        };
+        auto SourceState = InspectFixtureToken(Source, "process source");
+        HANDLE FixtureBase = Source;
+        HandleGuard LimitedGuard{ nullptr }, PrimaryGuard{ nullptr };
+        if (SourceState.Elevated)
+        {
+            TOKEN_LINKED_TOKEN Linked{}; DWORD TokenBytes = 0; bool UsedLinked = false;
+            if (::GetTokenInformation(Source, TokenLinkedToken, &Linked, sizeof(Linked), &TokenBytes) && Linked.LinkedToken)
+            {
+                LimitedGuard.Value = Linked.LinkedToken; UsedLinked = true;
+                (void)InspectFixtureToken(LimitedGuard.Value, "linked source");
+            }
+            else
+            {
+                std::cout << "Decoder fixture linked source unavailable (Win32 " << ::GetLastError() << "); creating private LUA source.\n";
+                if (!::CreateRestrictedToken(Source, LUA_TOKEN, ARRAYSIZE(Disabled), Disabled,
+                        0, nullptr, 0, nullptr, &LimitedGuard.Value))
+                    throw std::runtime_error("Unsupported decoder fixture: CreateRestrictedToken LUA failed (Win32 " +
+                        std::to_string(::GetLastError()) + ")");
+                (void)InspectFixtureToken(LimitedGuard.Value, "LUA source");
+            }
+            auto DuplicatePrivatePrimary = [&](HANDLE Candidate)
+            {
+                TOKEN_TYPE Type{}; DWORD Bytes = 0;
+                if (!::GetTokenInformation(Candidate, TokenType, &Type, sizeof(Type), &Bytes))
+                    throw std::runtime_error("Unsupported decoder fixture: duplication source type query failed (Win32 " +
+                        std::to_string(::GetLastError()) + ")");
+                // Never request a higher impersonation level than the source.
+                // Primary sources have no TokenImpersonationLevel to query.
+                SECURITY_IMPERSONATION_LEVEL Level = SecurityAnonymous;
+                if (Type == TokenImpersonation &&
+                    !::GetTokenInformation(Candidate, TokenImpersonationLevel, &Level, sizeof(Level), &Bytes))
+                    throw std::runtime_error("Unsupported decoder fixture: source impersonation level query failed (Win32 " +
+                        std::to_string(::GetLastError()) + ")");
+                std::cout << "Decoder fixture duplication: source-type=" << static_cast<DWORD>(Type)
+                    << ", requested-level=" << static_cast<DWORD>(Level) << ".\n";
+                if (::DuplicateTokenEx(Candidate, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT,
+                        nullptr, Level, TokenPrimary, &PrimaryGuard.Value)) return true;
+                auto Error = ::GetLastError();
+                std::cout << "Decoder fixture primary duplication failed (Win32 " << Error << ").\n";
+                return false;
+            };
+            if (!DuplicatePrivatePrimary(LimitedGuard.Value))
+            {
+                if (!UsedLinked)
+                    throw std::runtime_error("Unsupported decoder fixture: private LUA primary duplication failed; see diagnostics");
+                // An identification-only linked token may not be convertible to
+                // primary even when its original level is preserved. Start the
+                // fallback from the original primary, never from that linked token.
+                ::CloseHandle(LimitedGuard.Value); LimitedGuard.Value = nullptr;
+                std::cout << "Decoder fixture linked source cannot provide a primary; creating private LUA source.\n";
+                if (!::CreateRestrictedToken(Source, LUA_TOKEN, ARRAYSIZE(Disabled), Disabled,
+                        0, nullptr, 0, nullptr, &LimitedGuard.Value))
+                    throw std::runtime_error("Unsupported decoder fixture: fallback LUA creation failed (Win32 " +
+                        std::to_string(::GetLastError()) + ")");
+                (void)InspectFixtureToken(LimitedGuard.Value, "fallback LUA source");
+                if (!DuplicatePrivatePrimary(LimitedGuard.Value))
+                    throw std::runtime_error("Unsupported decoder fixture: fallback LUA primary duplication failed; see diagnostics");
+            }
+            FixtureBase = PrimaryGuard.Value;
+            auto PrivateState = InspectFixtureToken(FixtureBase, "private primary");
+            if (PrivateState.Elevated)
+            {
+                // Only this unassigned private duplicate is modified. Low IL is
+                // not proof of unelevation: query TokenElevation again below.
+                PSID Low = ParseSid(L"S-1-16-4096");
+                SidGuard LowGuard{ Low };
+                TOKEN_MANDATORY_LABEL Label{{ Low, SE_GROUP_INTEGRITY }};
+                if (!::SetTokenInformation(FixtureBase, TokenIntegrityLevel, &Label,
+                        static_cast<DWORD>(sizeof(Label)) + ::GetLengthSid(Low)))
+                    throw std::runtime_error("Unsupported decoder fixture: private low integrity assignment failed (Win32 " +
+                        std::to_string(::GetLastError()) + ")");
+                (void)InspectFixtureToken(FixtureBase, "private primary after low integrity");
+            }
+        }
+        auto SelectedState = InspectFixtureToken(FixtureBase, "selected base");
+        if (SelectedState.Elevated || SelectedState.Type != TokenPrimary)
+            throw std::runtime_error("Unsupported decoder fixture: Windows did not produce an actually unelevated primary token");
+        // An existing restriction set would be intersected with each fixture's
+        // SIDs, obscuring which restriction the negative cases actually test.
+        DWORD RestrictionBytes = 0;
+        ::GetTokenInformation(FixtureBase, TokenRestrictedSids, nullptr, 0, &RestrictionBytes);
+        if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || RestrictionBytes < sizeof(DWORD) || RestrictionBytes > 65536)
+            throw std::runtime_error("Cannot size decoder fixture source restrictions");
+        std::vector<BYTE> ExistingRestrictions(RestrictionBytes);
+        if (!::GetTokenInformation(FixtureBase, TokenRestrictedSids, ExistingRestrictions.data(), RestrictionBytes, &RestrictionBytes) ||
+            reinterpret_cast<TOKEN_GROUPS const*>(ExistingRestrictions.data())->GroupCount != 0)
+            throw std::runtime_error("Decoder fixtures require a source without restricting SIDs");
         auto Startup = const_cast<BYTE*>(NanaBox::GuestFilesystemRpc::WinFspStartupRestriction().data());
         // The production contract includes the narrow WinFsp startup capability.
         // Keep the former two-SID fixture as a negative case: BU+Everyone alone
@@ -112,10 +219,14 @@ namespace
         auto RejectRestrictionSet = [&](DWORD Count, SID_AND_ATTRIBUTES* Sids, char const* Name)
         {
             HANDLE Rejected = nullptr;
-            if (!::CreateRestrictedToken(Source, DISABLE_MAX_PRIVILEGE,
+            if (!::CreateRestrictedToken(FixtureBase, DISABLE_MAX_PRIVILEGE,
                     ARRAYSIZE(Disabled), Disabled, 0, nullptr, Count, Sids, &Rejected))
                 throw std::runtime_error("Cannot create negative decoder token fixture");
             HandleGuard RejectedGuard{ Rejected };
+            TOKEN_ELEVATION RejectedElevation{}; DWORD RejectedBytes = 0;
+            if (!::GetTokenInformation(Rejected, TokenElevation, &RejectedElevation, sizeof(RejectedElevation), &RejectedBytes) ||
+                RejectedElevation.TokenIsElevated)
+                throw std::runtime_error("Negative decoder fixture unexpectedly retains elevation");
             bool Denied = false;
             try { NanaBox::GuestFilesystemRpc::Caller::ValidateDecoderToken(Rejected); }
             catch (NanaBox::GuestFilesystemRpc::Error const& Error)
@@ -134,7 +245,7 @@ namespace
             { Startup, 0 },
         };
         HANDLE Decoder = nullptr;
-        if (!::CreateRestrictedToken(Source, DISABLE_MAX_PRIVILEGE,
+        if (!::CreateRestrictedToken(FixtureBase, DISABLE_MAX_PRIVILEGE,
                 ARRAYSIZE(Disabled), Disabled, 0, nullptr, ARRAYSIZE(Restricting), Restricting, &Decoder))
             throw std::runtime_error("Cannot create restricted decoder token fixture");
         HandleGuard DecoderGuard{ Decoder };

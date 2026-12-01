@@ -485,6 +485,7 @@
     <ClInclude Include="GuestGpuPackageView.h" />
     <ClInclude Include="GuestGpuPackageManagement.h" />
     <ClInclude Include="HeadlessGuestQuery.h" />
+    <ClInclude Include="ConfigurationCheckCommand.h" />
     <ClInclude Include="GuestFilesystemCatalogView.h" />
     <ClInclude Include="HcsLayerRequest.h" />
     <ClInclude Include="HcsLayerApi.h" />

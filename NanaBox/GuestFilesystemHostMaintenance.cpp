@@ -169,6 +169,20 @@ namespace
     }
     void RemoveDiscovery(Installation const& installation)
     {
+        // Validate the complete provider branch before removing any desktop
+        // discovery entry. A foreign child is not covered by its parent's owner.
+        constexpr wchar_t providerService[]=L"SYSTEM\\CurrentControlSet\\Services\\NanaBox.GuestFilesystem.Namespace";
+        if(auto key=Session::Open(providerService,true);key.Value)
+        {
+            if(Session::Read(key,L"NanaBoxOwner")!=Session::MappingOwner)throw winrt::hresult_access_denied();
+            for(auto const& child:Children(key))
+                if(!Session::Equal(child,L"NetworkProvider"))throw winrt::hresult_access_denied(L"An unexpected provider child was retained.");
+            if(auto provider=Session::Open(std::wstring(providerService)+L"\\NetworkProvider",true);provider.Value)
+            {
+                if(Session::Read(provider,L"NanaBoxOwner")!=Session::MappingOwner||!Children(provider).empty())
+                    throw winrt::hresult_access_denied(L"A foreign provider registration was retained.");
+            }
+        }
         auto startup=Session::Open(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",false,KEY_READ|KEY_SET_VALUE|READ_CONTROL);
         DWORD type=0,size=0;auto code=::RegQueryValueExW(startup.Value,L"NanaBoxGuestFilesystemSession",nullptr,&type,nullptr,&size);
         if(code==ERROR_SUCCESS)
@@ -198,7 +212,12 @@ namespace
             }
             std::wstring updated;for(std::size_t index=0;index<entries.size();++index){if(index)updated+=L',';updated+=entries[index];}
             if(updated!=previous)Write(order,L"ProviderOrder",updated);
-            DeleteLeaf(std::wstring(service)+L"\\NetworkProvider");DeleteLeaf(service);
+            if(auto provider=Session::Open(std::wstring(service)+L"\\NetworkProvider",true);provider.Value)
+            {
+                if(Session::Read(provider,L"NanaBoxOwner")!=Session::MappingOwner)throw winrt::hresult_access_denied();
+                DeleteLeaf(std::wstring(service)+L"\\NetworkProvider");
+            }
+            DeleteLeaf(service);
         }
     }
 }

@@ -39,10 +39,10 @@ namespace
             Event.attach(::CreateEventW(nullptr,TRUE,FALSE,nullptr));winrt::check_bool(static_cast<bool>(Event));
             State.NotificationType=RpcNotificationTypeEvent;State.u.hEvent=Event.get();
         }
-        RPC_STATUS Complete(RPC_STATUS Started)
+        RPC_STATUS Complete(RPC_STATUS Started,DWORD budget)
         {
             if(Started!=RPC_S_OK)return Started;
-            bool Expired=::WaitForSingleObject(Event.get(),10000)!=WAIT_OBJECT_0;
+            bool Expired=::WaitForSingleObject(Event.get(),budget)!=WAIT_OBJECT_0;
             if(Expired)
             {
                 // ncalrpc ignores CALL_TIMEOUT. Cancel abortively and retain
@@ -70,8 +70,19 @@ namespace
 
 nlohmann::json NanaBox::GuestFilesystemInventoryRpc::RequestAll(std::wstring const& ServiceName)
 {
-    auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
-    return CollectGuestFilesystemInventory([&](std::uint32_t offset){return RequestPage(ServiceName,offset);},[&]()
+    return RequestAll(ServiceName,30000);
+}
+
+nlohmann::json NanaBox::GuestFilesystemInventoryRpc::RequestAll(std::wstring const& ServiceName,std::uint32_t BudgetMilliseconds)
+{
+    if(!BudgetMilliseconds||BudgetMilliseconds>30000)throw winrt::hresult_invalid_argument();
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(BudgetMilliseconds);
+    return CollectGuestFilesystemInventory([&](std::uint32_t offset)
+    {
+        auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
+        if(remaining<=0)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+        return RequestPage(ServiceName,offset,static_cast<std::uint32_t>((std::min)(remaining,static_cast<decltype(remaining)>(10000))));
+    },[&]()
     {
         if(std::chrono::steady_clock::now()>=deadline)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT),L"Guest file discovery exceeded its browse budget");
@@ -80,6 +91,12 @@ nlohmann::json NanaBox::GuestFilesystemInventoryRpc::RequestAll(std::wstring con
 
 nlohmann::json NanaBox::GuestFilesystemInventoryRpc::RequestPage(std::wstring const& ServiceName,std::uint32_t Offset)
 {
+    return RequestPage(ServiceName,Offset,10000);
+}
+
+nlohmann::json NanaBox::GuestFilesystemInventoryRpc::RequestPage(std::wstring const& ServiceName,std::uint32_t Offset,std::uint32_t BudgetMilliseconds)
+{
+    if(!BudgetMilliseconds||BudgetMilliseconds>10000)throw winrt::hresult_invalid_argument();
     wchar_t const* Stage=L"Validate guest file discovery service";
     try
     {
@@ -106,7 +123,7 @@ nlohmann::json NanaBox::GuestFilesystemInventoryRpc::RequestPage(std::wstring co
     CheckRpc(::RpcBindingSetAuthInfoExW(Binding.Value,nullptr,RPC_C_AUTHN_LEVEL_PKT_PRIVACY,RPC_C_AUTHN_WINNT,nullptr,
         RPC_C_AUTHZ_NONE,reinterpret_cast<RPC_SECURITY_QOS*>(&Security)));
     Stage=L"Enumerate authorized running guests";
-    NBGFI_PAGE Page{};PendingCall Call;CheckRpc(Call.Complete(StartCall(&Call.State,Binding.Value,Offset,&Page)));
+    NBGFI_PAGE Page{};PendingCall Call;CheckRpc(Call.Complete(StartCall(&Call.State,Binding.Value,Offset,&Page),BudgetMilliseconds));
     Stage=L"Validate guest file discovery reply";
     if(Page.Version!=1||Page.Count>8||Page.Complete>1||Page.ServiceProcessId!=Before.dwProcessId||
         !Page.ServiceCreationTime||Page.Count>UINT32_MAX-Offset||Page.NextOffset!=Offset+Page.Count||

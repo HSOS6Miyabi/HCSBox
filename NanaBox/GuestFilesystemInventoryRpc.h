@@ -21,4 +21,6 @@ namespace NanaBox::GuestFilesystemInventoryRpc
     };
     nlohmann::json RequestPage(std::wstring const& ServiceName,std::uint32_t Offset);
     nlohmann::json RequestAll(std::wstring const& ServiceName);
+    nlohmann::json RequestAll(std::wstring const& ServiceName,std::uint32_t BudgetMilliseconds);
+    nlohmann::json RequestPage(std::wstring const& ServiceName,std::uint32_t Offset,std::uint32_t BudgetMilliseconds);
 }

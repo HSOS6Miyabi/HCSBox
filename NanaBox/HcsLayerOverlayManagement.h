@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerOverlayCatalog.h"
 #include "HcsLayerOverlayDisk.h"
 #include "HcsLayerLegacyCatalog.h"
@@ -112,6 +113,7 @@ inline nlohmann::json ExecuteOverlay(nlohmann::json const& input)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY), L"Overlay antecedents must be ready read-only layers.");
         parentPins.push_back(store.PinOwnedDirectory(store.ReadWitness(parentId)));
         parents.push_back({parentId, store.LayerPath(parentId).wstring()});
+        CheckpointMaintenance::RequireDirectoryAllowed(parents.back().Path);
     }
     OverlayVolumePrivilege volumePrivilege;
     OverlayDisk disk(store, item.at("DirectoryWitness"), item.at("DiskIdentity").get<std::string>());

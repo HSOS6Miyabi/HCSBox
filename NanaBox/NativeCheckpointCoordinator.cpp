@@ -131,7 +131,10 @@ namespace
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND),L"The checkpoint no longer exists.");
     }
     void PublishConfiguration(std::wstring const& path,std::string const& expected,NanaBox::VirtualMachineConfiguration const& config)
-    {::WriteAllTextToUtf8TextFile(path,NanaBox::SerializeConfiguration(config),&expected);}
+    {
+        NanaBox::RequireCheckpointConfigurationPublication(path,config,NanaBox::CheckpointArtifactWorkingDirectory());
+        ::WriteAllTextToUtf8TextFile(path,NanaBox::SerializeConfiguration(config),&expected);
+    }
 }
 
 NanaBox::NativeCheckpointCoordinator::NativeCheckpointCoordinator(std::wstring const& path)
@@ -212,6 +215,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureSto
     payload["NextConfiguration"]=Json::parse(SerializeConfiguration(next));payload["Checkpoint"]=record;
     operation=Store.AdvanceOperation(operation,"PublishingConfiguration",payload);
     CheckpointArtifactStore::Guard publication;
+    CheckpointMaintenance::RequireConfigurationAllowed(frozen,CheckpointArtifactWorkingDirectory());
     PublishConfiguration(ConfigurationPath,expected,next);
     operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
     auto updated=catalog.Value;updated["Checkpoints"].push_back(record);updated["CurrentParentId"]=id;updated["ActiveDisks"]=disks;
@@ -290,7 +294,9 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureRun
         {"Configuration",Json::parse(SerializeConfiguration(frozen))},{"StateCapture",NativeCheckpointStateCaptureWitness(frozen)},{"Disks",disks}};
     payload["NextConfiguration"]=Json::parse(SerializeConfiguration(next));payload["Checkpoint"]=record;
     operation=Store.AdvanceOperation(operation,"OnlineCutConfirmed",payload);
-    CheckpointArtifactStore::Guard publication;PublishConfiguration(ConfigurationPath,expected,next);
+    CheckpointArtifactStore::Guard publication;
+    CheckpointMaintenance::RequireConfigurationAllowed(frozen,CheckpointArtifactWorkingDirectory());
+    PublishConfiguration(ConfigurationPath,expected,next);
     operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
     auto updated=catalog.Value;updated["Checkpoints"].push_back(record);updated["CurrentParentId"]=id;updated["ActiveDisks"]=disks;
     auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated));
@@ -465,7 +471,10 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         next=beforeConfig;
     }
     CheckpointArtifactStore::Guard publication;
+    if(kind=="Create"&&payload.contains("Checkpoint"))
+        CheckpointMaintenance::RequireConfigurationAllowed(DeserializeConfiguration(payload.at("Checkpoint").at("Configuration").dump()),CheckpointArtifactWorkingDirectory());
     if(content!=std::string("\xEF\xBB\xBF")+SerializeConfiguration(next))PublishConfiguration(ConfigurationPath,content,next);
+    else RequireCheckpointConfigurationPublication(ConfigurationPath,next,CheckpointArtifactWorkingDirectory());
     operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
     auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated));
     return {id,published.Value,std::move(next)};

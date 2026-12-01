@@ -25,6 +25,7 @@
 #include "ScsiReconciliation.h"
 #include "NativeCheckpointManagerView.h"
 #include "NativeCheckpointListing.h"
+#include "CheckpointArtifactNative.h"
 #include "RuntimeControl.h"
 
 #include <map>
@@ -1199,7 +1200,11 @@ void NanaBox::MainWindow::TryReloadVirtualMachine()
     }
 
     auto ActualContent = NanaBox::SerializeConfiguration(this->m_Configuration);
-    ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, ActualContent, &ConfigurationFileContent);
+    {
+        NanaBox::CheckpointArtifactStore::Guard publication;
+        NanaBox::RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,this->m_Configuration,NanaBox::CheckpointArtifactWorkingDirectory());
+        ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, ActualContent, &ConfigurationFileContent);
+    }
     this->m_PersistedConfigurationContent = std::string("\xEF\xBB\xBF") + ActualContent;
 
     this->m_NeedRdpClientModeChange = true;

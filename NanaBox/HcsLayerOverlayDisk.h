@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerApi.h"
 #include "HcsLayerStore.h"
 #include <virtdisk.h>
@@ -54,6 +55,7 @@ public:
 };
 // Deliberately no destructor detach: permanent attachments are durable owned
 // resources, released only by an explicit revisioned operation or recovery.
+// The caller keeps Store locked from admission through the native operation.
 class OverlayDisk
 {
     winrt::handle Directory, File, Disk, Volume;
@@ -66,6 +68,7 @@ public:
         auto path = store.LayerPath(witness.at("LayerId").get<std::string>()) / L"scratch.vhdx";
         File = RuntimeStorage::RequireProtectedStorage(path);
         if (identity.empty() || CheckpointArtifacts::Inspect(File.get()).Identity != identity) throw winrt::hresult_access_denied();
+        CheckpointMaintenance::RequireDiskAllowed(path.wstring());
         VIRTUAL_STORAGE_TYPE type{VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT};
         OPEN_VIRTUAL_DISK_PARAMETERS parameters{}; parameters.Version = OPEN_VIRTUAL_DISK_VERSION_1;
         parameters.Version1.RWDepth = 1;

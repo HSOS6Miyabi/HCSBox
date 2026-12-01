@@ -2,6 +2,7 @@
 #include "pch.h"
 #include "CheckpointArtifactStore.h"
 #include "HcsNamespaceReference.h"
+#include "CheckpointArtifactMaintenance.h"
 #include <ShlObj.h>
 #include <aclapi.h>
 #include <sddl.h>
@@ -82,6 +83,9 @@ NanaBox::CheckpointCatalogSnapshot NanaBox::CheckpointArtifactStore::Read(Guard 
 NanaBox::CheckpointCatalogSnapshot NanaBox::CheckpointArtifactStore::Commit(Guard const&,CheckpointCatalogSnapshot const& expected,Json next)const
 {
     Validate(next);auto baseline=expected;
+    CheckpointMaintenance::ValidateTransition(expected.Value,next);
+    if(expected.Value.value("ArtifactLedgerSchema",0)==3&&next.at("ArtifactLedgerSchema")!=3)
+        throw winrt::hresult_access_denied(L"A maintenance-capable artifact ledger cannot be downgraded.");
     // Read exposes normalized empty ledger fields without creating a metadata
     // file. The underlying catalog CAS still compares its exact raw default.
     if(!baseline.Exists)for(auto key:{"ArtifactLedgerSchema","Artifacts","Configurations","ExternalConsumers","CreationIntents","ReferenceLeases"})baseline.Value.erase(key);
@@ -127,7 +131,7 @@ std::vector<NanaBox::CheckpointArtifact> NanaBox::CheckpointArtifactStore::Artif
 }
 void NanaBox::CheckpointArtifactStore::Validate(Json const& ledger)
 {
-    if(!ledger.is_object()||(ledger.value("ArtifactLedgerSchema",0)!=1&&ledger.value("ArtifactLedgerSchema",0)!=2)||!ledger.at("Checkpoints").is_array()||!ledger.at("Checkpoints").empty()||
+    if(!ledger.is_object()||(ledger.value("ArtifactLedgerSchema",0)!=1&&ledger.value("ArtifactLedgerSchema",0)!=2&&ledger.value("ArtifactLedgerSchema",0)!=3)||!ledger.at("Checkpoints").is_array()||!ledger.at("Checkpoints").empty()||
         !ledger.value("CurrentParentId",std::string()).empty())throw winrt::hresult_access_denied(L"The global artifact store contains a foreign schema.");
     (void)Number(ledger.at("Revision"));(void)Artifacts(ledger);
     for(auto key:{"Configurations","ExternalConsumers","CreationIntents","ReferenceLeases"})
@@ -135,7 +139,8 @@ void NanaBox::CheckpointArtifactStore::Validate(Json const& ledger)
     for(auto const& lease:ledger.at("ReferenceLeases"))
     {
         auto target=HcsNamespaceReferenceTarget::Parse(lease);
-        if(!target.NamespaceId.empty()&&ledger.at("ArtifactLedgerSchema")!=2)
+        if(!target.NamespaceId.empty()&&ledger.at("ArtifactLedgerSchema")!=2&&ledger.at("ArtifactLedgerSchema")!=3)
             throw winrt::hresult_access_denied(L"A scoped reference requires the scoped artifact-store schema.");
     }
+    CheckpointMaintenance::Validate(ledger);
 }

@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerApi.h"
 #include "HcsLayerVirtualDisk.h"
 #include "HcsLayerOverlayCatalog.h"
@@ -57,6 +58,7 @@ inline nlohmann::json ExecuteDisk(nlohmann::json const& input)
     std::string nonce;
     if (create)
     {
+        CheckpointMaintenance::RequireDirectoryAllowed(store.LayerPath(id).wstring());
         for (auto const& disk : catalog.Snapshot().at("Layers"))
             if (disk.at("Id") == id) nonce = disk.at("OperationId").get<std::string>();
     }

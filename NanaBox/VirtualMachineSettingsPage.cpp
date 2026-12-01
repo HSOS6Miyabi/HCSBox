@@ -27,6 +27,7 @@
 #include "NativeCheckpointCoordinator.h"
 #include "CheckpointArtifactManagement.h"
 #include "CheckpointArtifactManagerView.h"
+#include "CheckpointArtifactNative.h"
 #include "LinuxGuestInstallationView.h"
 #include "HostComputeCpuGroupView.h"
 #include "HcsNamespaceView.h"
@@ -3200,8 +3201,14 @@ namespace winrt::NanaBox::implementation
                     }
                 }
                 if(Configuration.HcsIdentity.Scoped())::NanaBox::HcsNamespaceApi::Instance().RequireScopedSupport();
-                ::WriteAllTextToUtf8TextFile(FilePath, Content,
-                    this->m_ConfigurationFilePath.empty() ? nullptr : &this->m_LoadedConfigurationContent);
+                {
+                    ::NanaBox::CheckpointArtifactStore::Guard publication;
+                    auto workingDirectory=std::filesystem::path(::GetAbsolutePath(FilePath)).parent_path().wstring();
+                    ::NanaBox::RequireCheckpointConfigurationPublication(FilePath,Configuration,workingDirectory);
+                    ::WriteAllTextToUtf8TextFile(FilePath, Content,
+                        this->m_ConfigurationFilePath.empty() ? nullptr : &this->m_LoadedConfigurationContent);
+                    ::NanaBox::CheckpointArtifactRegistry().EnrollConfiguration(FilePath,workingDirectory);
+                }
                 this->m_LoadedConfigurationContent = "\xEF\xBB\xBF" + Content;
                 this->m_ConfigurationFilePath = FilePath;
                 ::NanaBox::WorkspaceHistory::TryRemember(FilePath);

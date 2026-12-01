@@ -2810,6 +2810,8 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
         return winrt::to_hstring(ExecuteHostCpuGroupManagement(Data).dump());
     if(Action==L"HcnEndpointObservation"||Action==L"HcnGuestPortReservationInventory")
         return winrt::to_hstring(ExecuteHcnDiagnosticManagement(Data).dump());
+    if(lower.starts_with(L"vmms")&&lower!=L"vmmslist"&&lower!=L"vmmsinspect"&&lower!=L"vmmsreferenceinventory")
+        RequireCheckpointVmmsMutationAllowed();
     if(Action==L"VmmsDiskAttach")
     {
         auto path=Data.at("Path").get<std::string>();if(path.empty()||path.size()>131072||path.find('\0')!=path.npos)throw winrt::hresult_invalid_argument();
@@ -2839,7 +2841,10 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
         if(Action==L"VmmsImportRegister"||Action==L"VmmsImportCopy")
         {
             auto config=::GetAbsolutePath(winrt::to_hstring(Data.at("Path").get<std::string>()).c_str());
-            CheckpointArtifactRegistry().RegisterDirectoryExposure(std::filesystem::path(config).parent_path().wstring());
+            auto directory=std::filesystem::path(config).parent_path().wstring();
+            CheckpointArtifactStore::Guard publication;
+            CheckpointMaintenance::RequireDirectoryAllowed(directory);
+            CheckpointArtifactRegistry().RegisterDirectoryExposure(directory);
         }
     }
     if (std::wstring_view(Action.c_str()).starts_with(L"Hcn"))

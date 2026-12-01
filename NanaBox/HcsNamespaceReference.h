@@ -40,7 +40,7 @@ struct HcsNamespaceReferenceTarget
         if (!ledger.is_object() || !lease.is_object())
             throw winrt::hresult_invalid_argument();
         auto schema = ledger.at("ArtifactLedgerSchema").get<std::uint64_t>();
-        if (schema != 1 && schema != 2)
+        if (schema != 1 && schema != 2 && schema != 3)
             throw winrt::hresult_access_denied();
         lease["KernelId"] = KernelId;
         if (NamespaceId.empty())
@@ -55,7 +55,7 @@ struct HcsNamespaceReferenceTarget
         {
             HcsNamespaceIdentity identity{NamespaceId, KernelId};
             identity.Validate();
-            ledger["ArtifactLedgerSchema"] = 2;
+            if(schema<2)ledger["ArtifactLedgerSchema"] = 2;
             lease["ReferenceProtocol"] = 2;
             lease["NamespaceId"] = NamespaceId;
         }

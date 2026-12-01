@@ -2,6 +2,7 @@
 #pragma once
 #include "CheckpointArtifactConfiguration.h"
 #include "CheckpointArtifactIdentity.h"
+#include "CheckpointArtifactMaintenance.h"
 #include "CheckpointArtifactSpace.h"
 
 namespace NanaBox
@@ -10,6 +11,13 @@ namespace NanaBox
     {
         auto size=::GetCurrentDirectoryW(0,nullptr);if(!size||size>32768)winrt::throw_last_error();std::vector<wchar_t> buffer(size);
         auto count=::GetCurrentDirectoryW(size,buffer.data());if(!count||count>=size)winrt::throw_last_error();return std::wstring(buffer.data(),count);
+    }
+    // The caller holds the publication guard through the ensuing write or reference registration.
+    inline void RequireCheckpointConfigurationPublication(std::wstring const& path,
+        VirtualMachineConfiguration const& configuration,std::wstring const& workingDirectory)
+    {
+        CheckpointMaintenance::RequireFileAllowed(path);
+        CheckpointMaintenance::RequireConfigurationAllowed(configuration,workingDirectory);
     }
     inline std::string AcknowledgeNativeCheckpointFile(CheckpointArtifactRegistry& registry,std::string const& intent,
         std::wstring const& path,std::optional<std::string> expectedIdentity={})

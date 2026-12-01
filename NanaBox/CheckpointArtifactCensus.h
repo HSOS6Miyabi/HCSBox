@@ -23,5 +23,6 @@ namespace NanaBox
         void Verify()const;
     };
     CheckpointArtifactCensusLease BuildCheckpointArtifactCensus(nlohmann::json const& ledger,
-        std::wstring const& globalStoreAnchor={},std::uint32_t budgetMilliseconds=30000);
+        std::wstring const& globalStoreAnchor={},std::uint32_t budgetMilliseconds=30000,
+        std::vector<std::wstring> const& additionalCandidatePaths={});
 }

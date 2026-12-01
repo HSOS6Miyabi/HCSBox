@@ -332,6 +332,7 @@
     <ClCompile Include="HcsMigrationTransport.cpp"><Filter>HostCompute</Filter></ClCompile>
     <ClCompile Include="HcsMigrationTargetCommand.cpp"><Filter>HostCompute</Filter></ClCompile>
     <ClInclude Include="..\GuestTool\GuestFilesystemAsyncRpc.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="CheckpointArtifactMaintenance.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsMigrationCommand.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsMigrationStartFence.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsMigrationStartAdmission.h"><Filter>HostCompute</Filter></ClInclude>

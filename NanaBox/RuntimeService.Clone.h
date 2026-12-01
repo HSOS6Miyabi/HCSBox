@@ -93,6 +93,8 @@ namespace
                 Json::parse(RuntimeStorage::ReadProtectedText(publishedSnapshot,16*1024*1024))!=expected)throw winrt::hresult_access_denied();
             CheckpointArtifactStore::Guard publication;
             auto config=DeserializeConfiguration(expected.dump());auto wd=directory.wstring();CheckpointArtifactRegistry registry;
+            RequireCheckpointConfigurationPublication(target.wstring(),config,wd);
+            CheckpointMaintenance::RequireFileAllowed(publishedSnapshot.wstring());
             registry.TransferCreationOperationOwner(operation,snapshot.wstring(),target.wstring(),wd);
             registry.EnrollConfiguration(target.wstring(),wd);
             RegisterCheckpointConfigurationImports(registry,target.wstring(),config,wd);
@@ -183,10 +185,12 @@ namespace
             result={{"Success",true},{"State",copied.Journal.value("Phase",std::string())},{"OperationId",operation},
                 {"TargetConfigurationPath",winrt::to_string(target.wstring())},{"TargetDiskRoot",winrt::to_string(storage.wstring())}};
             if(!copied.Ready)return;
+            auto wd=directory.wstring();
+            RequireCheckpointConfigurationPublication(target.wstring(),copied.Configuration,wd);
             auto content=SerializeConfiguration(copied.Configuration);
-            auto ensure=[&](Fs::path const& path){if(Fs::exists(path)){if(Json::parse(RuntimeStorage::ReadProtectedText(path,16*1024*1024))!=Json::parse(content))throw winrt::hresult_access_denied();}else WriteCloneFileNew(path,content);};
+            auto ensure=[&](Fs::path const& path){CheckpointMaintenance::RequireFileAllowed(path.wstring());if(Fs::exists(path)){if(Json::parse(RuntimeStorage::ReadProtectedText(path,16*1024*1024))!=Json::parse(content))throw winrt::hresult_access_denied();}else WriteCloneFileNew(path,content);};
             ensure(target);
-            CheckpointArtifactRegistry registry;auto wd=directory.wstring();
+            CheckpointArtifactRegistry registry;
             // Clone source and runtime configuration intentionally share this
             // final protected path. A stale second enrolled source would keep
             // retired disks referenced after the runtime changes its tree.

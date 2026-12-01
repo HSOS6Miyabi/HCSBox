@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerLegacyCatalog.h"
 #include "HcsLayerOverlayCatalog.h"
 #include "HcsLayerOverlayDisk.h"
@@ -92,7 +93,9 @@ inline nlohmann::json ExecuteLegacy(nlohmann::json const& input)
         auto parentId = parent.get<std::string>(); Json selected;
         for (auto const& entry : layers.Snapshot().at("Layers")) if (entry.at("Id") == parentId) selected = entry;
         if (selected.is_null() || selected.at("Phase") != "Ready" || selected.at("Kind") != "ReadOnly") throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
-        parentPins.push_back(store.PinOwnedDirectory(store.ReadWitness(parentId))); parents.push_back({parentId, store.LayerPath(parentId).wstring()});
+        parentPins.push_back(store.PinOwnedDirectory(store.ReadWitness(parentId)));
+        parents.push_back({parentId, store.LayerPath(parentId).wstring()});
+        CheckpointMaintenance::RequireDirectoryAllowed(parents.back().Path);
     }
     std::filesystem::path destination;
     std::vector<winrt::handle> destinationAncestors;
@@ -102,6 +105,7 @@ inline nlohmann::json ExecuteLegacy(nlohmann::json const& input)
     {
         destination = CheckpointArtifacts::Canonical(Folder(input.at("Folder"))); store.ValidateExternalFolder(destination);
         destinationAncestors = CheckpointArtifacts::PinAncestors(destination); destinationPin = RuntimeStorage::RequireProtectedStorage(destination);
+        CheckpointMaintenance::RequireDirectoryAllowed(destination.wstring());
         FILE_STANDARD_INFO info{}; FILE_ID_INFO stamp{};
         winrt::check_bool(::GetFileInformationByHandleEx(destinationPin.get(), FileStandardInfo, &info, sizeof(info)));
         winrt::check_bool(::GetFileInformationByHandleEx(destinationPin.get(), FileIdInfo, &stamp, sizeof(stamp)));
@@ -111,6 +115,8 @@ inline nlohmann::json ExecuteLegacy(nlohmann::json const& input)
         destinationWitness = {{"Path", winrt::to_string(destination.wstring())}, {"DirectoryIdentity", identity}};
     }
     if (!item.at("HiveWitness").is_null()) hivePin = store.PinOwnedDirectory(item.at("HiveWitness"));
+    auto hivePath = store.LayerPath(id).wstring();
+    if (create || hivePin) CheckpointMaintenance::RequireDirectoryAllowed(hivePath);
     OverlayVolumePrivilege privilege;
     OverlayDisk disk(store, item.at("DirectoryWitness"), item.at("DiskIdentity").get<std::string>());
     if (create && disk.Loaded()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY), L"An existing mounted disk cannot be enrolled as a legacy writable mount.");
@@ -146,14 +152,14 @@ inline nlohmann::json ExecuteLegacy(nlohmann::json const& input)
             persist("MountIntent"); disk.Attach(); disk.ObserveVolume(api, {}, {});
             item["MountPath"] = winrt::to_string(disk.MountPath()); item["MountIdentity"] = disk.MountIdentity(); persist("Mounted");
             persist("InitializeIntent");
-            result = api.Initialize(store.LayerPath(id).wstring(), parents, disk.MountPath());
+            result = api.Initialize(hivePath, parents, disk.MountPath());
             journal["InitializeHResult"] = static_cast<std::uint32_t>(result); winrt::check_hresult(result);
             item["Phase"] = "Ready"; item["LastHResult"] = 0; persist("Initialized");
         }
         else if (exportLayer)
         {
             disk.ObserveVolume(api, item.at("MountPath").get<std::string>(), item.at("MountIdentity").get<std::string>());
-            persist("ExportIntent"); result = api.Export(store.LayerPath(id).wstring(), destination.wstring(), parents, true, disk.MountPath());
+            persist("ExportIntent"); result = api.Export(hivePath, destination.wstring(), parents, true, disk.MountPath());
             journal["ExportHResult"] = static_cast<std::uint32_t>(result); winrt::check_hresult(result);
             item["Phase"] = "Ready"; item["LastHResult"] = 0; persist("Initialized");
         }

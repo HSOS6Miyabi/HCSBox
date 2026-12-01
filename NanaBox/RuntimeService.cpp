@@ -1259,6 +1259,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
         auto Content = ::ReadAllTextFromUtf8TextFile(Source);
         auto Configuration = NanaBox::DeserializeConfiguration(Content);
         CheckpointArtifactRegistry artifactRegistry;auto workingDirectory=Fs::path(Source).parent_path().wstring();
+        RequireCheckpointConfigurationPublication(Source,Configuration,workingDirectory);
         artifactRegistry.EnrollConfiguration(Source,workingDirectory);
         RegisterCheckpointConfigurationImports(artifactRegistry,Source,Configuration,workingDirectory);
         RegisterCheckpointConfigurationExposures(artifactRegistry,Configuration,workingDirectory);
@@ -1287,6 +1288,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
             }
             GUID Guid{}; winrt::check_hresult(::CoCreateGuid(&Guid)); Id = winrt::to_string(::FromGuid(Guid));
             auto Snapshot = Store.Root / (winrt::to_hstring(Id).c_str() + std::wstring(L".7b"));
+            CheckpointMaintenance::RequireFileAllowed(Snapshot.wstring());
             ::WriteAllTextToUtf8TextFile(Snapshot.wstring(), Content.substr(3)); Protect(Snapshot);
             Data["Machines"].push_back({{"Id", Id}, {"Name", Configuration.Name}, {"SourcePath", winrt::to_string(Source)}, {"SnapshotPath", winrt::to_string(Snapshot.wstring())},
                 {"WorkingDirectory", winrt::to_string(Fs::path(Source).parent_path().wstring())}, {"Policy", Policy},

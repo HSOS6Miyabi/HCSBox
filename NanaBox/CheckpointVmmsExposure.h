@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CheckpointArtifactMaintenance.h"
 #include "CheckpointArtifactRegistry.h"
 #include "CheckpointDiskConsolidation.h"
 #include <wincrypt.h>
@@ -87,6 +88,12 @@ if ($directories.Count -gt 4096) { throw 'VMMS directory exposure inventory exce
             action==L"VmmsCheckpointExport"||action==L"VmmsCheckpointRestore"||action==L"VmmsCheckpointCreate"||action==L"VmmsCheckpointRemove"||
             action==L"VmmsCheckpointRemoveTree"||action==L"VmmsCheckpointApply"||action==L"VmmsCheckpointDelete";
     }
+    inline void RequireCheckpointVmmsMutationAllowed()
+    {
+        CheckpointArtifactStore::Guard publication;CheckpointArtifactStore store;
+        if(CheckpointMaintenance::HasActive(store.Read(publication).Value))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"VMMS storage changes require checkpoint maintenance reservations to be cleared.");
+    }
     inline bool RegisterCheckpointExternalDiskWithInventory(std::wstring const& path,std::set<std::string> const& owned)
     {
         if(owned.empty())return false;std::set<std::string> visited;winrt::guid expected{};bool found=false;
@@ -101,37 +108,57 @@ if ($directories.Count -gt 4096) { throw 'VMMS directory exposure inventory exce
         }
         if(found)CheckpointArtifactRegistry().RegisterExternalDisk(path);return found;
     }
-    inline std::set<std::string> CheckpointExternalOwnedIdentities(CheckpointArtifactStore::Guard const& guard)
+    struct CheckpointVmmsIdentityInventory
     {
-        CheckpointArtifactStore store;auto snapshot=store.Read(guard);std::set<std::string> result;
-        for(auto const& artifact:CheckpointArtifactStore::Artifacts(snapshot.Value))if(artifact.State!=CheckpointArtifactState::Deleted)result.emplace(artifact.BackingIdentity);
+        std::set<std::string> Owned;
+        std::set<std::string> Reserved;
+    };
+    inline CheckpointVmmsIdentityInventory CheckpointVmmsIdentities(CheckpointArtifactStore::Guard const& guard)
+    {
+        CheckpointArtifactStore store;auto snapshot=store.Read(guard);CheckpointVmmsIdentityInventory result;
+        result.Reserved=CheckpointMaintenance::ReservedIdentities(snapshot.Value);
+        for(auto const& artifact:CheckpointArtifactStore::Artifacts(snapshot.Value))if(artifact.State!=CheckpointArtifactState::Deleted)result.Owned.emplace(artifact.BackingIdentity);
         return result;
     }
     inline bool RegisterCheckpointExternalDiskIfOwned(std::wstring const& path)
     {
-        CheckpointArtifactStore::Guard guard;auto owned=CheckpointExternalOwnedIdentities(guard);
-        return RegisterCheckpointExternalDiskWithInventory(path,owned);
+        CheckpointArtifactStore::Guard publication;
+        auto inventory=CheckpointVmmsIdentities(publication);
+        if(!inventory.Reserved.empty())CheckpointMaintenance::RequireDiskAllowed(path);
+        return RegisterCheckpointExternalDiskWithInventory(path,inventory.Owned);
     }
     inline nlohmann::json PublishCheckpointVmmsExposure(nlohmann::json const& observation)
     {
         if(!observation.is_object()||observation.value("Version",0)!=1||!observation.at("DiskPaths").is_array()||observation.at("DiskPaths").size()>65536)throw winrt::hresult_invalid_argument();
-        CheckpointArtifactStore::Guard guard;auto owned=CheckpointExternalOwnedIdentities(guard);
-        nlohmann::json paths=nlohmann::json::array();std::set<std::wstring> unique;
+        CheckpointArtifactStore::Guard publication;
+        auto inventory=CheckpointVmmsIdentities(publication);
+        nlohmann::json paths=nlohmann::json::array();std::set<std::wstring> disks;
         for(auto const& item:observation.at("DiskPaths"))
         {
             auto text=item.get<std::string>();if(text.empty()||text.size()>131072||text.find('\0')!=text.npos)throw winrt::hresult_invalid_argument();
-            auto path=::GetAbsolutePath(winrt::to_hstring(text).c_str());if(!unique.emplace(path).second)continue;
-            (void)RegisterCheckpointExternalDiskWithInventory(path,owned);paths.push_back(winrt::to_string(path));
+            auto path=::GetAbsolutePath(winrt::to_hstring(text).c_str());if(!disks.emplace(path).second)continue;
+            if(!inventory.Reserved.empty())
+            {
+                if(::GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES)winrt::throw_last_error();
+                CheckpointMaintenance::RequireDiskAllowed(path);
+            }
+            paths.push_back(winrt::to_string(path));
         }
+        std::set<std::wstring> directories;
         if(observation.contains("DirectoryPaths"))
         {
-            auto const& directories=observation.at("DirectoryPaths");if(!directories.is_array()||directories.size()>4096)throw winrt::hresult_invalid_argument();
-            for(auto const& item:directories)
+            auto const& observed=observation.at("DirectoryPaths");if(!observed.is_array()||observed.size()>4096)throw winrt::hresult_invalid_argument();
+            for(auto const& item:observed)
             {
                 auto path=item.get<std::string>();if(path.empty()||path.size()>131072||path.find('\0')!=path.npos)throw winrt::hresult_invalid_argument();
-                CheckpointArtifactRegistry().RegisterDirectoryExposure(::GetAbsolutePath(winrt::to_hstring(path).c_str()));
+                directories.emplace(::GetAbsolutePath(winrt::to_hstring(path).c_str()));
             }
         }
+        for(auto const& directory:directories)CheckpointMaintenance::RequireDirectoryAllowed(directory);
+        CheckpointArtifactRegistry registry;
+        for(auto const& disk:disks)
+            (void)RegisterCheckpointExternalDiskWithInventory(disk,inventory.Owned);
+        for(auto const& directory:directories)registry.RegisterDirectoryExposure(directory);
         return paths;
     }
 }

@@ -139,6 +139,7 @@ namespace
         if(content!=payload.at("ExpectedConfigurationContent").get<std::string>()&&content!=nextContent)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The configuration changed outside the consolidation journal.");
         NanaBox::CheckpointArtifactStore::Guard publication;
+        NanaBox::RequireCheckpointConfigurationPublication(path,next,NanaBox::CheckpointArtifactWorkingDirectory());
         if(content!=nextContent)::WriteAllTextToUtf8TextFile(path,NanaBox::SerializeConfiguration(next),&content);
         operation=store.AdvanceOperation(operation,"ConfigurationPublished",payload);
         auto published=NanaBox::PublishCheckpointArtifactOperation(path,store,catalog,operation,payload.at("NextCatalog"));

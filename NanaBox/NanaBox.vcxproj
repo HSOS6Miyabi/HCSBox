@@ -530,6 +530,7 @@
     <ClInclude Include="HcsCloneRequest.h" />
     <ClInclude Include="HcsOwnedCloneManager.h" />
     <ClInclude Include="..\GuestTool\GuestFilesystemAsyncRpc.h" />
+    <ClInclude Include="CheckpointArtifactMaintenance.h" />
     <ClInclude Include="HcsMigrationCommand.h" />
     <ClInclude Include="HcsMigrationStartFence.h" />
     <ClInclude Include="HcsMigrationStartAdmission.h" />

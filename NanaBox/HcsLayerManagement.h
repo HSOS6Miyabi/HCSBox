@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerApi.h"
 #include "HcsLayerStore.h"
 #include "HcsLayerDiskManagement.h"
@@ -54,6 +55,7 @@ inline nlohmann::json Execute(nlohmann::json const& input)
         store.ValidateExternalFolder(folder);
         ancestors.push_back(CheckpointArtifacts::PinAncestors(folder));
         pins.push_back(RuntimeStorage::RequireProtectedStorage(folder));
+        CheckpointMaintenance::RequireDirectoryAllowed(folder.wstring());
         FILE_STANDARD_INFO info{};
         winrt::check_bool(::GetFileInformationByHandleEx(pins.back().get(), FileStandardInfo, &info, sizeof(info)));
         if (!info.Directory) throw winrt::hresult_invalid_argument();
@@ -85,6 +87,7 @@ inline nlohmann::json Execute(nlohmann::json const& input)
         auto witness = store.ReadWitness(id);
         pins.push_back(store.PinOwnedDirectory(witness));
         parents.push_back({id, store.LayerPath(id).wstring()});
+        CheckpointMaintenance::RequireDirectoryAllowed(parents.back().Path);
     }
     std::string operation = create ? (request.Operation == Action::Import ? "Import" : "InitializeWritable")
                                    : destroy ? "Destroy" : "Export";
@@ -98,6 +101,8 @@ inline nlohmann::json Execute(nlohmann::json const& input)
             if (layer.at("Id") == id) nonce = layer.at("OperationId").get<std::string>();
     }
     else nonce = catalog.Begin(id, operation, request.ExpectedRevision);
+    auto path = store.LayerPath(id);
+    CheckpointMaintenance::RequireDirectoryAllowed(path.wstring());
     // Reservation and parent references are durable before any disk mutation.
     store.Publish(catalog);
     HRESULT result = E_FAIL;
@@ -106,7 +111,6 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     {
         auto witness = create ? store.CreateOwnedDirectory(id) : store.ReadWitness(id);
         auto layerPin = store.PinOwnedDirectory(witness);
-        auto path = store.LayerPath(id);
         if (destroy)
         {
             // The native destroy API must remove this directory. Its trusted,

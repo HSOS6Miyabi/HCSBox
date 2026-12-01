@@ -8,6 +8,7 @@
 #include "HcsNamespaceApi.h"
 #include "HcsNamespaceReference.h"
 #include "CheckpointArtifactCreationOwner.h"
+#include "CheckpointArtifactMaintenance.h"
 #include <ShlObj.h>
 #include <computecore.h>
 
@@ -45,6 +46,7 @@ namespace
         std::set<std::wstring,PathLess> Sources,VisitedSources;
         std::map<std::wstring,std::wstring,PathLess> WorkingDirectories;
         std::set<std::wstring,PathLess> OriginalServiceSources;
+        std::vector<std::wstring> CandidatePaths;
         ULONGLONG Deadline;
         explicit Builder(Json const& ledger,DWORD budget):Ledger(ledger),Artifacts(NanaBox::CheckpointArtifactStore::Artifacts(ledger)),Deadline(::GetTickCount64()+budget)
         {Result.Census.LedgerRevision=ledger.at("Revision").get<std::uint64_t>();Result.Census.Complete=true;}
@@ -114,6 +116,26 @@ namespace
         void SharedDirectory(std::string const& value,std::wstring const& configuration)
         {
             auto directory=Resolve(value,configuration);
+            for(auto const& candidate:CandidatePaths)
+            {
+                Check();
+                // Candidate scratch disks need scope checks even when they
+                // have no acknowledged global Artifacts ownership record.
+                winrt::handle share(::CreateFileW(directory.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                    nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+                if(share.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+                FILE_ATTRIBUTE_TAG_INFO tag{};winrt::check_bool(::GetFileInformationByHandleEx(share.get(),FileAttributeTagInfo,&tag,sizeof(tag)));
+                if(!(tag.FileAttributes&FILE_ATTRIBUTE_DIRECTORY)||(tag.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))throw winrt::hresult_access_denied();
+                winrt::handle file(::CreateFileW(candidate.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                    nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+                if(file.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+                auto physical=Files::VolumePath(file.get()),scope=Files::VolumePath(share.get());
+                auto inside=[](std::wstring const& item,std::wstring const& parent)
+                {return !::_wcsicmp(item.c_str(),parent.c_str())||(!parent.empty()&&item.size()>parent.size()&&
+                    !::_wcsnicmp(item.c_str(),parent.c_str(),parent.size())&&(parent.back()==L'\\'||item[parent.size()]==L'\\'));};
+                if(inside(candidate,directory)||inside(physical,scope))Result.Census.DirectReferences.emplace(Files::Inspect(file.get()).Identity);
+                Result.Directories.push_back(std::move(share));
+            }
             for(auto const& artifact:Artifacts)
             {
                 auto path=::GetAbsolutePath(winrt::to_hstring(artifact.Path).c_str());
@@ -248,6 +270,8 @@ namespace
             {auto identity=id.get<std::string>();NanaBox::ValidateCheckpointArtifactIdentity(identity);Result.Census.DirectReferences.emplace(std::move(identity));}
             for(auto const& identity:NanaBox::CheckpointCreationIntentReferences(Ledger))
                 Result.Census.DirectReferences.emplace(identity);
+            for(auto const& identity:NanaBox::CheckpointMaintenance::ReservedIdentities(Ledger))
+                Result.Census.DirectReferences.emplace(identity);
             for(auto const& external:Ledger.at("ExternalConsumers"))
             {
                 try
@@ -288,9 +312,10 @@ void NanaBox::CheckpointArtifactCensusLease::Verify()const
     {FILE_ATTRIBUTE_TAG_INFO attributes{};winrt::check_bool(::GetFileInformationByHandleEx(directory.get(),FileAttributeTagInfo,&attributes,sizeof(attributes)));if(attributes.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)throw winrt::hresult_access_denied();}
     for(auto const& check:ReferenceChecks)check();
 }
-NanaBox::CheckpointArtifactCensusLease NanaBox::BuildCheckpointArtifactCensus(Json const& ledger,std::wstring const&,std::uint32_t budget)
+NanaBox::CheckpointArtifactCensusLease NanaBox::BuildCheckpointArtifactCensus(Json const& ledger,std::wstring const&,std::uint32_t budget,std::vector<std::wstring> const& candidates)
 {
     if(!budget||budget>30000)throw winrt::hresult_invalid_argument();Builder builder(ledger,budget);
+    if(candidates.size()>256)throw winrt::hresult_invalid_argument();builder.CandidatePaths=candidates;
     try{builder.Build();}catch(...){builder.Issue("IncompleteGlobalCheckpointReferenceCensus");}
     return std::move(builder.Result);
 }

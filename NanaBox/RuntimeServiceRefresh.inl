@@ -43,6 +43,8 @@ Json RefreshRuntimeServiceConfiguration(Catalog const& store, Json const& reques
     NanaBox::CheckpointArtifactStore::Guard publication;
     auto working = Fs::path(source).parent_path().wstring();
     NanaBox::CheckpointArtifactRegistry artifacts;
+    NanaBox::RequireCheckpointConfigurationPublication(snapshot.wstring(), configuration, working);
+    NanaBox::CheckpointMaintenance::RequireFileAllowed(source);
     artifacts.EnrollConfiguration(source, working);
     NanaBox::RegisterCheckpointConfigurationImports(artifacts, source, configuration, working);
     NanaBox::RegisterCheckpointConfigurationExposures(artifacts, configuration, working);

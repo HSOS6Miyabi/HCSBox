@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerStore.h"
 #include <virtdisk.h>
 #pragma comment(lib, "virtdisk.lib")
@@ -8,6 +9,8 @@ namespace NanaBox::HcsLayers
 {
 // Internal managed scratch disk primitive. This never enrolls physical disks,
 // imported VM disks or caller-supplied paths for destructive layer formatting.
+// The caller keeps Store locked through use so a maintenance reservation
+// cannot appear after preflight and before a native operation.
 class VirtualDisk
 {
     winrt::handle Directory, File, Disk, Removal;
@@ -43,8 +46,9 @@ public:
         File = RuntimeStorage::RequireProtectedStorage(Path);
         auto stamp = CheckpointArtifacts::Inspect(File.get());
         if (!create && stamp.Identity != expectedFileIdentity) throw winrt::hresult_access_denied();
-        // Recovery deletion does not interpret a possibly damaged VHDX. The
-        // exclusive DELETE lease below proves no live consumer can retain it.
+        if (!create) CheckpointMaintenance::RequireDiskAllowed(Path.wstring());
+        // Recovery deletion skips the writable VHD open. The exclusive DELETE
+        // lease below proves no live consumer can retain the file.
         if(deletionOnly)return;
         if (!create)
         {

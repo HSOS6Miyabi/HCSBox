@@ -1,5 +1,6 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerApi.h"
 #include "HcsLayerStore.h"
 
@@ -45,6 +46,8 @@ inline nlohmann::json ExecuteFilter(nlohmann::json const& input)
     // Pins exclude replacement throughout the durable/native transaction.
     auto witness = store.ReadWitness(id);
     auto directory = store.PinOwnedDirectory(witness);
+    auto layerPath = store.LayerPath(id).wstring();
+    CheckpointMaintenance::RequireDirectoryAllowed(layerPath);
     std::vector<winrt::handle> pins;
     std::vector<Parent> parents;
     for (auto const& parent : before.at("Parents"))
@@ -53,6 +56,7 @@ inline nlohmann::json ExecuteFilter(nlohmann::json const& input)
         auto parentWitness = store.ReadWitness(parentId);
         pins.push_back(store.PinOwnedDirectory(parentWitness));
         parents.push_back({parentId, store.LayerPath(parentId).wstring()});
+        CheckpointMaintenance::RequireDirectoryAllowed(parents.back().Path);
     }
     // Each request retains its own journal; recovering never overwrites the
     // failed operation's nonce/HRESULT/owner/identity evidence.
@@ -67,7 +71,7 @@ inline nlohmann::json ExecuteFilter(nlohmann::json const& input)
     HRESULT result = S_OK;
     if (intent.Native)
     {
-        try { result = api.StorageFilter(store.LayerPath(id).wstring(), parents, acquire); }
+        try { result = api.StorageFilter(layerPath, parents, acquire); }
         catch (...) { result = Mile::WinRT::ToHResultError().code(); }
         journal["Status"] = "NativeReturned";
         journal["HResult"] = static_cast<std::uint32_t>(result);

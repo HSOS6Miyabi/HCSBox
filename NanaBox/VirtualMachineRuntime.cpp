@@ -91,14 +91,20 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         this->m_Configuration=std::move(captured.Configuration);
     }
     NanaBox::NormalizeNetworkAdapterIds(this->m_Configuration.NetworkAdapters);
+    if (this->m_Configuration.GuestStateFile.empty()) this->m_Configuration.GuestStateFile = kernelId + ".vmgs";
+    if (this->m_Configuration.RuntimeStateFile.empty()) this->m_Configuration.RuntimeStateFile = kernelId + ".vmrs";
     CheckpointArtifactRegistry artifactRegistry;auto artifactWorkingDirectory=CheckpointArtifactWorkingDirectory();
-    if(!this->m_CheckpointArtifactRuntimeLease.empty())
-    {artifactRegistry.ReleaseStoppedReferences(this->m_CheckpointArtifactRuntimeLease);this->m_CheckpointArtifactRuntimeLease.clear();}
-    artifactRegistry.EnrollConfiguration(this->m_ConfigurationFilePath,artifactWorkingDirectory);
-    RegisterCheckpointConfigurationImports(artifactRegistry,this->m_ConfigurationFilePath,this->m_Configuration,artifactWorkingDirectory);
-    RegisterCheckpointConfigurationExposures(artifactRegistry,this->m_Configuration,artifactWorkingDirectory);
-    this->m_CheckpointArtifactRuntimeLease=artifactRegistry.AcquireReferences(this->m_ConfigurationFilePath,
-        ExistingCheckpointConfigurationReferences(this->m_Configuration,artifactWorkingDirectory),"Runtime",kernelId,{},this->m_Configuration.HcsIdentity.NamespaceId);
+    {
+        CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,this->m_Configuration,artifactWorkingDirectory);
+        if(!this->m_CheckpointArtifactRuntimeLease.empty())
+        {artifactRegistry.ReleaseStoppedReferences(this->m_CheckpointArtifactRuntimeLease);this->m_CheckpointArtifactRuntimeLease.clear();}
+        artifactRegistry.EnrollConfiguration(this->m_ConfigurationFilePath,artifactWorkingDirectory);
+        RegisterCheckpointConfigurationImports(artifactRegistry,this->m_ConfigurationFilePath,this->m_Configuration,artifactWorkingDirectory);
+        RegisterCheckpointConfigurationExposures(artifactRegistry,this->m_Configuration,artifactWorkingDirectory);
+        this->m_CheckpointArtifactRuntimeLease=artifactRegistry.AcquireReferences(this->m_ConfigurationFilePath,
+            ExistingCheckpointConfigurationReferences(this->m_Configuration,artifactWorkingDirectory),"Runtime",kernelId,{},this->m_Configuration.HcsIdentity.NamespaceId);
+    }
     bool artifactLeaseTransferred=false;
     auto artifactLeaseRollback=Mile::ScopeExitTaskHandler([&]()
     {
@@ -112,14 +118,11 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         NanaBox::ValidateScsiDeviceConfiguration(HcsVmId, ScsiDevice);
     }
 
-    if (this->m_Configuration.GuestStateFile.empty())
-    {
-        this->m_Configuration.GuestStateFile =
-            kernelId + ".vmgs";
-    }
     {
         std::wstring GuestStateFile = ::GetAbsolutePath(Mile::ToWideString(
             CP_UTF8, this->m_Configuration.GuestStateFile));
+        CheckpointArtifactStore::Guard publication;
+        CheckpointMaintenance::RequireFileAllowed(GuestStateFile);
         if (!::PathFileExistsW(GuestStateFile.c_str()))
         {
             winrt::check_hresult(::HcsCreateEmptyGuestStateFile(
@@ -129,16 +132,14 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         winrt::check_hresult(::HcsGrantVmAccess(
             HcsVmId.c_str(),
             GuestStateFile.c_str()));
+        artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,{{GuestStateFile,CheckpointArtifactKind::GuestState}});
     }
 
-    if (this->m_Configuration.RuntimeStateFile.empty())
-    {
-        this->m_Configuration.RuntimeStateFile =
-            kernelId + ".vmrs";
-    }
     {
         std::wstring RuntimeStateFile = ::GetAbsolutePath(Mile::ToWideString(
             CP_UTF8, this->m_Configuration.RuntimeStateFile));
+        CheckpointArtifactStore::Guard publication;
+        CheckpointMaintenance::RequireFileAllowed(RuntimeStateFile);
         if (!::PathFileExistsW(RuntimeStateFile.c_str()))
         {
             winrt::check_hresult(::HcsCreateEmptyRuntimeStateFile(
@@ -148,6 +149,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         winrt::check_hresult(::HcsGrantVmAccess(
             HcsVmId.c_str(),
             RuntimeStateFile.c_str()));
+        artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,{{RuntimeStateFile,CheckpointArtifactKind::RuntimeState}});
     }
 
     if (!this->m_Configuration.SaveStateFile.empty())
@@ -318,7 +320,11 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         this->m_Configuration.SaveStateFile.clear();
     }
     auto UpdatedContent = NanaBox::SerializeConfiguration(this->m_Configuration);
-    {CheckpointArtifactStore::Guard publication;::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, UpdatedContent, &ConfigurationFileContent);}
+    {
+        CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,this->m_Configuration,artifactWorkingDirectory);
+        ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, UpdatedContent, &ConfigurationFileContent);
+    }
     this->m_PersistedConfigurationContent = std::string("\xEF\xBB\xBF") + UpdatedContent;
     this->m_OwnsVmResources = true;
     this->m_VirtualMachinePaused = false;
@@ -456,6 +462,9 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop()
     nlohmann::json Options = {{"SaveType", "ToFile"}, {"SaveStateFilePath", winrt::to_string(Path)}};
     auto SavedContent = NanaBox::SerializeConfiguration(Saved);
     auto PublishedContent = std::string("\xEF\xBB\xBF") + SavedContent;
+    auto WorkingDirectory = CheckpointArtifactWorkingDirectory();
+    std::optional<CheckpointArtifactStore::Guard> SavePublication(std::in_place);
+    RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,Saved,WorkingDirectory);
     // The restricted VM worker needs an existing, authorized destination.
     // Grant access only to this VM, as for the guest/runtime files at startup.
     winrt::check_hresult(::HcsCreateEmptyRuntimeStateFile(Path.c_str()));
@@ -466,6 +475,7 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop()
     });
     winrt::check_hresult(::HcsGrantVmAccess(winrt::to_hstring(Original.HcsIdentity.KernelName(Original.Name)).c_str(), Path.c_str()));
     if(!this->m_CheckpointArtifactRuntimeLease.empty())CheckpointArtifactRegistry().ExtendReferences(this->m_CheckpointArtifactRuntimeLease,{{Path,CheckpointArtifactKind::MemoryState}});
+    SavePublication.reset();
     bool InitiallyPaused = this->m_VirtualMachinePaused;
     std::wstring RecoveryErrors;
     NanaBox::SaveStateOperations Operations;
@@ -493,6 +503,7 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop()
     Operations.Publish = [&]()
     {
         CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,Saved,WorkingDirectory);
         ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, SavedContent, &Expected);
         this->m_Configuration = Saved;
         this->m_PersistedConfigurationContent = PublishedContent;
@@ -500,6 +511,7 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop()
     Operations.Unpublish = [&]()
     {
         CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,Original,WorkingDirectory);
         ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, Expected.substr(3), &PublishedContent);
         this->m_Configuration = Original;
         this->m_PersistedConfigurationContent = Expected;
@@ -720,6 +732,8 @@ void NanaBox::VirtualMachineRuntime::SetRetainedNetworkConnected(size_t Index, b
         this->AttachNetworkAdapter(desired);
         auto updated = this->m_Configuration; updated.NetworkAdapters.at(Index) = desired;
         auto content = SerializeConfiguration(updated);
+        CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,updated,CheckpointArtifactWorkingDirectory());
         ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, content, &expected);
         this->m_Configuration = std::move(updated);
         this->m_PersistedConfigurationContent = std::string("\xEF\xBB\xBF") + content;
@@ -811,6 +825,8 @@ void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bo
     try
     {
         auto Content = NanaBox::SerializeConfiguration(Updated);
+        CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,Updated,CheckpointArtifactWorkingDirectory());
         ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, Content, &Expected);
         this->m_Configuration = std::move(Updated);
         this->m_PersistedConfigurationContent = std::string("\xEF\xBB\xBF") + Content;
@@ -893,9 +909,13 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
     if (NetworkChanged) NanaBox::RequireRunningNetworkDeviceChange(this->m_VirtualMachinePaused);
     if(this->m_CheckpointArtifactRuntimeLease.empty())throw winrt::hresult_illegal_method_call(L"Restart this runtime before changing tracked storage references.");
     CheckpointArtifactRegistry artifactRegistry;auto workingDirectory=CheckpointArtifactWorkingDirectory();
-    RegisterCheckpointConfigurationImports(artifactRegistry,this->m_ConfigurationFilePath,Configuration,workingDirectory);
-    artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,ExistingCheckpointConfigurationReferences(Configuration,workingDirectory));
-    RegisterCheckpointConfigurationExposures(artifactRegistry,Configuration,workingDirectory);
+    {
+        CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,Configuration,workingDirectory);
+        RegisterCheckpointConfigurationImports(artifactRegistry,this->m_ConfigurationFilePath,Configuration,workingDirectory);
+        artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,ExistingCheckpointConfigurationReferences(Configuration,workingDirectory));
+        RegisterCheckpointConfigurationExposures(artifactRegistry,Configuration,workingDirectory);
+    }
     if (this->m_Configuration.MemorySize != Configuration.MemorySize)
     {
         try
@@ -1228,7 +1248,11 @@ void NanaBox::VirtualMachineRuntime::ReloadConfiguration()
     Video.EnableContentResizing = Desired.VideoMonitor.EnableContentResizing;
     Video.ShowFullScreenModeConnectionBar = Desired.VideoMonitor.ShowFullScreenModeConnectionBar;
     auto Actual = NanaBox::SerializeConfiguration(this->m_Configuration);
-    {CheckpointArtifactStore::Guard publication;::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, Actual, &Expected);}
+    {
+        CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,this->m_Configuration,CheckpointArtifactWorkingDirectory());
+        ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, Actual, &Expected);
+    }
     this->m_PersistedConfigurationContent = std::string("\xEF\xBB\xBF") + Actual;
     if (!Errors.empty()) throw winrt::hresult_error(E_FAIL, winrt::hstring(Errors));
 }

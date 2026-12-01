@@ -661,3 +661,22 @@ excluded when constructing the guest volume ACL. This source change requires
 matching host/frontend binaries and separate restricted-token mount validation;
 successful compilation alone is insufficient. Host-support removal must revoke
 only its exact capability ACEs and preserve unrelated policy changes.
+
+## Read/write implementation and validation scope
+
+Read/write support is implemented in both guest filesystem servers and both host
+frontend backends. The native WinFsp dispatcher registers create, write, truncate,
+flush, delete and rename callbacks. The protected broker selects port 27459 and
+passes --read-write only when the current approved policy permits writes; port
+27458 remains read-only. The guest must independently enable its write endpoint.
+A writable preference alone does not enable guest writes.
+
+Implementation is distinct from deployment acceptance. A successful read-only
+namespace mount does not establish that the installed guest exposes port 27459,
+that a writable approval has been provisioned, or that native UNC mutations work.
+Read/write acceptance must exercise the brokered native backend against an
+isolated guest directory, including create/write/read-back, truncate, flush,
+rename, deletion and rejection under read-only policy. Legacy loopback results
+do not substitute for these checks. Windows ACL modification is currently
+reported as unsupported by the native backend; its volume security descriptor
+controls host access rather than claiming to reproduce guest Windows ACLs.

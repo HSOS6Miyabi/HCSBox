@@ -28,7 +28,8 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 $Executable = (Resolve-Path $Executable).Path
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-$config = Join-Path $OutputDirectory 'ui-test.7b'
+$OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
+$config = Join-Path $OutputDirectory ('ui-test-' + [guid]::NewGuid().ToString('N') + '.7b')
 $initialSettings = @{NanaBox=@{Type='VirtualMachine';Version=1;Name='UI automation';GuestType='Windows';ProcessorCount=2;MemorySize=2048;Gpu=@{AssignmentMode='Disabled'}}}
 if (-not $VisualOnly -and -not $HostIntegration) {
     # Exercise forward-compatible policy preservation in the mock editor.
@@ -45,6 +46,10 @@ if ($GuestFilesystemAccessFocused) {
         Enabled=$false; ReadOnly=$true; Alias=''; AuthorizedUserSids=@()
     }
 }
+$mockUiLaunchProofPath = Join-Path $OutputDirectory 'mock-ui-launch-proof.txt'
+$isMockUiRun = -not ($HostIntegration -or $VisualOnly -or $PolicyFocused -or $HostManagementFocused -or
+    $MacAddressFocused -or $VmmsFocused -or $GuestFilesystemAccessFocused -or
+    $GuestFilesystemHostCardVisualOnly -or $GuestFilesystemHostApprovalFocused)
 if ($GuestFilesystemHostApprovalFocused) {
     $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $initialSettings.NanaBox.GuestFilesystemAccess = @{
@@ -89,6 +94,26 @@ try {
     $process = Start-NanaBoxUITestProcess $Executable $launchArguments
 } finally {
     [Environment]::SetEnvironmentVariable('NANABOX_TEST_TRACE_LAYOUT',$previousLayoutTraceFlag,'Process')
+}
+if ($isMockUiRun) {
+    $process.Refresh()
+    $childProcesses = @(Get-CimInstance Win32_Process -Filter ('ProcessId = {0}' -f $process.Id))
+    if ($childProcesses.Count -ne 1) { throw "Expected exactly one launched mock process for PID $($process.Id)." }
+    $child = $childProcesses[0]
+    if ([string]::IsNullOrWhiteSpace($child.ExecutablePath) -or
+        -not [string]::Equals([IO.Path]::GetFullPath($child.ExecutablePath),$Executable,[StringComparison]::OrdinalIgnoreCase)) {
+        throw "UI test child executable did not match the requested NanaBox binary: $($child.ExecutablePath)"
+    }
+    $exeToken = [regex]::Escape($Executable)
+    $configToken = [regex]::Escape($config)
+    if ($Executable -match '\s') { $exeToken = '"' + $exeToken + '"' } else { $exeToken = '(?:"' + $exeToken + '"|' + $exeToken + ')' }
+    if ($config -match '\s') { $configToken = '"' + $configToken + '"' } else { $configToken = '(?:"' + $configToken + '"|' + $configToken + ')' }
+    $expectedCommandPattern = '^\s*' + $exeToken + '\s+--edit-config-test\s+' + $configToken + '\s*$'
+    if ([string]$child.CommandLine -notmatch $expectedCommandPattern) {
+        throw "UI test child command line was not the exact forced mock invocation. PID=$($process.Id); CommandLine=$($child.CommandLine)"
+    }
+    [IO.File]::WriteAllLines($mockUiLaunchProofPath,@(
+        "PID=$($process.Id)","Executable=$($child.ExecutablePath)","CommandLine=$($child.CommandLine)","SyntheticConfig=$config"),[Text.UTF8Encoding]::new($false))
 }
 if ($GuestFilesystemAccessFocused) {
     Add-Content -LiteralPath (Join-Path $OutputDirectory 'launch-context.txt') -Value ('Child PID={0}; HasExited={1}; ExitCode={2}; MainWindow=0x{3:X}; Title={4}' -f
@@ -450,6 +475,89 @@ function Capture([string]$name) {
     if ($metadata -notmatch '\bPID=(\d+)\b' -or [int]$Matches[1] -ne $process.Id) {
         throw "Captured HWND does not belong to the test process $($process.Id): $metadata"
     }
+}
+function Get-MockUiElementText($element) {
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    try { if (-not [string]::IsNullOrWhiteSpace($element.Current.Name)) { $parts.Add($element.Current.Name) } } catch {}
+    $value = $null
+    try {
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value)) {
+            if (-not [string]::IsNullOrWhiteSpace($value.Current.Value)) { $parts.Add($value.Current.Value) }
+        }
+    } catch {}
+    return ($parts -join "`n")
+}
+function Find-MockUiElement([System.Windows.Automation.ControlType]$type,[string]$namePattern,[switch]$Optional) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,$type)
+    foreach ($handle in [NanaBoxNativeDialogs]::Windows($process.Id,$false)) {
+        try {
+            $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+            foreach ($element in $window.FindAll($desc,$condition)) {
+                try {
+                    if (-not $element.Current.IsOffscreen -and (Get-MockUiElementText $element) -match $namePattern) { return $element }
+                } catch [System.Windows.Automation.ElementNotAvailableException] {}
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    }
+    if ($Optional) { return $null }
+    throw "Visible mock UI control unavailable: $type / $namePattern"
+}
+function Wait-MockUiElement([System.Windows.Automation.ControlType]$type,[string]$namePattern,[switch]$Optional) {
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        $element = Find-MockUiElement $type $namePattern -Optional
+        if ($null -ne $element) { return $element }
+        if ($process.HasExited) { throw "Mock UI process exited: $($process.ExitCode)" }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $until)
+    if ($Optional) { return $null }
+    throw "Timed out waiting for mock UI control: $type / $namePattern"
+}
+function Invoke-MockUiButton([string]$namePattern) {
+    $button = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) $namePattern
+    if (-not $button.Current.IsEnabled) { throw "Mock UI button is disabled: $namePattern" }
+    (Pattern $button ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
+}
+function Set-MockUiCheck([string]$namePattern,[bool]$checked) {
+    $check = Wait-MockUiElement ([System.Windows.Automation.ControlType]::CheckBox) $namePattern
+    $toggle = Pattern $check ([System.Windows.Automation.TogglePattern]::Pattern)
+    $isChecked = $toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On
+    if ($isChecked -ne $checked) { $toggle.Toggle() }
+}
+function Wait-MockUiText([string]$pattern) {
+    return (Wait-MockUiElement ([System.Windows.Automation.ControlType]::Text) $pattern)
+}
+function Capture-MockDialog([string]$name) {
+    if ($SkipScreenshots) { throw 'Native lifecycle mock dialog evidence requires screenshots.' }
+    Capture $name
+    Assert-NanaBoxDialogScreenshot (Join-Path $OutputDirectory ($name+'.png'))
+}
+function Wait-MockUiGone([System.Windows.Automation.ControlType]$type,[string]$namePattern) {
+    $until = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        if ($null -eq (Find-MockUiElement $type $namePattern -Optional)) { return }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $until)
+    throw "Mock UI control remained open: $type / $namePattern"
+}
+function Open-NativeVmMenuItem([string]$itemId) {
+    Select-Tab 'TabVmms'
+    $null = Wait-MockUiText 'Registered with .*Stopped|已注册到 .*已停止'
+    Invoke-Control 'NativeVmManagementButton'
+    $item = Find-Control $itemId
+    if ($itemId -eq 'NativeVmDiagnosticsMenu') {
+        $expand = Pattern $item ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+        if ($expand.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Expand() }
+    } else {
+        (Pattern $item ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
+    }
+}
+function Get-ClonePlanText {
+    return (Get-MockUiElementText (Find-Control 'ClonePlan'))
+}
+function Assert-CloneOperationId {
+    $plan = Get-ClonePlanText
+    if ($plan -notmatch '00000000-0000-4000-8000-000000000071') { throw "Clone plan lost its synthetic OperationId: $plan" }
 }
 try {
     if ($VmmsFocused) {
@@ -2167,6 +2275,158 @@ try {
     Assert-Equal (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).NanaBox.Name 'External edit' 'Validation does not change file'
     $saved = Save-Config
     Assert-Equal $saved.Name 'Recovered edit' 'Save after conflict recovery'
+    if ($isMockUiRun) {
+        if ($SkipScreenshots) { throw 'Native lifecycle mock UI acceptance requires dialog screenshots.' }
+        if (-not (Test-Path -LiteralPath $mockUiLaunchProofPath)) { throw 'Exact mock process launch proof was not recorded.' }
+
+        # Clone uses the explicit SettingsHostMock route. Its Plan/Failure/
+        # WaitingForSpace/Registered responses are memory-only fixture states.
+        Open-NativeVmMenuItem 'CloneNativeVmMenu'
+        $cloneDialog = Find-Control 'CloneManager'
+        $target = Find-Control 'CloneTargetName'
+        Set-Text 'CloneTargetName' 'Synthetic stopped clone'
+        Invoke-MockUiButton '^(Review clone plan|查看克隆计划)$'
+        $plan = Find-Control 'ClonePlan'
+        $planUntil = [DateTime]::UtcNow.AddSeconds(20)
+        do {
+            $planText = Get-MockUiElementText $plan
+            if ($planText -match '00000000-0000-4000-8000-000000000071') { break }
+            Start-Sleep -Milliseconds 150
+            $plan = Find-Control 'ClonePlan'
+        } while ([DateTime]::UtcNow -lt $planUntil)
+        Assert-CloneOperationId
+        if ($planText -notmatch 'Synthetic UI preview|独立磁盘副本' -or
+            $planText -notmatch 'C:\\NanaBox-Mock\\Clone\\target\.7b' -or
+            $planText -notmatch [regex]::Escape('Synthetic stopped clone')) {
+            throw "Synthetic clone plan did not render the expected disk/path review: $planText"
+        }
+        $target = Find-Control 'CloneTargetName'
+        if ((Pattern $target ([System.Windows.Automation.ValuePattern]::Pattern)).Current.Value -cne 'Synthetic stopped clone') {
+            throw 'Clone plan did not preserve the exact synthetic target name.'
+        }
+        if ($target.Current.IsEnabled) { throw 'Clone target name remained editable after plan creation.' }
+        $confirmation = Find-Control 'CloneConfirmation'
+        $confirmToggle = Pattern $confirmation ([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($confirmToggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+            throw 'Clone confirmation was selected by default.'
+        }
+        $createButton = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Create stopped clone|创建关闭状态的克隆)$'
+        if ($createButton.Current.IsEnabled) { throw 'Clone submission was enabled before explicit confirmation.' }
+        Capture-MockDialog 'native-clone-plan'
+        Set-MockUiCheck 'I reviewed the source, target and disk copy plan|我已核对源、目标和磁盘复制计划' $true
+        Invoke-MockUiButton '^(Create stopped clone|创建关闭状态的克隆)$'
+        $null = Wait-MockUiText 'Synthetic copy failure\. Continue the same clone to recover\.|克隆操作失败'
+        Assert-CloneOperationId
+        if ((Find-Control 'CloneTargetName').Current.IsEnabled) { throw 'Clone target name became editable after copy failure.' }
+        if ((Pattern (Find-Control 'CloneConfirmation') ([System.Windows.Automation.TogglePattern]::Pattern)).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+            throw 'Clone confirmation did not persist after the injected failed attempt.'
+        }
+        Capture-MockDialog 'native-clone-failure'
+        Invoke-MockUiButton '^(Continue this clone|继续此克隆)$'
+        $null = Wait-MockUiText 'Waiting for free disk space|正在等待可用磁盘空间'
+        Assert-CloneOperationId
+        Capture-MockDialog 'native-clone-waiting-space'
+        Invoke-MockUiButton '^(Continue this clone|继续此克隆)$'
+        $null = Wait-MockUiText 'Clone created and registered\. It is stopped; start it explicitly when ready\.|克隆已创建并注册，当前保持关闭'
+        Assert-CloneOperationId
+        $registeredContinue = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Continue this clone|继续此克隆)$'
+        if ($registeredContinue.Current.IsEnabled) { throw 'Registered clone still allowed a second submission.' }
+        if ((Find-Control 'CloneTargetName').Current.IsEnabled) { throw 'Registered clone target name became editable.' }
+        Capture-MockDialog 'native-clone-registered-stopped'
+        Invoke-MockUiButton '^(Close|关闭)$'
+        Wait-MockUiGone ([System.Windows.Automation.ControlType]::Text) 'Clone native virtual machine|克隆原生虚拟机'
+
+        # Cancel first, then submit only through the same exact --edit-config-test
+        # process. The NMI result JSON must explicitly report Synthetic/false native call.
+        Open-NativeVmMenuItem 'NativeVmDiagnosticsMenu'
+        Invoke-Control 'NativeGuestCrashMenu'
+        $crashTitle = 'Guest crash diagnosis \(NMI\)|客体崩溃诊断（NMI）'
+        $null = Wait-MockUiText $crashTitle
+        $confirmNmi = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Confirm NMI: may crash guest|确认发送 NMI，可能崩溃客体)$'
+        if (-not $confirmNmi.Current.IsEnabled) { throw 'Synthetic NMI confirmation was unexpectedly disabled before submission.' }
+        Capture-MockDialog 'native-guest-crash-cancel-review'
+        Invoke-MockUiButton '^(Cancel|取消)$'
+        Wait-MockUiGone ([System.Windows.Automation.ControlType]::Text) $crashTitle
+        Open-NativeVmMenuItem 'NativeVmDiagnosticsMenu'
+        Invoke-Control 'NativeGuestCrashMenu'
+        $null = Wait-MockUiText $crashTitle
+        Capture-MockDialog 'native-guest-crash-prompt'
+        Invoke-MockUiButton '^(Confirm NMI: may crash guest|确认发送 NMI，可能崩溃客体)$'
+        $null = Wait-MockUiText 'Diagnostic request result|诊断请求结果'
+        $crashResult = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Edit) '"NativeCallMade"\s*:\s*false'
+        $crashResultText = Get-MockUiElementText $crashResult
+        if ($crashResultText -notmatch '"Synthetic"\s*:\s*true' -or $crashResultText -notmatch '"NativeCallMade"\s*:\s*false') {
+            throw "Synthetic guest crash result did not prove native call suppression: $crashResultText"
+        }
+        Capture-MockDialog 'native-guest-crash-synthetic-result'
+        Invoke-MockUiButton '^(Close|关闭)$'
+        Wait-MockUiGone ([System.Windows.Automation.ControlType]::Text) 'Diagnostic request result|诊断请求结果'
+        Open-NativeVmMenuItem 'NativeVmDiagnosticsMenu'
+        Invoke-Control 'NativeGuestCrashMenu'
+        $null = Wait-MockUiText $crashTitle
+        $null = Wait-MockUiText 'Submission is unavailable for this guest or was already attempted|此客体当前不支持提交或已提交'
+        if ($null -ne (Find-MockUiElement ([System.Windows.Automation.ControlType]::Button) 'Confirm NMI: may crash guest|确认发送 NMI，可能崩溃客体' -Optional)) {
+            throw 'Synthetic NMI submission remained available after its one permitted attempt.'
+        }
+        Capture-MockDialog 'native-guest-crash-already-submitted'
+        Invoke-MockUiButton '^(Cancel|取消)$'
+        Wait-MockUiGone ([System.Windows.Automation.ControlType]::Text) $crashTitle
+
+        # WER plan/close does not consume the retained synthetic report. Confirm
+        # submits only to SettingsHostMock, which returns NativeCallMade=false;
+        # this view renders a status message rather than the response JSON, so
+        # the script intentionally does not claim to observe that field in UI.
+        Open-NativeVmMenuItem 'NativeVmDiagnosticsMenu'
+        Invoke-Control 'NativeWerReportMenu'
+        $wer = Find-Control 'HcsWerReportDiagnostics'
+        $werTitle = 'VM crash report · WER|虚拟机崩溃报告 · WER'
+        $null = Wait-MockUiText $werTitle
+        $werConsent = Wait-MockUiElement ([System.Windows.Automation.ControlType]::CheckBox) 'I consent to submit this specific report|我同意向 WER 提交此份报告'
+        $werToggle = Pattern $werConsent ([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($werToggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) { throw 'WER consent was selected by default.' }
+        $werSubmit = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Submit this report to WER|将此报告提交至 WER)$'
+        if ($werSubmit.Current.IsEnabled) { throw 'WER submission was enabled before explicit consent.' }
+        $werDiscard = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Discard retained report|丢弃保留的报告)$'
+        if (-not $werDiscard.Current.IsEnabled) { throw 'Synthetic retained report was not available for local discard.' }
+        $null = Wait-MockUiText 'Retained crash report ready for review|已保留崩溃报告，可供审查'
+        Capture-MockDialog 'native-wer-unconfirmed-review'
+        Invoke-MockUiButton '^(Close|关闭)$'
+        Wait-MockUiGone ([System.Windows.Automation.ControlType]::Text) $werTitle
+        Open-NativeVmMenuItem 'NativeVmDiagnosticsMenu'
+        Invoke-Control 'NativeWerReportMenu'
+        $wer = Find-Control 'HcsWerReportDiagnostics'
+        $null = Wait-MockUiText 'Retained crash report ready for review|已保留崩溃报告，可供审查'
+        $werConsent = Wait-MockUiElement ([System.Windows.Automation.ControlType]::CheckBox) 'I consent to submit this specific report|我同意向 WER 提交此份报告'
+        if ((Pattern $werConsent ([System.Windows.Automation.TogglePattern]::Pattern)).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+            throw 'Reopened WER review unexpectedly retained consent.'
+        }
+        Capture-MockDialog 'native-wer-retained-after-close'
+        Set-MockUiCheck 'I consent to submit this specific report|我同意向 WER 提交此份报告' $true
+        $werSubmit = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Submit this report to WER|将此报告提交至 WER)$'
+        if (-not $werSubmit.Current.IsEnabled) { throw 'WER submit stayed disabled after explicit confirmation.' }
+        Capture-MockDialog 'native-wer-confirmed'
+        Invoke-MockUiButton '^(Submit this report to WER|将此报告提交至 WER)$'
+        $null = Wait-MockUiText 'Windows Error Reporting accepted the request|Windows 错误报告已接受请求'
+        Capture-MockDialog 'native-wer-synthetic-submit-status'
+        Invoke-MockUiButton '^(Close|关闭)$'
+        Wait-MockUiGone ([System.Windows.Automation.ControlType]::Text) $werTitle
+        Open-NativeVmMenuItem 'NativeVmDiagnosticsMenu'
+        Invoke-Control 'NativeWerReportMenu'
+        $wer = Find-Control 'HcsWerReportDiagnostics'
+        $null = Wait-MockUiText 'No crash report is retained for this runtime|此运行实例未保留崩溃报告'
+        $werSubmit = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Submit this report to WER|将此报告提交至 WER)$'
+        $werDiscard = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Discard retained report|丢弃保留的报告)$'
+        if ($werSubmit.Current.IsEnabled -or $werDiscard.Current.IsEnabled) { throw 'Consumed synthetic WER report remained actionable.' }
+        Capture-MockDialog 'native-wer-no-retained-report'
+        Invoke-MockUiButton '^(Close|关闭)$'
+        [IO.File]::WriteAllLines((Join-Path $OutputDirectory 'native-lifecycle-mock-evidence.txt'),@(
+            "Mock process proof: $mockUiLaunchProofPath",
+            'Clone plan/failure/waiting/registered UI flow completed with the synthetic OperationId; target and revision binding remained in the view state.',
+            'GuestCrash result UI JSON was dynamically checked for Synthetic=true and NativeCallMade=false.',
+            'WER UI was checked for default-off consent, close-without-consuming, and confirmed in-memory report consumption.',
+            'WER view displays a status string, not the operation response JSON. NativeCallMade=false is guaranteed by the explicit SettingsHostMock response branch, not claimed as a rendered UI assertion.',
+            'No host runtime service, HCS, guest, WER, disk, VM registration, or storage operation is invoked by this exact --edit-config-test child.'),[Text.UTF8Encoding]::new($false))
+    }
     Write-Host ('Settings UI round trip passed; screenshots skipped: ' + [bool]$SkipScreenshots)
 } catch {
     try { Capture 'failure' } catch { Write-Warning $_ }

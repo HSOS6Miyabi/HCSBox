@@ -5,6 +5,8 @@
 #include "../GuestTool/GuestFilesystemSessionSupport.h"
 #include <ShlObj.h>
 #include <npapi.h>
+#include <winnetwk.h>
+#pragma comment(lib,"mpr.lib")
 
 namespace
 {
@@ -41,24 +43,72 @@ namespace
         for(auto field:{L"Frontend",L"Host",L"SessionAgent"})
         {auto path=Session::Read(configuration,field);auto pin=WinFsp::GuestProfiles(nullptr,path).PinExecutable();}
     }
+    DWORD ProviderNumber(Session::Key const& key,wchar_t const* name)
+    {
+        DWORD value=0,bytes=sizeof(value);
+        winrt::check_win32(::RegGetValueW(key.Value,nullptr,name,RRF_RT_REG_DWORD,nullptr,&value,&bytes));
+        if(bytes!=sizeof(value))throw winrt::hresult_access_denied();return value;
+    }
+    std::wstring ProviderImage(Session::Key const& key)
+    {
+        std::vector<wchar_t> value(32768);DWORD bytes=static_cast<DWORD>(value.size()*sizeof(wchar_t));
+        winrt::check_win32(::RegGetValueW(key.Value,nullptr,L"ProviderPath",RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ|RRF_NOEXPAND,
+            nullptr,value.data(),&bytes));
+        if(bytes<sizeof(wchar_t)||bytes>value.size()*sizeof(wchar_t)||bytes%sizeof(wchar_t)||
+            value[bytes/sizeof(wchar_t)-1]||wcsnlen_s(value.data(),value.size())!=bytes/sizeof(wchar_t)-1)
+            throw winrt::hresult_access_denied();
+        return {value.data(),bytes/sizeof(wchar_t)-1};
+    }
     bool NamespaceProvider(std::filesystem::path const& directory)
     {
-        auto dll=(directory/L"NanaBox.GuestFilesystem.NetworkProvider.dll").wstring();auto attributes=::GetFileAttributesW(dll.c_str());
-        if(attributes==INVALID_FILE_ATTRIBUTES)
-        {auto code=::GetLastError();if(code==ERROR_FILE_NOT_FOUND||code==ERROR_PATH_NOT_FOUND)return false;winrt::throw_last_error();}
+        constexpr wchar_t servicePath[]=L"SYSTEM\\CurrentControlSet\\Services\\NanaBox.GuestFilesystem.Namespace";
+        auto childPath=std::wstring(servicePath)+L"\\NetworkProvider";
+        auto service=Session::Open(servicePath,true);auto existing=Session::Open(childPath,true);
+        if(service.Value&&Session::Read(service,L"NanaBoxOwner")!=Session::MappingOwner)throw winrt::hresult_access_denied();
+        if(existing.Value&&(!service.Value||Session::Read(existing,L"NanaBoxOwner")!=Session::MappingOwner))
+            throw winrt::hresult_access_denied(L"A foreign namespace provider registration was retained.");
+        auto dll=(directory/L"NanaBox.GuestFilesystem.NetworkProvider.dll").wstring();
+        auto attributes=::GetFileAttributesW(dll.c_str());bool packaged=attributes!=INVALID_FILE_ATTRIBUTES;
+        if(!packaged)
+        {
+            auto code=::GetLastError();if(code!=ERROR_FILE_NOT_FOUND&&code!=ERROR_PATH_NOT_FOUND)winrt::throw_hresult(HRESULT_FROM_WIN32(code));
+            // A separately installed, owned content-addressed package is valid
+            // host support too. Verify it instead of reporting it absent.
+            if(!existing.Value)return false;
+            dll=ProviderImage(existing);
+        }
         auto pin=WinFsp::GuestProfiles(nullptr,dll).PinLibrary();
-        HMODULE module=::LoadLibraryExW(dll.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);winrt::check_pointer(module);
+        HMODULE module=::LoadLibraryExW(pin.Path().c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);winrt::check_pointer(module);
         struct Library{HMODULE Value;~Library(){::FreeLibrary(Value);}} library{module};
         using Caps=DWORD(WINAPI*)(DWORD);auto caps=reinterpret_cast<Caps>(::GetProcAddress(module,"NPGetCaps"));
         if(!caps)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND));
         auto type=caps(WNNC_NET_TYPE);
-        if(!(type&0xffff0000u)||(type&0xffffu))throw winrt::hresult_invalid_argument(L"The packaged namespace provider has no allocated network type.");
-        auto parent=Create(L"SYSTEM\\CurrentControlSet\\Services\\NanaBox.GuestFilesystem.Namespace",true,Session::MappingOwner);
-        auto key=Create(L"SYSTEM\\CurrentControlSet\\Services\\NanaBox.GuestFilesystem.Namespace\\NetworkProvider",false);
+        if(!(type&0xffff0000u)||(type&0xffffu))throw winrt::hresult_invalid_argument(L"The namespace provider requires an explicit provider-specific network type.");
+        if(existing.Value)
+        {
+            if(!Session::Equal(ProviderImage(existing),pin.Path())||ProviderNumber(existing,L"NanaBoxNetworkType")!=type||
+                ProviderNumber(existing,L"Class")!=1||Session::Read(existing,L"Name")!=L"NanaBox Guest Files")
+                throw winrt::hresult_illegal_method_call(L"Unregister the existing owned namespace provider before replacing its identity.");
+        }
+        wchar_t providerName[32768]{};DWORD characters=ARRAYSIZE(providerName);
+        auto collision=::WNetGetProviderNameW(type,providerName,&characters);
+        if(collision==ERROR_SUCCESS)
+        {
+            if(!existing.Value||std::wstring_view(providerName)!=L"NanaBox Guest Files")
+                throw winrt::hresult_access_denied(L"Another network provider claims this type.");
+        }
+        else if(collision!=ERROR_NO_NETWORK)winrt::throw_hresult(HRESULT_FROM_WIN32(collision));
+        if(!packaged)return true;
+        // Both keys carry the same markers used by the script installer and
+        // native maintenance. No trusted-but-foreign child is adopted.
+        auto parent=Create(servicePath,true,Session::MappingOwner);
+        auto key=Create(childPath,true,Session::MappingOwner);
         Write(key,L"Name",L"NanaBox Guest Files");
-        auto code=::RegSetValueExW(key.Value,L"ProviderPath",0,REG_EXPAND_SZ,reinterpret_cast<BYTE const*>(dll.c_str()),static_cast<DWORD>((dll.size()+1)*sizeof(wchar_t)));
+        auto code=::RegSetValueExW(key.Value,L"ProviderPath",0,REG_EXPAND_SZ,reinterpret_cast<BYTE const*>(pin.Path().c_str()),static_cast<DWORD>((pin.Path().size()+1)*sizeof(wchar_t)));
         if(code)winrt::throw_hresult(HRESULT_FROM_WIN32(code));DWORD providerClass=1;
         code=::RegSetValueExW(key.Value,L"Class",0,REG_DWORD,reinterpret_cast<BYTE const*>(&providerClass),sizeof(providerClass));
+        if(code)winrt::throw_hresult(HRESULT_FROM_WIN32(code));
+        code=::RegSetValueExW(key.Value,L"NanaBoxNetworkType",0,REG_DWORD,reinterpret_cast<BYTE const*>(&type),sizeof(type));
         if(code)winrt::throw_hresult(HRESULT_FROM_WIN32(code));
         auto order=Session::Open(L"SYSTEM\\CurrentControlSet\\Control\\NetworkProvider\\Order",false,KEY_READ|KEY_SET_VALUE|READ_CONTROL);
         auto previous=Session::Read(order,L"ProviderOrder");std::wstring updated=L"NanaBox.GuestFilesystem.Namespace";

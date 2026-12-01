@@ -1,0 +1,172 @@
+﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+#pragma once
+#include "RuntimeService.h"
+#include "Utils.h"
+#include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Xaml.Automation.h>
+#include <winrt/Windows.UI.Text.h>
+#include <winrt/Windows.UI.Xaml.Media.h>
+#include <functional>
+#include <memory>
+
+namespace NanaBox
+{
+class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRuntimeLifecycleView>
+{
+    using Json=nlohmann::json;
+    using Panel=winrt::Windows::UI::Xaml::Controls::StackPanel;
+    using Combo=winrt::Windows::UI::Xaml::Controls::ComboBox;
+    using Button=winrt::Windows::UI::Xaml::Controls::Button;
+    using TextBox=winrt::Windows::UI::Xaml::Controls::TextBox;
+    using TextBlock=winrt::Windows::UI::Xaml::Controls::TextBlock;
+    Combo Start,Stop;TextBox Delay,Timeout;
+    winrt::Windows::UI::Xaml::Controls::CheckBox Force;
+    Button Save,Refresh,Service,Remove,Upgrade;
+    TextBlock Status,Result,ServiceError;
+    Json Scope={{"ServiceName","NanaBox.Runtime"}};
+    std::string Id,State,Source;
+    std::wstring Configuration;
+    std::function<Json(Json const&)> Execute;
+    bool Chinese=false,Busy=false,Closed=false,Unknown=false,RemovalPending=false;
+    wchar_t const* Text(wchar_t const* en,wchar_t const* zh)const{return Chinese?zh:en;}
+    static void Identify(winrt::Windows::UI::Xaml::DependencyObject const& control,wchar_t const* id)
+    {winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(control,id);}
+    TextBlock Label(wchar_t const* en,wchar_t const* zh,bool heading=false)
+    {
+        TextBlock value;value.Text(Text(en,zh));value.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        if(heading){value.FontSize(17);value.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());}else value.Opacity(0.75);
+        return value;
+    }
+    static void Choice(Combo const& combo,wchar_t const* value,wchar_t const* label)
+    {winrt::Windows::UI::Xaml::Controls::ComboBoxItem item;item.Tag(winrt::box_value(value));item.Content(winrt::box_value(label));combo.Items().Append(item);}
+    static std::string Selected(Combo const& combo)
+    {return winrt::to_string(winrt::unbox_value<winrt::hstring>(combo.SelectedItem().as<winrt::Windows::UI::Xaml::Controls::ComboBoxItem>().Tag()));}
+    std::uint64_t Number(TextBox const& box,std::uint64_t minimum,std::uint64_t maximum)
+    {
+        auto text=winrt::to_string(box.Text());if(text.empty()||text.size()>5)throw winrt::hresult_invalid_argument(Text(L"Enter a number within the displayed range.",L"请输入显示范围内的数值。"));
+        std::uint64_t result=0;for(char ch:text){if(ch<'0'||ch>'9')throw winrt::hresult_invalid_argument(Text(L"Enter a whole number.",L"请输入整数。"));result=result*10+static_cast<unsigned>(ch-'0');}
+        if(result<minimum||result>maximum)throw winrt::hresult_invalid_argument(Text(L"Enter a number within the displayed range.",L"请输入显示范围内的数值。"));return result;
+    }
+    static void Caption(Button const& button,wchar_t glyph,winrt::hstring const& label)
+    {
+        namespace C=winrt::Windows::UI::Xaml::Controls;Panel row;row.Orientation(C::Orientation::Horizontal);row.Spacing(8);
+        C::FontIcon icon;icon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily(L"Segoe MDL2 Assets"));icon.Glyph(winrt::hstring(std::wstring(1,glyph)));icon.FontSize(15);
+        TextBlock text;text.Text(label);row.Children().Append(icon);row.Children().Append(text);button.Content(row);button.MinHeight(36);
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(button,label);
+    }
+    void Buttons()
+    {
+        Save.IsEnabled(!Busy&&!Closed&&!Unknown&&!RemovalPending);Refresh.IsEnabled(!Busy&&!Closed);Service.IsEnabled(!Busy&&!Closed);Upgrade.IsEnabled(!Busy&&!Closed);
+        Remove.IsEnabled(!Busy&&!Closed&&!Id.empty()&&!RemovalPending&&State=="Stopped");
+        Start.IsEnabled(!Busy&&!RemovalPending);Stop.IsEnabled(!Busy&&!RemovalPending);Delay.IsEnabled(!Busy&&!RemovalPending);Timeout.IsEnabled(!Busy&&!RemovalPending);Force.IsEnabled(!Busy&&!RemovalPending);
+        Caption(Save,L'\xE74E',Text(Id.empty()?L"Register and save policy":L"Save lifecycle policy",Id.empty()?L"注册并保存策略":L"保存启动与关闭策略"));
+    }
+    void Fill(Json const& inventory)
+    {
+        Json match;unsigned matches=0;
+        for(auto const& item:inventory.at("Machines"))
+        {
+            auto source=::GetAbsolutePath(winrt::to_hstring(item.at("SourcePath").get<std::string>()).c_str());
+            auto snapshot=::GetAbsolutePath(winrt::to_hstring(item.at("SnapshotPath").get<std::string>()).c_str());
+            if(!::_wcsicmp(source.c_str(),Configuration.c_str())||!::_wcsicmp(snapshot.c_str(),Configuration.c_str())){match=item;++matches;}
+        }
+        if(matches>1)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME),L"More than one service registration matches this configuration.");
+        Id.clear();State.clear();Unknown=false;RemovalPending=false;
+        ServiceError.Text(L"");ServiceError.Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed);
+        if(matches)
+        {
+            Id=match.at("Id").get<std::string>();State=match.value("State",std::string("Unknown"));RemovalPending=match.value("PendingAction",std::string())=="Unregister";
+            Scope={{"ServiceName",match.at("ServiceName")},{"Root",match.at("Root")}};Source=match.at("SourcePath").get<std::string>();
+            auto lastError=match.value("LastError",std::string());
+            if(!lastError.empty())
+            {
+                ServiceError.Text(winrt::hstring(Text(L"Last service error: ",L"上次服务错误："))+winrt::to_hstring(lastError));
+                ServiceError.Visibility(winrt::Windows::UI::Xaml::Visibility::Visible);
+            }
+            auto policy=match.at("Policy");auto start=policy.value("StartAction",std::string("Nothing"));auto stop=policy.value("StopAction",std::string("Shutdown"));
+            Start.SelectedIndex(start=="Start"?2:start=="StartIfRunning"?1:0);Stop.SelectedIndex(stop=="Save"?1:stop=="TurnOff"?2:0);
+            Delay.Text(winrt::to_hstring(policy.value("StartDelaySeconds",0u)));Timeout.Text(winrt::to_hstring(policy.value("StopTimeoutSeconds",120u)));Force.IsChecked(policy.value("ForceOnTimeout",false));
+            auto phase=State=="Running"?Text(L"Running",L"运行中"):State=="Stopped"?Text(L"Stopped",L"已停止"):State=="Paused"?Text(L"Paused",L"已暂停"):Text(L"Transitioning or unavailable",L"状态变化中或暂不可用");
+            if(RemovalPending)phase=Text(L"Removing registration",L"正在移除登记");
+            Status.Text(winrt::hstring(Text(L"Registered with ",L"已注册到 "))+winrt::to_hstring(match.at("ServiceName").get<std::string>())+L" · "+phase);
+        }
+        else
+        {
+            Unknown=!inventory.value("UnavailableServices",Json::array()).empty();
+            Status.Text(Text(Unknown?L"Some services are unavailable; refresh before registering this VM.":L"This saved configuration is not registered for host-managed startup.",Unknown?L"部分服务暂不可用，请刷新确认后再注册此虚拟机。":L"此已保存配置尚未注册宿主机自动启动。"));
+        }
+        Buttons();
+    }
+    winrt::fire_and_forget Run(std::string action)
+    {
+        if(Busy||Closed)co_return;auto lifetime=shared_from_this();auto ui=winrt::apartment_context();
+        Json request=Scope;
+        try
+        {
+            if(action=="Save")
+            {
+                request["Action"]=Id.empty()?"Register":"Policy";
+                request["Policy"]={{"StartAction",Selected(Start)},{"StopAction",Selected(Stop)},
+                    {"StartDelaySeconds",Number(Delay,0,86400)},{"StopTimeoutSeconds",Number(Timeout,1,600)},
+                    {"ForceOnTimeout",static_cast<bool>(Force.IsChecked())&&Force.IsChecked().Value()}};
+                if(Id.empty())request["ConfigurationPath"]=Source;else request["Id"]=Id;
+            }
+            else {request["Action"]=action;if(action=="Upgrade")request["Confirmed"]=true;if(action=="Unregister")request["Id"]=Id;}
+        }
+        catch(...){Result.Text(winrt::hresult_error(winrt::to_hresult()).message());co_return;}
+        Busy=true;Buttons();Result.Text(Text(L"Working…",L"正在处理…"));winrt::hstring error;
+        try
+        {
+            co_await winrt::resume_background();
+            if(action!="Refresh")
+            {
+                auto result=Execute(request);if(!result.value("Success",false))throw winrt::hresult_error(E_FAIL,L"The runtime service operation failed.");
+            }
+            auto inventory=Execute({{"Action","Discover"}});if(!inventory.value("Success",false))throw winrt::hresult_error(E_FAIL,L"Runtime service discovery failed.");
+            co_await ui;if(!Closed){Fill(inventory);Result.Text(action=="Unregister"?Text(L"Removal requested. Refresh until this VM is no longer registered.",L"已请求移除登记，请刷新至此虚拟机不再显示为已注册。"):Text(L"Ready.",L"已就绪。"));}
+        }
+        catch(winrt::hresult_error const& failure){error=failure.message();}catch(std::exception const& failure){error=winrt::to_hstring(failure.what());}catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
+        co_await ui;if(!Closed){Busy=false;if(!error.empty())Result.Text(error);Buttons();}
+    }
+    void Confirmation(Button const& button,std::string action,wchar_t const* en,wchar_t const* zh,wchar_t const* acceptEn,wchar_t const* acceptZh)
+    {
+        namespace C=winrt::Windows::UI::Xaml::Controls;
+        C::Flyout flyout;Panel panel;panel.Spacing(14);auto note=Label(en,zh);note.MaxWidth(420);panel.Children().Append(note);
+        Button accept;accept.Content(winrt::box_value(Text(acceptEn,acceptZh)));accept.HorizontalAlignment(winrt::Windows::UI::Xaml::HorizontalAlignment::Right);panel.Children().Append(accept);flyout.Content(panel);button.Flyout(flyout);
+        std::weak_ptr<NativeRuntimeLifecycleView> weak=shared_from_this();accept.Click([weak,flyout,action](auto const&,auto const&){flyout.Hide();if(auto self=weak.lock())self->Run(action);});
+    }
+    void Build()
+    {
+        namespace C=winrt::Windows::UI::Xaml::Controls;Root.Spacing(20);
+        Panel registration;registration.Spacing(8);registration.Children().Append(Label(L"Host runtime service",L"宿主机运行服务",true));
+        Status.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);registration.Children().Append(Status);
+        ServiceError.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);Identify(ServiceError,L"NativeRuntimeLastServiceError");ServiceError.Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed);registration.Children().Append(ServiceError);
+        registration.Children().Append(Label(L"Policies use the saved VM configuration and work independently of connection windows. Save device settings before registering. Installation and upgrades require administrator privileges.",L"策略使用已保存的虚拟机配置，不依赖连接窗口。请先保存设备设置再注册。安装与升级需要管理员权限。"));
+        Caption(Service,L'\xE713',Text(L"Install a stopped service",L"安装已停止的服务"));Identify(Service,L"NativeRuntimeInstall");registration.Children().Append(Service);
+        Caption(Upgrade,L'\xE898',Text(L"Upgrade runtime service…",L"升级运行服务…"));Identify(Upgrade,L"NativeRuntimeUpgrade");registration.Children().Append(Upgrade);
+        Confirmation(Upgrade,"Upgrade",L"Upgrade applies every registered VM's configured stop policy, then restarts the service and applies startup policies. Continue?",L"升级会先对已注册虚拟机执行其关闭策略，然后重启服务并应用启动策略。是否继续？",L"Upgrade service",L"升级服务");Root.Children().Append(registration);
+        Panel startup;startup.Spacing(8);startup.Children().Append(Label(L"When the host starts",L"宿主机启动时",true));
+        Choice(Start,L"Nothing",Text(L"Do not start automatically",L"不自动启动"));Choice(Start,L"StartIfRunning",Text(L"Start if previously running",L"恢复此前运行的虚拟机"));Choice(Start,L"Start",Text(L"Always start",L"始终自动启动"));Start.SelectedIndex(0);Start.HorizontalAlignment(winrt::Windows::UI::Xaml::HorizontalAlignment::Stretch);Identify(Start,L"NativeRuntimeStartPolicy");startup.Children().Append(Start);
+        Delay.Header(winrt::box_value(Text(L"Startup delay (seconds, 0–86400)",L"启动延迟（秒，0–86400）")));Delay.Text(L"0");Identify(Delay,L"NativeRuntimeStartDelay");startup.Children().Append(Delay);Root.Children().Append(startup);
+        Panel shutdown;shutdown.Spacing(8);shutdown.Children().Append(Label(L"When the host shuts down",L"宿主机关机时",true));
+        Choice(Stop,L"Shutdown",Text(L"Shut down the guest normally",L"正常关闭客体系统"));Choice(Stop,L"Save",Text(L"Save execution state",L"保存执行状态"));Choice(Stop,L"TurnOff",Text(L"Force power off",L"强制关闭电源"));Stop.SelectedIndex(0);Stop.HorizontalAlignment(winrt::Windows::UI::Xaml::HorizontalAlignment::Stretch);Identify(Stop,L"NativeRuntimeStopPolicy");shutdown.Children().Append(Stop);
+        shutdown.Children().Append(Label(L"Normal shutdown needs guest support. Saved state may be unavailable with GPU-PV or passthrough devices.",L"正常关机需要客体支持。GPU-PV 或直通设备可能无法保存执行状态。"));
+        Timeout.Header(winrt::box_value(Text(L"Shutdown timeout (seconds, 1–600)",L"关闭超时（秒，1–600）")));Timeout.Text(L"120");Identify(Timeout,L"NativeRuntimeStopTimeout");shutdown.Children().Append(Timeout);
+        Force.Content(winrt::box_value(Text(L"Allow forced power-off after timeout",L"超时后允许强制断电")));Force.IsChecked(false);Identify(Force,L"NativeRuntimeForceOnTimeout");shutdown.Children().Append(Force);Root.Children().Append(shutdown);
+        Panel actions;actions.Orientation(C::Orientation::Horizontal);actions.Spacing(8);Identify(Save,L"NativeRuntimeSavePolicy");Caption(Refresh,L'\xE72C',Text(L"Refresh status",L"刷新状态"));Identify(Refresh,L"NativeRuntimeRefresh");actions.Children().Append(Save);actions.Children().Append(Refresh);Root.Children().Append(actions);
+        Panel removal;removal.Spacing(8);removal.Children().Append(Label(L"Remove host registration",L"移除宿主机登记",true));removal.Children().Append(Label(L"Stop the VM first. Removing its registration keeps its configuration and disks, and withdraws its service-approved guest-file access.",L"请先停止虚拟机。移除登记会保留配置与磁盘，并撤销此服务登记批准的客体文件访问。"));
+        Caption(Remove,L'\xE74D',Text(L"Remove registration…",L"移除登记…"));Identify(Remove,L"NativeRuntimeUnregister");removal.Children().Append(Remove);Confirmation(Remove,"Unregister",L"Remove this stopped VM from the host runtime service? Its files and disks will be kept.",L"从宿主机运行服务移除此已停止的虚拟机登记？配置与磁盘将保留。",L"Remove registration",L"移除登记");Root.Children().Append(removal);
+        Result.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);Identify(Result,L"NativeRuntimeResult");Root.Children().Append(Result);
+        std::weak_ptr<NativeRuntimeLifecycleView> weak=shared_from_this();
+        Save.Click([weak](auto const&,auto const&){if(auto self=weak.lock())self->Run("Save");});Refresh.Click([weak](auto const&,auto const&){if(auto self=weak.lock())self->Run("Refresh");});Service.Click([weak](auto const&,auto const&){if(auto self=weak.lock())self->Run("Install");});
+        try{Save.Style(winrt::Windows::UI::Xaml::Application::Current().Resources().Lookup(winrt::box_value(L"AccentButtonStyle")).as<winrt::Windows::UI::Xaml::Style>());}catch(...){}
+        Root.Unloaded([weak](auto const&,auto const&){if(auto self=weak.lock())self->Closed=true;});Buttons();
+    }
+public:
+    Panel Root;
+    static std::shared_ptr<NativeRuntimeLifecycleView> Create(std::wstring const& configuration,std::function<Json(Json const&)> execute)
+    {
+        auto view=std::make_shared<NativeRuntimeLifecycleView>();view->Configuration=::GetAbsolutePath(configuration);view->Source=winrt::to_string(view->Configuration);view->Execute=std::move(execute);view->Chinese=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;view->Build();view->Run("Refresh");return view;
+    }
+};
+}

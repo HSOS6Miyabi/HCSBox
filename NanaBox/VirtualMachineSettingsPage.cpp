@@ -32,6 +32,7 @@
 #include "HcsStoppedOwnership.h"
 #include "HcnDiagnosticView.h"
 #include "NativeCheckpointPolicyView.h"
+#include "NativeRuntimeLifecycleView.h"
 #include "HcsComputeOptionsView.h"
 #include "HcsGuestServicesOptionsView.h"
 #include "HcsNetworkAdapterOptionsView.h"
@@ -1419,6 +1420,16 @@ namespace winrt::NanaBox::implementation
         this->HcsTypedOptionsContainer().Children().Clear();
         this->HcsTypedOptionsContainer().Children().Append(this->m_HcsComputeOptions->Root);
         this->HcsTypedOptionsContainer().Children().Append(this->m_HcsGuestServices->Root);
+        this->NativeRuntimeLifecycleContainer().Children().Clear();
+        if(!this->m_HostOnly&&!this->m_ConfigurationFilePath.empty())
+        {
+            auto runtimeOperations=this->m_HostOperations;
+            this->m_NativeRuntimeLifecycle=::NanaBox::NativeRuntimeLifecycleView::Create(this->m_ConfigurationFilePath,
+                [runtimeOperations](nlohmann::json const& request)
+                {return runtimeOperations->RuntimeServiceAction?nlohmann::json::parse(runtimeOperations->RuntimeServiceAction(request.dump())):
+                    ::NanaBox::ExecuteRuntimeServiceAction(request);});
+            this->NativeRuntimeLifecycleContainer().Children().Append(this->m_NativeRuntimeLifecycle->Root);
+        }
         this->PopulateControls();
         this->ConfigurationStatusTextBox().Text(::GetSettingsString(L"ConfigurationLoaded"));
     }
@@ -1820,7 +1831,7 @@ namespace winrt::NanaBox::implementation
                 this->SectionNetwork(), this->SectionShares(), this->SectionSession(),
                 this->SectionSerial(), this->SectionGuestTools(), this->SectionHostManagement(),
                 this->SectionVmms(), this->SectionHcn(), this->SectionAdvanced(),
-                this->SectionSecurity(), this->SectionFirmware()
+                this->SectionSecurity(), this->SectionFirmware(), this->SectionNativeLifecycle()
             };
             for (auto const& Section : Sections)
                 Section.Visibility(Section == Entry.Section
@@ -1981,6 +1992,7 @@ namespace winrt::NanaBox::implementation
             return Node;
         };
         auto General = Add(L"TabGeneral", ::GetSettingsString(L"TabGeneral.Content"), this->SectionGeneral());
+        Add(L"TabNativeLifecycle", PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE?L"启动与关闭":L"Startup and shutdown", this->SectionNativeLifecycle(), General);
         if (!this->m_MainWindow)
         {
             Add(L"TabSecurity", ::GetSettingsString(L"TabSecurity.Content"), this->SectionSecurity(), General);

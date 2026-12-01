@@ -254,6 +254,7 @@
     <ClInclude Include="NativeCheckpointListing.h" />
     <ClInclude Include="CheckpointStorageLocation.h" />
     <ClInclude Include="NativeCheckpointPolicyView.h" />
+    <ClInclude Include="NativeRuntimeLifecycleView.h" />
     <ClInclude Include="HcsConfigurationOptions.h" />
     <ClInclude Include="HcsComputeOptions.h" />
     <ClInclude Include="HcsNamespaceApi.h" />

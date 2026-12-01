@@ -49,6 +49,7 @@ namespace
     using ServiceHandle = winrt::handle_type<ServiceHandleTraits>;
     constexpr wchar_t ServiceSecurity[] = L"O:BAG:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
     constexpr DWORD WakeControl = 128;
+
     struct Descriptor
     {
         PSECURITY_DESCRIPTOR Value = nullptr;
@@ -592,6 +593,33 @@ namespace
         else if (ControlCode != SERVICE_CONTROL_INTERROGATE) return ERROR_CALL_NOT_IMPLEMENTED;
         return NO_ERROR;
     }
+    void UnregisterStoppedProfile(Catalog const& store,Json const& profile,std::uint64_t sequence)
+    {
+        auto id=profile.at("Id").get<std::string>();(void)NanaBox::CanonicalNativeCheckpointId(id);
+        auto snapshot=store.Root/(std::wstring(winrt::to_hstring(id))+L".7b");
+        if(::_wcsicmp(snapshot.c_str(),winrt::to_hstring(profile.at("SnapshotPath").get<std::string>()).c_str()))
+            throw winrt::hresult_access_denied();
+        auto guard=RequireProtectedStorage(snapshot);
+        auto configuration=NanaBox::DeserializeConfiguration(NanaBox::RuntimeStorage::ReadProtectedText(snapshot,16*1024*1024));
+        if(configuration.Name!=profile.at("Name").get<std::string>())throw winrt::hresult_access_denied();
+        NanaBox::HcsStoppedOwnership owner(configuration);
+        NanaBox::CheckpointArtifactStore::Guard publication;
+        store.Edit([&](Json& data)
+        {
+            auto& machines=data.at("Machines");
+            for(auto entry=machines.begin();entry!=machines.end();++entry)if(entry->at("Id")==id)
+            {
+                if(entry->value("RequestSequence",0ULL)!=sequence||entry->value("PendingAction",std::string())!="Unregister"||
+                    entry->value("Phase",std::string())!="Stopped"||entry->value("ProcessId",0UL))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The registered VM changed or is still owned by a runtime.");
+                // Keep snapshots, source configurations, checkpoint references
+                // and disks. Removing the protected entry also withdraws its
+                // file-access approval from subsequent broker authorization.
+                machines.erase(entry);return;
+            }
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        },false);
+    }
     void Supervise(Context& State)
     {
         std::map<std::string, Worker> Workers;
@@ -737,10 +765,31 @@ namespace
                 }
                 auto Action = Profile.value("PendingAction", "");
                 auto Sequence = Profile.value("RequestSequence", 0ULL);
-                bool Current = true;
+                bool Current = false;
                 State.Store.Edit([&](Json& Latest) { for (auto const& Entry : Latest["Machines"]) if (Entry.at("Id") == Id)
                     Current = Entry.value("RequestSequence", 0ULL) == Sequence; });
                 if (!Current) continue;
+                if(Action=="Unregister")
+                {
+                    // The supervisor owns delayed startup and worker adoption;
+                    // serialize removal here instead of erasing a profile from
+                    // a controller thread while an old startup copy is in use.
+                    Delayed.erase(Id);
+                    try
+                    {
+                        if(Found!=Workers.end()&&Alive(Found->second))
+                            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"Stop the virtual machine before unregistering it.");
+                        UnregisterStoppedProfile(State.Store,Profile,Sequence);
+                        Workers.erase(Id);Reconnecting.erase(Id);
+                    }
+                    catch(...)
+                    {
+                        auto error=winrt::to_string(Mile::WinRT::ToHResultError().message());
+                        State.Store.Patch(Id,[&](Json& entry)
+                        {if(entry.value("RequestSequence",0ULL)==Sequence){entry["LastError"]=error;entry["PendingAction"]="";}});
+                    }
+                    continue;
+                }
                 if (Action == "Start") Delayed[Id] = ::GetTickCount64();
                 if (Action == "Stop")
                 {
@@ -806,7 +855,12 @@ namespace
             // Discovery failure must not prevent VM startup/shutdown management.
             // A squatted endpoint is not permission to replace another listener.
             State.Store.Edit([&](Json& Data)
-            {Data["GuestFilesystemDiscovery"]={{"Available",bool(Inventory)}, {"HResult",static_cast<std::uint32_t>(InventoryError)}};
+            {FILETIME created{},exited{},kernel{},user{};
+                winrt::check_bool(::GetProcessTimes(::GetCurrentProcess(),&created,&exited,&kernel,&user));
+                Data["ServiceCapabilities"]={{"Version",1},{"ProcessId",::GetCurrentProcessId()},
+                    {"CreationTime",(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime},
+                    {"QueuedUnregisterV1",true}};
+                Data["GuestFilesystemDiscovery"]={{"Available",bool(Inventory)}, {"HResult",static_cast<std::uint32_t>(InventoryError)}};
                 Data["GuestFilesystemMaintenance"]={{"Available",bool(Maintenance)},{"HResult",static_cast<std::uint32_t>(MaintenanceError)}};});
             Supervise(State);Maintenance.reset();Inventory.reset();State.Report(SERVICE_STOPPED);
         }
@@ -1021,7 +1075,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                     Json row{{"Id", id}, {"ServiceName", winrt::to_string(name)}, {"Root", winrt::to_string(store.Root.wstring())},
                         {"Name", profile.at("Name")}, {"SourcePath", profile.at("SourcePath")},
                         {"SnapshotPath", winrt::to_string(snapshot.wstring())}, {"Policy", profile.at("Policy")},
-                        {"State", "Unknown"}, {"StateVerified", false}, {"LastError", profile.value("LastError", std::string())}};
+                        {"State", "Unknown"}, {"StateVerified", false}, {"PendingAction", profile.value("PendingAction", std::string())}, {"LastError", profile.value("LastError", std::string())}};
                     auto pid = profile.value("ProcessId", 0UL);
                     if (!pid && profile.value("Phase", std::string()) == "Stopped") row["State"] = "Stopped";
                     if (::GetTickCount64() < deadline && pid)
@@ -1059,6 +1113,11 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
 nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
 {
     if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
+    if(Request.at("Action")=="Discover")
+    {
+        if(Request.size()!=1)throw winrt::hresult_invalid_argument();
+        return DiscoverRuntimeServiceMachines();
+    }
     if(Request.at("Action")=="GuestFilesystemMaintenance")
     {
         for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Operation")throw winrt::hresult_invalid_argument();
@@ -1270,15 +1329,54 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
         if (!Found) throw winrt::hresult_invalid_argument(L"Managed virtual machine was not found.");
         return {{"Success", true}, {"Id", Id}, {"GuestFilesystemApproval", Approval}, {"Applied", false}};
     }
-    if (Action == "Start" || Action == "Stop" || Action == "Policy")
+    if (Action == "Start" || Action == "Stop" || Action == "Policy" || Action == "Unregister")
     {
         // Verify SCM ownership before recording an operation that a later
         // supervisor could execute, not only when waking the service afterward.
-        auto RegistrationGuard = OpenService(Store, SERVICE_QUERY_CONFIG);
+        auto RegistrationGuard = OpenService(Store, SERVICE_QUERY_CONFIG |
+            (Action=="Unregister"?SERVICE_QUERY_STATUS|SERVICE_USER_DEFINED_CONTROL:0));
+        winrt::handle capabilityProcess;
+        DWORD capabilityPid=0;std::uint64_t capabilityCreation=0;
+        if(Action=="Unregister")
+        {
+            for(auto const& [key,value]:Request.items())
+                if(key!="Action"&&key!="Root"&&key!="ServiceName"&&key!="Id")throw winrt::hresult_invalid_argument();
+            auto state=ServiceState(RegistrationGuard.get());
+            if(state.dwCurrentState!=SERVICE_RUNNING||!state.dwProcessId)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                    L"Start or upgrade this runtime service to a version supporting safe VM unregistration before removing a registration.");
+            capabilityPid=state.dwProcessId;
+            capabilityProcess.attach(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,capabilityPid));
+            winrt::check_pointer(capabilityProcess.get());
+            FILETIME created{},exited{},kernel{},user{};
+            winrt::check_bool(::GetProcessTimes(capabilityProcess.get(),&created,&exited,&kernel,&user));
+            capabilityCreation=(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime;
+        }
         auto Id = Request.at("Id").get<std::string>(); bool Found = false;
-        Store.Edit([&](Json& Data) { for (auto& Entry : Data["Machines"]) if (Entry.at("Id") == Id)
+        Store.Edit([&](Json& Data) {
+            if(Action=="Unregister")
+            {
+                // ControlService acknowledges dispatch, not HandlerEx support.
+                // Trust only a protected advertisement from this exact live
+                // SCM process, under the same catalog lock as the queued edit.
+                auto state=ServiceState(RegistrationGuard.get());
+                auto capabilities=Data.value("ServiceCapabilities",Json::object());
+                if(state.dwCurrentState!=SERVICE_RUNNING||state.dwProcessId!=capabilityPid||
+                    ::WaitForSingleObject(capabilityProcess.get(),0)!=WAIT_TIMEOUT||
+                    capabilities.value("Version",0)!=1||!capabilities.value("QueuedUnregisterV1",false)||
+                    capabilities.value("ProcessId",0UL)!=capabilityPid||
+                    capabilities.value("CreationTime",0ULL)!=capabilityCreation)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                        L"Upgrade the running runtime service before unregistering this VM.");
+            }
+            for (auto& Entry : Data["Machines"]) if (Entry.at("Id") == Id)
         {
             Found = true;
+            if(Action!="Unregister"&&Entry.value("PendingAction",std::string())=="Unregister")
+                throw winrt::hresult_error(E_PENDING,L"Finish the pending VM unregistration before changing lifecycle policy or power state.");
+            if(Action=="Unregister"&&(Entry.value("Phase",std::string())!="Stopped"||Entry.value("ProcessId",0UL)||
+                !Entry.value("PendingAction",std::string()).empty()))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"Stop this registered VM and finish pending actions before unregistering it.");
             if (Action == "Policy") Entry["Policy"] = NormalizePolicy(Request.at("Policy"));
             else { Entry["PendingAction"] = Action; Entry["RequestSequence"] = Entry.value("RequestSequence", 0ULL) + 1; }
             break;

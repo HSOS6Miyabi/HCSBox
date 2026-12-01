@@ -2,6 +2,7 @@
 #pragma once
 #include "HcsComputeOptions.h"
 #include "NanaBox.Configuration.Parser.h"
+#include "ScsiTopology.h"
 #include "HcsGuestServicesOptions.h"
 #include "HcsNetworkAdapterOptions.h"
 #include "HcsNamespaceIdentity.h"
@@ -62,6 +63,23 @@ namespace NanaBox
             FromChipsetInformationConfiguration(active.ChipsetInformation)!=
                 FromChipsetInformationConfiguration(desired.ChipsetInformation))return false;
         if(!SameHcsNamespaceIdentity(active.HcsIdentity,desired.HcsIdentity))return false;
+        if(active.Gpu.EnableHostDriverStore!=desired.Gpu.EnableHostDriverStore||
+            active.StorageIopsMaximum!=desired.StorageIopsMaximum||active.StorageBandwidthMaximum!=desired.StorageBandwidthMaximum||
+            active.VideoMonitor.HorizontalResolution!=desired.VideoMonitor.HorizontalResolution||
+            active.VideoMonitor.VerticalResolution!=desired.VideoMonitor.VerticalResolution||
+            active.SaveStateFile!=desired.SaveStateFile)return false;
+        std::set<std::string> activeControllers,desiredControllers;
+        for(auto const& controller:active.ScsiControllers)activeControllers.emplace(ScsiControllerKey(controller.Id));
+        for(auto const& controller:desired.ScsiControllers)desiredControllers.emplace(ScsiControllerKey(controller.Id));
+        if(activeControllers!=desiredControllers)return false;
+        auto sameSet=[](auto first,auto second)
+        {std::sort(first.begin(),first.end());std::sort(second.begin(),second.end());return first==second;};
+        if(active.MirroredNetworking!=desired.MirroredNetworking||active.MirroredAutoReservePorts!=desired.MirroredAutoReservePorts||
+            active.MirroredBindCoordination!=desired.MirroredBindCoordination||active.MirroredDnsTunneling!=desired.MirroredDnsTunneling||
+            active.MirroredLoopback!=desired.MirroredLoopback||active.MirroredHostAddressLoopback!=desired.MirroredHostAddressLoopback||
+            active.MirroredFirewallCreatorId!=desired.MirroredFirewallCreatorId||
+            !sameSet(active.MirroredTcpPorts,desired.MirroredTcpPorts)||!sameSet(active.MirroredUdpPorts,desired.MirroredUdpPorts)||
+            !sameSet(active.MirroredIgnoredPorts,desired.MirroredIgnoredPorts))return false;
         auto activeCompute=active.ComputeOptions.Configured?FromHcsComputeOptions(active.ComputeOptions):FromHcsComputeOptions(HcsComputeOptions{});
         auto desiredCompute=desired.ComputeOptions.Configured?FromHcsComputeOptions(desired.ComputeOptions):FromHcsComputeOptions(HcsComputeOptions{});
         if(active.ComputeOptions.Configured!=desired.ComputeOptions.Configured||activeCompute!=desiredCompute||

@@ -826,6 +826,26 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
     if(!NanaBox::SameRunningHcsCreationOptions(this->m_Configuration,Configuration))
         throw winrt::hresult_illegal_method_call(
             L"These HCS device, processor or memory options require a full VM shutdown and startup. The live devices were not changed.");
+    // Reject unsupported network edits before memory, GPU, port, storage or
+    // artifact-reference changes can produce an unpersisted partial reload.
+    bool NetworkChanged = Configuration.NetworkAdapters.size() != this->m_Configuration.NetworkAdapters.size();
+    for (auto const& Adapter : Configuration.NetworkAdapters)
+    {
+        auto Previous = std::find_if(this->m_Configuration.NetworkAdapters.begin(), this->m_Configuration.NetworkAdapters.end(),
+            [&](auto const& Entry) { return Entry.EndpointId == Adapter.EndpointId; });
+        bool changed = Previous == this->m_Configuration.NetworkAdapters.end() ||
+            !NanaBox::SameNetworkAdapter(*Previous, Adapter) ||
+            (this->m_NetworkDeviceIds.count(Adapter.EndpointId) != 0) != (Adapter.Connected || Adapter.RetainDisconnectedDevice) ||
+            this->m_UnverifiedNetworkAdapters.count(Adapter.EndpointId);
+        if (changed)
+        {
+            NetworkChanged = true;
+            // Preflight every addition before removing any existing NIC.
+            (void)NanaBox::RequireSafeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor,
+                Adapter.Connected, Adapter.PortSettings.Configured);
+        }
+    }
+    if (NetworkChanged) NanaBox::RequireRunningNetworkDeviceChange(this->m_VirtualMachinePaused);
     if(this->m_CheckpointArtifactRuntimeLease.empty())throw winrt::hresult_illegal_method_call(L"Restart this runtime before changing tracked storage references.");
     CheckpointArtifactRegistry artifactRegistry;auto workingDirectory=CheckpointArtifactWorkingDirectory();
     RegisterCheckpointConfigurationImports(artifactRegistry,this->m_ConfigurationFilePath,Configuration,workingDirectory);
@@ -942,24 +962,6 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
         {
             Report(winrt::to_hstring(std::string(Operation) + " network adapter " + Adapter.EndpointId).c_str());
         };
-        bool NetworkChanged = Configuration.NetworkAdapters.size() != this->m_Configuration.NetworkAdapters.size();
-        for (auto const& Adapter : Configuration.NetworkAdapters)
-        {
-            auto Previous = std::find_if(this->m_Configuration.NetworkAdapters.begin(), this->m_Configuration.NetworkAdapters.end(),
-                [&](auto const& Entry) { return Entry.EndpointId == Adapter.EndpointId; });
-            bool changed = Previous == this->m_Configuration.NetworkAdapters.end() ||
-                !NanaBox::SameNetworkAdapter(*Previous, Adapter) ||
-                (this->m_NetworkDeviceIds.count(Adapter.EndpointId) != 0) != (Adapter.Connected || Adapter.RetainDisconnectedDevice) ||
-                this->m_UnverifiedNetworkAdapters.count(Adapter.EndpointId);
-            if (changed)
-            {
-                NetworkChanged = true;
-                // Preflight every addition before removing any existing NIC.
-                (void)NanaBox::RequireSafeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor,
-                    Adapter.Connected, Adapter.PortSettings.Configured);
-            }
-        }
-        if (NetworkChanged) NanaBox::RequireRunningNetworkDeviceChange(this->m_VirtualMachinePaused);
         this->m_Configuration.NetworkAdapters = NanaBox::ReconcileNetworkAdapters(
             this->m_Configuration.NetworkAdapters, Configuration.NetworkAdapters,
             [&](NanaBox::NetworkAdapterConfiguration& Adapter)

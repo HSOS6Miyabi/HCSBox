@@ -183,3 +183,39 @@ RAM continuation, guest production consistency or crash recovery. These remain
 separate isolated integration gates.
 
 SCM references: [ChangeServiceConfigW](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-changeserviceconfigw), [QueryServiceStatusEx](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryservicestatusex).
+
+### Remove a VM registration
+
+`{"Action":"Unregister","Id":"<managed-id>"}` queues removal through the
+owning supervisor. The VM must already be stopped with no pending action. The
+supervisor cancels its delayed startup, independently proves that the HCS identity
+is absent and then removes the exact catalog entry. It never stops or forces a
+running guest to make removal succeed. Source/snapshot configurations, checkpoint
+references and disks remain available; the removed entry's guest-file approval
+can no longer authorize new broker requests.
+
+A protected catalog capability record rejects supervisors that predate safe
+queued removal before recording the request. The client pins the SCM process
+and verifies its PID and creation time against the live supervisor's record
+under the catalog edit lock; a record left by an earlier process grants no
+capability. SCM control dispatch success is not a feature acknowledgment.
+The current supervisor must be running. Poll the
+catalog until the ID is absent; acceptance is not completion. While removal is
+pending, power and policy changes are refused. A failed absence/ownership check
+retains the registration and reports its error.
+### Lifecycle settings UI
+
+Open **General & system → Startup and shutdown** for the saved NanaBox
+configuration. The page discovers its existing protected registration, displays
+runtime status and groups host-start and host-shutdown policies separately.
+Choose startup behavior, delay, stop behavior, timeout and explicit force-on-timeout
+policy, then register/save the policy. These settings belong to the native runtime
+service; they do not configure VMMS automatic actions.
+
+Service installation, confirmed service upgrade, status refresh and confirmed
+removal of a stopped VM registration are available on the same page. Upgrade
+confirmation explains that all VMs owned by that service use their configured stop
+and startup policies. Removal is queued; refresh until the registration disappears.
+No service name, JSON action or private configuration path needs to be typed.
+The native administrative `Discover` action returns the same verified cross-service
+inventory used by this page.

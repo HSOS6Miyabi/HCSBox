@@ -140,6 +140,9 @@
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
         <TextBlock x:Name="SectionHeading" Text="General &amp; system" FontSize="22" FontWeight="SemiBold" Margin="24,16,24,4" TextWrapping="Wrap" AutomationProperties.AutomationId="SectionHeading" />
+        <ScrollViewer Grid.Row="1" x:Name="SectionNativeLifecycle" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="NativeRuntimeLifecycleContainer" Padding="24,12,24,20" MaxWidth="920" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="NativeRuntimeLifecycleContainer" />
+        </ScrollViewer>
         <ScrollViewer Grid.Row="1" x:Name="SectionGeneral" Visibility="Visible" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <StackPanel Padding="24,12,24,20" Spacing="8" MaxWidth="920" HorizontalAlignment="Stretch">
 

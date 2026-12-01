@@ -18,6 +18,7 @@ namespace NanaBox
     class MainWindow;
     class StructuredSettingsEditor;
     class NativeCheckpointPolicyView;
+    class NativeRuntimeLifecycleView;
     class HcsComputeOptionsView;
     class HcsGuestServicesOptionsView;
     class HcsNetworkAdapterOptionsView;
@@ -258,6 +259,7 @@ namespace winrt::NanaBox::implementation
         std::shared_ptr<::NanaBox::SettingsHostOperations> m_HostOperations;
         std::shared_ptr<::NanaBox::StructuredSettingsEditor> m_NetworkEditor, m_HcnEditor, m_QueryEditor, m_SystemEditor;
         std::shared_ptr<::NanaBox::NativeCheckpointPolicyView> m_NativeCheckpointPolicy;
+        std::shared_ptr<::NanaBox::NativeRuntimeLifecycleView> m_NativeRuntimeLifecycle;
         std::shared_ptr<::NanaBox::HcsComputeOptionsView> m_HcsComputeOptions;
         std::shared_ptr<::NanaBox::HcsGuestServicesOptionsView> m_HcsGuestServices;
         bool m_GuestToolsRunning = false;

@@ -236,6 +236,7 @@
     <ClInclude Include="NativeCheckpointListing.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="CheckpointStorageLocation.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="NativeCheckpointPolicyView.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="NativeRuntimeLifecycleView.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsConfigurationOptions.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsComputeOptions.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsNamespaceApi.h"><Filter>HostCompute</Filter></ClInclude>

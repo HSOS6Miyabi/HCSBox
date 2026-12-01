@@ -244,6 +244,7 @@
     <ClInclude Include="ScsiTopology.h" />
     <ClInclude Include="PhysicalDiskPreflight.h" />
     <ClInclude Include="NetworkPortSettings.h" />
+    <ClInclude Include="NetworkPortCimSettings.h" />
     <ClInclude Include="CheckpointTree.h" />
     <ClInclude Include="CheckpointTreeView.h" />
     <ClInclude Include="NativeCheckpointCoordinator.h" />
@@ -495,6 +496,10 @@
     <ClInclude Include="HcsLayerManagement.h" />
     <ClInclude Include="HcsLayerDiskManagement.h" />
     <ClInclude Include="HcsLayerCommand.h" />
+    <ClInclude Include="HcsContainerConfiguration.h" />
+    <ClInclude Include="HcsContainerCatalog.h" />
+    <ClInclude Include="HcsContainerManagement.h" />
+    <ClInclude Include="HcsContainerCommand.h" />
     <ClInclude Include="HcsLayerVirtualDisk.h" />
     <ClInclude Include="HcsLayerView.h" />
     <ClInclude Include="HcnGuestNetworkNotifications.h" />

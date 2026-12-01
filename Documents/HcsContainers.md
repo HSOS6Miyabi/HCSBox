@@ -1,0 +1,65 @@
+# Managed HCS containers
+
+NanaBox exposes a typed native management workflow for **process-isolated Windows containers**. It has its own registrations, kernel identities, runtime epochs and retained operation journal. VM configuration and Additional HCS JSON do not register or manage containers.
+
+The administrative entry points are `HcsContainers::Execute` and `--manage-container <absolute-request.json> <new-absolute-report.json>`. Both use the same dispatcher. The command does not elevate itself. Request and report paths must pass the existing headless command file checks; the output must be a new `.json` file. No actual container or host-storage acceptance is claimed by the implementation. Builds, isolated-host lifecycle checks and crash/recovery checks remain required.
+
+## Prepare resources explicitly
+
+An administrator must first select or create an HCS namespace profile, import compatible immutable Windows container layers, and explicitly initialize a writable container layer using those same ordered parents. Use the existing managed layer workflow for these steps. Container registration only accepts managed layer IDs: it cannot import an arbitrary folder, initialize or format a disk, change host networking, assign a device, or execute a host command.
+
+A scratch VHD in `disks.json` is a different resource from an initialized writable container layer. A formatted scratch disk alone does not satisfy container registration. HostProcess containers, Linux/utility-VM containers, HostedSystem, host filesystem mappings, custom security descriptors and arbitrary HCS JSON are excluded from this initial typed surface. Native HCS may reject incompatible layer/host versions; that failure remains in the container journal.
+
+Each writable layer has one exclusive registered consumer. Immutable layers can have several container consumers. All selected directories are pinned and checked against their persisted identity witnesses. References remain acquired while a registration exists, including after shutdown and on failures. Layer deletion/export cannot bypass those references.
+
+## Request contract
+
+All requests are JSON objects with `"Version": 1` and one action below. Unknown fields are rejected. GUIDs must be canonical nonzero GUID strings. Every mutating lifecycle request requires `Confirmed: true`, the exact current `ExpectedRevision`, and, after registration, the returned `Id` and `ExpectedEpoch`. Each response includes the new revision and registration. List responses only show registrations owned by the caller's actual Windows token SID.
+
+| Action | Additional fields |
+| --- | --- |
+| `HcsContainerCapabilities` | None; export availability and unverified-host status only |
+| `HcsContainerList` | None |
+| `HcsContainerRegister` | `ExpectedRevision`, `Confirmed`, `Configuration` |
+| `HcsContainerStatus` | `Id`, `ExpectedEpoch`; observation only |
+| `HcsContainerCreate` | `Id`, `ExpectedEpoch`, `ExpectedRevision`, `Confirmed` |
+| `HcsContainerStart` | Same lifecycle fields |
+| `HcsContainerStop` | Same lifecycle fields; graceful shutdown of a running container |
+| `HcsContainerTerminate` | Same lifecycle fields; explicit force termination of a created/running container |
+| `HcsContainerDelete` | Same lifecycle fields; release ownership references after scoped HCS absence is confirmed |
+| `HcsContainerRecover` | Same lifecycle fields plus `ExpectedOperationId` from the retained latest journal entry |
+
+`Configuration` has exactly these fields:
+
+```json
+{
+  "NamespaceId": "11111111-1111-1111-1111-111111111111",
+  "LayerIds": ["22222222-2222-2222-2222-222222222222"],
+  "WritableLayerId": "33333333-3333-3333-3333-333333333333",
+  "MemoryMB": 1024
+}
+```
+
+Use actual selected managed resource IDs. Parent order must match the writable layer's initialization record. A namespace is a naming scope; it grants no Windows authorization.
+
+## Lifecycle and retained failure state
+
+Register acquires layer ownership without creating an HCS system. Create publishes a new generated kernel ID and management epoch before submitting native creation; the returned epoch replaces the prior `ExpectedEpoch`. Create does not start the workload. Start opens the exact scoped object and verifies `SystemType=Container`, the registration-specific native Owner, and HCS RuntimeId. Status, shutdown, termination, deletion, recovery and process binding use those same identity checks. Missing exports, foreign owners, owned VMs, changed runtime epochs and inaccessible objects are rejected; scoped requests never retry against the global namespace.
+
+The journal is published before every native lifecycle mutation, and before layer references are acquired or released. A failed/timed-out call becomes `Uncertain`; a crash can leave `Pending`. Neither state permits automatic retry, re-creation or resource deletion. The journal retains old failures and operation nonces even after recovery. Storage is the existing protected, exclusive layer store, with a separate `containers.json` catalog. Catalog revisions serialize administrative updates with layer ownership changes. The bounded catalog/journal refuses further mutation on exhaustion rather than discarding audit history.
+
+Recover requires the current revision, management epoch, latest operation nonce and explicit confirmation. It reads the exact scoped native identity, repairs only this registration's managed references, and records the observed Created/Running/Stopped state. It never replays native creation, shutdown, process launches or input. A successful scoped enumeration is required to infer absence; an API error is never treated as absence. Resources stay referenced after recovery, until a separately confirmed Delete. When the selected interrupted operation was already Delete, recovery can finish its reference release and tombstone after confirming native absence, without reacquiring released resources or touching their subsequent consumers.
+
+HCS systems are ephemeral after stopping. Another Create first proves the old scoped identity absent and assigns a fresh kernel ID and epoch. Delete does not invent an HCS delete API: it verifies absence, releases only the registration's references and retains a Deleted tombstone. It does not delete the layer data or scratch disks. If a container exits independently, Status reports that recovery is needed; Recover can reconcile a Created/Running/Stopped registration using its latest operation nonce. Automatic cold restart is excluded.
+
+## Container processes
+
+For a long-lived in-process management host, `HcsContainerProcessBind` takes `Version`, `Action`, `Id`, `ExpectedEpoch` and returns a `ControlSessionId`, HCS `RuntimeId` and catalog revision. `HcsContainerProcess` additionally requires `ExpectedRevision`, `ExpectedControlSession` and a typed `Request` from the existing [guest process contract](HcsGuestProcesses.md). The nested `ExpectedRuntimeId` must equal this container's HCS runtime. Bind and each command verify the running owned container first. Stream reads, writes, EOF, signals, resize, termination and release reuse `OwnedProcessManager`; they never launch on the host or target another VM.
+
+Process mutation submissions are journaled. Process handles, stream buffers and launch request deduplication belong to that management process; they are not durable process recovery. When it closes/restarts, the old control-session ID is rejected and processes are not automatically adopted or relaunched. The one-shot CLI does not provide a persistent interactive process controller across invocations. A persistent UI/service controller and isolated-host end-to-end process acceptance remain follow-up work; this interface alone does not claim those gates passed.
+
+## Official contracts
+
+- [HCS lifecycle overview](https://learn.microsoft.com/virtualization/api/hcs/overview): resources must be prepared by the application; stopped systems are ephemeral.
+- [HCS schema reference](https://learn.microsoft.com/virtualization/api/hcs/schemareference): Container, VirtualMachine and HostedSystem are separate compute-system definitions.
+- Microsoft generated schema: [ComputeSystem](https://github.com/microsoft/hcsshim/blob/main/internal/hcs/schema2/compute_system.go), [Container](https://github.com/microsoft/hcsshim/blob/main/internal/hcs/schema2/container.go), [Storage](https://github.com/microsoft/hcsshim/blob/main/internal/hcs/schema2/storage.go), [Layer](https://github.com/microsoft/hcsshim/blob/main/internal/hcs/schema2/layer.go).

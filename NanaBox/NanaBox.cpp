@@ -27,6 +27,7 @@
 #include "RuntimeService.h"
 #include "HeadlessGuestQuery.h"
 #include "HcsLayerCommand.h"
+#include "HcsContainerCommand.h"
 #include "ConfigurationCheckCommand.h"
 #include "GuestFilesystemHost.h"
 #include "GuestFilesystemDesktopLaunch.h"
@@ -146,6 +147,11 @@ int WINAPI wWinMain(
         {
             if(Count!=4)return ERROR_INVALID_PARAMETER;
             return NanaBox::RunHcsLayerCommand(Arguments[2],Arguments[3]);
+        }
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--manage-container"))
+        {
+            if(Count!=4)return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunHcsContainerCommand(Arguments[2],Arguments[3]);
         }
         if(Count>1&&0==::_wcsicmp(Arguments[1],L"--query-guest"))
         {

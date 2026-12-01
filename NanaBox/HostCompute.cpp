@@ -16,6 +16,7 @@
 
 #include <Mile.Json.h>
 #include "NetworkPortSettings.h"
+#include "NetworkPortCimSettings.h"
 #include "CheckpointArtifactRegistry.h"
 #include "CheckpointVmmsExposure.h"
 #include "HostComputeCpuGroupManagement.h"
@@ -25,6 +26,7 @@
 #include "GpuDeploymentManagement.h"
 #include "HcsNamespaceManagement.h"
 #include "HcsLayerManagement.h"
+#include "HcsContainerManagement.h"
 #include "ProtectedMachineMutex.h"
 #include <functional>
 #include <wbemidl.h>
@@ -2249,7 +2251,8 @@ void NanaBox::ConfigureOwnedEndpointPort(winrt::guid const& EndpointId, std::str
     auto Properties = nlohmann::json::parse(winrt::to_string(NanaBox::HcnQueryEndpointProperties(Endpoint)));
     if (Properties.value("Name", "") != PortName)
         throw winrt::hresult_access_denied(L"The endpoint does not have its expected owned port identity.");
-    auto Payload = nlohmann::json{{"PortName", PortName}, {"Settings", NanaBox::FromNetworkPortSettings(Policy)}}.dump();
+    auto Features = NanaBox::ToNetworkPortCimSettings(Policy);
+    auto Payload = nlohmann::json{{"PortName", PortName}, {"Features", NanaBox::FromNetworkPortCimSettings(Features)}}.dump();
     std::wstring Script = L"$a=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('";
     Script += EncodeHostCommand(Payload.data(), Payload.size());
     Script += L"')));";
@@ -2268,14 +2271,6 @@ function Get-PortWmi([string]$Class,[string]$Filter=''){
 function Get-PortRelated($Object,[string]$Class){
     return @($Object.GetRelated($Class,$null,$null,$null,$null,$null,$false,$queryOptions))
 }
-$service=@(Get-PortWmi 'Msvm_VirtualEthernetSwitchManagementService')
-if($service.Count -ne 1){throw 'The switch management service is not available.'}
-$service=$service[0]
-$ports=@(Get-PortWmi 'Msvm_EthernetSwitchPort' ("ElementName='"+$a.PortName+"'"))
-if($ports.Count -ne 1){throw 'The exact owned endpoint switch port is not available yet.'}
-$allocations=@(Get-PortRelated $ports[0] 'Msvm_EthernetPortAllocationSettingData')
-if($allocations.Count -ne 1){throw 'The owned endpoint has no unique port allocation.'}
-$allocation=$allocations[0]
 function Invoke-PortFeature([string]$Method,[string[]]$Features){
     $parameters=$service.GetMethodParameters($Method)
     $parameters['FeatureSettings']=$Features
@@ -2291,18 +2286,41 @@ function Invoke-PortFeature([string]$Method,[string[]]$Features){
         if([int]$job.JobState -ne 7 -or [uint32]$job.ErrorCode -ne 0){throw ('Switch port feature job failed ('+$Method+', state='+$job.JobState+', code='+$job.ErrorCode+'): '+$job.ErrorDescription)}
     }elseif([uint32]$result.ReturnValue -ne 0){throw ('Switch port feature operation failed: '+$result.ReturnValue)}
 }
-$mirror=if($a.Settings.PortMirroring -eq 'Source'){2}elseif($a.Settings.PortMirroring -eq 'Destination'){1}else{0}
-$wanted=[ordered]@{
-    Msvm_EthernetSwitchPortSecuritySettingData=@{
-        AllowMacSpoofing=[bool]$a.Settings.AllowMacSpoofing
-        EnableDhcpGuard=(-not [bool]$a.Settings.AllowDhcpServer)
-        EnableRouterGuard=[bool]$a.Settings.RouterGuard
-        MonitorMode=[byte]$mirror
-        AllowTeaming=[bool]$a.Settings.AllowTeaming
+# These five functions form the WMI adapter seam: Get-PortWmi,
+# Get-PortRelated, New-PortFeature, Get-PortFeatureText, Invoke-PortFeature.
+# The transaction below can be invoked with replacements and typed fixtures.
+function New-PortFeature([string]$Class){
+    $featureClass=[System.Management.ManagementClass]::new($namespace+':'+$Class)
+    $featureClass.Options.Timeout=[TimeSpan]::FromSeconds(8)
+    return $featureClass.CreateInstance()
+}
+function Get-PortFeatureText($Feature){
+    return $Feature.GetText([System.Management.TextFormat]::CimDtd20)
+}
+function Invoke-OwnedEndpointPortFeatures($a){
+$service=@(Get-PortWmi 'Msvm_VirtualEthernetSwitchManagementService')
+if($service.Count -ne 1){throw 'The switch management service is not available.'}
+$service=$service[0]
+$ports=@(Get-PortWmi 'Msvm_EthernetSwitchPort' ("ElementName='"+$a.PortName+"'"))
+if($ports.Count -ne 1){throw 'The exact owned endpoint switch port is not available yet.'}
+$allocations=@(Get-PortRelated $ports[0] 'Msvm_EthernetPortAllocationSettingData')
+if($allocations.Count -ne 1){throw 'The owned endpoint has no unique port allocation.'}
+$allocation=$allocations[0]
+$wanted=[ordered]@{}
+foreach($feature in $a.Features){
+    if($null -eq $feature.Properties){$wanted[$feature.Class]=$null;continue}
+    $properties=[ordered]@{}
+    foreach($property in $feature.Properties){
+        $properties[$property.Name]=switch -Exact ($property.Type){
+            'Boolean' {[bool]$property.Value}
+            'UInt8' {[byte]$property.Value}
+            'UInt16' {[uint16]$property.Value}
+            'UInt32' {[uint32]$property.Value}
+            'UInt64' {[uint64]$property.Value}
+            default {throw ('Unsupported switch port property type: '+$property.Type)}
+        }
     }
-    Msvm_EthernetSwitchPortVlanSettingData=$(if($a.Settings.VlanId){@{OperationMode=[uint32]1;AccessVlanId=[uint16]$a.Settings.VlanId}}else{$null})
-    Msvm_EthernetSwitchPortBandwidthSettingData=@{Reservation=[uint64]$a.Settings.MinimumBandwidth;Limit=[uint64]$a.Settings.MaximumBandwidth;Weight=[uint64]0}
-    Msvm_EthernetSwitchPortOffloadSettingData=@{VMQOffloadWeight=[uint32]$(if($a.Settings.VmqEnabled){100}else{0});IPSecOffloadLimit=[uint32]$a.Settings.IpsecOffloadMaximumSecurityAssociation}
+    $wanted[$feature.Class]=$properties
 }
 $changes=New-Object 'System.Collections.Generic.List[object]'
 # Resolve every feature and property before changing any of them.
@@ -2310,17 +2328,17 @@ foreach($class in $wanted.Keys){
     $prior=@(Get-PortRelated $allocation $class)
     if($prior.Count -gt 1){throw ('Ambiguous existing switch port feature: '+$class)}
     $before=$null
-    if($prior.Count){$feature=$prior[0];$before=$feature.GetText([System.Management.TextFormat]::CimDtd20)}
+    if($prior.Count){$feature=$prior[0];$before=Get-PortFeatureText $feature}
     if($null -eq $wanted[$class]){
         if($prior.Count){$changes.Add([pscustomobject]@{Class=$class;Before=$before;After=$null;Reference=$feature.__PATH;Attempted=$false})}
         continue
     }
-    if(-not $prior.Count){$featureClass=[System.Management.ManagementClass]::new($namespace+':'+$class);$featureClass.Options.Timeout=[TimeSpan]::FromSeconds(8);$feature=$featureClass.CreateInstance()}
+    if(-not $prior.Count){$feature=New-PortFeature $class}
     foreach($key in $wanted[$class].Keys){
         if($null -eq $feature.Properties[$key]){throw ('This host does not expose switch port property '+$class+'.'+$key)}
         $feature[$key]=$wanted[$class][$key]
     }
-    $changes.Add([pscustomobject]@{Class=$class;Before=$before;After=$feature.GetText([System.Management.TextFormat]::CimDtd20);Attempted=$false})
+    $changes.Add([pscustomobject]@{Class=$class;Before=$before;After=(Get-PortFeatureText $feature);Attempted=$false})
 }
 try{
     foreach($change in $changes){
@@ -2369,6 +2387,8 @@ try{
     if($rollback.Count){$original+='; rollback: '+($rollback -join '; ')}
     throw $original
 }
+}
+Invoke-OwnedEndpointPortFeatures $a
 )NBPORT";
     auto Result = nlohmann::json::parse(RunHostScript(Script, 180000, true));
     if (!Result.value("Success", false)) throw winrt::hresult_error(E_FAIL, L"Switch port configuration was not verified.");
@@ -2767,6 +2787,8 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
     Data["Action"] = winrt::to_string(Action);
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsLayer"))
         return winrt::to_hstring(HcsLayers::Execute(Data).dump());
+    if(std::wstring_view(Action.c_str()).starts_with(L"HcsContainer"))
+        return winrt::to_hstring(HcsContainers::Execute(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsNamespace"))
         return winrt::to_hstring(ExecuteHcsNamespaceManagement(Data).dump());
     if(Action==L"GpuDriverPackageAdapters"||Action==L"GpuDriverPackageInspect"||Action==L"GpuDriverPackageExport")

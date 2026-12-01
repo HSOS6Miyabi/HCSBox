@@ -54,6 +54,17 @@ void ConfigurationIsTypedAndScoped()
     Reject([&] { (void)HcsContainerConfiguration::Parse(path); }, "path was accepted as a managed layer ID");
     auto global = Config(); global["NamespaceId"] = "";
     Reject([&] { (void)HcsContainerConfiguration::Parse(global); }, "unscoped identity was accepted");
+
+    auto nullLayers = Config(); nullLayers["LayerIds"] = nullptr;
+    Reject([&] { (void)HcsContainerConfiguration::Parse(nullLayers); }, "null layer list was accepted");
+    auto boolMemory = Config(); boolMemory["MemoryMB"] = true;
+    Reject([&] { (void)HcsContainerConfiguration::Parse(boolMemory); }, "Boolean memory size was accepted as an integer");
+    auto nullMemory = Config(); nullMemory["MemoryMB"] = nullptr;
+    Reject([&] { (void)HcsContainerConfiguration::Parse(nullMemory); }, "null memory size was accepted");
+    auto fractionalMemory = Config(); fractionalMemory["MemoryMB"] = 1024.5;
+    Reject([&] { (void)HcsContainerConfiguration::Parse(fractionalMemory); }, "fractional memory size was accepted");
+    auto overflowMemory = Config(); overflowMemory["MemoryMB"] = Json::parse("18446744073709551616");
+    Reject([&] { (void)HcsContainerConfiguration::Parse(overflowMemory); }, "uint64-overflow memory size was accepted");
 }
 
 void CatalogBindsOwnerEpochAndVisibility()
@@ -135,6 +146,19 @@ void TypedRequestShapesRejectExtrasAndMissingFields()
     Check(!NanaBox::HcsContainers::Confirmed(falseConfirmation), "false confirmation was treated as consent");
     auto stringConfirmation = registration; stringConfirmation["Confirmed"] = "true";
     Check(!NanaBox::HcsContainers::Confirmed(stringConfirmation), "string confirmation was treated as consent");
+    for (auto badVersion : {Json(nullptr), Json(true), Json("1"), Json::parse("18446744073709551616")})
+    {
+        auto bad = registration; bad["Version"] = badVersion;
+        Reject([&] { (void)NanaBox::HcsLayers::Unsigned(bad.at("Version")); },
+            "null/Boolean/string/overflow request version was accepted as unsigned");
+    }
+    auto extraNull = registration; extraNull["Unexpected"] = nullptr;
+    Reject([&] { NanaBox::HcsContainers::Fields(extraNull,
+        {"Version", "Action", "ExpectedRevision", "Configuration", "Confirmed"}); },
+        "unknown null-valued request field was accepted");
+    auto nullConfiguration = Config();
+    nullConfiguration["LayerIds"] = Json::array({nullptr});
+    Reject([&] { (void)HcsContainerConfiguration::Parse(nullConfiguration); }, "null layer identifier was accepted");
 }
 
 void ContainerReferencesRequireDetachedWritableLayer()

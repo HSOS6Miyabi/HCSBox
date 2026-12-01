@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "HcsLayerOverlayCatalog.h"
+#include "HcsLayerRequest.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -85,6 +86,36 @@ namespace
         Check(Rejects([&] { (void)CatalogWith(zeroMountIdentity); }), "zero root identity was accepted");
     }
 
+    void OverlayLayerRequestsRejectUnknownAndMalformedValues()
+    {
+        Json request{{"Version", 1}, {"Action", "HcsLayerAttachOverlayFilter"},
+            {"ExpectedRevision", 4}, {"Id", LeaseA}};
+        auto parsed = NanaBox::HcsLayers::Parse(request);
+        Check(parsed.Operation == NanaBox::HcsLayers::Action::AttachOverlayFilter && parsed.Id == LeaseA,
+            "valid overlay filter request did not parse");
+
+        auto unknown = request; unknown["OverlayPath"] = "C:\\host.vhdx";
+        Check(Rejects([&] { (void)NanaBox::HcsLayers::Parse(unknown); }),
+            "unknown caller-selected overlay path was accepted");
+        for (auto version : {Json(nullptr), Json(true), Json("1"), Json::parse("18446744073709551616")})
+        {
+            auto bad = request; bad["Version"] = version;
+            Check(Rejects([&] { (void)NanaBox::HcsLayers::Parse(bad); }),
+                "null/Boolean/string/overflow overlay request version was accepted");
+        }
+        for (auto action : {Json(nullptr), Json(true), Json(1)})
+        {
+            auto bad = request; bad["Action"] = action;
+            Check(Rejects([&] { (void)NanaBox::HcsLayers::Parse(bad); }),
+                "non-string overlay request action was accepted");
+        }
+        auto nullId = request; nullId["Id"] = nullptr;
+        Check(Rejects([&] { (void)NanaBox::HcsLayers::Parse(nullId); }), "null overlay request ID was accepted");
+        auto badRevision = request; badRevision["ExpectedRevision"] = true;
+        Check(Rejects([&] { (void)NanaBox::HcsLayers::Parse(badRevision); }),
+            "Boolean overlay request revision was accepted as an integer");
+    }
+
     void ParentAndDiskReferencesBlockMutationsUntilReleased()
     {
         for (auto const* phase : {"Pending", "Ready", "Uncertain"})
@@ -165,6 +196,7 @@ int main()
     {
         OwnerSetsAndDiskUniquenessAreEnforced();
         RevisionAndNonceFieldsAreValidated();
+        OverlayLayerRequestsRejectUnknownAndMalformedValues();
         ParentAndDiskReferencesBlockMutationsUntilReleased();
         PhaseAndStageContractsRejectMalformedRecords();
         MountedEvidenceIsRequiredForAttachedState();

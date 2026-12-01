@@ -56,8 +56,47 @@ namespace
     std::vector<BYTE> ExpectedStartupSid;
     int Failures = 0;
 
+    // Written only beneath the caller-created private test diagnostics folder.
+    // One file per PID avoids inherited stdio and records pre-RPC entry even
+    // when CREATE_NO_WINDOW gives the suite no usable console handles.
+    void Phase(std::string const& Value)
+    {
+        wchar_t Directory[32768]{};
+        auto Count = ::GetEnvironmentVariableW(L"NBGFS_RPC_TEST_DIAGNOSTICS_DIRECTORY", Directory, ARRAYSIZE(Directory));
+        if (!Count || Count >= ARRAYSIZE(Directory)) return;
+        auto Path = std::wstring(Directory) + L"\\process-" + std::to_wstring(::GetCurrentProcessId()) + L".log";
+        auto File = ::CreateFileW(Path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (File == INVALID_HANDLE_VALUE) return;
+        auto Line = std::to_string(::GetTickCount64()) + " pid=" + std::to_string(::GetCurrentProcessId()) + " " + Value + "\r\n";
+        DWORD Written = 0;
+        (void)::WriteFile(File, Line.data(), static_cast<DWORD>(Line.size()), &Written, nullptr);
+        (void)::FlushFileBuffers(File);
+        ::CloseHandle(File);
+    }
+
+    void PublishChild(PROCESS_INFORMATION const& Child, char const* Role)
+    {
+        FILETIME Created{}, Exited{}, Kernel{}, User{};
+        wchar_t Image[32768]{}; DWORD ImageChars = ARRAYSIZE(Image);
+        if (!::GetProcessTimes(Child.hProcess, &Created, &Exited, &Kernel, &User) ||
+            !::QueryFullProcessImageNameW(Child.hProcess, 0, Image, &ImageChars))
+            throw std::runtime_error("Cannot publish exact RPC fixture child identity");
+        ULARGE_INTEGER Creation{}; Creation.LowPart = Created.dwLowDateTime; Creation.HighPart = Created.dwHighDateTime;
+        auto ImageBytes = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, Image, static_cast<int>(ImageChars), nullptr, 0, nullptr, nullptr);
+        if (!ImageBytes) throw std::runtime_error("Cannot encode exact RPC fixture child image");
+        std::string ImageText(static_cast<size_t>(ImageBytes), '\0');
+        if (!::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, Image, static_cast<int>(ImageChars), ImageText.data(), ImageBytes, nullptr, nullptr))
+            throw std::runtime_error("Cannot encode exact RPC fixture child image");
+        auto Identity = std::string("owned-child role=") + Role + " pid=" + std::to_string(Child.dwProcessId) +
+            " creation-filetime=" + std::to_string(Creation.QuadPart) + " image=" + ImageText;
+        Phase(Identity);
+        std::cout << Identity << '\n' << std::flush;
+    }
+
     void Check(bool Value, char const* Label)
     {
+        Phase(std::string(Value ? "PASS " : "FAIL ") + Label);
         if (Value) return;
         ++Failures;
         std::cerr << "FAIL: " << Label << '\n';
@@ -192,6 +231,57 @@ namespace
         LocalSecurityDescriptor& operator=(LocalSecurityDescriptor const&) = delete;
     };
 
+    // CI's elevated source has full-access ACEs only for Administrators and
+    // SYSTEM; its logon SID has read/execute. After LUA makes Administrators
+    // deny-only, carrying those defaults into a process is not an ordinary
+    // user launch contract. Match production's private-token/default-object
+    // preparation with the exact user and SYSTEM, without a decoder capability
+    // because this suite is an unrestricted ordinary-token caller fixture.
+    HANDLE ProtectOrdinaryFixtureToken(HANDLE Source)
+    {
+        DWORD Bytes = 0;
+        ::GetTokenInformation(Source, TokenUser, nullptr, 0, &Bytes);
+        if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || Bytes < sizeof(TOKEN_USER) || Bytes > 65536)
+            throw std::runtime_error("Cannot size private RPC fixture identity");
+        std::vector<BYTE> UserData(Bytes);
+        if (!::GetTokenInformation(Source, TokenUser, UserData.data(), Bytes, &Bytes))
+            throw std::runtime_error("Cannot read private RPC fixture identity");
+        auto User = reinterpret_cast<TOKEN_USER*>(UserData.data())->User.Sid;
+        auto System = SidFromText(L"S-1-5-18");
+        EXPLICIT_ACCESSW Entries[2]{};
+        PSID Trustees[]{System.data(), User};
+        for (size_t Index = 0; Index < std::size(Entries); ++Index)
+        {
+            Entries[Index].grfAccessPermissions = TOKEN_ALL_ACCESS;
+            Entries[Index].grfAccessMode = SET_ACCESS;
+            Entries[Index].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            Entries[Index].Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+            Entries[Index].Trustee.ptstrName = static_cast<LPWSTR>(Trustees[Index]);
+        }
+        struct Acl { PACL Value = nullptr; ~Acl() { ::LocalFree(Value); } } TokenAcl;
+        auto Error = ::SetEntriesInAclW(ARRAYSIZE(Entries), Entries, nullptr, &TokenAcl.Value);
+        if (Error != ERROR_SUCCESS) throw std::runtime_error("Cannot protect private RPC fixture token (Win32 " + std::to_string(Error) + ")");
+        SECURITY_DESCRIPTOR Descriptor{};
+        if (!::InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+            !::SetSecurityDescriptorDacl(&Descriptor, TRUE, TokenAcl.Value, FALSE) ||
+            !::SetSecurityDescriptorControl(&Descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
+            throw std::runtime_error("Cannot protect private RPC fixture token descriptor");
+        SECURITY_ATTRIBUTES Attributes{sizeof(Attributes), &Descriptor, FALSE};
+        Handle Copy;
+        // Source is our own primary LUA token. No linked impersonation token
+        // or increased impersonation level is involved in this duplication.
+        if (!::DuplicateTokenEx(Source, TOKEN_ALL_ACCESS, &Attributes, SecurityImpersonation, TokenPrimary, &Copy.Value))
+            throw std::runtime_error("Cannot duplicate protected private RPC fixture primary (Win32 " + std::to_string(::GetLastError()) + ")");
+        for (auto& Entry : Entries) Entry.grfAccessPermissions = GENERIC_ALL;
+        Acl DefaultAcl;
+        Error = ::SetEntriesInAclW(ARRAYSIZE(Entries), Entries, nullptr, &DefaultAcl.Value);
+        if (Error != ERROR_SUCCESS) throw std::runtime_error("Cannot prepare private RPC fixture default ACL (Win32 " + std::to_string(Error) + ")");
+        TOKEN_DEFAULT_DACL Default{DefaultAcl.Value};
+        if (!::SetTokenInformation(Copy.Value, TokenDefaultDacl, &Default, sizeof(Default)))
+            throw std::runtime_error("Cannot assign private RPC fixture default ACL (Win32 " + std::to_string(::GetLastError()) + ")");
+        return std::exchange(Copy.Value, nullptr);
+    }
+
     void BuildRestrictedEndpointSecurity(PSID User, PSID Restriction, LocalSecurityDescriptor& Result)
     {
         auto Sddl = std::wstring(L"O:") + SidText(User) + L"G:BUD:P(A;;GA;;;SY)(A;;GA;;;" + SidText(User) +
@@ -317,6 +407,7 @@ namespace
         auto Flags = CREATE_NO_WINDOW | (Suspended ? CREATE_SUSPENDED : 0);
         if (!::CreateProcessW(Exe.c_str(), Command.data(), nullptr, nullptr, FALSE, Flags, nullptr, nullptr, &Startup, &Child.Info))
             throw std::runtime_error("Owned child process creation failed (Win32 " + std::to_string(::GetLastError()) + ")");
+        PublishChild(Child.Info, Suspended ? "socket-receiver" : "exit-probe");
         return Child;
     }
 
@@ -412,12 +503,14 @@ namespace
 
     void TestClientAndServer()
     {
+        Phase("suite.endpoint-and-decoder-token.begin");
         auto Endpoint = NewEndpoint();
         auto ServerSid = CurrentProcessSid();
         Handle SourceToken;
         if (!::OpenProcessToken(::GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&SourceToken.Value))
             throw std::runtime_error("Cannot open source token for restricted RPC transport fixture");
         DecoderToken Factory(SourceToken.Value);
+        Phase("suite.decoder-token.ready");
         ExpectedRestrictionSid.resize(::GetLengthSid(Factory.Capability()));
         if (!::CopySid(static_cast<DWORD>(ExpectedRestrictionSid.size()),ExpectedRestrictionSid.data(),Factory.Capability()))
             throw std::runtime_error("Cannot retain private RPC endpoint restriction fixture");
@@ -427,19 +520,26 @@ namespace
             throw std::runtime_error("Cannot retain private RPC endpoint startup restriction fixture");
         LocalSecurityDescriptor EndpointSecurity;
         BuildRestrictedEndpointSecurity(ServerSid.data(),Factory.Capability(),EndpointSecurity);
+        Phase("suite.rpc-server.start");
         LocalRpcHost Host(Endpoint,EndpointSecurity.Value);
+        Phase("suite.rpc-server.ready");
 
         Check(ExpectClientError([] { Caller NoRpcCall; }), "Caller rejects missing RPC call context");
 
         Client RpcClient(Endpoint, ServerSid.data(), 3000);
         auto BeforeQuery = QueryCalls.load();
+        Phase("suite.query.begin");
         auto Status = RpcClient.Query();
+        Phase("suite.query.end");
         Check(Status.Ready == 1 && Status.ReadOnly == 1 && std::wstring(Status.Alias) == L"mock", "Query returns authenticated status");
         Check(Status.Instance.Generation == HighGeneration && Status.Instance.OwnerCreationTime == HighCreationTime &&
             Status.ApprovalRevision == HighApprovalRevision, "Query preserves high uint64 instance and revision values");
         Check(QueryCalls.load() == BeforeQuery + 1, "Query reaches only the registered mock server");
+        Phase("suite.restricted-query.begin");
         TestRestrictedTransportQuery(Endpoint,ServerSid.data(),Factory);
+        Phase("suite.restricted-query.end");
 
+        Phase("suite.wrong-server-pin.begin");
         auto WrongServerSid = SidFromText(L"S-1-5-18");
         bool WrongPinRejected = false;
         auto CallsBeforeWrongPin = QueryCalls.load();
@@ -448,6 +548,7 @@ namespace
         Check(WrongPinRejected, "wrong pinned server SID fails closed");
         Check(QueryCalls.load() == CallsBeforeWrongPin, "wrong server pin does not fall back to the mock manager");
 
+        Phase("suite.missing-endpoint.begin");
         auto MissingEndpoint = NewEndpoint();
         auto MissingStart = std::chrono::steady_clock::now();
         bool MissingRejected = ExpectClientError([&] {
@@ -482,7 +583,9 @@ namespace
                 ::Sleep(5);
             Check(SlowQueryFinished.load(), "timed-out mock handler drains");
         };
+        Phase("suite.slow-client.begin");
         SlowClient();
+        Phase("suite.slow-client.end");
 
         auto Invalid = ExpectedInstance(); Invalid.Generation = 0;
         auto BeforeInvalid = AcquireCalls.load();
@@ -499,6 +602,7 @@ namespace
         catch (NanaBox::SocketTransfer::Error const&) { WrongTransportRejected = true; }
         Check(WrongTransportRejected, "ticket for wrong transport is rejected");
 
+        Phase("suite.socket-pair.begin");
         auto Pair = MakeLoopbackPair();
         SourceSocket = Pair.Source.Get();
         SetReceiveTimeout(Pair.Peer.Get(), 8000);
@@ -541,6 +645,7 @@ namespace
             "normal RPC caller fails restricted-decoder gate");
         RequireRestricted = false;
 
+        Phase("suite.socket-child.begin");
         auto Child = SpawnChild(L"--child " + Endpoint, true);
         ExpectedReceiverPid = Child.Info.dwProcessId;
         char const ToChild[] = "socket-handoff-parent";
@@ -548,7 +653,9 @@ namespace
         if (::ResumeThread(Child.Info.hThread) == static_cast<DWORD>(-1)) throw std::runtime_error("Cannot resume owned receiver child");
         ::CloseHandle(Child.Info.hThread); Child.Info.hThread = nullptr;
 
+        Phase("suite.socket-child.wait");
         auto ChildWait = ::WaitForSingleObject(Child.Info.hProcess, 15000);
+        Phase("suite.socket-child.wait-result=" + std::to_string(ChildWait));
         Check(ChildWait == WAIT_OBJECT_0, "socket receiver child exits within deadline");
         DWORD ChildExit = 1;
         if (ChildWait == WAIT_OBJECT_0) (void)::GetExitCodeProcess(Child.Info.hProcess, &ChildExit);
@@ -569,6 +676,7 @@ namespace
 
     int ChildMain(std::wstring const& Endpoint)
     {
+        Phase("socket-child.entry");
         WSADATA Data{};
         if (::WSAStartup(MAKEWORD(2, 2), &Data) != 0) return 41;
         try
@@ -578,7 +686,9 @@ namespace
             auto Status = Rpc.Query();
             if (Status.Instance.Generation != HighGeneration || Status.Instance.OwnerCreationTime != HighCreationTime ||
                 Status.ApprovalRevision != HighApprovalRevision || Status.ReadOnly != 1 || std::wstring(Status.Alias) != L"mock") return 42;
+            Phase("socket-child.acquire.begin");
             auto WireTicket = Rpc.Acquire(Status.Instance);
+            Phase("socket-child.acquire.end");
             NanaBox::SocketTransfer::Ticket ProtocolTicket{};
             std::memcpy(ProtocolTicket.data(), WireTicket.ProtocolInfo, ProtocolTicket.size());
             auto Imported = NanaBox::SocketTransfer::ImportConnected(ProtocolTicket, AF_INET, IPPROTO_TCP);
@@ -588,7 +698,9 @@ namespace
                 std::memcmp(Incoming, "socket-handoff-parent", sizeof(Incoming)) != 0) return 43;
             char const Outgoing[] = "socket-handoff-child";
             if (!SendAll(Imported.Get(), Outgoing, static_cast<int>(sizeof(Outgoing)))) return 44;
+            Phase("socket-child.release.begin");
             Rpc.Release(WireTicket.LeaseId);
+            Phase("socket-child.release.end");
             char AfterRevoke{};
             auto Count = ::recv(Imported.Get(), &AfterRevoke, 1, 0);
             auto Error = Count == SOCKET_ERROR ? ::WSAGetLastError() : 0;
@@ -601,6 +713,7 @@ namespace
 
     int RunIntegrationSuite()
     {
+        Phase("suite.entry");
         if (!HasStandardPrimaryToken())
         {
             std::cout << "SKIP: integration suite did not receive a standard primary token.\n";
@@ -608,6 +721,7 @@ namespace
         }
         try
         {
+            Phase("suite.winsock.begin");
             WSADATA Data{};
             if (::WSAStartup(MAKEWORD(2, 2), &Data) != 0) return 3;
             CurrentUserSid = CurrentProcessSid();
@@ -615,75 +729,175 @@ namespace
             MockStatus.ApprovalRevision = HighApprovalRevision;
             MockStatus.Ready = 1; MockStatus.ReadOnly = 1;
             ::wcscpy_s(MockStatus.Alias, L"mock");
+            Phase("suite.transport-tests.begin");
             TestClientAndServer();
+            Phase("suite.transport-tests.end");
             ::WSACleanup();
         }
         catch (std::exception const& Error)
         {
+            Phase(std::string("suite.exception ") + Error.what());
             std::cerr << "RPC harness setup/test failed: " << Error.what() << '\n';
             ::WSACleanup();
             return 1;
         }
+        Phase("suite.completed failures=" + std::to_string(Failures));
         if (Failures) return 1;
         std::cout << "GuestFilesystem RPC transport/identity tests passed (mock manager only; no production broker authorization).\n";
         return 0;
     }
 
+    // This is an ordinary-token RPC fixture, not a production decoder. Keep
+    // its USER objects private instead of assuming that the elevated runner's
+    // inherited desktop permits the test's unelevated primary token.
+    class TestDesktop
+    {
+        HWINSTA Station = nullptr;
+        HDESK Desktop = nullptr;
+        std::wstring QualifiedName;
+    public:
+        TestDesktop()
+        {
+            struct FailedConstruction
+            {
+                HWINSTA& Station; HDESK& Desktop; bool Armed = true;
+                ~FailedConstruction()
+                {
+                    if (!Armed) return;
+                    if (Desktop) ::CloseDesktop(Desktop);
+                    if (Station) ::CloseWindowStation(Station);
+                }
+            } Cleanup{Station, Desktop};
+            auto Name = NewEndpoint();
+            auto User = CurrentProcessSid();
+            LocalSecurityDescriptor Security;
+            auto Sddl = std::wstring(L"O:") + SidText(User.data()) +
+                L"G:BUD:P(A;;GA;;;SY)(A;;GA;;;" + SidText(User.data()) + L")S:(ML;;NW;;;ME)";
+            if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(Sddl.c_str(), SDDL_REVISION_1,
+                    &Security.Relative, nullptr))
+                throw std::runtime_error("Cannot protect private RPC test desktop (Win32 " + std::to_string(::GetLastError()) + ")");
+            SECURITY_ATTRIBUTES Attributes{sizeof(Attributes), Security.Relative, FALSE};
+            auto Previous = ::GetProcessWindowStation();
+            auto PreviousDesktop = ::GetThreadDesktop(::GetCurrentThreadId());
+            if (!Previous || !PreviousDesktop) throw std::runtime_error("Cannot retain RPC fixture USER context");
+            struct RestoreUserContext
+            {
+                HWINSTA Station; HDESK Desktop; bool Restored = false;
+                bool Restore() noexcept
+                {
+                    auto StationOk = ::SetProcessWindowStation(Station);
+                    auto DesktopOk = ::GetThreadDesktop(::GetCurrentThreadId()) == Desktop || ::SetThreadDesktop(Desktop);
+                    Restored = StationOk && DesktopOk;
+                    return Restored;
+                }
+                ~RestoreUserContext() { if (!Restored) (void)Restore(); }
+            } Context{Previous, PreviousDesktop};
+            Station = ::CreateWindowStationW(Name.c_str(), CWF_CREATE_ONLY, WINSTA_ALL_ACCESS | READ_CONTROL, &Attributes);
+            if (!Station) throw std::runtime_error("Cannot create private RPC test station (Win32 " + std::to_string(::GetLastError()) + ")");
+            if (!::SetProcessWindowStation(Station))
+            {
+                auto Error = ::GetLastError();
+                throw std::runtime_error("Cannot select private RPC test station (Win32 " + std::to_string(Error) + ")");
+            }
+            Desktop = ::CreateDesktopW(L"Default", nullptr, nullptr, 0, 0x01ff | READ_CONTROL, &Attributes);
+            auto Error = ::GetLastError();
+            // The launcher is single-threaded and has not started RPC/Winsock.
+            // Restore both associations before any child or server is started.
+            if (!Context.Restore())
+                throw std::runtime_error("Cannot restore RPC fixture USER context");
+            if (!Desktop)
+            {
+                throw std::runtime_error("Cannot create private RPC test desktop (Win32 " + std::to_string(Error) + ")");
+            }
+            QualifiedName = Name + L"\\Default";
+            Cleanup.Armed = false;
+        }
+        ~TestDesktop()
+        {
+            if (Desktop) ::CloseDesktop(Desktop);
+            if (Station) ::CloseWindowStation(Station);
+        }
+        TestDesktop(TestDesktop const&) = delete;
+        TestDesktop& operator=(TestDesktop const&) = delete;
+        std::wstring const& Name() const noexcept { return QualifiedName; }
+    };
+
     int LaunchRestrictedTestProcess()
     {
         Handle Primary;
-        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY, &Primary.Value))
-        {
-            std::cout << "SKIP: could not open a token to create an isolated standard-token test process.\n";
-            return 77;
-        }
-        Handle LinkedPrimary;
-        TOKEN_ELEVATION_TYPE ElevationType{}; DWORD ElevationTypeBytes = 0;
-        if (::GetTokenInformation(Primary.Value, TokenElevationType, &ElevationType, sizeof(ElevationType), &ElevationTypeBytes) &&
-            ElevationType == TokenElevationTypeFull)
-        {
-            TOKEN_LINKED_TOKEN Linked{}; DWORD LinkedBytes = 0;
-            if (!::GetTokenInformation(Primary.Value, TokenLinkedToken, &Linked, sizeof(Linked), &LinkedBytes) || !Linked.LinkedToken)
-            {
-                std::cout << "SKIP: elevated runner has no linked standard token.\n";
-                return 77;
-            }
-            LinkedPrimary.Value = Linked.LinkedToken;
-        }
-        HANDLE BaseToken = LinkedPrimary.Value ? LinkedPrimary.Value : Primary.Value;
+        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &Primary.Value))
+            throw std::runtime_error("Cannot open RPC fixture primary token (Win32 " + std::to_string(::GetLastError()) + ")");
+        // TokenLinkedToken can be an identification-only impersonation token on
+        // elevated CI. Build the private LUA primary from our primary instead;
+        // never attempt to promote or assign an identification linked token.
         BYTE Admin[SECURITY_MAX_SID_SIZE]{}; DWORD AdminBytes = sizeof(Admin);
-        if (!::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, Admin, &AdminBytes)) return 77;
+        if (!::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, Admin, &AdminBytes))
+            throw std::runtime_error("Cannot create RPC fixture administrator SID");
         SID_AND_ATTRIBUTES DisabledAdmin{Admin, SE_GROUP_USE_FOR_DENY_ONLY};
         Handle Restricted;
-        if (!::CreateRestrictedToken(BaseToken, 0, 1, &DisabledAdmin, 0, nullptr, 0, nullptr, &Restricted.Value))
-        {
-            std::cout << "SKIP: could not create a standard-token test process.\n";
-            return 77;
-        }
+        if (!::CreateRestrictedToken(Primary.Value, LUA_TOKEN, 1, &DisabledAdmin, 0, nullptr, 0, nullptr, &Restricted.Value))
+            throw std::runtime_error("Cannot create RPC fixture LUA primary (Win32 " + std::to_string(::GetLastError()) + ")");
+        auto Protected = ProtectOrdinaryFixtureToken(Restricted.Value);
+        ::CloseHandle(Restricted.Value); Restricted.Value = Protected;
+        Phase("launcher.private-token-and-default-DACL.prepared exact-user-and-SYSTEM-only");
+        auto Medium = SidFromText(L"S-1-16-8192");
+        TOKEN_MANDATORY_LABEL Label{{Medium.data(), SE_GROUP_INTEGRITY}};
+        if (!::SetTokenInformation(Restricted.Value, TokenIntegrityLevel, &Label,
+                static_cast<DWORD>(sizeof(Label) + Medium.size())))
+            throw std::runtime_error("Cannot set private RPC fixture medium integrity (Win32 " + std::to_string(::GetLastError()) + ")");
+        TOKEN_TYPE Type{}; TOKEN_ELEVATION Elevation{}; DWORD Bytes = 0;
+        if (!::GetTokenInformation(Restricted.Value, TokenType, &Type, sizeof(Type), &Bytes) || Type != TokenPrimary ||
+            !::GetTokenInformation(Restricted.Value, TokenElevation, &Elevation, sizeof(Elevation), &Bytes) || Elevation.TokenIsElevated)
+            throw std::runtime_error("RPC fixture requires an actually unelevated primary token");
+        ::GetTokenInformation(Restricted.Value, TokenRestrictedSids, nullptr, 0, &Bytes);
+        if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || Bytes < sizeof(DWORD) || Bytes > 65536)
+            throw std::runtime_error("Cannot size RPC fixture restriction set");
+        std::vector<BYTE> Restrictions(Bytes);
+        if (!::GetTokenInformation(Restricted.Value, TokenRestrictedSids, Restrictions.data(), Bytes, &Bytes) ||
+            reinterpret_cast<TOKEN_GROUPS const*>(Restrictions.data())->GroupCount)
+            throw std::runtime_error("RPC fixture ordinary primary must have no restricting SIDs");
+        Handle Membership;
+        BOOL IsAdmin = FALSE;
+        if (!::DuplicateTokenEx(Restricted.Value, TOKEN_QUERY, nullptr, SecurityIdentification, TokenImpersonation, &Membership.Value) ||
+            !::CheckTokenMembership(Membership.Value, Admin, &IsAdmin) || IsAdmin)
+            throw std::runtime_error("RPC fixture primary must have no enabled administrator membership");
+        std::cout << "RPC fixture: private LUA primary, elevation=0, restricting-SIDs=0, medium integrity.\n" << std::flush;
+        Phase("launcher.private-desktop.begin");
+        TestDesktop Desktop;
+        Phase("launcher.private-desktop.ready");
         auto Exe = ExecutablePath();
         std::wstring Command = Quote(Exe) + L" --restricted-run";
         STARTUPINFOW Startup{}; Startup.cb = sizeof(Startup); Startup.dwFlags = STARTF_USESHOWWINDOW; Startup.wShowWindow = SW_HIDE;
+        auto DesktopName = Desktop.Name(); Startup.lpDesktop = DesktopName.data();
         PROCESS_INFORMATION Child{};
         auto Created = ::CreateProcessAsUserW(Restricted.Value, Exe.c_str(), Command.data(), nullptr, nullptr, FALSE,
             CREATE_NO_WINDOW, nullptr, nullptr, &Startup, &Child);
         if (!Created)
         {
+            std::cout << "RPC fixture CreateProcessAsUser failed (Win32 " << ::GetLastError() << "); trying CreateProcessWithToken.\n" << std::flush;
             Created = ::CreateProcessWithTokenW(Restricted.Value, 0, Exe.c_str(), Command.data(), CREATE_NO_WINDOW,
                 nullptr, nullptr, &Startup, &Child);
         }
         if (!Created)
         {
-            std::cout << "SKIP: Windows could not launch the isolated standard-token test process.\n";
-            return 77;
+            throw std::runtime_error("Cannot launch private RPC fixture process (Win32 " + std::to_string(::GetLastError()) + ")");
         }
+        std::cout << "RPC fixture launched isolated suite PID=" << Child.dwProcessId << " on its private desktop.\n" << std::flush;
+        PublishChild(Child, "isolated-suite");
+        Phase("launcher.suite.wait");
         auto Wait = ::WaitForSingleObject(Child.hProcess, 120000);
+        Phase("launcher.suite.wait-result=" + std::to_string(Wait));
         DWORD ExitCode = 1;
         if (Wait != WAIT_OBJECT_0)
         {
             (void)::TerminateProcess(Child.hProcess, 0xE0000002);
-            (void)::WaitForSingleObject(Child.hProcess, 5000);
+            // Keep the private desktop alive until this exact process exits.
+            // A termination request alone does not establish the terminal state.
+            while (::WaitForSingleObject(Child.hProcess, 60000) != WAIT_OBJECT_0)
+                std::cerr << "RPC fixture is waiting for isolated suite termination.\n" << std::flush;
         }
         else (void)::GetExitCodeProcess(Child.hProcess, &ExitCode);
+        Phase("launcher.suite.exit=" + std::to_string(ExitCode));
         ::CloseHandle(Child.hThread); ::CloseHandle(Child.hProcess);
         if (Wait != WAIT_OBJECT_0)
         {
@@ -787,9 +1001,17 @@ extern "C" error_status_t NbgfsServer_Release(PRPC_ASYNC_STATE Async, handle_t, 
 
 int wmain(int ArgumentCount, wchar_t** Arguments)
 {
-    if (ArgumentCount == 2 && std::wstring_view(Arguments[1]) == L"--exit") return 0;
+    ::SetErrorMode(::GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    Phase("main.entry argc=" + std::to_string(ArgumentCount) + " error-mode=" + std::to_string(::GetErrorMode()));
+    if (ArgumentCount == 2 && std::wstring_view(Arguments[1]) == L"--exit") { Phase("exit-probe.entry"); return 0; }
     if (ArgumentCount == 3 && std::wstring_view(Arguments[1]) == L"--child") return ChildMain(Arguments[2]);
     if (ArgumentCount == 2 && std::wstring_view(Arguments[1]) == L"--restricted-run") return RunIntegrationSuite();
     if (ArgumentCount != 1) return 2;
-    return HasStandardPrimaryToken() ? RunIntegrationSuite() : LaunchRestrictedTestProcess();
+    try { return HasStandardPrimaryToken() ? RunIntegrationSuite() : LaunchRestrictedTestProcess(); }
+    catch (std::exception const& Error)
+    {
+        Phase(std::string("launcher.exception ") + Error.what());
+        std::cerr << "RPC fixture launch failed: " << Error.what() << '\n';
+        return 1;
+    }
 }

@@ -26,6 +26,8 @@ if (-not (Test-Path -LiteralPath $library -PathType Leaf)) { throw 'Generated RP
 
 $executable = Join-Path $OutputDirectory 'GuestFilesystemRpcIntegration.exe'
 $object = Join-Path $OutputDirectory 'GuestFilesystemRpcIntegration.obj'
+$compilerPdb = Join-Path $OutputDirectory 'GuestFilesystemRpcIntegration.compiler.pdb'
+$linkerPdb = Join-Path $OutputDirectory 'GuestFilesystemRpcIntegration.pdb'
 $guestToolInclude = $guestTool
 $clCommand = Get-Command cl.exe -ErrorAction SilentlyContinue
 $vsvars = $null
@@ -36,9 +38,27 @@ if (-not $clCommand) {
     if (-not $vsvars -or -not (Test-Path -LiteralPath $vsvars -PathType Leaf)) { throw 'No Visual Studio x64 C++ toolchain was found.' }
 }
 
+# Diagnostics belong to this isolated test output, outside any product package.
+# Protect the newly created directory for the exact runner user and SYSTEM;
+# the private LUA child retains that user identity and can write its own phases.
+$diagnostics = Join-Path $OutputDirectory ('diagnostics-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $diagnostics | Out-Null
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$security = [Security.AccessControl.DirectorySecurity]::new()
+$security.SetOwner($identity)
+$security.SetAccessRuleProtection($true, $false)
+foreach ($sid in @($identity, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+    $security.AddAccessRule($rule)
+}
+Set-Acl -LiteralPath $diagnostics -AclObject $security
+Write-Output "RPC private phase diagnostics: $diagnostics"
+$previousDiagnostics = $env:NBGFS_RPC_TEST_DIAGNOSTICS_DIRECTORY
+$env:NBGFS_RPC_TEST_DIAGNOSTICS_DIRECTORY = $diagnostics
+try {
 if ($clCommand) {
-    $arguments = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/utf-8', '/MT', "/I$serverBuild", "/I$guestToolInclude",
-        $source, "/Fo$object", "/Fe$executable", '/link', $library, 'Rpcrt4.lib', 'Ws2_32.lib', 'Advapi32.lib', 'Ole32.lib')
+    $arguments = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/utf-8', '/MT', '/Zi', "/Fd$compilerPdb", "/I$serverBuild", "/I$guestToolInclude",
+        $source, "/Fo$object", "/Fe$executable", '/link', '/DEBUG', "/PDB:$linkerPdb", $library, 'Rpcrt4.lib', 'Ws2_32.lib', 'Advapi32.lib', 'Ole32.lib', 'User32.lib')
     & $clCommand.Source @arguments
     if ($LASTEXITCODE -ne 0) { throw "GuestFilesystemRpc integration test build failed: $LASTEXITCODE" }
     & $executable
@@ -52,7 +72,7 @@ call "$vsvars" >nul
 if errorlevel 1 exit /b %errorlevel%
 cd /d "$OutputDirectory"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /MT /I"$serverBuild" /I"$guestToolInclude" "$source" /Fo"$object" /Fe"$executable" /link "$library" Rpcrt4.lib Ws2_32.lib Advapi32.lib Ole32.lib
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /MT /Zi /Fd"$compilerPdb" /I"$serverBuild" /I"$guestToolInclude" "$source" /Fo"$object" /Fe"$executable" /link /DEBUG /PDB:"$linkerPdb" "$library" Rpcrt4.lib Ws2_32.lib Advapi32.lib Ole32.lib User32.lib
 if errorlevel 1 exit /b %errorlevel%
 "$executable"
 exit /b %errorlevel%
@@ -61,5 +81,8 @@ exit /b %errorlevel%
     [IO.File]::WriteAllText($batch, $batchContent, [Text.UTF8Encoding]::new($false))
     & $env:ComSpec /d /c $batch
     if ($LASTEXITCODE -ne 0) { throw "GuestFilesystemRpc integration build or test failed: $LASTEXITCODE" }
+}
+} finally {
+    $env:NBGFS_RPC_TEST_DIAGNOSTICS_DIRECTORY = $previousDiagnostics
 }
 Write-Output "GuestFilesystemRpc local transport and socket handoff tests passed. Output: $OutputDirectory"

@@ -41,8 +41,39 @@ $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pidCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$process.Id)
 $desc = [System.Windows.Automation.TreeScope]::Descendants
 $children = [System.Windows.Automation.TreeScope]::Children
-function Find-Control([string]$Id,[switch]$Optional) {
+function Show-Control($element,[hashtable]$revealState) {
+    $scrollItem = $null
+    if (-not $revealState.ScrollItemAttempted) {
+        $revealState.ScrollItemAttempted = $true
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scrollItem)) {
+            $scrollItem.ScrollIntoView()
+            return
+        }
+    }
+    # Buttons in the quick-actions ScrollViewer need not expose ScrollItemPattern.
+    # Offscreen bounds can be empty, so scan from the top once per lookup instead
+    # of inferring a direction. Reacquire the target and verify visibility after
+    # every step; never reset the scan on the next polling iteration.
+    $ancestor = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($element)
+    while ($null -ne $ancestor) {
+        $scroll = $null
+        if ($ancestor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$scroll) -and
+            $scroll.Current.VerticallyScrollable) {
+            if (-not $revealState.ScanStarted) {
+                $scroll.SetScrollPercent(-1,0)
+                $revealState.ScanStarted = $true
+            } elseif ($scroll.Current.VerticalScrollPercent -lt 100) {
+                $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                    [System.Windows.Automation.ScrollAmount]::SmallIncrement)
+            }
+            return
+        }
+        $ancestor = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($ancestor)
+    }
+}
+function Find-Control([string]$Id,[switch]$Optional,[switch]$Reveal) {
     $until = [DateTime]::UtcNow.AddSeconds(30)
+    $revealState = @{ScrollItemAttempted=$false;ScanStarted=$false}
     $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$Id)
     do {
         if ($process.HasExited) { throw "Quick start exited: $($process.ExitCode)" }
@@ -52,6 +83,7 @@ function Find-Control([string]$Id,[switch]$Optional) {
                 $w = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
                 $e = $w.FindFirst($desc,$condition)
                 if ($null -ne $e -and -not $e.Current.IsOffscreen) { return $e }
+                if ($null -ne $e -and $Reveal -and -not $Optional) { Show-Control $e $revealState }
             } catch [System.Windows.Automation.ElementNotAvailableException] {}
         }
         if ($Optional) { return $null }
@@ -120,7 +152,7 @@ function Invoke-Control([string]$Id) {
     Write-Host "Invoke: $Id"
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     do {
-        $element = Find-Control $Id
+        $element = Find-Control $Id -Reveal
         if ($element.Current.IsEnabled) {
             $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             return

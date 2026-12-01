@@ -1665,6 +1665,11 @@ try {
         $null = Wait-Result 'VmmsResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'VmmsList'}
         function Invoke-Vmms([string]$action) {
             Select-Choice 'VmmsActionComboBox' $action
+            # Invoke() may return before the async confirmation handler publishes
+            # its running/result reports. Consecutive identical actions must not
+            # accept the previous invocation's successful report.
+            $report = "$config.VmmsResultTextBox.result"
+            if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report -Force }
             Confirm-Change 'VmmsExecuteButton'
             $result = Wait-Result 'VmmsResultTextBox' {param($v) $v.Operation -eq $action}
             if (-not $result.Success) { throw "VMMS $action failed: $($result.Error)" }

@@ -126,6 +126,8 @@ namespace NanaBox
         std::string Path;
         std::string ControllerId;
         std::uint32_t Location = UnassignedScsiLocation;
+        // Explicit user-confirmed hardware identity; empty legacy entries cannot be granted access.
+        std::string PhysicalDiskIdentity;
     };
 
     struct KeyboardConfiguration

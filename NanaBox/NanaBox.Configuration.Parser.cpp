@@ -401,6 +401,7 @@ nlohmann::json NanaBox::FromScsiDeviceConfiguration(
     nlohmann::json Result;
 
     Result["Type"] = NanaBox::FromScsiDeviceType(Value.Type);
+    if (!Value.PhysicalDiskIdentity.empty()) Result["PhysicalDiskIdentity"] = Value.PhysicalDiskIdentity;
     if (!Value.ControllerId.empty()) Result["ControllerId"] = Value.ControllerId;
     if (Value.Location != NanaBox::UnassignedScsiLocation) Result["Location"] = Value.Location;
 
@@ -417,6 +418,8 @@ NanaBox::ScsiDeviceConfiguration NanaBox::ToScsiDeviceConfiguration(
 {
     NanaBox::ScsiDeviceConfiguration Result;
 
+    if (Value.contains("PhysicalDiskIdentity"))
+        Result.PhysicalDiskIdentity = Value.at("PhysicalDiskIdentity").get<std::string>();
     Result.Type = NanaBox::ToScsiDeviceType(
         Mile::Json::GetSubKey(Value, "Type"));
     if (Value.contains("ControllerId")) Result.ControllerId = Value.at("ControllerId").get<std::string>();

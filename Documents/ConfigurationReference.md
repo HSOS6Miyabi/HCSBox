@@ -443,6 +443,14 @@ Adding or removing controllers requires shutting down the virtual machine.
 
 ### ScsiDevices
 
+Physical disks additionally accept `PhysicalDiskIdentity`, an explicit user-confirmed
+hardware-derived `StorageDeviceGuid:v1:` identity. Old configurations without it
+remain readable, but runtime access is refused until the intended offline disk is
+confirmed in settings. Changing path/type invalidates confirmation. Disk numbers
+are routes, not stable identities. Unsupported or randomly generated device GUIDs
+are rejected; see [physical disk admission](PhysicalDeviceAdmission.md).
+
+
 The SCSI devices setting object array of virtual machine.
 
 Note: You can add and update SCSI devices at runtime starting with NanaBox 1.1.

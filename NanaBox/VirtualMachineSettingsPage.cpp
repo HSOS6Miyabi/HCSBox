@@ -11,6 +11,7 @@
 #include "SettingsText.h"
 #include "WorkspaceHistory.h"
 #include "ScsiTopology.h"
+#include "PhysicalDiskPreflight.h"
 #include "NetworkPortSettings.h"
 #include "GuestFilesystemUsers.h"
 #include "RuntimeService.h"
@@ -2733,6 +2734,12 @@ namespace winrt::NanaBox::implementation
                 Configuration.Type = static_cast<NanaBox::ScsiDeviceType>(
                     ::ReadSettingIndex(Row.Type) + 1);
                 Configuration.Path = winrt::to_string(Row.Path.Text());
+                if (Configuration.Type == NanaBox::ScsiDeviceType::PhysicalDevice)
+                {
+                    Configuration.PhysicalDiskIdentity = Row.PhysicalDiskIdentity;
+                    if (!Configuration.Path.empty() && Configuration.PhysicalDiskIdentity.empty())
+                        ::InvalidSetting(::GetSettingsString(L"PhysicalDiskIdentityRequired"));
+                }
                 Configuration.ControllerId = Row.ControllerId;
                 Configuration.Location = Row.Slot;
                 if (Configuration.Path.empty() &&
@@ -6022,6 +6029,97 @@ namespace winrt::NanaBox::implementation
         catch (...) { this->m_UpdatingScsiChoices = false; ::ShowSettingsError(this->m_WindowHandle); }
     }
 
+    winrt::fire_and_forget VirtualMachineSettingsPage::ConfirmPhysicalDisk(winrt::StackPanel Container)
+    {
+        auto Lifetime = this->get_strong();
+        winrt::apartment_context Foreground;
+        auto FindRow = [&]()
+        {
+            return std::find_if(this->m_ScsiDeviceSettings.begin(), this->m_ScsiDeviceSettings.end(),
+                [&](auto const& Row) { return Row.Container == Container; });
+        };
+        auto Row = FindRow();
+        if (Row == this->m_ScsiDeviceSettings.end() || Row->Type.SelectedIndex() != 2 ||
+            Row->PhysicalDiskConfirmationRunning) co_return;
+        auto Path = std::wstring(Row->Path.Text());
+        auto Revision = Row->PhysicalDiskRevision;
+        Row->PhysicalDiskIdentity.clear();
+        Row->PhysicalDiskStatus.Text(::GetSettingsString(L"PhysicalDiskIdentityRequired"));
+        Row->PhysicalDiskConfirmationRunning = true;
+        Row->PhysicalDiskConfirmButton.IsEnabled(false);
+        winrt::hstring Failure;
+        try
+        {
+            auto Capture = this->m_HostOperations->CapturePhysicalDiskIdentity;
+            if (!Capture && (this->m_HostOperations->ReportTestResult || this->m_HostOperations->RuntimeServiceAction))
+                throw winrt::hresult_not_implemented();
+            if (!Capture) Capture = ::NanaBox::CaptureOfflinePhysicalDiskIdentity;
+            co_await winrt::resume_background();
+            auto Identity = Capture(Path);
+            if (Identity.empty()) throw winrt::hresult_invalid_argument();
+            co_await Foreground;
+            Row = FindRow();
+            if (Row != this->m_ScsiDeviceSettings.end() && Row->Type.SelectedIndex() == 2 &&
+                Row->PhysicalDiskRevision == Revision)
+            {
+                namespace Controls = winrt::Windows::UI::Xaml::Controls;
+                Controls::ContentDialog Dialog;
+                Dialog.XamlRoot(this->XamlRoot());
+                Dialog.Title(winrt::box_value(::GetSettingsString(L"PhysicalDiskConfirmTitle")));
+                Controls::StackPanel Content;
+                Content.Spacing(12);
+                Controls::TextBlock Note;
+                Note.Text(::GetSettingsString(L"PhysicalDiskConfirmNote"));
+                Note.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+                Content.Children().Append(Note);
+                Controls::TextBlock Details;
+                Details.Text(winrt::hstring(std::wstring(::GetSettingsString(L"PhysicalDiskPathLabel")) + L":\n" + Path + L"\n\n" + std::wstring(::GetSettingsString(L"PhysicalDiskStableIdentityLabel")) + L":\n" + std::wstring(winrt::to_hstring(Identity))));
+                Details.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+                Details.IsTextSelectionEnabled(true);
+                Content.Children().Append(Details);
+                Content.MaxWidth(560);
+                Dialog.Content(Content);
+                Dialog.PrimaryButtonText(::GetSettingsString(L"PhysicalDiskConfirmButton"));
+                Dialog.CloseButtonText(::GetSettingsString(L"PhysicalDiskCancelButton"));
+                Dialog.DefaultButton(Controls::ContentDialogButton::Close);
+                winrt::AutomationProperties::SetAutomationId(Dialog, L"PhysicalDiskIdentityConfirmation");
+                if (co_await Dialog.ShowAsync() == Controls::ContentDialogResult::Primary)
+                {
+                    co_await winrt::resume_background();
+                    auto CurrentIdentity = Capture(Path);
+                    co_await Foreground;
+                    Row = FindRow();
+                    if (Row != this->m_ScsiDeviceSettings.end() && Row->Type.SelectedIndex() == 2 &&
+                        Row->PhysicalDiskRevision == Revision)
+                    {
+                        if (CurrentIdentity != Identity)
+                            throw winrt::hresult_invalid_argument(::GetSettingsString(L"PhysicalDiskIdentityChanged"));
+                        Row->PhysicalDiskIdentity = Identity;
+                        Row->PhysicalDiskStatus.Text(winrt::hstring(
+                            std::wstring(::GetSettingsString(L"PhysicalDiskIdentityConfirmed")) + L"\n" +
+                            std::wstring(winrt::to_hstring(Identity))));
+                    }
+                }
+            }
+        }
+        catch (...)
+        {
+            auto Error = Mile::WinRT::ToHResultError();
+            wchar_t Code[16]{}; swprintf_s(Code, L"0x%08X", static_cast<unsigned int>(Error.code().value));
+            Failure = winrt::hstring(std::wstring(::GetSettingsString(L"PhysicalDiskCaptureFailed")) + L" " + Code);
+        }
+        co_await Foreground;
+        Row = FindRow();
+        if (Row != this->m_ScsiDeviceSettings.end())
+        {
+            Row->PhysicalDiskConfirmationRunning = false;
+            Row->PhysicalDiskConfirmButton.IsEnabled(true);
+            if (!Failure.empty() && Row->PhysicalDiskRevision == Revision)
+                Row->PhysicalDiskStatus.Text(winrt::hstring(
+                    std::wstring(::GetSettingsString(L"PhysicalDiskIdentityRequired")) + L"\n" + Failure.c_str()));
+        }
+    }
+
     void VirtualMachineSettingsPage::AddScsiDevice(
         NanaBox::ScsiDeviceConfiguration const& Configuration,
         _In_ bool Existing)
@@ -6123,6 +6221,8 @@ namespace winrt::NanaBox::implementation
         Row.Path.Text(winrt::to_hstring(Configuration.Path));
         Row.Path.MinWidth(0);
         Row.Path.HorizontalAlignment(winrt::HorizontalAlignment::Stretch);
+        Row.PhysicalDiskIdentity = Configuration.Type == NanaBox::ScsiDeviceType::PhysicalDevice
+            ? Configuration.PhysicalDiskIdentity : std::string();
         winrt::Grid PathRow = ::AddSettingRow(
             Row.Container,
             Row.Path,
@@ -6148,6 +6248,50 @@ namespace winrt::NanaBox::implementation
         winrt::Grid::SetColumn(BrowseButton, 1);
         winrt::Grid::SetRow(BrowseButton, 1);
         PathRow.Children().Append(BrowseButton);
+        Row.PhysicalDiskControls = winrt::StackPanel();
+        Row.PhysicalDiskControls.Spacing(8);
+        winrt::AutomationProperties::SetAutomationId(Row.PhysicalDiskControls, L"ScsiPhysicalDiskSelection");
+        Row.PhysicalDiskControls.Visibility(Configuration.Type == NanaBox::ScsiDeviceType::PhysicalDevice
+            ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+        winrt::TextBlock PhysicalDiskNote;
+        PhysicalDiskNote.Text(::GetSettingsString(L"PhysicalDiskSelectionHelp"));
+        PhysicalDiskNote.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        Row.PhysicalDiskControls.Children().Append(PhysicalDiskNote);
+        Row.PhysicalDiskStatus = winrt::TextBlock();
+        winrt::AutomationProperties::SetAutomationId(Row.PhysicalDiskStatus, L"ScsiPhysicalDiskIdentityStatus");
+        Row.PhysicalDiskStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        Row.PhysicalDiskStatus.IsTextSelectionEnabled(true);
+        Row.PhysicalDiskStatus.Text(Row.PhysicalDiskIdentity.empty()
+            ? ::GetSettingsString(L"PhysicalDiskIdentityRequired")
+            : winrt::hstring(std::wstring(::GetSettingsString(L"PhysicalDiskIdentityConfirmed")) +
+                L"\n" + std::wstring(winrt::to_hstring(Row.PhysicalDiskIdentity))));
+        Row.PhysicalDiskControls.Children().Append(Row.PhysicalDiskStatus);
+        winrt::Windows::UI::Xaml::Controls::Button ConfirmDisk;
+        Row.PhysicalDiskConfirmButton = ConfirmDisk;
+        ConfirmDisk.Content(winrt::box_value(::GetSettingsString(L"PhysicalDiskSelectButton")));
+        winrt::AutomationProperties::SetAutomationId(ConfirmDisk, L"ScsiConfirmPhysicalDisk");
+        ConfirmDisk.Click([Weak = this->get_weak(), Container = winrt::make_weak(Row.Container)](auto const&, auto const&)
+        {
+            if (auto Page = Weak.get()) if (auto Target = Container.get()) Page->ConfirmPhysicalDisk(Target);
+        });
+        Row.PhysicalDiskControls.Children().Append(ConfirmDisk);
+        Row.Container.Children().Append(Row.PhysicalDiskControls);
+        auto InvalidatePhysicalDisk = [Weak = this->get_weak(), Container = winrt::make_weak(Row.Container)](auto const&, auto const&)
+        {
+            if (auto Page = Weak.get()) if (auto Target = Container.get())
+            {
+                auto Found = std::find_if(Page->m_ScsiDeviceSettings.begin(), Page->m_ScsiDeviceSettings.end(),
+                    [&](auto const& Device) { return Device.Container == Target; });
+                if (Found == Page->m_ScsiDeviceSettings.end()) return;
+                ++Found->PhysicalDiskRevision;
+                Found->PhysicalDiskIdentity.clear();
+                Found->PhysicalDiskStatus.Text(::GetSettingsString(L"PhysicalDiskIdentityRequired"));
+                Found->PhysicalDiskControls.Visibility(Found->Type.SelectedIndex() == 2
+                    ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+            }
+        };
+        Row.Path.TextChanged(InvalidatePhysicalDisk);
+        Row.Type.SelectionChanged(InvalidatePhysicalDisk);
         Row.Type.SelectionChanged([
             WeakBrowse = winrt::make_weak(BrowseButton)](
                 winrt::IInspectable const& Sender,

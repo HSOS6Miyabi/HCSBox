@@ -114,6 +114,37 @@ namespace
             NanaBox::FromVirtualMachineConfiguration(InvalidModel);
         });
     }
+
+    void TestPhysicalDiskIdentityLegacyReadAndRoundTrip()
+    {
+        auto Input = MinimalConfiguration();
+        Input["ScsiDevices"] = json::array({json{
+            {"Type", "PhysicalDevice"},
+            {"Path", R"(\\.\PhysicalDrive7)"}
+        }});
+        auto Legacy = NanaBox::ToVirtualMachineConfiguration(Input);
+        Check(Legacy.ScsiDevices.size() == 1, "legacy physical disk config remains readable");
+        Check(Legacy.ScsiDevices[0].PhysicalDiskIdentity.empty(), "legacy physical disk identity remains untrusted");
+        auto LegacySerialized = NanaBox::FromVirtualMachineConfiguration(Legacy);
+        Check(!LegacySerialized.at("ScsiDevices").at(0).contains("PhysicalDiskIdentity"),
+            "legacy disk serialization does not invent a trusted identity");
+
+        auto const Identity = "StorageDeviceGuid:v1:785634123412785690abcdef01020304";
+        Input["ScsiDevices"][0]["PhysicalDiskIdentity"] = Identity;
+        auto Confirmed = NanaBox::ToVirtualMachineConfiguration(Input);
+        Check(Confirmed.ScsiDevices[0].PhysicalDiskIdentity == Identity, "native parser reads confirmed physical identity");
+        auto Serialized = NanaBox::FromVirtualMachineConfiguration(Confirmed);
+        Check(Serialized.at("ScsiDevices").at(0).at("PhysicalDiskIdentity") == Identity,
+            "native parser serializes confirmed physical identity");
+        auto Reparsed = NanaBox::ToVirtualMachineConfiguration(Serialized);
+        Check(Reparsed.ScsiDevices[0].PhysicalDiskIdentity == Identity,
+            "physical identity survives native parser round-trip");
+
+        Input["ScsiDevices"][0]["PhysicalDiskIdentity"] = 7;
+        CheckRejected("native parser rejects a nonstring physical identity", [&] {
+            NanaBox::ToVirtualMachineConfiguration(Input);
+        });
+    }
 }
 
 int main()
@@ -121,6 +152,7 @@ int main()
     TestLegacyDefaultsDoNotEmitPreferences();
     TestPreferencesSurviveNativeParserRoundTrip();
     TestNativeParserRejectsInvalidPreferences();
-    std::cout << Cases << " NativeParser GuestFilesystemAccess checks; " << Failures << " failed\n";
+    TestPhysicalDiskIdentityLegacyReadAndRoundTrip();
+    std::cout << Cases << " NativeParser GuestFilesystemAccess/PhysicalDiskIdentity checks; " << Failures << " failed\n";
     return Failures == 0 ? 0 : 1;
 }

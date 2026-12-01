@@ -45,6 +45,9 @@ namespace NanaBox
 std::string NanaBox::GetScsiBackingIdentity(ScsiDeviceConfiguration const& Configuration)
 {
     if (Configuration.Path.empty()) return {};
+    if (Configuration.Type == NanaBox::ScsiDeviceType::PhysicalDevice &&
+        !Configuration.PhysicalDiskIdentity.empty())
+        return "Physical:" + Configuration.PhysicalDiskIdentity;
     auto Path = ::GetAbsolutePath(winrt::to_hstring(Configuration.Path).c_str());
     // File IDs also recognize hard links and alternate spellings. Attribute
     // access never reads disk contents or changes the file's sharing mode.
@@ -78,7 +81,13 @@ void NanaBox::ValidateScsiDeviceConfiguration(
         }
     }
     if (NanaBox::ScsiDeviceType::PhysicalDevice == Configuration.Type)
-        NanaBox::RequireOfflinePhysicalDisk(Path);
+    {
+        NanaBox::AuthorizedOfflinePhysicalDisk Disk(Path, Configuration.PhysicalDiskIdentity);
+        Disk.Revalidate();
+        winrt::check_hresult(::HcsGrantVmAccess(HcsVmId.c_str(), Path.c_str()));
+        Disk.Revalidate();
+        return;
+    }
     winrt::check_hresult(::HcsGrantVmAccess(HcsVmId.c_str(), Path.c_str()));
 }
 

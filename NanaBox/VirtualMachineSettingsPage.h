@@ -46,6 +46,7 @@ namespace NanaBox
         std::function<std::string(std::string const&)> GuestGpuMaintenance;
         std::function<std::string(std::string const&)> CheckpointArtifactAction;
         std::function<std::string(std::string const&)> LinuxGuestProfileExport;
+        std::function<std::string(std::wstring const&)> CapturePhysicalDiskIdentity;
     };
 }
 
@@ -212,6 +213,12 @@ namespace winrt::NanaBox::implementation
             winrt::StackPanel Container = nullptr;
             winrt::ComboBox Type = nullptr;
             winrt::TextBox Path = nullptr;
+            winrt::StackPanel PhysicalDiskControls = nullptr;
+            winrt::Windows::UI::Xaml::Controls::Button PhysicalDiskConfirmButton = nullptr;
+            winrt::Windows::UI::Xaml::Controls::TextBlock PhysicalDiskStatus = nullptr;
+            std::string PhysicalDiskIdentity;
+            std::uint64_t PhysicalDiskRevision = 0;
+            bool PhysicalDiskConfirmationRunning = false;
             winrt::ComboBox Controller = nullptr;
             winrt::Windows::UI::Xaml::Controls::Button Location = nullptr;
             winrt::Windows::UI::Xaml::Controls::TextBlock LocationValue = nullptr;
@@ -361,6 +368,8 @@ namespace winrt::NanaBox::implementation
         void AddScsiDevice(
             NanaBox::ScsiDeviceConfiguration const& Configuration,
             _In_ bool Existing = false);
+
+        winrt::fire_and_forget ConfirmPhysicalDisk(winrt::StackPanel Container);
 
         void AddPlan9Share(
             NanaBox::Plan9ShareConfiguration const& Configuration);

@@ -107,6 +107,19 @@ class ConfigurationSchemaTests(unittest.TestCase):
             with self.subTest(properties=properties):
                 self.assert_invalid(vm_config(1, **properties))
 
+    def test_legacy_physical_disk_without_identity_remains_readable(self):
+        self.assert_valid(vm_config(1, ScsiDevices=[{
+            "Type": "PhysicalDevice",
+            "Path": r"\\.\PhysicalDrive7",
+        }]))
+
+    def test_physical_disk_identity_must_be_a_string_when_present(self):
+        self.assert_invalid(vm_config(1, ScsiDevices=[{
+            "Type": "PhysicalDevice",
+            "Path": r"\\.\PhysicalDrive7",
+            "PhysicalDiskIdentity": 7,
+        }]))
+
     def test_plan9_share_requires_path(self):
         self.assert_invalid(vm_config(4, Plan9Shares=[{"Name": "Share"}]))
 

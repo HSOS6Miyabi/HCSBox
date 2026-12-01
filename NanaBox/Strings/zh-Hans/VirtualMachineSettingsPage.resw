@@ -1208,4 +1208,16 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcsNamespacesButton.Content" xml:space="preserve"><value>管理 HCS 命名空间与虚拟机身份</value></data>
   <data name="NetworkRetainDeviceLabel" xml:space="preserve"><value>断开时保留隔离网卡</value></data>
   <data name="NetworkRetainDeviceHelp" xml:space="preserve"><value>将网卡保留在专用隔离网络中，该网络没有宿主端口或上联。客体中的链路可能仍显示接通；重新连接会恢复所选网络及原 MAC 地址。</value></data>
+  <data name="PhysicalDiskSelectionHelp" xml:space="preserve"><value>输入整块物理磁盘的路径，在 Windows 中将其准备为脱机状态，再选择并确认其稳定身份。磁盘编号本身不会授予访问权限。</value></data>
+  <data name="PhysicalDiskIdentityRequired" xml:space="preserve"><value>请先选择并确认此物理磁盘，再保存配置。</value></data>
+  <data name="PhysicalDiskIdentityConfirmed" xml:space="preserve"><value>已确认的物理磁盘身份：</value></data>
+  <data name="PhysicalDiskSelectButton" xml:space="preserve"><value>选择并确认物理磁盘</value></data>
+  <data name="PhysicalDiskConfirmTitle" xml:space="preserve"><value>确认物理磁盘身份</value></data>
+  <data name="PhysicalDiskConfirmNote" xml:space="preserve"><value>请确认这是要使用的整块脱机磁盘。保存后，虚拟机连接此磁盘时将可以读取和写入。请核对以下路径和稳定身份。此操作仅读取磁盘信息，不会更改磁盘状态。</value></data>
+  <data name="PhysicalDiskConfirmButton" xml:space="preserve"><value>确认此磁盘</value></data>
+  <data name="PhysicalDiskCancelButton" xml:space="preserve"><value>取消</value></data>
+  <data name="PhysicalDiskIdentityChanged" xml:space="preserve"><value>磁盘身份已改变。请重新选择并确认要使用的磁盘。</value></data>
+  <data name="PhysicalDiskPathLabel" xml:space="preserve"><value>设备路径</value></data>
+  <data name="PhysicalDiskStableIdentityLabel" xml:space="preserve"><value>稳定硬件身份</value></data>
+  <data name="PhysicalDiskCaptureFailed" xml:space="preserve"><value>无法验证此磁盘。请检查设备路径、脱机状态和管理员权限。错误代码：</value></data>
 </root>

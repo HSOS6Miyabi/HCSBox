@@ -383,6 +383,10 @@
                 "description": "The type of the current SCSI device.",
                 "enum": [ "VirtualDisk", "VirtualImage", "PhysicalDevice" ]
               },
+              "PhysicalDiskIdentity": {
+                "type": "string",
+                "description": "Explicitly confirmed hardware-derived StorageDeviceGuid:v1 identity for a whole offline physical disk. Missing values remain readable for legacy configurations but physical disk access is refused until confirmed. Disk numbers are routes, not identities."
+              },
               "Path": {
                 "type": "string",
                 "description": "The path of the current SCSI device. Note: The relative path is supported.\nWhen type is \"VirtualDisk\", you can use vhdx and vhd files.\nWhen type is \"VirtualImage\", you can use iso files, and you can make it empty or not set if you want to make a ejected virtual optical drive.\nWhen type is \"PhysicalDevice\", you can expose your physical drive to virtual machine. you can set it something like \"\\\\.\\PhysicalDriveX\" where X is an integer that represents the particular enumeration of the physical disk on the caller's system."

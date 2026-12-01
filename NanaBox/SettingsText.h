@@ -6,6 +6,19 @@ namespace NanaBox::SettingsText
 {
     struct Entry { std::wstring_view Key; wchar_t const* English; wchar_t const* Chinese; };
     inline constexpr Entry Strings[] = {
+        {L"PhysicalDiskSelectionHelp", L"Enter the whole physical disk path, prepare it offline in Windows, then select and confirm its stable identity. A disk number alone never grants access.", L"输入整块物理磁盘的路径，在 Windows 中将其准备为脱机状态，再选择并确认其稳定身份。磁盘编号本身不会授予访问权限。"},
+        {L"PhysicalDiskPathLabel", L"Device path", L"设备路径"},
+        {L"PhysicalDiskStableIdentityLabel", L"Stable hardware identity", L"稳定硬件身份"},
+        {L"PhysicalDiskCaptureFailed", L"Unable to verify this disk. Check the device path, offline state and administrator permissions. Error code:", L"无法验证此磁盘。请检查设备路径、脱机状态和管理员权限。错误代码："},
+        {L"PhysicalDiskIdentityRequired", L"Select and confirm this physical disk before saving.", L"请先选择并确认此物理磁盘，再保存配置。"},
+        {L"PhysicalDiskIdentityConfirmed", L"Confirmed physical disk identity:", L"已确认的物理磁盘身份："},
+        {L"PhysicalDiskSelectButton", L"Select and confirm physical disk", L"选择并确认物理磁盘"},
+        {L"PhysicalDiskConfirmTitle", L"Confirm physical disk identity", L"确认物理磁盘身份"},
+        {L"PhysicalDiskConfirmNote", L"Confirm that this is the intended whole offline disk. Saving allows the virtual machine to read and write this disk when attached. Verify the path and stable identity below. This action only reads disk information; it does not change the disk state.", L"请确认这是要使用的整块脱机磁盘。保存后，虚拟机连接此磁盘时将可以读取和写入。请核对以下路径和稳定身份。此操作仅读取磁盘信息，不会更改磁盘状态。"},
+        {L"PhysicalDiskConfirmButton", L"Confirm this disk", L"确认此磁盘"},
+        {L"PhysicalDiskCancelButton", L"Cancel", L"取消"},
+        {L"PhysicalDiskIdentityChanged", L"The disk identity changed. Select and confirm the intended disk again.", L"磁盘身份已改变。请重新选择并确认要使用的磁盘。"},
+
         {L"NetworkRetainDeviceLabel", L"Keep an isolated device when disconnected", L"断开时保留隔离网卡"},
         {L"NetworkRetainDeviceHelp", L"Keep the adapter present on its own private network, without a host port or uplink. The guest link may appear up. Reconnecting restores the selected network and the assigned MAC address.", L"将网卡保留在专用隔离网络中，该网络没有宿主端口或上联。客体中的链路可能仍显示接通；重新连接会恢复所选网络及原 MAC 地址。"},
         {L"CheckpointArtifactsButton.Text", L"Review checkpoint storage reclamation", L"审查检查点存储回收"},

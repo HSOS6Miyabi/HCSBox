@@ -46,7 +46,7 @@ $executable = Join-Path $OutputDirectory 'GuestFilesystemManagementTests.exe'
 $object = Join-Path $OutputDirectory 'GuestFilesystemManagementTests.obj'
 $pdb = Join-Path $OutputDirectory 'GuestFilesystemManagementTests.pdb'
 if ($clCommand) {
-    $arguments = @('/nologo', '/std:c++17', '/EHsc', '/W4', '/WX', '/utf-8', '/DUNICODE', '/D_UNICODE',
+    $arguments = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/utf-8', '/DUNICODE', '/D_UNICODE',
         "/I$nativeIncludeDirectory", "/I$MileJsonIncludeDirectory", $source, "/Fo$object", "/Fd$pdb", "/Fe$executable")
     & $clCommand.Source @arguments
     if ($LASTEXITCODE -ne 0) { throw "GuestFilesystemManagement test build failed: $LASTEXITCODE" }
@@ -60,7 +60,7 @@ call "$vsvars" >nul
 if errorlevel 1 exit /b %errorlevel%
 cd /d "$OutputDirectory"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /I"$nativeIncludeDirectory" /I"$MileJsonIncludeDirectory" "$source" /Fo"$object" /Fd"$pdb" /Fe"$executable"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /I"$nativeIncludeDirectory" /I"$MileJsonIncludeDirectory" "$source" /Fo"$object" /Fd"$pdb" /Fe"$executable"
 if errorlevel 1 exit /b %errorlevel%
 "$executable"
 exit /b %errorlevel%

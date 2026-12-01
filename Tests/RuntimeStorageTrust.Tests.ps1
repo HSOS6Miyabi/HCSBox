@@ -18,7 +18,7 @@ $obj = Join-Path $OutputDirectory 'RuntimeStorageTrust.Tests.obj'
 $include = Join-Path $repository 'NanaBox'
 $clCommand = Get-Command cl.exe -ErrorAction SilentlyContinue
 if ($clCommand) {
-    & $clCommand.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 "/I$include" /c $source "/Fo$obj"
+    & $clCommand.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 "/I$include" /c $source "/Fo$obj"
     if ($LASTEXITCODE -ne 0) { throw "RuntimeStorageTrust test compile failed: $LASTEXITCODE" }
     & link.exe /nologo $obj "/OUT:$exe" Advapi32.lib Ole32.lib WindowsApp.lib
     if ($LASTEXITCODE -ne 0) { throw "RuntimeStorageTrust test link failed: $LASTEXITCODE" }
@@ -34,7 +34,7 @@ if ($clCommand) {
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /I"$include" /c "$source" /Fo"$obj"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /I"$include" /c "$source" /Fo"$obj"
 if errorlevel 1 exit /b %errorlevel%
 link /nologo "$obj" /OUT:"$exe" Advapi32.lib Ole32.lib WindowsApp.lib
 if errorlevel 1 exit /b %errorlevel%

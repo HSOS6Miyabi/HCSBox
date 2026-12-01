@@ -27,7 +27,7 @@ $exe = Join-Path $OutputDirectory 'SocketTransferTests.exe'
 $obj = Join-Path $OutputDirectory 'SocketTransferTests.obj'
 $includeArgs = @("/I$guestTool", "/I$rpcOutput")
 if ($clCommand) {
-    & $clCommand.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 @includeArgs $source "/Fo$obj" "/Fe$exe" /link Advapi32.lib Rpcrt4.lib Ws2_32.lib
+    & $clCommand.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 @includeArgs $source "/Fo$obj" "/Fe$exe" /link Advapi32.lib Rpcrt4.lib Ws2_32.lib
     if ($LASTEXITCODE -ne 0) { throw "SocketTransfer test build failed: $LASTEXITCODE" }
 } else {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -40,7 +40,7 @@ if ($clCommand) {
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 $quotedIncludes "$source" /Fo"$obj" /Fe"$exe" /link Advapi32.lib Rpcrt4.lib Ws2_32.lib
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 $quotedIncludes "$source" /Fo"$obj" /Fe"$exe" /link Advapi32.lib Rpcrt4.lib Ws2_32.lib
 if errorlevel 1 exit /b %errorlevel%
 "$exe"
 exit /b %errorlevel%

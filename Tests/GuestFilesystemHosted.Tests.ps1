@@ -18,7 +18,7 @@ $exe = Join-Path $OutputDirectory 'GuestFilesystemHosted.Tests.exe'
 $obj = Join-Path $OutputDirectory 'GuestFilesystemHosted.Tests.obj'
 $cl = Get-Command cl.exe -ErrorAction SilentlyContinue
 if ($cl) {
-    & $cl.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 "/I$guestTool" $source "/Fo$obj" "/Fe$exe" /link Advapi32.lib Ole32.lib User32.lib
+    & $cl.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 "/I$guestTool" $source "/Fo$obj" "/Fe$exe" /link Advapi32.lib Ole32.lib User32.lib
     if ($LASTEXITCODE -ne 0) { throw "Hosted parser test build failed: $LASTEXITCODE" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "Hosted parser tests failed: $LASTEXITCODE" }
@@ -32,7 +32,7 @@ if ($cl) {
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /I"$guestTool" "$source" /Fo"$obj" /Fe"$exe" /link Advapi32.lib Ole32.lib User32.lib
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /I"$guestTool" "$source" /Fo"$obj" /Fe"$exe" /link Advapi32.lib Ole32.lib User32.lib
 if errorlevel 1 exit /b %errorlevel%
 "$exe"
 exit /b %errorlevel%

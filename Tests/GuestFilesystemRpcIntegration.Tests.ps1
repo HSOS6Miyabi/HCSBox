@@ -37,7 +37,7 @@ if (-not $clCommand) {
 }
 
 if ($clCommand) {
-    $arguments = @('/nologo', '/std:c++17', '/EHsc', '/W4', '/WX', '/utf-8', '/MT', "/I$serverBuild", "/I$guestToolInclude",
+    $arguments = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/utf-8', '/MT', "/I$serverBuild", "/I$guestToolInclude",
         $source, "/Fo$object", "/Fe$executable", '/link', $library, 'Rpcrt4.lib', 'Ws2_32.lib', 'Advapi32.lib', 'Ole32.lib')
     & $clCommand.Source @arguments
     if ($LASTEXITCODE -ne 0) { throw "GuestFilesystemRpc integration test build failed: $LASTEXITCODE" }
@@ -52,7 +52,7 @@ call "$vsvars" >nul
 if errorlevel 1 exit /b %errorlevel%
 cd /d "$OutputDirectory"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /MT /I"$serverBuild" /I"$guestToolInclude" "$source" /Fo"$object" /Fe"$executable" /link "$library" Rpcrt4.lib Ws2_32.lib Advapi32.lib Ole32.lib
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /MT /I"$serverBuild" /I"$guestToolInclude" "$source" /Fo"$object" /Fe"$executable" /link "$library" Rpcrt4.lib Ws2_32.lib Advapi32.lib Ole32.lib
 if errorlevel 1 exit /b %errorlevel%
 "$executable"
 exit /b %errorlevel%

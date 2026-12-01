@@ -29,7 +29,7 @@ $batch = Join-Path $OutputDirectory 'build-checkpoint-artifact-graph-tests.cmd'
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 $includeArgs /c "$source" /Fo"$obj"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 $includeArgs /c "$source" /Fo"$obj"
 if errorlevel 1 exit /b %errorlevel%
 link /nologo "$obj" /OUT:"$exe"
 if errorlevel 1 exit /b %errorlevel%

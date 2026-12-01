@@ -33,11 +33,11 @@ $absoluteObj = Join-Path $OutputDirectory 'AbsolutePath.obj'
 $includeArgs = @("/I$runtimeInclude", "/I$jsonInclude")
 $clCommand = Get-Command cl.exe -ErrorAction SilentlyContinue
 if ($clCommand) {
-    & $clCommand.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 @includeArgs /c $source "/Fo$testObj"
+    & $clCommand.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 @includeArgs /c $source "/Fo$testObj"
     if ($LASTEXITCODE -ne 0) { throw "GuestFilesystem runtime binding test compile failed: $LASTEXITCODE" }
-    & $clCommand.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 @includeArgs /c $client "/Fo$clientObj"
+    & $clCommand.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 @includeArgs /c $client "/Fo$clientObj"
     if ($LASTEXITCODE -ne 0) { throw "RuntimeControl client compile failed: $LASTEXITCODE" }
-    & $clCommand.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 @includeArgs /c $absolutePath "/Fo$absoluteObj"
+    & $clCommand.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 @includeArgs /c $absolutePath "/Fo$absoluteObj"
     if ($LASTEXITCODE -ne 0) { throw "AbsolutePath compile failed: $LASTEXITCODE" }
     & link.exe /nologo $testObj $clientObj $absoluteObj "/OUT:$exe" Advapi32.lib Ole32.lib User32.lib WindowsApp.lib
     if ($LASTEXITCODE -ne 0) { throw "GuestFilesystem runtime binding test link failed: $LASTEXITCODE" }
@@ -54,11 +54,11 @@ if ($clCommand) {
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 $quotedIncludes /c "$source" /Fo"$testObj"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 $quotedIncludes /c "$source" /Fo"$testObj"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 $quotedIncludes /c "$client" /Fo"$clientObj"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 $quotedIncludes /c "$client" /Fo"$clientObj"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 $quotedIncludes /c "$absolutePath" /Fo"$absoluteObj"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 $quotedIncludes /c "$absolutePath" /Fo"$absoluteObj"
 if errorlevel 1 exit /b %errorlevel%
 link /nologo "$testObj" "$clientObj" "$absoluteObj" /OUT:"$exe" Advapi32.lib Ole32.lib User32.lib WindowsApp.lib
 if errorlevel 1 exit /b %errorlevel%

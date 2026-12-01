@@ -33,7 +33,7 @@ $exe = Join-Path $OutputDirectory 'GuestFilesystemUsersTests.exe'
 $obj = Join-Path $OutputDirectory 'GuestFilesystemUsersTests.obj'
 $linkLibraries = @('Advapi32.lib', 'Netapi32.lib')
 if ($clCommand) {
-    $arguments = @('/nologo', '/std:c++17', '/EHsc', '/W4', '/WX', '/utf-8') +
+    $arguments = @('/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/utf-8') +
         $includeDirectories.ForEach({ "/I$_" }) + @("/I$MileJsonIncludeDirectory", $source, "/Fo$obj", "/Fe$exe", '/link') + $linkLibraries
     & $clCommand.Source @arguments
     if ($LASTEXITCODE -ne 0) { throw "GuestFilesystemUsers test build failed: $LASTEXITCODE" }
@@ -48,7 +48,7 @@ if ($clCommand) {
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 $includeArgs "$source" /Fo"$obj" /Fe"$exe" /link Advapi32.lib Netapi32.lib
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 $includeArgs "$source" /Fo"$obj" /Fe"$exe" /link Advapi32.lib Netapi32.lib
 if errorlevel 1 exit /b %errorlevel%
 "$exe"
 exit /b %errorlevel%

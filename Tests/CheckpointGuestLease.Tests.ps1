@@ -30,7 +30,7 @@ $exe = Join-Path $OutputDirectory 'CheckpointGuestLeaseTests.exe'
 $obj = Join-Path $OutputDirectory 'CheckpointGuestLeaseTests.obj'
 $cl = Get-Command cl.exe -ErrorAction SilentlyContinue
 if ($cl) {
-    & $cl.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 "/I$nativeInclude" "/I$jsonInclude" $source "/Fo$obj" "/Fe$exe"
+    & $cl.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 "/I$nativeInclude" "/I$jsonInclude" $source "/Fo$obj" "/Fe$exe"
     if ($LASTEXITCODE -ne 0) { throw "Checkpoint guest lease test compile failed: $LASTEXITCODE" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "Checkpoint guest lease tests failed: $LASTEXITCODE" }
@@ -44,7 +44,7 @@ if ($cl) {
 @echo off
 call "$vsvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /I"$nativeInclude" /I"$jsonInclude" "$source" /Fo"$obj" /Fe:"$exe"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /I"$nativeInclude" /I"$jsonInclude" "$source" /Fo"$obj" /Fe:"$exe"
 if errorlevel 1 exit /b %errorlevel%
 "$exe"
 exit /b %errorlevel%

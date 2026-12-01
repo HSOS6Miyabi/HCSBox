@@ -79,7 +79,7 @@ $obj = Join-Path $OutputDirectory 'GuestFilesystemHostStatus.Tests.obj'
 $pdb = Join-Path $OutputDirectory 'GuestFilesystemHostStatus.Tests.pdb'
 $includeArgs = @("/I$nativeInclude", "/I$guestToolInclude", "/I$generatedInclude", "/I$jsonInclude")
 if ($clCommand) {
-    & $clCommand.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE @includeArgs `
+    & $clCommand.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE @includeArgs `
         /c $source "/Fo$obj" "/Fd$pdb"
     if ($LASTEXITCODE -ne 0) { throw "Guest filesystem host status test compile failed: $LASTEXITCODE" }
     & link.exe /nologo $obj "/OUT:$exe" Ole32.lib Advapi32.lib User32.lib WindowsApp.lib Rpcrt4.lib Ws2_32.lib
@@ -93,7 +93,7 @@ if ($clCommand) {
 @echo off
 call "$vsvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE $quotedIncludes /c "$source" /Fo"$obj" /Fd"$pdb"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE $quotedIncludes /c "$source" /Fo"$obj" /Fd"$pdb"
 if errorlevel 1 exit /b %errorlevel%
 link /nologo "$obj" /OUT:"$exe" Ole32.lib Advapi32.lib User32.lib WindowsApp.lib Rpcrt4.lib Ws2_32.lib
 if errorlevel 1 exit /b %errorlevel%

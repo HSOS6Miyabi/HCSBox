@@ -27,7 +27,7 @@ $exe = Join-Path $OutputDirectory 'GuestFilesystemRpcServer.Tests.exe'
 $obj = Join-Path $OutputDirectory 'GuestFilesystemRpcServer.Tests.obj'
 $cl = Get-Command cl.exe -ErrorAction SilentlyContinue
 if ($cl) {
-    & $cl.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 "/I$guestTool" "/I$rpcOutput" $source "/Fo$obj" "/Fe$exe" /link $library Advapi32.lib Ole32.lib Rpcrt4.lib Ws2_32.lib
+    & $cl.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 "/I$guestTool" "/I$rpcOutput" $source "/Fo$obj" "/Fe$exe" /link $library Advapi32.lib Ole32.lib Rpcrt4.lib Ws2_32.lib
     if ($LASTEXITCODE -ne 0) { throw "RPC server test build failed: $LASTEXITCODE" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "RPC server tests failed: $LASTEXITCODE" }
@@ -42,7 +42,7 @@ if ($cl) {
 chcp 65001 >nul
 call "$vcvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /I"$guestTool" /I"$rpcOutput" "$source" /Fo"$obj" /Fe"$exe" /link "$library" Advapi32.lib Ole32.lib Rpcrt4.lib Ws2_32.lib
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /I"$guestTool" /I"$rpcOutput" "$source" /Fo"$obj" /Fe"$exe" /link "$library" Advapi32.lib Ole32.lib Rpcrt4.lib Ws2_32.lib
 if errorlevel 1 exit /b %errorlevel%
 "$exe"
 exit /b %errorlevel%

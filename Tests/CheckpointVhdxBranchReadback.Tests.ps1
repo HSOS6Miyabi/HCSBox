@@ -39,7 +39,7 @@ $runLines = if ($CompileOnly) { '@echo Build-only mode; test executable not run.
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /Y- $includeArgs $sourceArgs /Fo:"$OutputDirectory\\" /Fe:"$exe" /link virtdisk.lib runtimeobject.lib windowsapp.lib advapi32.lib ole32.lib oleaut32.lib bcrypt.lib uuid.lib
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /Y- $includeArgs $sourceArgs /Fo:"$OutputDirectory\\" /Fe:"$exe" /link virtdisk.lib runtimeobject.lib windowsapp.lib advapi32.lib ole32.lib oleaut32.lib bcrypt.lib uuid.lib
 if errorlevel 1 exit /b %errorlevel%
 $runLines
 "@ | Set-Content -LiteralPath $batch -Encoding ascii

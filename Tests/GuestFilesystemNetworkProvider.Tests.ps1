@@ -37,7 +37,7 @@ $source=Join-Path $PSScriptRoot 'GuestFilesystemNetworkProvider.Tests.cpp'
 $exe=Join-Path $OutputDirectory 'GuestFilesystemNetworkProvider.Tests.exe'
 $obj=Join-Path $OutputDirectory 'GuestFilesystemNetworkProvider.Tests.obj'
 if($cl){
-    & $cl.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE $source "/Fo$obj" "/Fe$exe" Advapi32.lib
+    & $cl.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE $source "/Fo$obj" "/Fe$exe" Advapi32.lib
     if($LASTEXITCODE -ne 0){throw "Provider export test compile failed: $LASTEXITCODE"}
 }else{
     $batch=Join-Path $OutputDirectory 'build-provider-tests.cmd'
@@ -45,7 +45,7 @@ if($cl){
 @echo off
 call "$vsvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE "$source" /Fo"$obj" /Fe:"$exe" Advapi32.lib
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE "$source" /Fo"$obj" /Fe:"$exe" Advapi32.lib
 exit /b %errorlevel%
 "@|Set-Content -LiteralPath $batch -Encoding ascii
     & $env:ComSpec /d /c $batch

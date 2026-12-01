@@ -118,4 +118,4 @@ consumer prevents deletion. The pending destructive operation is persisted befor
 file disposition, and Deleted still requires observed file absence. Metadata,
 ownership witness and directory remain. Missing metadata, a replaced file, and
 an already absent file are refused rather than guessed or recursively cleaned.
-This flow is implemented but awaits isolated failure-recovery validation.
+On Windows 10 build 19044, an isolated 64 MiB scratch disk whose format operation failed was retained as `Uncertain`. Missing confirmation and a mismatched operation nonce were rejected without changing the catalog. A confirmed discard with the exact revision and operation nonce marked that new record `Deleted` and verified only its owned VHDX was absent; metadata and the ownership witness remained. Pre-existing catalog records and the earlier uncertain disk were unchanged. This validates the tested failed-format recovery path, not arbitrary damaged-disk recovery or container-layer mutations.

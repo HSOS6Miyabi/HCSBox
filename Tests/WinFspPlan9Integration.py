@@ -375,6 +375,271 @@ def run(exe, readonly, mappings=False, volume_alias=None):
                 print(log.read_text(encoding="utf-8",errors="replace"))
     print("WinFsp 9P mount passed:", "read-only" if readonly else "read-write")
 
+def broker_token_api():
+    from ctypes import wintypes as w
+    advapi=ctypes.WinDLL("advapi32",use_last_error=True)
+    kernel.GetCurrentProcess.restype=w.HANDLE
+    advapi.OpenProcessToken.argtypes=[w.HANDLE,w.DWORD,ctypes.POINTER(w.HANDLE)]
+    advapi.OpenProcessToken.restype=w.BOOL
+    advapi.GetTokenInformation.argtypes=[w.HANDLE,ctypes.c_int,ctypes.c_void_p,w.DWORD,ctypes.POINTER(w.DWORD)]
+    advapi.GetTokenInformation.restype=w.BOOL
+    return advapi
+
+def broker_token_state(advapi,token):
+    def scalar(kind):
+        value=ctypes.c_uint32();size=ctypes.c_uint32()
+        if not advapi.GetTokenInformation(token,kind,ctypes.byref(value),ctypes.sizeof(value),ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return value.value
+    size=ctypes.c_uint32()
+    if advapi.GetTokenInformation(token,11,None,0,ctypes.byref(size)) or ctypes.get_last_error()!=122 or not 4<=size.value<=65536:
+        raise RuntimeError("Cannot size broker fixture token restricting SIDs")
+    restrictions=ctypes.create_string_buffer(size.value)
+    if not advapi.GetTokenInformation(token,11,restrictions,size.value,ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return scalar(8),scalar(20),ctypes.c_uint32.from_buffer(restrictions).value
+
+def require_ordinary_broker_token(advapi,token):
+    state=broker_token_state(advapi,token)
+    if state!=(1,0,0): # TokenPrimary, !TokenIsElevated, no restricting SIDs
+        raise RuntimeError(f"Broker rejection requires an actual ordinary primary token; type/elevated/restricting-SIDs={state}")
+
+def broker_token_information(advapi,token,kind):
+    size=ctypes.c_uint32()
+    if advapi.GetTokenInformation(token,kind,None,0,ctypes.byref(size)) or ctypes.get_last_error()!=122 or not 4<=size.value<=65536:
+        raise RuntimeError(f"GetTokenInformation({kind}) sizing failed for broker fixture")
+    data=ctypes.create_string_buffer(size.value)
+    if not advapi.GetTokenInformation(token,kind,data,size.value,ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return data
+
+def broker_token_integrity(advapi,token):
+    from ctypes import wintypes as w
+    integrity=broker_token_information(advapi,token,25)
+    sid=ctypes.c_void_p.from_buffer(integrity).value
+    advapi.GetSidSubAuthorityCount.argtypes=[w.LPVOID]
+    advapi.GetSidSubAuthorityCount.restype=ctypes.POINTER(w.BYTE)
+    advapi.GetSidSubAuthority.argtypes=[w.LPVOID,w.DWORD]
+    advapi.GetSidSubAuthority.restype=ctypes.POINTER(w.DWORD)
+    count=advapi.GetSidSubAuthorityCount(sid)[0]
+    if not count:raise RuntimeError("Broker fixture integrity SID has no subauthority")
+    return advapi.GetSidSubAuthority(sid,count-1)[0]
+
+def protect_private_broker_token(advapi,token):
+    """Duplicate only the private LUA token with self/SYSTEM object access."""
+    from ctypes import wintypes as w
+    class Attributes(ctypes.Structure):
+        _fields_=[("length",w.DWORD),("descriptor",w.LPVOID),("inherit",w.BOOL)]
+    advapi.ConvertSidToStringSidW.argtypes=[w.LPVOID,ctypes.POINTER(w.LPWSTR)]
+    advapi.ConvertSidToStringSidW.restype=w.BOOL
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes=[w.LPCWSTR,w.DWORD,ctypes.POINTER(w.LPVOID),ctypes.POINTER(w.DWORD)]
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype=w.BOOL
+    advapi.DuplicateTokenEx.argtypes=[w.HANDLE,w.DWORD,ctypes.POINTER(Attributes),ctypes.c_int,ctypes.c_int,ctypes.POINTER(w.HANDLE)]
+    advapi.DuplicateTokenEx.restype=w.BOOL
+    advapi.GetSecurityDescriptorDacl.argtypes=[w.LPVOID,ctypes.POINTER(w.BOOL),ctypes.POINTER(w.LPVOID),ctypes.POINTER(w.BOOL)]
+    advapi.GetSecurityDescriptorDacl.restype=w.BOOL
+    advapi.SetTokenInformation.argtypes=[w.HANDLE,ctypes.c_int,w.LPVOID,w.DWORD]
+    advapi.SetTokenInformation.restype=w.BOOL
+    kernel.LocalFree.argtypes=[w.LPVOID];kernel.LocalFree.restype=w.LPVOID
+    user=broker_token_information(advapi,token,1)
+    user_sid=ctypes.c_void_p.from_buffer(user).value
+    user_text=w.LPWSTR();object_sd=w.LPVOID();default_sd=w.LPVOID();copy=w.HANDLE()
+    try:
+        if not advapi.ConvertSidToStringSidW(user_sid,ctypes.byref(user_text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # Match CopyWithSelfQuery's self/SYSTEM permissions, without a decoder
+        # capability: this remains an ordinary-token rejection fixture.
+        object_sddl=f"D:P(A;;0xF01FF;;;SY)(A;;0xF01FF;;;{user_text.value})"
+        if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(object_sddl,1,ctypes.byref(object_sd),None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        attributes=Attributes(ctypes.sizeof(Attributes),object_sd,False)
+        if not advapi.DuplicateTokenEx(token,0xF01FF,ctypes.byref(attributes),2,1,ctypes.byref(copy)):
+            error=ctypes.get_last_error()
+            raise RuntimeError(f"Broker fixture DuplicateTokenEx(private protected primary) failed: Win32={error}") from ctypes.WinError(error)
+        default_sddl=f"D:P(A;;GA;;;SY)(A;;GA;;;{user_text.value})"
+        if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(default_sddl,1,ctypes.byref(default_sd),None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        present=w.BOOL();defaulted=w.BOOL();acl=w.LPVOID()
+        if not advapi.GetSecurityDescriptorDacl(default_sd,ctypes.byref(present),ctypes.byref(acl),ctypes.byref(defaulted)) or not present or not acl:
+            raise RuntimeError("Broker fixture cannot extract private self/SYSTEM default DACL")
+        # TOKEN_DEFAULT_DACL is a single ACL pointer. The API copies its bytes.
+        if not advapi.SetTokenInformation(copy,6,ctypes.byref(acl),ctypes.sizeof(acl)):
+            error=ctypes.get_last_error()
+            raise RuntimeError(f"Broker fixture SetTokenInformation(private default DACL) failed: Win32={error}") from ctypes.WinError(error)
+        result=copy;copy=w.HANDLE()
+        print("Broker fixture private token object: protected exact-user/SYSTEM TOKEN_ALL_ACCESS; default DACL: exact-user/SYSTEM GENERIC_ALL",file=sys.stderr,flush=True)
+        return result
+    finally:
+        if copy:kernel.CloseHandle(copy)
+        for memory in (default_sd,object_sd,user_text):
+            if memory:kernel.LocalFree(ctypes.cast(memory,w.LPVOID))
+
+def describe_broker_token(advapi,token,stage):
+    """Log numeric fixture properties, without identity or token contents."""
+    from ctypes import wintypes as w
+    state=broker_token_state(advapi,token)
+    session=ctypes.c_uint32.from_buffer(broker_token_information(advapi,token,12)).value
+    level=broker_token_integrity(advapi,token)
+    class Luid(ctypes.Structure):
+        _fields_=[("low",w.DWORD),("high",w.LONG)]
+    class Privilege(ctypes.Structure):
+        _fields_=[("luid",Luid),("attributes",w.DWORD)]
+    privileges=broker_token_information(advapi,token,3)
+    privilege_count=w.DWORD.from_buffer(privileges).value
+    entries=(Privilege*privilege_count).from_buffer(privileges,ctypes.sizeof(w.DWORD))
+    advapi.LookupPrivilegeValueW.argtypes=[w.LPCWSTR,w.LPCWSTR,ctypes.POINTER(Luid)]
+    advapi.LookupPrivilegeValueW.restype=w.BOOL
+    privilege_state=[]
+    for name in ("SeImpersonatePrivilege","SeIncreaseQuotaPrivilege","SeAssignPrimaryTokenPrivilege"):
+        luid=Luid()
+        if not advapi.LookupPrivilegeValueW(None,name,ctypes.byref(luid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        matches=[entry.attributes for entry in entries if (entry.luid.low,entry.luid.high)==(luid.low,luid.high)]
+        privilege_state.append(f"{name}="+("absent" if not matches else "enabled" if matches[0]&2 else "disabled"))
+    diagnostic=(f"Broker fixture {stage}: type={state[0]} elevated={state[1]} restricting-SIDs={state[2]} "
+                f"session={session} integrity-RID={level}; {'; '.join(privilege_state)}")
+    print(diagnostic,file=sys.stderr,flush=True)
+    return diagnostic
+
+def check_broker_ordinary_token(exe):
+    """Run only the fixed rejection request, after checking this process token."""
+    advapi=broker_token_api()
+    token=ctypes.c_void_p()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(),0x0008,ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        diagnostic=describe_broker_token(advapi,token,"actual caller")
+        require_ordinary_broker_token(advapi,token)
+    finally:kernel.CloseHandle(token)
+    args=["--guest","f731ac48-403a-4c16-9c20-85cb29dbd3a7","27458","root","*",
+          "--volume-prefix","BrokerDenied","--broker-endpoint","NanaBox.GuestFilesystem.DeniedProbe"]
+    result=subprocess.run([exe,*args],capture_output=True,text=True,timeout=15)
+    output=(result.stdout or "")+(result.stderr or "")
+    if result.returncode!=5:
+        raise AssertionError(f"Ordinary token was not rejected by the confined decoder gate: exit={result.returncode}; output={output!r}")
+    return diagnostic
+
+def run_broker_ordinary_rejection(exe,temp):
+    """Keep elevated CI setup separate from the ordinary-token client probe."""
+    from ctypes import wintypes as w
+    advapi=broker_token_api()
+    source=w.HANDLE();linked=w.HANDLE();private=w.HANDLE()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(),0x008b,ctypes.byref(source)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        describe_broker_token(advapi,source,"source")
+        if not broker_token_state(advapi,source)[1]:
+            check_broker_ordinary_token(exe)
+            return
+        size=w.DWORD()
+        # Some runners return an identification-only impersonation linked token.
+        # Never try to promote its impersonation level or assign it to a process.
+        got_linked=advapi.GetTokenInformation(source,19,ctypes.byref(linked),ctypes.sizeof(linked),ctypes.byref(size))
+        linked_error=0 if got_linked else ctypes.get_last_error()
+        print(f"Broker fixture GetTokenInformation(TokenLinkedToken): Win32={linked_error}",file=sys.stderr,flush=True)
+        if got_linked and linked:describe_broker_token(advapi,linked,"linked")
+        candidate=linked if got_linked and linked and broker_token_state(advapi,linked)==(1,0,0) else None
+        selection="linked primary" if candidate is not None else "private caller-derived LUA primary"
+        if candidate is None:
+            advapi.CreateRestrictedToken.argtypes=[w.HANDLE,w.DWORD,w.DWORD,ctypes.c_void_p,w.DWORD,
+                ctypes.c_void_p,w.DWORD,ctypes.c_void_p,ctypes.POINTER(w.HANDLE)]
+            advapi.CreateRestrictedToken.restype=w.BOOL
+            # LUA_TOKEN removes administrative authority without adding any
+            # restricting SID. Only this new, unassigned primary is changed.
+            if not advapi.CreateRestrictedToken(source,4,0,None,0,None,0,None,ctypes.byref(private)):
+                error=ctypes.get_last_error()
+                raise RuntimeError(f"Broker fixture CreateRestrictedToken(LUA_TOKEN) failed: Win32={error}") from ctypes.WinError(error)
+            protected=protect_private_broker_token(advapi,private)
+            kernel.CloseHandle(private)
+            private=protected
+            candidate=private
+            describe_broker_token(advapi,candidate,"private LUA before integrity")
+            # LUA can already report unelevated while retaining high IL.
+            # Decide from the actual mandatory-label RID, not TokenElevation.
+            if broker_token_integrity(advapi,candidate)>8192:
+                class Label(ctypes.Structure):
+                    _fields_=[("Sid",w.LPVOID),("Attributes",w.DWORD)]
+                advapi.ConvertStringSidToSidW.argtypes=[w.LPCWSTR,ctypes.POINTER(w.LPVOID)]
+                advapi.ConvertStringSidToSidW.restype=w.BOOL
+                advapi.GetLengthSid.argtypes=[w.LPVOID];advapi.GetLengthSid.restype=w.DWORD
+                advapi.SetTokenInformation.argtypes=[w.HANDLE,ctypes.c_int,w.LPVOID,w.DWORD]
+                advapi.SetTokenInformation.restype=w.BOOL
+                kernel.LocalFree.argtypes=[w.LPVOID];kernel.LocalFree.restype=w.LPVOID
+                sid=w.LPVOID()
+                if not advapi.ConvertStringSidToSidW("S-1-16-8192",ctypes.byref(sid)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    label=Label(sid,0x20) # SE_GROUP_INTEGRITY, medium IL
+                    if not advapi.SetTokenInformation(candidate,25,ctypes.byref(label),ctypes.sizeof(label)+advapi.GetLengthSid(sid)):
+                        error=ctypes.get_last_error()
+                        raise RuntimeError(f"Broker fixture SetTokenInformation(medium integrity) failed: Win32={error}") from ctypes.WinError(error)
+                finally:kernel.LocalFree(sid)
+            if broker_token_integrity(advapi,candidate)>8192:
+                raise RuntimeError("Broker fixture private primary retained integrity above medium")
+        print(f"Broker fixture selection: {selection}",file=sys.stderr,flush=True)
+        describe_broker_token(advapi,candidate,"selected candidate")
+        require_ordinary_broker_token(advapi,candidate)
+
+        class StartupInfo(ctypes.Structure):
+            _fields_=[("cb",w.DWORD),("reserved",w.LPWSTR),("desktop",w.LPWSTR),("title",w.LPWSTR),
+                ("x",w.DWORD),("y",w.DWORD),("xsize",w.DWORD),("ysize",w.DWORD),
+                ("xchars",w.DWORD),("ychars",w.DWORD),("fill",w.DWORD),("flags",w.DWORD),
+                ("show",w.WORD),("reserved_size",w.WORD),("reserved_data",ctypes.POINTER(w.BYTE)),
+                ("stdin",w.HANDLE),("stdout",w.HANDLE),("stderr",w.HANDLE)]
+        class ProcessInfo(ctypes.Structure):
+            _fields_=[("process",w.HANDLE),("thread",w.HANDLE),("pid",w.DWORD),("tid",w.DWORD)]
+        advapi.CreateProcessWithTokenW.argtypes=[w.HANDLE,w.DWORD,w.LPCWSTR,w.LPWSTR,w.DWORD,
+            w.LPVOID,w.LPCWSTR,ctypes.POINTER(StartupInfo),ctypes.POINTER(ProcessInfo)]
+        advapi.CreateProcessWithTokenW.restype=w.BOOL
+        advapi.CreateProcessAsUserW.argtypes=[w.HANDLE,w.LPCWSTR,w.LPWSTR,w.LPVOID,w.LPVOID,w.BOOL,
+            w.DWORD,w.LPVOID,w.LPCWSTR,ctypes.POINTER(StartupInfo),ctypes.POINTER(ProcessInfo)]
+        advapi.CreateProcessAsUserW.restype=w.BOOL
+        kernel.GetExitCodeProcess.argtypes=[w.HANDLE,ctypes.POINTER(w.DWORD)]
+        kernel.GetExitCodeProcess.restype=w.BOOL
+        kernel.TerminateProcess.argtypes=[w.HANDLE,w.UINT];kernel.TerminateProcess.restype=w.BOOL
+        report=pathlib.Path(temp)/"ordinary-token-result.txt"
+        python=str(pathlib.Path(sys.executable).resolve())
+        command=ctypes.create_unicode_buffer(subprocess.list2cmdline([
+            python,str(pathlib.Path(__file__).resolve()),"--check-broker-ordinary",exe,str(report)]))
+        startup=StartupInfo();startup.cb=ctypes.sizeof(startup);process=ProcessInfo()
+        directory=str(pathlib.Path(__file__).resolve().parent)
+        if private:
+            # The candidate is a restricted version of this caller's primary.
+            # CreateProcessAsUser exempts that case from SeAssignPrimaryToken
+            # and enables its required existing privileges for this call only:
+            # https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw
+            api="CreateProcessAsUserW"
+            created=advapi.CreateProcessAsUserW(candidate,python,command,None,None,False,0x08000000,
+                None,directory,ctypes.byref(startup),ctypes.byref(process))
+        else:
+            api="CreateProcessWithTokenW"
+            created=advapi.CreateProcessWithTokenW(candidate,0,python,command,0x08000000,None,
+                directory,ctypes.byref(startup),ctypes.byref(process))
+        error=0 if created else ctypes.get_last_error()
+        print(f"Broker fixture {api}: Win32={error}; selection={selection}",file=sys.stderr,flush=True)
+        if not created:
+            raise RuntimeError(f"Broker fixture {api} failed: Win32={error}; selection={selection}") from ctypes.WinError(error)
+        try:
+            wait=kernel.WaitForSingleObject(process.process,30000)
+            if wait!=0:
+                # Terminate only the exact private worker created above.
+                if not kernel.TerminateProcess(process.process,1):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                kernel.WaitForSingleObject(process.process,5000)
+                raise RuntimeError(f"Ordinary-token broker worker did not finish: wait={wait}")
+            code=w.DWORD()
+            if not kernel.GetExitCodeProcess(process.process,ctypes.byref(code)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            details=report.read_text(encoding="utf-8") if report.exists() else "No worker report"
+            if code.value!=0 or not details.startswith("passed\n"):
+                raise AssertionError(f"Ordinary-token broker worker failed: exit={code.value}; {details}")
+            print(details.rstrip(),file=sys.stderr,flush=True)
+        finally:
+            kernel.CloseHandle(process.thread);kernel.CloseHandle(process.process)
+    finally:
+        for handle in (private,linked,source):
+            if handle:kernel.CloseHandle(handle)
+
 def run_cli_rejections(exe):
     with tempfile.TemporaryDirectory(prefix="NanaBox9P-cli-") as temp:
         mount=str(pathlib.Path(temp)/"mount")
@@ -404,42 +669,7 @@ def run_cli_rejections(exe):
         # token. Use a normal, unelevated process token and a valid endpoint
         # name; the client must reject before loading WinFsp, contacting RPC,
         # or creating the mount point.
-        import ctypes
-        advapi=ctypes.WinDLL("advapi32",use_last_error=True)
-        kernel32=ctypes.WinDLL("kernel32",use_last_error=True)
-        kernel32.GetCurrentProcess.restype=ctypes.c_void_p
-        kernel32.CloseHandle.argtypes=[ctypes.c_void_p]
-        advapi.OpenProcessToken.argtypes=[ctypes.c_void_p,ctypes.c_uint32,ctypes.POINTER(ctypes.c_void_p)]
-        advapi.GetTokenInformation.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_void_p,
-                                             ctypes.c_uint32,ctypes.POINTER(ctypes.c_uint32)]
-        token=ctypes.c_void_p()
-        if not advapi.OpenProcessToken(kernel32.GetCurrentProcess(),0x0008,ctypes.byref(token)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            elevation=ctypes.c_uint32()
-            returned=ctypes.c_uint32()
-            if not advapi.GetTokenInformation(token,20,ctypes.byref(elevation),ctypes.sizeof(elevation),ctypes.byref(returned)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            if elevation.value:
-                raise RuntimeError("Broker ordinary-token rejection test requires a non-elevated caller")
-            needed=ctypes.c_uint32()
-            advapi.GetTokenInformation(token,11,None,0,ctypes.byref(needed))
-            if not needed.value:
-                raise ctypes.WinError(ctypes.get_last_error())
-            restricted=ctypes.create_string_buffer(needed.value)
-            if not advapi.GetTokenInformation(token,11,restricted,needed.value,ctypes.byref(needed)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            if ctypes.c_uint32.from_buffer(restricted).value:
-                raise RuntimeError("Broker ordinary-token rejection test requires an unrestricted caller token")
-        finally:
-            kernel32.CloseHandle(token)
-
-        broker_args=["--guest","f731ac48-403a-4c16-9c20-85cb29dbd3a7","27458","root","*",
-                     "--volume-prefix","BrokerDenied","--broker-endpoint","NanaBox.GuestFilesystem.DeniedProbe"]
-        result=subprocess.run([exe,*broker_args],capture_output=True,text=True,timeout=15)
-        output_text=(result.stdout or "")+(result.stderr or "")
-        if result.returncode!=5:
-            raise AssertionError(f"Ordinary token was not rejected by the confined decoder gate: exit={result.returncode}; output={output_text!r}")
+        run_broker_ordinary_rejection(exe,temp)
         print("Rejected broker mount under ordinary unrestricted token before RPC or mount")
 
         # Brokered filesystems are NET/UNC volumes; a drive target is not a
@@ -526,7 +756,15 @@ def run_invalid_ready_event(exe):
     print("Invalid readiness event exited without 9P initialization or mount")
 
 if __name__=="__main__":
-    if len(sys.argv)==3 and sys.argv[1]=="--check-read-maps":
+    if len(sys.argv)==4 and sys.argv[1]=="--check-broker-ordinary":
+        report=pathlib.Path(sys.argv[3])
+        try:
+            diagnostic=check_broker_ordinary_token(str(pathlib.Path(sys.argv[2]).resolve()))
+            report.write_text("passed\n"+diagnostic,encoding="utf-8")
+        except Exception:
+            report.write_text(traceback.format_exc(),encoding="utf-8")
+            raise
+    elif len(sys.argv)==3 and sys.argv[1]=="--check-read-maps":
         mount=pathlib.Path(sys.argv[2])
         with (mount/"hello.txt").open("rb") as source:
             with mmap.mmap(source.fileno(),0,access=mmap.ACCESS_READ) as mapped:

@@ -96,9 +96,42 @@ namespace
             { BuiltinAdmins, SE_GROUP_USE_FOR_DENY_ONLY },
             { HyperVAdmins, SE_GROUP_USE_FOR_DENY_ONLY },
         };
+        auto Startup = const_cast<BYTE*>(NanaBox::GuestFilesystemRpc::WinFspStartupRestriction().data());
+        // The production contract includes the narrow WinFsp startup capability.
+        // Keep the former two-SID fixture as a negative case: BU+Everyone alone
+        // must not become accepted when this positive fixture is updated.
+        SID_AND_ATTRIBUTES MissingStartup[] = {
+            { BuiltinUsers, 0 },
+            { World, 0 },
+        };
+        SID_AND_ATTRIBUTES UnexpectedRestriction[] = {
+            { BuiltinUsers, 0 },
+            { World, 0 },
+            { HyperVAdmins, 0 },
+        };
+        auto RejectRestrictionSet = [&](DWORD Count, SID_AND_ATTRIBUTES* Sids, char const* Name)
+        {
+            HANDLE Rejected = nullptr;
+            if (!::CreateRestrictedToken(Source, DISABLE_MAX_PRIVILEGE,
+                    ARRAYSIZE(Disabled), Disabled, 0, nullptr, Count, Sids, &Rejected))
+                throw std::runtime_error("Cannot create negative decoder token fixture");
+            HandleGuard RejectedGuard{ Rejected };
+            bool Denied = false;
+            try { NanaBox::GuestFilesystemRpc::Caller::ValidateDecoderToken(Rejected); }
+            catch (NanaBox::GuestFilesystemRpc::Error const& Error)
+            {
+                Denied = Error.Code == ERROR_ACCESS_DENIED;
+            }
+            Check(Denied, Name);
+        };
+        RejectRestrictionSet(ARRAYSIZE(MissingStartup), MissingStartup,
+            "restricted decoder missing the WinFsp startup restriction is rejected");
+        RejectRestrictionSet(ARRAYSIZE(UnexpectedRestriction), UnexpectedRestriction,
+            "restricted decoder with an unexpected SID in place of the startup restriction is rejected");
         SID_AND_ATTRIBUTES Restricting[] = {
             { BuiltinUsers, 0 },
             { World, 0 },
+            { Startup, 0 },
         };
         HANDLE Decoder = nullptr;
         if (!::CreateRestrictedToken(Source, DISABLE_MAX_PRIVILEGE,
@@ -113,9 +146,9 @@ namespace
         }
         catch (NanaBox::GuestFilesystemRpc::Error const& Error)
         {
-            std::cerr << "Restricted decoder validation returned Win32 " << Error.Code << ".\n";
+            std::cerr << "Restricted decoder validation returned Win32 " << Error.Code << ": " << Error.what() << ".\n";
         }
-        Check(RestrictedAccepted, "restricted token with BU+Everyone, deny-only admin groups, and disabled privileges is accepted");
+        Check(RestrictedAccepted, "restricted token with BU+Everyone+WinFsp startup, deny-only admin groups, and unnecessary privileges removed is accepted");
     }
 
 }

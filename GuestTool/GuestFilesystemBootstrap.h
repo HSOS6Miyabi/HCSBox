@@ -6,6 +6,7 @@
 
 namespace NanaBox::GuestFilesystemHosted
 {
+    inline constexpr DWORD BootstrapInitializationBudgetMilliseconds=90000;
     struct BootstrapStatus
     {
         bool InstancePresent=false,Initialized=false,Completed=false;
@@ -190,7 +191,7 @@ namespace NanaBox::GuestFilesystemHosted
         if(read)throw Failure("Unexpected bootstrap response",ERROR_INVALID_DATA);
         if(code==ERROR_IO_PENDING)
         {
-            HANDLE events[]{event.Value,ready.Value};auto wait=::WaitForMultipleObjects(2,events,FALSE,90000);
+            HANDLE events[]{event.Value,ready.Value};auto wait=::WaitForMultipleObjects(2,events,FALSE,BootstrapInitializationBudgetMilliseconds);
             if(wait==WAIT_OBJECT_0+1)wait=::WaitForSingleObject(event.Value,INFINITE);
             if(wait!=WAIT_OBJECT_0)
             {

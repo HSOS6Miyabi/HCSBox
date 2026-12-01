@@ -89,11 +89,28 @@ address, route, network service logon or credential is modified.
 
 The hosted mount installer publishes the namespace mapping after its protected
 hosted pair is successfully registered, through `-Action PublishProfile -ManagedId
-<managed-GUID> -ProfileId <profile-GUID> -UserSid <selected-account-SID>`. The
-namespace installer checks the owned bootstrap record's VM, account and production
-runtime identity and generates a stable per-account mount-instance GUID. It stores
-only GUID mappings under the protected native HKLM namespace key. Users receive
-read access and cannot supply an executable, command, runtime root or service.
+<managed-GUID> -ProfileId <profile-GUID> -UserSid <selected-account-SID>
+-RuntimeService <selected-service>`. The hosted installer forwards its `ServiceName`;
+the standalone namespace installer defaults to `NanaBox.Runtime`. The namespace
+installer checks the owned bootstrap record's VM, account and exact selected
+runtime service, and generates a stable per-account mount-instance GUID. It stores
+GUID mappings and the validated runtime service under the protected native HKLM
+namespace key. Users receive read access and cannot supply an executable, command,
+runtime root or service.
+
+Discovery reads only the current account's protected, owner-marked mappings and
+queries the authenticated service selected by each mapping. Results are filtered
+by both managed VM identity and service. The limit is 256 mappings and eight
+services; ambiguous aliases or malformed/incomplete mappings are rejected. The
+remaining 30-second browse budget is passed through each selected service and
+its RPC pages instead of restarting that budget per service. RPC cancellation
+retains its buffers until completion, so cancellation cleanup is not a hard
+wall-clock deadline. A
+missing service field never falls back to the default service. Previously
+published mappings lacking this field require explicit retirement and publication.
+Profile and mount-instance identities are rechecked before Launch and during
+final discovery revalidation. A published mapping still needs a live runtime and
+current server-side approval; publication itself does not grant guest file access.
 This installer integration must be enabled by the hosted mount deployment flow;
 manual publication is a diagnostic interface, not an authorization UI.
 
@@ -114,3 +131,39 @@ profile mappings for explicit administrative recovery.
 - [Microsoft NPAddConnection3](https://learn.microsoft.com/en-us/windows/win32/api/npapi/nf-npapi-npaddconnection3)
 - [WinFsp Launch API](https://github.com/winfsp/winfsp/blob/master/inc/winfsp/launch.h)
 - [WinFsp registry records](https://github.com/winfsp/winfsp/blob/master/doc/WinFsp-Registry-Settings.md)
+
+Registry publication creates each new leaf with its protected security descriptor
+using `RegCreateKeyExW`; it does not create an inherited key and then apply a
+second ACL update. The existing parent is checked first and unexpected concurrent
+creation is refused. Existing registrations still require their ownership markers;
+an empty key from an interrupted installation is not automatically adopted. See
+[Microsoft registry creation security](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regcreatekeyexw).
+
+Open enumeration handles retain a bounded snapshot, but every share page refreshes
+authenticated inventory before returning it. Changed approval, runtime epoch or
+protected mapping invalidates that enumeration with a retry result. RPC runs
+outside the provider handle lock; concurrent use of the same cursor is rejected
+instead of advancing it twice. This narrows discovery staleness; file access still
+requires the independent live broker lease.
+
+Connection failures use the documented provider-side `WNetSetLastErrorW` API and
+return `ERROR_EXTENDED_ERROR` for stage-specific failures. Callers can immediately
+use `WNetGetLastErrorW` on the same thread to obtain the fixed stage and original
+Win32/NTSTATUS code. Descriptions contain no guest command, password or guest file
+contents. This diagnostic API stores error context; it does not browse a UNC path
+or initiate another provider request. See [provider error reporting](https://learn.microsoft.com/en-us/windows/win32/api/npapi/nf-npapi-wnetsetlasterrorw).
+
+New provider packages are installed in immutable SHA-256 subdirectories. An owned,
+protected package witness and the matching binary hash allow reinstalling retained
+packages after unregistering the provider. Existing files without that witness
+remain refused. Old modules and package directories are retained; installation
+never overwrites a DLL that another desktop process may still have loaded. A fresh
+process can validate a new registration, while an existing Explorer cache remains
+a separate refresh consideration.
+
+The provider shares the desktop session's registered WinFsp library resolver. It
+accepts the official `bin` junction only through the restricted in-installation
+`SxS/sxs.<identity>/bin` layout, obtains the final target from the opened image,
+and applies the existing strict ownership/no-reparse checks to that target and
+its ancestors. It loads and compares the canonical pinned path; arbitrary
+junction targets and targets outside the registered installation remain refused.

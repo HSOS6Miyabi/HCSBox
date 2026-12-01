@@ -145,14 +145,11 @@ function Read-ApprovedEntry {
 }
 
 $namespaceScript = Join-Path $PSScriptRoot 'RegisterGuestFilesystemNamespace.ps1'
-$namespaceGuard = $null
-if ($ServiceName -ceq 'NanaBox.Runtime') {
-    # This sibling is elevated code. Validate its leaf and every ancestor,
-    # then deny write/delete sharing until all publication/retirement ends.
-    # Never execute a new administrator script from writable source checkout.
-    Assert-ProtectedFile $namespaceScript '.ps1'
-    $namespaceGuard = [IO.File]::Open($namespaceScript,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
-}
+# This sibling is elevated code for every supported runtime service. Validate
+# its leaf and every ancestor, then deny write/delete sharing until publication
+# or retirement ends. Never execute it from a writable source checkout.
+Assert-ProtectedFile $namespaceScript '.ps1'
+$namespaceGuard = [IO.File]::Open($namespaceScript,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
 try {
 if ($Action -eq 'Retire') {
     if (-not $PSBoundParameters.ContainsKey('ProfileId')) { throw 'Retirement requires the existing explicit ProfileId.' }
@@ -182,7 +179,7 @@ try {
         throw 'Host approval changed while preparing the mount profile.'
     }
     if ($namespaceGuard) {
-        & $namespaceScript -Action PublishProfile -ManagedId $ManagedId -ProfileId $ProfileId -UserSid $UserSid
+        & $namespaceScript -Action PublishProfile -ManagedId $ManagedId -ProfileId $ProfileId -UserSid $UserSid -RuntimeService $ServiceName
     }
 } catch {
     # The broker independently checks live approval, including during this

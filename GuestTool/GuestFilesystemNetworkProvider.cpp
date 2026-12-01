@@ -8,10 +8,12 @@
 // NTSTATUS. WinFsp's directory-buffer declarations also need its pointer type.
 typedef NTSTATUS* PNTSTATUS;
 #include <npapi.h>
+#pragma comment(lib,"mpr.lib")
 #include <winfsp/winfsp.h>
 #include <winrt/base.h>
 #include "../NanaBox/GuestFilesystemInventoryRpc.h"
 #include "GuestFilesystemBootstrap.h"
+#include "GuestFilesystemSessionSupport.h"
 #include "GuestFilesystemVolumeList.h"
 #include <map>
 #include <mutex>
@@ -20,6 +22,8 @@ typedef NTSTATUS* PNTSTATUS;
 #include <iterator>
 #include <cstring>
 #include <optional>
+#include <set>
+#include <algorithm>
 
 #ifndef NANABOX_NETWORK_TYPE
 #error Supply a provider-specific network type; do not borrow another provider's type.
@@ -32,10 +36,33 @@ namespace
     constexpr wchar_t Provider[]=L"NanaBox Guest Files";
     constexpr wchar_t Server[]=L"\\\\vm$";
     constexpr wchar_t MappingRoot[]=L"SOFTWARE\\NanaBox\\GuestFilesystemNamespace";
+    thread_local wchar_t const* ConnectionStage=L"validate connection request";
+    DWORD ConnectionFailure(DWORD error)
+    {
+        auto message=L"Guest filesystem connection failed at: "+std::wstring(ConnectionStage)+L". Native error "+std::to_wstring(error)+L".";
+        // The documented provider-side TLS error API; this performs no browse,
+        // connection or filesystem request and does not reenter NP dispatch.
+        ::WNetSetLastErrorW(error,message.data(),const_cast<PWSTR>(Provider));
+        return WN_EXTENDED_ERROR;
+    }
+    template<class F>DWORD ConnectionBoundary(F&& action)noexcept
+    {
+        ConnectionStage=L"validate connection request";
+        try{return action();}
+        catch(NanaBox::WinFsp::LauncherError const& error)
+        {try{return ConnectionFailure(error.Error?error.Error:static_cast<DWORD>(error.Status));}catch(...){return WN_OUT_OF_MEMORY;}}
+        catch(Hosted::Failure const& error)
+        {try{return ConnectionFailure(error.Code);}catch(...){return WN_OUT_OF_MEMORY;}}
+        catch(winrt::hresult_error const& error)
+        {try{return ConnectionFailure(HRESULT_FACILITY(error.code())==FACILITY_WIN32?HRESULT_CODE(error.code()):static_cast<DWORD>(error.code()));}catch(...){return WN_OUT_OF_MEMORY;}}
+        catch(std::bad_alloc const&){return WN_OUT_OF_MEMORY;}
+        catch(...){try{return ConnectionFailure(WN_ACCESS_DENIED);}catch(...){return WN_OUT_OF_MEMORY;}}
+    }
     struct Resource {std::wstring Remote;bool Container=false;};
     struct Enumeration
     {
         std::vector<Resource> Items;size_t Cursor=0;
+        nlohmann::json Snapshot=nullptr;
         std::chrono::steady_clock::time_point Expires=std::chrono::steady_clock::now()+std::chrono::seconds(30);
     };
     std::mutex Gate;
@@ -65,8 +92,7 @@ namespace
             !::GetTokenInformation(token.Value,TokenSessionId,&session,sizeof(session),&bytes)||!session)
             throw Hosted::Failure("An ordinary interactive user is required");
     }
-    nlohmann::json Inventory()
-    {OrdinaryCaller();return NanaBox::GuestFilesystemInventoryRpc::RequestAll(L"NanaBox.Runtime");}
+    nlohmann::json Inventory();
     nlohmann::json Resolve(std::wstring_view remote)
     {
         if(!Ours(remote)||remote.size()<=6)throw Hosted::Failure("Unknown guest resource",WN_BAD_NETNAME);
@@ -157,21 +183,88 @@ namespace
     }
     std::wstring Read(Key const& key,wchar_t const* name)
     {
-        wchar_t text[128]{};DWORD bytes=sizeof(text);
+        wchar_t text[256]{};DWORD bytes=sizeof(text);
         if(::RegGetValueW(key.Value,nullptr,name,RRF_RT_REG_SZ,nullptr,text,&bytes)||bytes<sizeof(wchar_t)||bytes>sizeof(text)||
             bytes%sizeof(wchar_t)||text[bytes/sizeof(wchar_t)-1]||wcsnlen_s(text,std::size(text))!=bytes/sizeof(wchar_t)-1)
             throw Hosted::Failure("Invalid namespace profile mapping");
         return text;
     }
-    struct Mapping {std::wstring Profile,Instance;};
-    Mapping Profile(nlohmann::json const& item)
+    struct Mapping {std::wstring Profile,Instance,Service;};
+    void Owned(Key const& key)
+    {
+        if(Read(key,L"NanaBoxOwner")!=L"NanaBox.GuestFilesystem.Namespace.v1")
+            throw Hosted::Failure("Foreign namespace registration");
+    }
+    void ServiceName(std::wstring const& name)
+    {
+        if((name!=L"NanaBox.Runtime"&&name.rfind(L"NanaBox.Runtime.Test-",0)!=0)||name.size()>128||
+            !std::all_of(name.begin(),name.end(),[](wchar_t c){return(c>=L'A'&&c<=L'Z')||(c>=L'a'&&c<=L'z')||
+                (c>=L'0'&&c<=L'9')||c==L'.'||c==L'-';}))throw Hosted::Failure("Invalid namespace runtime service");
+    }
+    std::map<std::wstring,Mapping> Mappings()
     {
         Hosted::Handle token;if(!::OpenProcessToken(::GetCurrentProcess(),TOKEN_QUERY,&token.Value))throw Hosted::Failure("Cannot identify namespace account");
-        auto root=OpenKey(MappingRoot);
-        auto userPath=std::wstring(MappingRoot)+L"\\"+Hosted::Sid(token.Value);auto user=OpenKey(userPath);
+        auto root=OpenKey(MappingRoot);Owned(root);
+        auto userPath=std::wstring(MappingRoot)+L"\\"+Hosted::Sid(token.Value);auto user=OpenKey(userPath);Owned(user);
+        std::map<std::wstring,Mapping> mappings;std::set<std::wstring> services;
+        for(DWORD index=0;;++index)
+        {
+            wchar_t name[40]{};DWORD length=ARRAYSIZE(name);
+            auto code=::RegEnumKeyExW(user.Value,index,name,&length,nullptr,nullptr,nullptr,nullptr);
+            if(code==ERROR_NO_MORE_ITEMS)break;
+            if(code||index>=256)throw Hosted::Failure("Invalid or oversized namespace mapping set");
+            auto id=Hosted::Guid(std::wstring(name,length));
+            auto key=OpenKey(userPath+L"\\"+id);Owned(key);
+            auto service=Read(key,L"RuntimeService");ServiceName(service);
+            services.emplace(service);if(services.size()>8)throw Hosted::Failure("Too many namespace runtime services");
+            if(!mappings.emplace(id,Mapping{Hosted::Guid(Read(key,L"Profile")),Hosted::Guid(Read(key,L"Instance")),service}).second)
+                throw Hosted::Failure("Duplicate namespace registration identity");
+        }
+        return mappings;
+    }
+    nlohmann::json Inventory()
+    {
+        OrdinaryCaller();auto mappings=Mappings();std::set<std::wstring> services,aliases;
+        for(auto const& entry:mappings)services.emplace(entry.second.Service);
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+        auto items=nlohmann::json::array();
+        for(auto const& service:services)
+        {
+            if(std::chrono::steady_clock::now()>=deadline)throw Hosted::Failure("Namespace browse budget exceeded",ERROR_TIMEOUT);
+            auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
+            if(remaining<=0)throw Hosted::Failure("Namespace browse budget exceeded",ERROR_TIMEOUT);
+            auto inventory=NanaBox::GuestFilesystemInventoryRpc::RequestAll(service,static_cast<std::uint32_t>(remaining));
+            if(std::chrono::steady_clock::now()>=deadline)throw Hosted::Failure("Namespace browse budget exceeded",ERROR_TIMEOUT);
+            for(auto item:inventory.at("Items"))
+            {
+                auto id=Hosted::Guid(winrt::to_hstring(item.at("Id").get<std::string>()).c_str());
+                auto found=mappings.find(id);if(found==mappings.end()||found->second.Service!=service)continue;
+                auto alias=std::wstring(winrt::to_hstring(item.at("Alias").get<std::string>()));
+                for(auto const& prior:aliases)if(Equal(prior,alias))throw Hosted::Failure("Ambiguous namespace alias");
+                aliases.emplace(alias);item["NamespaceRuntimeService"]=winrt::to_string(service);
+                item["NamespaceProfile"]=winrt::to_string(found->second.Profile);item["NamespaceInstance"]=winrt::to_string(found->second.Instance);items.push_back(std::move(item));
+            }
+        }
+        auto fresh=Mappings();
+        if(fresh.size()!=mappings.size())throw Hosted::Failure("Namespace mappings changed during discovery",ERROR_RETRY);
+        for(auto const& entry:mappings)
+        {
+            auto found=fresh.find(entry.first);
+            if(found==fresh.end()||found->second.Service!=entry.second.Service||found->second.Profile!=entry.second.Profile||found->second.Instance!=entry.second.Instance)
+                throw Hosted::Failure("Namespace mappings changed during discovery",ERROR_RETRY);
+        }
+        return {{"Version",1},{"Success",true},{"Complete",true},{"Items",std::move(items)}};
+    }
+    Mapping Profile(nlohmann::json const& item)
+    {
+        auto mappings=Mappings();
         auto id=Hosted::Guid(winrt::to_hstring(item.at("Id").get<std::string>()).c_str());
-        auto key=OpenKey(userPath+L"\\"+id);
-        return {Hosted::Guid(Read(key,L"Profile")),Hosted::Guid(Read(key,L"Instance"))};
+        auto found=mappings.find(id);
+        if(found==mappings.end()||winrt::to_string(found->second.Service)!=item.at("NamespaceRuntimeService").get<std::string>()||
+            winrt::to_string(found->second.Profile)!=item.at("NamespaceProfile").get<std::string>()||
+            winrt::to_string(found->second.Instance)!=item.at("NamespaceInstance").get<std::string>())
+            throw Hosted::Failure("Namespace service mapping changed",ERROR_RETRY);
+        return found->second;
     }
     HMODULE WinFsp()
     {
@@ -184,6 +277,7 @@ namespace
         static std::optional<NanaBox::WinFsp::GuestProfiles::PinnedLibrary> pin;
         std::call_once(once,[&]()
         {
+            ConnectionStage=L"read WinFsp installation registration";
             auto key=OpenKey(L"SOFTWARE\\WOW6432Node\\WinFsp");
             DWORD bytes=0;
             if(::RegGetValueW(key.Value,nullptr,L"InstallDir",RRF_RT_REG_SZ,nullptr,nullptr,&bytes)||
@@ -199,8 +293,13 @@ namespace
 #else
             constexpr wchar_t library[]=L"winfsp-x64.dll";
 #endif
-            auto path=(std::filesystem::path(directory.data())/L"bin"/library).lexically_normal().wstring();
-            auto guards=NanaBox::WinFsp::GuestProfiles(nullptr,path).PinLibrary();
+            ConnectionStage=L"pin registered WinFsp side-by-side library";
+            // Reuse the desktop session's restricted SxS resolver. Its final
+            // target remains inside the registered installation and is pinned
+            // with the unchanged no-reparse/ownership policy before loading.
+            auto guards=NanaBox::GuestFilesystemSession::PinRegisteredWinFspLibrary(directory.data(),library);
+            auto path=guards.Path();
+            ConnectionStage=L"load pinned WinFsp library";
             auto module=::LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
             if(!module)throw Hosted::Failure("WinFsp runtime could not be loaded",::GetLastError());
             wchar_t actual[32768]{};auto length=::GetModuleFileNameW(module,actual,ARRAYSIZE(actual));
@@ -216,13 +315,16 @@ namespace
         // in place. Explorer pins the protected executable from that same
         // verified profile and calls the public Launch API as its own user.
         OrdinaryCaller();
+        ConnectionStage=L"read bootstrap executable registration";
         auto executable=NanaBox::WinFsp::GuestProfiles::HostedExecutable(mapping.Profile,NanaBox::WinFsp::HostedProfileRole::Bootstrap);
+        ConnectionStage=L"pin bootstrap executable installation";
         auto pin=NanaBox::WinFsp::GuestProfiles(module,executable).PinExecutable();
         auto name=NanaBox::WinFsp::GuestProfiles::HostedClassName(mapping.Profile,NanaBox::WinFsp::HostedProfileRole::Bootstrap);
         using Start=LONG(*)(PWSTR,PWSTR,ULONG,PWSTR*,BOOLEAN,BOOLEAN,PULONG);
         auto start=reinterpret_cast<Start>(::GetProcAddress(module,"FspLaunchStartEx"));
         if(!start)throw Hosted::Failure("WinFsp Launch API is unavailable",ERROR_PROC_NOT_FOUND);
         std::wstring mount=L"*",instance=mapping.Instance;PWSTR args[]{mount.data(),instance.data()};ULONG error=0;
+        ConnectionStage=L"request WinFsp launcher start";
         auto status=start(name.data(),instance.data(),2,args,FALSE,TRUE,&error);
         if(status<0||error)throw NanaBox::WinFsp::LauncherError(status,error);
     }
@@ -278,7 +380,7 @@ DWORD APIENTRY NPOpenEnum(DWORD scope,DWORD type,DWORD usage,LPNETRESOURCEW reso
         Enumeration value;
         if(remote.empty()){OrdinaryCaller();if(!usage||(usage&RESOURCEUSAGE_CONTAINER))value.Items.push_back({Server,true});}
         else if(Equal(remote,Server)||Equal(remote,std::wstring(Server)+L"\\"))
-        {auto inventory=Inventory();for(auto const& item:inventory.at("Items"))if(!usage||(usage&RESOURCEUSAGE_CONNECTABLE))value.Items.push_back(Share(item));}
+        {auto inventory=Inventory();value.Snapshot=inventory;for(auto const& item:inventory.at("Items"))if(!usage||(usage&RESOURCEUSAGE_CONNECTABLE))value.Items.push_back(Share(item));}
         else{(void)Resolve(remote);return WN_NOT_CONTAINER;}
         std::lock_guard lock(Gate);
         for(auto current=Enumerations.begin();current!=Enumerations.end();)
@@ -293,8 +395,21 @@ DWORD APIENTRY NPEnumResource(HANDLE handle,LPDWORD count,LPVOID buffer,LPDWORD 
     {
         OrdinaryCaller();if(!count||!size)return WN_BAD_POINTER;
         auto requested=*count;*count=0;if(!requested)return WN_BAD_VALUE;
-        std::lock_guard lock(Gate);auto found=Enumerations.find(reinterpret_cast<ULONG_PTR>(handle));
+        auto id=reinterpret_cast<ULONG_PTR>(handle);nlohmann::json snapshot;size_t cursor=0;
+        {
+            std::lock_guard lock(Gate);auto found=Enumerations.find(id);
+            if(found==Enumerations.end())return WN_BAD_HANDLE;
+            if(found->second.Expires<std::chrono::steady_clock::now()){Enumerations.erase(found);return WN_BAD_HANDLE;}
+            snapshot=found->second.Snapshot;cursor=found->second.Cursor;
+        }
+        // Discovery is never mount authority, but a revoked grant or replaced
+        // runtime must not be returned from an old enumeration page either.
+        // Do not hold the provider-wide handle lock during authenticated RPC.
+        if(!snapshot.is_null()&&Inventory()!=snapshot)
+        {std::lock_guard lock(Gate);Enumerations.erase(id);return ERROR_RETRY;}
+        std::lock_guard lock(Gate);auto found=Enumerations.find(id);
         if(found==Enumerations.end())return WN_BAD_HANDLE;auto& value=found->second;
+        if(value.Cursor!=cursor||value.Snapshot!=snapshot)return ERROR_RETRY;
         if(value.Expires<std::chrono::steady_clock::now()){Enumerations.erase(found);return WN_BAD_HANDLE;}
         if(value.Cursor==value.Items.size())return WN_NO_MORE_ENTRIES;
         size_t used=0,n=0;
@@ -334,7 +449,7 @@ DWORD APIENTRY NPGetResourceParent(LPNETRESOURCEW resource,LPVOID buffer,LPDWORD
 }
 DWORD APIENTRY NPAddConnection3(HWND,LPNETRESOURCEW resource,LPWSTR password,LPWSTR username,DWORD flags)
 {
-    return Boundary([&]()->DWORD
+    return ConnectionBoundary([&]()->DWORD
     {
         if(!resource)return WN_BAD_POINTER;auto remote=Text(resource->lpRemoteName);
         if(!Ours(remote))return WN_BAD_NETNAME;
@@ -342,25 +457,34 @@ DWORD APIENTRY NPAddConnection3(HWND,LPNETRESOURCEW resource,LPWSTR password,LPW
         if(flags&CONNECT_DEFERRED)return WN_NOT_SUPPORTED;
         if(resource->dwType!=RESOURCETYPE_ANY&&resource->dwType!=RESOURCETYPE_DISK)return WN_BAD_DEV_TYPE;
         auto local=Text(resource->lpLocalName);if(!local.empty())return WN_NOT_SUPPORTED;
+        ConnectionStage=L"resolve live authorized share";
         auto item=Resolve(remote);auto share=Share(item);
         if(!Equal(remote,share.Remote)&&!Equal(remote,share.Remote+L"\\"))return WN_BAD_NETNAME;
-        auto mapping=Profile(item);auto module=WinFsp();
+        ConnectionStage=L"validate protected share profile";auto mapping=Profile(item);
+        ConnectionStage=L"load protected WinFsp runtime";auto module=WinFsp();
+        ConnectionStage=L"query bootstrap instance";
         if(!Hosted::QueryBootstrap(module,mapping.Profile,mapping.Instance).InstancePresent)
-            StartProfile(module,mapping);
-        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        {ConnectionStage=L"start ordinary-user bootstrap";StartProfile(module,mapping);}
+        // Match the existing bootstrap initialization contract; cold startup
+        // can legitimately outlive the old 15-second provider-only window.
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(Hosted::BootstrapInitializationBudgetMilliseconds);
         do
         {
+            ConnectionStage=L"observe bootstrap initialization";
             auto state=Hosted::QueryBootstrap(module,mapping.Profile,mapping.Instance);
-            if(!state.InstancePresent||state.Completed)return WN_NET_ERROR;
+            if(!state.InstancePresent||state.Completed)return ConnectionFailure(WN_NET_ERROR);
+            ConnectionStage=L"query published WinFsp volume";
             if(state.Initialized&&SharePublished(module,share.Remote))
             {
                 // Re-resolve before reporting success, so a changed runtime or
                 // grant cannot be accepted using a previous discovery result.
+                ConnectionStage=L"revalidate connected share";
                 auto fresh=Resolve(remote);if(fresh!=item)return ERROR_RETRY;return WN_SUCCESS;
             }
-            ::Sleep(100);
+            ::Sleep(500);
         }while(std::chrono::steady_clock::now()<deadline);
-        return ERROR_TIMEOUT;
+        ConnectionStage=L"wait for initialized bootstrap and published volume";
+        return ConnectionFailure(ERROR_TIMEOUT);
     });
 }
 DWORD APIENTRY NPAddConnection(LPNETRESOURCEW resource,LPWSTR password,LPWSTR username)
@@ -374,6 +498,12 @@ DWORD APIENTRY NPCancelConnection(LPWSTR name,BOOL force)
         // must be preserved by the SYSTEM host's busy refusal.
         if(force)return WN_NOT_SUPPORTED;
         auto item=Resolve(remote);if(!Equal(remote,Share(item).Remote))return WN_BAD_NETNAME;
-        auto mapping=Profile(item);return Hosted::StopBootstrap(WinFsp(),mapping.Profile,mapping.Instance);
+        auto mapping=Profile(item);auto result=Hosted::StopBootstrap(WinFsp(),mapping.Profile,mapping.Instance);
+        // MPR understands the NP contract's open-file refusal, not the host's
+        // generic ERROR_BUSY. Otherwise it may fall through to another provider
+        // and incorrectly report ERROR_NOT_CONNECTED for a live mount.
+        if(result==ERROR_BUSY)return WN_OPEN_FILES;
+        if(result==ERROR_IO_PENDING)return WN_FUNCTION_BUSY;
+        return result;
     });
 }

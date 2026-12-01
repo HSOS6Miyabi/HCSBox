@@ -5,6 +5,7 @@
 #include "HcsLayerDiskManagement.h"
 #include "HcsLayerFilterManagement.h"
 #include "HcsLayerOverlayManagement.h"
+#include "HcsLayerLegacyManagement.h"
 
 namespace NanaBox::HcsLayers
 {
@@ -16,6 +17,8 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     if(input.is_object()&&input.contains("Action")&&input.at("Action").is_string())
     {
         auto action=input.at("Action").get<std::string>();
+        if(action=="HcsLayerLegacyLeaseList"||action=="HcsLayerInitializeLegacyWritable"||action=="HcsLayerAcquireLegacyLease"||action=="HcsLayerExportLegacyWritable"||action=="HcsLayerReleaseLegacyLease"||action=="HcsLayerRecoverLegacyLease")
+            return ExecuteLegacy(input);
         if(action=="HcsLayerOverlayList"||action=="HcsLayerCreateOverlayLease"||action=="HcsLayerAcquireOverlayLease"||action=="HcsLayerReleaseOverlayLease"||action=="HcsLayerRecoverOverlayLease")
             return ExecuteOverlay(input);
         if(action=="HcsLayerAttachStorageFilter"||action=="HcsLayerDetachStorageFilter"||action=="HcsLayerRecoverStorageFilter")
@@ -41,6 +44,7 @@ inline nlohmann::json Execute(nlohmann::json const& input)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
             L"This operation requires the managed layer disk/filter workflow.");
     if (!create) OverlayCatalog::Read(store).RequireUnreferenced(request.Id, false);
+    if (!create) LegacyCatalog::Read(store).RequireUnreferenced(request.Id, false);
     std::vector<winrt::handle> pins;
     std::vector<std::vector<winrt::handle>> ancestors;
     std::filesystem::path folder;

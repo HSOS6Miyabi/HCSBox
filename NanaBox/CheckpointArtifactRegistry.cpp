@@ -11,6 +11,7 @@
 #include "Utils.h"
 #include "HcsNamespaceApi.h"
 #include "HcsNamespaceReference.h"
+#include "CheckpointArtifactCreationOwner.h"
 #include <computecore.h>
 #include <algorithm>
 
@@ -84,7 +85,8 @@ void NanaBox::CheckpointArtifactRegistry::EnrollConfiguration(std::wstring const
     if(next!=snapshot.Value)(void)Store.Commit(guard,snapshot,std::move(next));
 }
 std::string NanaBox::CheckpointArtifactRegistry::BeginCreation(std::wstring const& configuration,std::string const& operation,
-    std::wstring const& storageRoot,std::wstring const& target,CheckpointArtifactKind kind,std::vector<CheckpointArtifactReference> const& sourceFiles)
+    std::wstring const& storageRoot,std::wstring const& target,CheckpointArtifactKind kind,std::vector<CheckpointArtifactReference> const& sourceFiles,
+    bool retainUnpublishedOutput)
 {
     auto op=CanonicalNativeCheckpointId(operation);auto root=Files::Canonical(winrt::to_string(storageRoot)),path=Files::Canonical(winrt::to_string(target));
     if(!Files::Below(path,root))throw winrt::hresult_access_denied();auto ancestors=Files::PinAncestors(root);
@@ -98,6 +100,7 @@ std::string NanaBox::CheckpointArtifactRegistry::BeginCreation(std::wstring cons
     auto id=Id();next["CreationIntents"].push_back({{"Id",id},{"Operation",op},{"Configuration",winrt::to_string(Full(configuration))},
         {"StorageRoot",winrt::to_string(root)},{"Target",winrt::to_string(path)},{"Kind",Kind(kind)},{"SourceReferences",references},
         {"ObservedAbsent",true},{"ProcessId",::GetCurrentProcessId()},{"ProcessCreationTime",ProcessCreation()},{"State","Creating"}});
+    if(retainUnpublishedOutput)next["CreationIntents"].back()["RetainUnpublishedOutput"]=true;
     next["CreationIntents"].back()["StorageRootVolumePath"]=winrt::to_string(rootVolume);next["CreationIntents"].back()["ParentVolumePath"]=winrt::to_string(parentVolume);
     (void)Store.Commit(guard,snapshot,std::move(next));return id;
 }
@@ -143,9 +146,64 @@ std::string NanaBox::CheckpointArtifactRegistry::AcknowledgeCreation(std::string
 }
 void NanaBox::CheckpointArtifactRegistry::CompleteCreationOperation(std::string const& operation)
 {
-    auto id=CanonicalNativeCheckpointId(operation);CheckpointArtifactStore::Guard guard;auto snapshot=Store.Read(guard);auto next=snapshot.Value;
-    for(auto& entry:next.at("CreationIntents"))if(entry.at("Operation").get<std::string>()==id)
-    {if(entry.at("State")=="Creating")entry["State"]="UnknownPartialRetained";else if(entry.at("State")=="Acknowledged")entry["State"]="Closed";}
+    auto id=CanonicalNativeCheckpointId(operation);CheckpointArtifactStore::Guard guard;auto snapshot=Store.Read(guard);
+    auto next=PlanCheckpointCreationOperationCompletion(snapshot.Value,id);
+    if(next!=snapshot.Value)(void)Store.Commit(guard,snapshot,std::move(next));
+}
+void NanaBox::CheckpointArtifactRegistry::TransferCreationOperationOwner(std::string const& operation,
+    std::wstring const& expectedSource,std::wstring const& newOwner,std::wstring const& workingDirectory)
+{
+    auto id=CanonicalNativeCheckpointId(operation);auto source=Full(expectedSource),target=Full(newOwner);
+    if(!::_wcsicmp(source.c_str(),target.c_str())||workingDirectory.empty())throw winrt::hresult_invalid_argument();
+    auto sourceParents=Files::PinAncestors(source),targetParents=Files::PinAncestors(target);
+    auto sourceSecurity=RuntimeStorage::RequireProtectedStorage(source);
+    auto targetSecurity=RuntimeStorage::RequireProtectedStorage(target);
+    // Deny configuration writes until ownership and its enrolled reference
+    // witness are committed together. These files are protected broker output.
+    winrt::handle sourcePin(::CreateFileW(source.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    winrt::handle targetPin(::CreateFileW(target.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(sourcePin.get()==INVALID_HANDLE_VALUE||targetPin.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+    auto from=DeserializeConfiguration(RuntimeStorage::ReadProtectedText(source,16*1024*1024));
+    auto to=DeserializeConfiguration(RuntimeStorage::ReadProtectedText(target,16*1024*1024));
+    if(!to.HcsIdentity.Scoped()||to.HcsIdentity.NamespaceId==from.HcsIdentity.NamespaceId||
+        to.HcsIdentity.KernelId==from.HcsIdentity.KernelName(from.Name)||!to.SaveStateFile.empty()||!to.AdditionalHcsSettings.empty())
+        throw winrt::hresult_access_denied(L"A clone owner requires a fresh protected cold-boot HCS identity.");
+    for(auto const& device:to.ScsiDevices)if(device.Type!=ScsiDeviceType::VirtualDisk&&device.Type!=ScsiDeviceType::VirtualImage)
+        throw winrt::hresult_access_denied();
+    std::vector<std::vector<winrt::handle>> parents;std::vector<winrt::handle> files;
+    std::map<std::string,std::string> references;std::map<std::string,std::uint64_t> creations;
+    for(auto const& reference:CheckpointConfigurationReferences(to,workingDirectory))
+    {
+        auto path=Full(reference.Path);auto attributes=::GetFileAttributesW(path.c_str());auto error=::GetLastError();
+        if(attributes==INVALID_FILE_ATTRIBUTES)
+        {
+            if(reference.Kind!=CheckpointArtifactKind::VirtualDisk&&(error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND))continue;
+            winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+        }
+        parents.push_back(Files::PinAncestors(path));
+        winrt::handle file(::CreateFileW(path.c_str(),GENERIC_READ|READ_CONTROL,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        if(file.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();Files::PrivateAcl(file.get());auto stamp=Files::Inspect(file.get());
+        if(!references.emplace(stamp.Identity,winrt::to_string(path)).second)
+            throw winrt::hresult_access_denied(L"Clone devices cannot share a writable backing identity.");
+        creations.emplace(stamp.Identity,stamp.Creation);
+        if(reference.Kind==CheckpointArtifactKind::VirtualDisk)
+        {
+            auto disk=CheckpointConsolidation::Open(path);
+            if(CheckpointConsolidation::Information(disk.get(),GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE).ProviderSubtype!=3||
+                QueryCheckpointDisk(path).StorageType!=VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)
+                throw winrt::hresult_access_denied(L"Clone publication requires independent dynamic VHDX outputs.");
+        }
+        files.push_back(std::move(file));
+    }
+    CheckpointArtifactStore::Guard guard;auto snapshot=Store.Read(guard);
+    for(auto const& artifact:snapshot.Value.at("Artifacts"))
+        if(auto found=creations.find(artifact.at("BackingIdentity").get<std::string>());artifact.at("State")!="Deleted"&&found!=creations.end()&&
+            artifact.at("CreationTime").get<std::uint64_t>()!=found->second)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"A clone creation identity was replaced before owner publication.");
+    auto next=PlanCheckpointCreationOwnerTransfer(snapshot.Value,id,winrt::to_string(source),winrt::to_string(target),references);
+    Enroll(next,target);
+    for(auto& entry:next.at("Configurations"))if(Same(entry.at("Path").get<std::string>(),target))
+        entry["WorkingDirectory"]=winrt::to_string(Full(workingDirectory));
     if(next!=snapshot.Value)(void)Store.Commit(guard,snapshot,std::move(next));
 }
 void NanaBox::CheckpointArtifactRegistry::RetirePublished(std::wstring const& configuration,std::string const& operation,std::vector<std::wstring> const& paths)

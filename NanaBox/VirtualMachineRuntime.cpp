@@ -349,6 +349,8 @@ void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
     this->m_NetworkDeviceIds.clear();
     this->m_Presence.Reset();
     this->m_ProcessManager.reset();
+    this->m_CloneManager.reset();
+    this->m_HcsTemplateTransition=false;
     this->m_Plan9MountManager.reset();
     if (this->m_MirroredNetworking) this->m_MirroredNetworking->VmExited();
     this->m_MirroredNetworking.reset();

@@ -9,6 +9,7 @@
 #include "NativeCheckpointListing.h"
 #include "CheckpointArtifactNative.h"
 #include "NativeCheckpointProcessorRequirements.h"
+#include "NativeCheckpointStateCapability.h"
 #include <Mile.Helpers.h>
 #include <bcrypt.h>
 #include <array>
@@ -121,6 +122,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
 {
     auto catalog=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List();
     auto configuration=DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath));
+    catalog["OnlineProductionStateSupported"]=SupportsNativeOnlineProductionStateCapture(configuration);
     catalog["Policy"]=SerializeCheckpointPolicy(configuration.HasCheckpointSettings?configuration.CheckpointSettings:CheckpointPolicy{});return catalog;
 }
 
@@ -152,7 +154,8 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
     CheckpointCatalogStore metadata(this->m_ConfigurationFilePath);
     CheckpointStorageLocation storage(this->m_ConfigurationFilePath,policy.Location,metadata.Directory());
     std::string guestKind;
-    if(running&&!paused&&this->m_Configuration.AdditionalHcsSettings.empty()&&policy.Mode==CheckpointMode::Production)
+    if(running&&!paused&&this->m_Configuration.AdditionalHcsSettings.empty()&&policy.Mode==CheckpointMode::Production&&
+        SupportsNativeOnlineProductionStateCapture(this->m_Configuration))
     {
         try
         {
@@ -162,10 +165,12 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
                 available.at("Enabled").is_boolean()&&available.at("Enabled").get<bool>()&&
                 available.at("RecoveryConfirmed").is_boolean()&&available.at("RecoveryConfirmed").get<bool>()&&
                 (kind=="LinuxFilesystemFreeze"||kind=="WindowsVssFreeze"))
-            {capabilities.ProductionQuiescing=true;guestKind=std::move(kind);}
+            {capabilities.ProductionQuiescing=SupportsNativeOnlineProductionStateCapture(this->m_Configuration);guestKind=std::move(kind);}
         }
         catch(...){if(!policy.FallbackToStandard)throw;}
     }
+    if(running&&policy.Mode==CheckpointMode::Production&&!policy.FallbackToStandard)
+        RequireNativeOnlineProductionStateCapture(this->m_Configuration);
     auto plan=PlanCheckpointCapture(policy,running,capabilities);
     if(running&&plan.CaptureMemory&&!exited)throw winrt::hresult_invalid_argument(L"Recreated runtime exit handling is required.");
     if(running&&plan.CaptureMemory)

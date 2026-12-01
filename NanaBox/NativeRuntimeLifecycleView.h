@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "RuntimeService.h"
+#include "HcsCloneManagerView.h"
 #include "Utils.h"
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
@@ -8,6 +9,7 @@
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <functional>
 #include <memory>
+#include <filesystem>
 
 namespace NanaBox
 {
@@ -24,7 +26,7 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
     Button Save,Refresh,Service,Remove,Upgrade;
     TextBlock Status,Result,ServiceError;
     Json Scope={{"ServiceName","NanaBox.Runtime"}};
-    std::string Id,State,Source;
+    std::string Id,State,Source,Name;
     std::wstring Configuration;
     std::function<Json(Json const&)> Execute;
     bool Chinese=false,Busy=false,Closed=false,Unknown=false,RemovalPending=false;
@@ -77,6 +79,7 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
         {
             Id=match.at("Id").get<std::string>();State=match.value("State",std::string("Unknown"));RemovalPending=match.value("PendingAction",std::string())=="Unregister";
             Scope={{"ServiceName",match.at("ServiceName")},{"Root",match.at("Root")}};Source=match.at("SourcePath").get<std::string>();
+            Name=match.value("Name",std::string());
             auto lastError=match.value("LastError",std::string());
             if(!lastError.empty())
             {
@@ -164,6 +167,20 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
     }
 public:
     Panel Root;
+    bool CanClone()const{return !Busy&&!Closed&&!Unknown&&!RemovalPending&&!Id.empty()&&State=="Stopped";}
+    winrt::Windows::Foundation::IAsyncAction ShowClone(winrt::Windows::UI::Xaml::FrameworkElement anchor)
+    {
+        if(!CanClone())throw winrt::hresult_illegal_method_call(CloneViewText(L"CloneStoppedRequired",L"Refresh the runtime status and stop the registered source before cloning.",L"请刷新运行状态，并先关闭已注册的源虚拟机。"));
+        auto lifetime=shared_from_this();auto scope=Scope;auto id=Id;auto execute=Execute;
+        HcsCloneViewOperations operations;operations.SourceId=id;operations.SourceName=Name.empty()?winrt::to_string(std::filesystem::path(Configuration).stem().wstring()):Name;operations.SourceConfigurationPath=Source;
+        operations.Execute=[scope,id,execute](Json request)
+        {for(auto const& [key,value]:scope.items())request[key]=value;request["Id"]=id;return execute(request);};
+        Busy=true;Buttons();winrt::hstring error;
+        try{co_await ShowHcsCloneManager(anchor,std::move(operations));}
+        catch(winrt::hresult_error const& failure){error=failure.message();}
+        catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
+        if(!Closed){Busy=false;Buttons();if(!error.empty())Result.Text(error);else Run("Refresh");}
+    }
     static std::shared_ptr<NativeRuntimeLifecycleView> Create(std::wstring const& configuration,std::function<Json(Json const&)> execute)
     {
         auto view=std::make_shared<NativeRuntimeLifecycleView>();view->Configuration=::GetAbsolutePath(configuration);view->Source=winrt::to_string(view->Configuration);view->Execute=std::move(execute);view->Chinese=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;view->Build();view->Run("Refresh");return view;

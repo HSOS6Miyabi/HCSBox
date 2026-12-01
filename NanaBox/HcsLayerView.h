@@ -3,6 +3,7 @@
 #include "HcsLayerRequest.h"
 #include "HcsNamespaceIdentity.h"
 #include "HcsLayerOverlayView.h"
+#include "HcsLayerLegacyView.h"
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <shobjidl.h>
 #include <functional>
@@ -166,7 +167,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
     std::weak_ptr<State> weak = state;
     state->Dialog.XamlRoot(anchor.XamlRoot()); state->Dialog.Title(winrt::box_value(State::Text(L"Container storage layers", L"容器存储层")));
     state->Dialog.PrimaryButtonText(State::Text(L"Apply", L"应用")); state->Dialog.CloseButtonText(State::Text(L"Close", L"关闭"));
-    state->Dialog.SecondaryButtonText(State::Text(L"Overlay volume leases…", L"覆盖层卷租约…"));
+    state->Dialog.SecondaryButtonText(State::Text(L"Owned volume workflows…", L"受管卷工作流…"));
     state->Dialog.DefaultButton(Controls::ContentDialogButton::Close);
     for (auto const& [action, text] : {std::pair{L"HcsLayerImport", State::Text(L"Import read-only layer", L"导入只读层")},
         {L"HcsLayerInitializeWritable", State::Text(L"Create writable layer", L"创建可写层")},
@@ -244,6 +245,6 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
     if (!state->Closed && anchor.IsLoaded()) result = co_await state->Dialog.ShowAsync();
     state->Closed = true;
     if (result == Controls::ContentDialogResult::Secondary && anchor.IsLoaded())
-        co_await ShowHcsOverlayManager(anchor, state->Execute);
+        co_await ShowHcsVolumeLeaseManager(anchor, owner, state->Execute);
 }
 } // namespace NanaBox

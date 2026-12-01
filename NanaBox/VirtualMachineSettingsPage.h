@@ -145,6 +145,8 @@ namespace winrt::NanaBox::implementation
         winrt::fire_and_forget DeleteNetworkButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void InspectNetworkButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget HostManagementButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        winrt::fire_and_forget CloneNativeVmClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        winrt::fire_and_forget HcsVmGroupFileAccessClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget HcnResourceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void HcnKindChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         winrt::fire_and_forget VmmsButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);

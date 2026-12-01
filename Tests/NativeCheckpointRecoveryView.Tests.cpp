@@ -1,4 +1,5 @@
 #include "NativeCheckpointListing.h"
+#include <cstdio>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -11,6 +12,8 @@ namespace
     {
         ++Checks;if(value)return;++Failures;std::cerr<<"FAIL: "<<name<<'\n';
     }
+    template<class Action>bool Rejects(Action&& action)
+    {try{action();}catch(...){return true;}return false;}
     Json Disk(std::string state="Confirmed",std::string suffix="1")
     {
         return {{"ControllerId","SCSI-0"},{"Location",0},{"PivotState",std::move(state)},
@@ -38,7 +41,7 @@ namespace
         auto operation=ValidOperation();operation["Payload"]["CutConfirmed"]=false;
         operation["Payload"]["CreatedDisks"][0]["PivotState"]="Attempted";
         auto value=Diagnostic(operation);
-        Check(value.at("Status")=="ManualEvidenceRequired","Attempted pivot is diagnosed as unknown/manual evidence required");
+        Check(value.at("Status")=="InvalidJournal","Attempted pivot is rejected as an invalid online recovery journal");
         Check(value.at("RequiresAuthoritativeEvidence")==true,"unknown pivot requires authoritative attachment evidence");
         Check(value.at("CanAttemptStoppedRecovery")==false,"unknown pivot cannot be presented as safely recoverable");
         Check(value.at("AutomaticReconcileImplemented")==false,"unknown pivot does not promise automatic reconciliation");
@@ -63,7 +66,7 @@ namespace
         operation["Payload"]["Checkpoint"]["Disks"].push_back(second);
         operation["Payload"]["CutConfirmed"]=false;
         auto value=Diagnostic(operation);
-        Check(value.at("Status")=="ManualEvidenceRequired","partial multi-disk cut requires manual evidence");
+        Check(value.at("Status")=="InvalidJournal","partial multi-disk cut is rejected as an invalid online recovery journal");
         Check(value.at("RequiresAuthoritativeEvidence")==true&&value.at("CanAttemptStoppedRecovery")==false,
             "partially confirmed disks do not become an automatic recovery promise");
         Check(value.at("DiskCount")==2&&value.at("Disks").size()==2,"per-disk diagnostics retain both pivot states");
@@ -113,6 +116,7 @@ namespace
     {
         auto operation=ValidOperation();auto prepared=Disk("Prepared");prepared.erase("ChildInfo");
         operation["Payload"]["CutConfirmed"]=false;operation["Payload"].erase("NextConfiguration");
+        operation["Payload"].erase("Checkpoint");
         operation["Payload"]["CreatedDisks"]=Json::array({prepared});
         auto value=Diagnostic(operation);
         Check(value.at("Status")=="NoPivotRecorded"&&value.at("CanAttemptStoppedRecovery")==true,
@@ -141,6 +145,71 @@ namespace
         Check(boundedControllers.at("DiskDiagnosticsComplete")==false&&boundedControllers.at("CanAttemptStoppedRecovery")==false,
             "too many distinct controllers are marked incomplete and cannot imply recovery safety");
     }
+    Json CheckpointEntry(unsigned index,bool withWitness)
+    {
+        char id[37]{};std::snprintf(id,sizeof(id),"00000000-0000-4000-8000-%012u",index+1);
+        Json entry={{"Id",id},{"ParentId",""},{"Name","checkpoint"},{"CreatedUtc","2026-01-01T00:00:00Z"},
+            {"Mode","Production"},{"PrivateConfiguration","do-not-project"}};
+        if(withWitness)entry["StateCapture"]={{"Version",1},{"GuestState","Transient"},
+            {"RuntimeState","Transient"},{"MemoryState","Absent"},{"PrivateWitnessDetail","witness-secret"}};
+        return entry;
+    }
+    Json StateCatalog(unsigned count,bool supported,bool witness=true)
+    {
+        Json entries=Json::array();for(unsigned i=0;i<count;++i)entries.push_back(CheckpointEntry(i,witness));
+        return {{"Revision",12},{"CurrentParentId",""},{"Policy",Json::object()},
+            {"PendingOperation",nullptr},{"OnlineProductionStateSupported",supported},{"Checkpoints",std::move(entries)}};
+    }
+    Json StatePage(Json const& catalog,std::uint32_t offset,std::uint32_t size,bool complete)
+    {
+        Json entries=Json::array();auto end=(std::min)(static_cast<std::size_t>(offset+size),catalog.at("Checkpoints").size());
+        for(std::size_t i=offset;i<end;++i)entries.push_back(catalog.at("Checkpoints").at(i));
+        return {{"Success",true},{"Version",1},{"ListingVersion",1},{"Offset",offset},{"NextOffset",end},
+            {"Total",catalog.at("Checkpoints").size()},{"Complete",complete},
+            {"Catalog",{{"Revision",catalog.at("Revision")},{"CurrentParentId",""},{"Policy",Json::object()},
+                {"PendingOperation",nullptr},{"OnlineProductionStateSupported",catalog.at("OnlineProductionStateSupported")},
+                {"Checkpoints",std::move(entries)}}}};
+    }
+    void TestStateCaptureAndCapabilityListing()
+    {
+        auto catalog=StateCatalog(1,false);
+        auto page=NanaBox::BuildNativeCheckpointManagementPage(catalog,0);
+        auto projected=page.at("Catalog").at("Checkpoints").at(0);
+        Check(page.at("Catalog").at("OnlineProductionStateSupported")==false,
+            "runtime production-state capability is preserved in the listing projection");
+        Check(projected.at("StateCaptureStatus")=="Recorded"&&!projected.contains("StateCapture"),
+            "checkpoint witness presence is projected as status without returning its payload");
+        Check(page.dump().find("do-not-project")==std::string::npos&&page.dump().find("witness-secret")==std::string::npos,
+            "listing omits saved configuration and private witness details");
+
+        auto legacy=StateCatalog(1,false,false);
+        auto legacyPage=NanaBox::BuildNativeCheckpointManagementPage(legacy,0);
+        Check(legacyPage.at("Catalog").at("Checkpoints")[0].at("StateCaptureStatus")=="Unknown",
+            "legacy checkpoint with no witness is marked Unknown");
+
+        auto invalidCapability=StateCatalog(1,false);invalidCapability["OnlineProductionStateSupported"]="false";
+        auto invalidPage=NanaBox::BuildNativeCheckpointManagementPage(invalidCapability,0);
+        Check(!invalidPage.at("Catalog").contains("OnlineProductionStateSupported"),
+            "non-Boolean runtime capability is omitted instead of mis-typed in the listing");
+
+        auto first=StateCatalog(33,false),changed=StateCatalog(33,true);unsigned calls=0;
+        Check(Rejects([&]
+        {
+            (void)NanaBox::ReadAllNativeCheckpointManagementPages([&](Json const& request)
+            {
+                auto offset=request.at("Offset").get<std::uint32_t>();++calls;
+                return offset==0?StatePage(first,0,32,false):StatePage(changed,32,1,true);
+            },[]()->std::uint32_t{return 1000;});
+        })&&calls==2,"capability changing between listing pages rejects the mixed result");
+
+        auto stable=NanaBox::ReadAllNativeCheckpointManagementPages([&](Json const& request)
+        {
+            auto offset=request.at("Offset").get<std::uint32_t>();
+            return StatePage(first,offset,32,offset+32>=33);
+        },[]()->std::uint32_t{return 1000;});
+        Check(stable.at("OnlineProductionStateSupported")==false&&stable.at("Checkpoints").size()==33,
+            "stable capability is retained across a complete multi-page listing");
+    }
 }
 
 int main()
@@ -153,6 +222,7 @@ int main()
         TestConfirmedCutAndListingProjection();
         TestMissingCutFieldsFailClosed();
         TestSafePreparedRetirementAndBounds();
+        TestStateCaptureAndCapabilityListing();
     }
     catch(std::exception const& error){++Failures;std::cerr<<"UNEXPECTED: "<<error.what()<<'\n';}
     std::cout<<"Native checkpoint recovery view checks: "<<Checks<<" checks, "<<Failures<<" failures\n";

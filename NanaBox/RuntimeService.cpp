@@ -2,6 +2,7 @@
 #include "RuntimeService.h"
 #include "HcsNamespaceConfiguration.h"
 #include "HcsStoppedOwnership.h"
+#include "HcsCloneStorage.h"
 #include "NativeCheckpointRequest.h"
 #include "CheckpointArtifactNative.h"
 #include "VirtualMachineRuntime.h"
@@ -1110,6 +1111,8 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
     return {{"Version", 1}, {"Success", true}, {"Machines", std::move(rows)}, {"UnavailableServices", std::move(failures)}};
 }
 
+#include "RuntimeService.Clone.h"
+
 nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
 {
     if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
@@ -1152,14 +1155,20 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
         winrt::check_bool(::DeleteService(Service.get())); return {{"Success", true}};
     }
     Store.Check();
+    if(Action=="CloneStopped"||Action=="CloneStoppedPlan")return ExecuteStoppedCloneBroker(Store,Request,Action=="CloneStoppedPlan");
     if (Action == "RefreshConfiguration") return RefreshRuntimeServiceConfiguration(Store, Request);
     if (Action == "List") { auto Data = Store.Edit([](Json&) {}); Data["Success"] = true; return Data; }
-    if(Action=="GuestProcess"||Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus")
+    if(Action=="GuestProcess"||Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsClone"||Action=="HcsCloneStatus")
     {
         for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Id"&&key!="Request"&&
             key!="ExpectedInstance"&&key!="Root"&&key!="ServiceName")throw winrt::hresult_invalid_argument(L"Unexpected process management argument.");
-        bool statusOnly=Action!="GuestProcess";
-        if(!statusOnly)(void)HcsWorkflows::ParseProcessRequest(Request.at("Request"));
+        bool clone=Action=="HcsClone"||Action=="HcsCloneStatus";
+        bool statusOnly=Action!="GuestProcess"&&Action!="HcsClone";
+        if(!statusOnly)
+        {
+            if(clone)(void)HcsClones::Parse(Request.at("Request"));
+            else (void)HcsWorkflows::ParseProcessRequest(Request.at("Request"));
+        }
         else if(Request.contains("Request")||Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument();
         auto deadline=::GetTickCount64()+30000;
         auto remaining=[&]()->DWORD
@@ -1187,7 +1196,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
             if(Request.contains("ExpectedInstance"))RuntimeControlDetail::RequireInstance(Request.at("ExpectedInstance"),instance);
             FILETIME created{},exited{},kernel{},user{};winrt::check_bool(::GetProcessTimes(worker.Process.get(),&created,&exited,&kernel,&user));
             RuntimeControlOwner owner{::GetProcessId(worker.Process.get()),(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime};
-            return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command","GuestProcess"},
+            return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command",clone?"HcsClone":"GuestProcess"},
                 {"ExpectedInstance",instance},{"Request",Request.at("Request")}},owner,remaining());
         }
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),L"The managed runtime is not available; process work never starts or replaces it.");

@@ -160,6 +160,13 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             auto Identity = Json{{"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()}};
             if (Request.contains("ExpectedInstance")) RequireInstance(Request.at("ExpectedInstance"), Identity);
+            if(Runtime.HasHcsTemplateTransition()&&Command!="Status"&&Command!="HcsClone"&&Command!="ForcePowerOff")
+                throw winrt::hresult_error(E_PENDING,L"The source has entered a template transition. Inspect the template journal or terminate this runtime before other work.");
+            if(Command=="HcsClone")
+            {
+                if(Restarting)throw winrt::hresult_error(E_PENDING,L"Finish the pending restart before clone work.");
+                auto result=Runtime.ExecuteHcsCloneRequest(Request.at("Request"));result["Instance"]=Identity;return result;
+            }
             if (Runtime.IsPowerTransitionPending() && (Command == "Pause" || Command == "Resume" || Command == "Save"))
                 throw winrt::hresult_error(E_PENDING, L"The virtual machine is changing power state.");
             if(Command=="GuestProcess")
@@ -215,12 +222,13 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                     {"MacAddress", Adapter.MacAddress},
                     {"MacAddressMode", NanaBox::UsesDynamicMacAddress(Adapter) ? "Dynamic" : "Static"},
                     {"ExplicitMacAddressMode", !Adapter.MacAddressMode.empty()}});
-            return Json{{"State", !Runtime.IsRunning() ? "Stopped" : Runtime.IsPowerTransitionPending() ? "Stopping" : Runtime.IsPaused() ? "Paused" : "Running"},
+            return Json{{"State", !Runtime.IsRunning() ? "Stopped" : Runtime.HasHcsTemplateTransition() ? "TemplateTransition" : Runtime.IsPowerTransitionPending() ? "Stopping" : Runtime.IsPaused() ? "Paused" : "Running"},
                 {"Name", Runtime.Configuration().Name}, {"HcsIdentity",Runtime.Configuration().HcsIdentity.Describe()}, {"KernelId",Runtime.Configuration().HcsIdentity.KernelName(Runtime.Configuration().Name)}, {"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()},
                 {"ActiveHcsSchemaMinor", Runtime.ActiveHcsSchemaMinor()},
                 {"NetworkAdmissionSchemaMinor", Runtime.NetworkAdmissionSchemaMinor()},
                 {"SupportsNetworkEndpointIdentity", true},
+                {"HcsTemplateTransition", Runtime.HasHcsTemplateTransition()},
                 {"ScsiControllers", Controllers}, {"NetworkAdapters", Adapters}, {"RestartPending", Restarting}};
         };
         unsigned Retries = 0;

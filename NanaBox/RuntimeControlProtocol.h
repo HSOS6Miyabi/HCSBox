@@ -8,6 +8,7 @@
 #include "RuntimeControl.h"
 #include "NativeCheckpointRequest.h"
 #include "HcsProcessRequest.h"
+#include "HcsCloneRequest.h"
 
 // Shared wire/identity rules for the client, worker and their internal checks.
 // No HCS ownership, XAML or application-window dependency belongs here.
@@ -147,15 +148,21 @@ namespace NanaBox::RuntimeControlDetail
         bool Network = Command == "SetNetworkConnection";
         bool Checkpoint = Command == "NativeCheckpoint";
         bool Process = Command == "GuestProcess";
-        if (!Network && !Checkpoint && !Process && Command != "Status" && Command != "Pause" && Command != "Resume" &&
+        bool Clone = Command == "HcsClone";
+        if (!Network && !Checkpoint && !Process && !Clone && Command != "Status" && Command != "Pause" && Command != "Resume" &&
             Command != "Shutdown" && Command != "Restart" && Command != "ForcePowerOff" &&
             Command != "ForceRestart" && Command != "Save" && Command != "Reload")
             throw winrt::hresult_invalid_argument(L"Unknown runtime operation.");
         for (auto It = Request.begin(); It != Request.end(); ++It)
             if (It.key() != "Version" && It.key() != "Command" && It.key() != "ExpectedInstance" &&
-                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process) && It.key() == "Request"))
+                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process||Clone) && It.key() == "Request"))
                 throw winrt::hresult_invalid_argument(L"Unexpected runtime control argument.");
         if (Request.contains("ExpectedInstance")) ValidateInstance(Request.at("ExpectedInstance"));
+        if(Clone)
+        {
+            if(!Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument(L"Clone control requires the exact source runtime instance.");
+            (void)HcsClones::Parse(Request.at("Request"));
+        }
         if(Process)
         {
             if(!Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument(L"Process control requires the exact runtime instance.");

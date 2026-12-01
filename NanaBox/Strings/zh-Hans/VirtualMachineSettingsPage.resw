@@ -1220,4 +1220,31 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="PhysicalDiskPathLabel" xml:space="preserve"><value>设备路径</value></data>
   <data name="PhysicalDiskStableIdentityLabel" xml:space="preserve"><value>稳定硬件身份</value></data>
   <data name="PhysicalDiskCaptureFailed" xml:space="preserve"><value>无法验证此磁盘。请检查设备路径、脱机状态和管理员权限。错误代码：</value></data>
+  <data name="CloneReview" xml:space="preserve"><value>查看克隆计划</value></data>
+  <data name="CloneContinue" xml:space="preserve"><value>继续此克隆</value></data>
+  <data name="CloneCreate" xml:space="preserve"><value>创建关闭状态的克隆</value></data>
+  <data name="CloneTarget" xml:space="preserve"><value>目标</value></data>
+  <data name="CloneDisks" xml:space="preserve"><value>独立磁盘副本</value></data>
+  <data name="CloneSpaceNote" xml:space="preserve"><value>复制期间检查磁盘空间。空间不足时此操作等待；释放空间后继续同一克隆。</value></data>
+  <data name="CloneOperation" xml:space="preserve"><value>操作编号</value></data>
+  <data name="CloneTitle" xml:space="preserve"><value>克隆原生虚拟机</value></data>
+  <data name="CloneClose" xml:space="preserve"><value>关闭</value></data>
+  <data name="CloneSource" xml:space="preserve"><value>源</value></data>
+  <data name="CloneName" xml:space="preserve"><value>新虚拟机名称</value></data>
+  <data name="CloneNote" xml:space="preserve"><value>源虚拟机必须已关闭，运行中或暂停的源会被拒绝。克隆使用独立磁盘和新身份，完成后保持关闭，不复制内存与执行状态。首次启动前可能仍需更改客体系统名称、凭据与网络地址。</value></data>
+  <data name="CloneConfirm" xml:space="preserve"><value>我已核对源、目标和磁盘复制计划，确认创建此独立克隆并保持关闭。</value></data>
+  <data name="ClonePlanning" xml:space="preserve"><value>正在检查已关闭的源并准备目标计划…</value></data>
+  <data name="CloneCopying" xml:space="preserve"><value>正在复制独立磁盘并注册关闭状态的目标，可能需要较长时间…</value></data>
+  <data name="CloneReviewNote" xml:space="preserve"><value>请核对计划，然后勾选下方确认。目标名称已绑定此操作。</value></data>
+  <data name="CloneReady" xml:space="preserve"><value>克隆已创建并注册，当前保持关闭。准备就绪后请主动启动。</value></data>
+  <data name="CloneWaiting" xml:space="preserve"><value>正在等待可用磁盘空间，文件及操作均已保留。请释放空间，然后继续此克隆。</value></data>
+  <data name="ClonePending" xml:space="preserve"><value>操作已保留。请继续同一克隆以检查或恢复。</value></data>
+  <data name="CloneMenu" xml:space="preserve"><value>克隆原生虚拟机…</value></data>
+  <data name="CloneFailed" xml:space="preserve"><value>克隆操作失败，操作编号已保留以便恢复。</value></data>
+  <data name="CloneRevise" xml:space="preserve"><value>修改目标</value></data>
+  <data name="CloneStoppedRequired" xml:space="preserve"><value>请刷新运行状态，并先关闭已注册的源虚拟机。</value></data>
+  <data name="CloneNativeManagerTitle" xml:space="preserve"><value>原生虚拟机管理器</value></data>
+  <data name="CloneNativeActions" xml:space="preserve"><value>管理原生虚拟机</value></data>
+  <data name="CloneAdvancedHostManagement" xml:space="preserve"><value>高级宿主管理</value></data>
+  <data name="CloneVmGroupFileAccess" xml:space="preserve"><value>虚拟机组文件权限…</value></data>
 </root>

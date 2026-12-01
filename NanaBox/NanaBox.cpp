@@ -28,6 +28,8 @@
 #include "HeadlessGuestQuery.h"
 #include "HcsLayerCommand.h"
 #include "HcsContainerCommand.h"
+#include "HcsCloneCommand.h"
+#include "HcsVmGroupFileAccessCommand.h"
 #include "ConfigurationCheckCommand.h"
 #include "GuestFilesystemHost.h"
 #include "GuestFilesystemDesktopLaunch.h"
@@ -57,6 +59,7 @@
 #include <filesystem>
 #include <cstdio>
 #include <commctrl.h>
+#include <dwmapi.h>
 #pragma comment(lib, "comctl32.lib")
 #include <virtdisk.h>
 #include <aclapi.h>
@@ -152,6 +155,16 @@ int WINAPI wWinMain(
         {
             if(Count!=4)return ERROR_INVALID_PARAMETER;
             return NanaBox::RunHcsContainerCommand(Arguments[2],Arguments[3]);
+        }
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--manage-hcs-clone"))
+        {
+            if(Count!=4)return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunHcsCloneCommand(Arguments[2],Arguments[3]);
+        }
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--manage-hcs-vm-group-file-access"))
+        {
+            if(Count!=4)return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunHcsVmGroupFileAccessCommand(Arguments[2],Arguments[3]);
         }
         if(Count>1&&0==::_wcsicmp(Arguments[1],L"--query-guest"))
         {
@@ -623,7 +636,77 @@ int WINAPI wWinMain(
                 LARGE_INTEGER Due{};
                 Due.QuadPart = -150000000LL;
                 winrt::check_bool(::SetWaitableTimer(Deadline.get(), &Due, 0, nullptr, nullptr, FALSE));
-                auto Stream = NanaBox::CaptureVirtualMachine(Window, nullptr, Deadline.get(), {}, {}, &CaptureStage);
+                winrt::Windows::Storage::Streams::IRandomAccessStream Stream{nullptr};
+                try
+                {
+                    Stream = NanaBox::CaptureVirtualMachine(Window, nullptr, Deadline.get(), {}, {}, &CaptureStage);
+                }
+                catch (winrt::hresult_error const& CaptureError)
+                {
+                    // Some WGC versions reject an owned dialog without APPWINDOW.
+                    // Keep the original attempt and restrict this test-only retry to
+                    // that exact failure, never a timeout, frame, or encoder error.
+                    if (CaptureError.code() != E_INVALIDARG || CaptureStage != L"Create capture item for HWND") throw;
+                    CaptureStage = L"Validate owned dialog capture retry";
+                    auto Owner = ::GetWindow(Window, GW_OWNER);
+                    DWORD CurrentProcessId = 0, OwnerProcessId = 0;
+                    ::GetWindowThreadProcessId(Window, &CurrentProcessId);
+                    if (Owner) ::GetWindowThreadProcessId(Owner, &OwnerProcessId);
+                    DWORD Cloaked = 0, Affinity = WDA_NONE;
+                    auto CloakStatus = ::DwmGetWindowAttribute(Window, DWMWA_CLOAKED, &Cloaked, sizeof(Cloaked));
+                    ::SetLastError(ERROR_SUCCESS);
+                    bool AffinityKnown = !!::GetWindowDisplayAffinity(Window, &Affinity);
+                    auto AffinityError = AffinityKnown ? ERROR_SUCCESS : ::GetLastError();
+                    std::fprintf(stderr,
+                        "Owned capture retry eligibility: PID=%lu; OwnerPID=%lu; TopLevel=%d; Visible=%d; Iconic=%d; Cloaked=%lu; DwmHRESULT=0x%08X; AffinityKnown=%d; Affinity=0x%08lX; AffinityError=%lu\n",
+                        CurrentProcessId, OwnerProcessId, ::GetAncestor(Window, GA_ROOT) == Window,
+                        !!::IsWindowVisible(Window), !!::IsIconic(Window), Cloaked,
+                        static_cast<unsigned>(CloakStatus), AffinityKnown, Affinity, AffinityError);
+                    // A failed affinity query is not evidence that capture is
+                    // allowed. Do not alter display-affinity or exclusion flags.
+                    if (::GetAncestor(Window, GA_ROOT) != Window || !Owner ||
+                        CurrentProcessId != ProcessId || OwnerProcessId != ProcessId ||
+                        !::IsWindowVisible(Window) || ::IsIconic(Window) ||
+                        FAILED(CloakStatus) || Cloaked || !AffinityKnown || Affinity != WDA_NONE) throw;
+                    wchar_t CaptureImage[32768]{};
+                    auto CaptureLength = ::GetModuleFileNameW(nullptr, CaptureImage, ARRAYSIZE(CaptureImage));
+                    if (!CaptureLength || CaptureLength >= ARRAYSIZE(CaptureImage) ||
+                        0 != ::_wcsicmp(CaptureImage, Image)) throw;
+                    ::SetLastError(ERROR_SUCCESS);
+                    auto OriginalStyle = ::GetWindowLongPtrW(Window, GWL_EXSTYLE);
+                    if ((!OriginalStyle && ::GetLastError() != ERROR_SUCCESS) ||
+                        (OriginalStyle & WS_EX_APPWINDOW)) throw;
+                    bool StyleChanged = false;
+                    auto RestoreStyle = [&]() noexcept
+                    {
+                        if (!StyleChanged) return true;
+                        if (!::IsWindow(Window)) return false;
+                        DWORD LiveProcessId = 0;
+                        ::GetWindowThreadProcessId(Window, &LiveProcessId);
+                        if (LiveProcessId != ProcessId) return false;
+                        ::SetLastError(ERROR_SUCCESS);
+                        auto Previous = ::SetWindowLongPtrW(Window, GWL_EXSTYLE, OriginalStyle);
+                        if (!Previous && ::GetLastError() != ERROR_SUCCESS) return false;
+                        StyleChanged = false;
+                        return !!::SetWindowPos(Window, nullptr, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                    };
+                    auto Restore = Mile::ScopeExitTaskHandler([&]()
+                    {
+                        if (!RestoreStyle()) std::fprintf(stderr, "Owned capture test could not restore the dialog style.\n");
+                    });
+                    ::SetLastError(ERROR_SUCCESS);
+                    auto Previous = ::SetWindowLongPtrW(Window, GWL_EXSTYLE, OriginalStyle | WS_EX_APPWINDOW);
+                    if (!Previous && ::GetLastError() != ERROR_SUCCESS) winrt::throw_last_error();
+                    StyleChanged = true;
+                    winrt::check_bool(::SetWindowPos(Window, nullptr, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED));
+                    winrt::check_hresult(::DwmFlush());
+                    std::fprintf(stderr, "Retrying owned test dialog capture with temporary APPWINDOW; owner and affinity unchanged.\n");
+                    Stream = NanaBox::CaptureVirtualMachine(Window, nullptr, Deadline.get(), {}, {}, &CaptureStage);
+                    CaptureStage = L"Restore owned dialog capture style";
+                    if (!RestoreStyle()) throw winrt::hresult_error(E_FAIL, L"Cannot restore the owned capture dialog style.");
+                }
                 if (!Stream) return ERROR_TIMEOUT;
                 if (!Stream.Size() || Stream.Size() > 64ull * 1024 * 1024) return ERROR_INVALID_DATA;
                 winrt::Windows::Storage::Streams::Buffer Buffer(static_cast<UINT32>(Stream.Size()));

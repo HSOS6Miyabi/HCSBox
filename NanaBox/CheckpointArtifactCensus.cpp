@@ -7,6 +7,7 @@
 #include "HostCompute.h"
 #include "HcsNamespaceApi.h"
 #include "HcsNamespaceReference.h"
+#include "CheckpointArtifactCreationOwner.h"
 #include <ShlObj.h>
 #include <computecore.h>
 
@@ -245,8 +246,8 @@ namespace
             for(auto const& source:Sources)try{Source(source);}catch(...){Issue("UnverifiedManagedConfigurationOrDiskChain");}
             for(auto const& lease:Ledger.at("ReferenceLeases"))for(auto const& id:lease.at("References"))
             {auto identity=id.get<std::string>();NanaBox::ValidateCheckpointArtifactIdentity(identity);Result.Census.DirectReferences.emplace(std::move(identity));}
-            for(auto const& intent:Ledger.at("CreationIntents"))if(intent.at("State")!="Closed")for(auto const& id:intent.at("SourceReferences"))
-            {auto identity=id.get<std::string>();NanaBox::ValidateCheckpointArtifactIdentity(identity);Result.Census.DirectReferences.emplace(std::move(identity));}
+            for(auto const& identity:NanaBox::CheckpointCreationIntentReferences(Ledger))
+                Result.Census.DirectReferences.emplace(identity);
             for(auto const& external:Ledger.at("ExternalConsumers"))
             {
                 try

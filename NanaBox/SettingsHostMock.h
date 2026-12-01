@@ -41,6 +41,8 @@ namespace NanaBox
             Json GuestFilesystemApproval = nullptr;
             std::uint64_t ArtifactRevision=1;
             bool ArtifactPresent=true;
+            unsigned CloneAttempts=0;
+            std::string CloneTargetName;
             Json CpuGroups=Json::array({Json{{"GroupId","00000000-0000-0000-0000-000000000027"},
                 {"Affinity",{{"LogicalProcessorCount",2},{"LogicalProcessors",Json::array({0,1})}}},
                 {"GroupProperties",Json::array({Json{{"PropertyCode",0x10000},{"PropertyValue",65536}}})}}});
@@ -103,6 +105,39 @@ namespace NanaBox
             std::lock_guard Lock(Data->Mutex);
             auto Action = Request.at("Action").get<std::string>();
             auto Id = Data->RuntimeMachineId;
+            if(Action=="Discover")
+                return Json{{"Success",true},{"Synthetic",true},{"UnavailableServices",Json::array()},
+                    {"Machines",Json::array({Json{{"Id",Id},{"Name",Data->RuntimeMachineName},
+                        {"SourcePath",Data->RuntimeConfigurationPath},{"SnapshotPath",Data->RuntimeConfigurationPath},
+                        {"ServiceName","NanaBox.Runtime.Mock"},{"Root","C:\\NanaBox-Mock\\Runtime"},{"State","Stopped"},
+                        {"Policy",{{"StartAction","Nothing"},{"StopAction","Shutdown"}}}}})}}.dump();
+            if(Action=="CloneStoppedPlan"||Action=="CloneStopped")
+            {
+                // Pure UI fixture. These paths are display strings only. This
+                // route never creates directories, disks, registrations or VMs.
+                constexpr char operation[]="00000000-0000-4000-8000-000000000071";
+                Json revision={{"SyntheticRevision",1}};
+                if(Request.at("Id")!=Id)throw winrt::hresult_invalid_argument();
+                if(Action=="CloneStoppedPlan")
+                {
+                    Data->CloneTargetName=Request.at("TargetName").get<std::string>();Data->CloneAttempts=0;
+                    return Json{{"Success",true},{"Synthetic",true},{"State","Planned"},{"SourceId",Id},
+                        {"SourceName",Data->RuntimeMachineName},{"TargetName",Data->CloneTargetName},
+                        {"OperationId",operation},{"ExpectedRevision",revision},{"RequiresConfirmation",true},
+                        {"SourceConfigurationPath",Data->RuntimeConfigurationPath},
+                        {"TargetConfigurationPath","C:\\NanaBox-Mock\\Clone\\target.7b"},{"TargetDiskRoot","C:\\NanaBox-Mock\\Clone\\Storage"},
+                        {"Disks",Json::array({Json{{"DeviceIndex",0},{"Source","C:\\NanaBox-Mock\\Source\\system.vhdx"},{"Kind","VirtualDisk"}}})},
+                        {"Warnings",Json::array({"Synthetic UI preview. No source or target storage is accessed."})}}.dump();
+                }
+                if(Request.at("OperationId")!=operation||Request.at("ExpectedRevision")!=revision||
+                    Request.at("TargetName")!=Data->CloneTargetName||!Request.at("Confirmed").get<bool>())
+                    throw winrt::hresult_invalid_argument(L"The synthetic clone operation binding changed.");
+                auto attempt=++Data->CloneAttempts;
+                if(attempt==1)return Json{{"Success",false},{"Synthetic",true},{"State","RetainedFailure"},{"OperationId",operation},
+                    {"Error",static_cast<std::int32_t>(E_FAIL)},{"Message","Synthetic copy failure. Continue the same clone to recover."}}.dump();
+                return Json{{"Success",true},{"Synthetic",true},{"OperationId",operation},{"State",attempt==2?"WaitingForSpace":"Registered"},
+                    {"TargetConfigurationPath","C:\\NanaBox-Mock\\Clone\\target.7b"},{"TargetDiskRoot","C:\\NanaBox-Mock\\Clone\\Storage"}}.dump();
+            }
             if (Action == "List")
             {
                 return Json{{"Success", true}, {"Version", 1}, {"Machines", Json::array({Json{

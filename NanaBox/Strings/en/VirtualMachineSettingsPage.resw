@@ -1220,4 +1220,31 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="PhysicalDiskPathLabel" xml:space="preserve"><value>Device path</value></data>
   <data name="PhysicalDiskStableIdentityLabel" xml:space="preserve"><value>Stable hardware identity</value></data>
   <data name="PhysicalDiskCaptureFailed" xml:space="preserve"><value>Unable to verify this disk. Check the device path, offline state and administrator permissions. Error code:</value></data>
+  <data name="CloneReview" xml:space="preserve"><value>Review clone plan</value></data>
+  <data name="CloneContinue" xml:space="preserve"><value>Continue this clone</value></data>
+  <data name="CloneCreate" xml:space="preserve"><value>Create stopped clone</value></data>
+  <data name="CloneTarget" xml:space="preserve"><value>Target</value></data>
+  <data name="CloneDisks" xml:space="preserve"><value>Independent disk copies</value></data>
+  <data name="CloneSpaceNote" xml:space="preserve"><value>Disk space is checked during copying. If space is insufficient, this operation waits; free space and continue the same clone.</value></data>
+  <data name="CloneOperation" xml:space="preserve"><value>Operation</value></data>
+  <data name="CloneTitle" xml:space="preserve"><value>Clone native virtual machine</value></data>
+  <data name="CloneClose" xml:space="preserve"><value>Close</value></data>
+  <data name="CloneSource" xml:space="preserve"><value>Source</value></data>
+  <data name="CloneName" xml:space="preserve"><value>New virtual machine name</value></data>
+  <data name="CloneNote" xml:space="preserve"><value>The source must already be stopped. Running or paused sources are rejected. The clone receives independent disks and a new identity, and remains stopped. RAM and execution state are excluded. Guest OS names, credentials and network addresses may still need changes before first start.</value></data>
+  <data name="CloneConfirm" xml:space="preserve"><value>I reviewed the source, target and disk copy plan. Create this independent clone and leave it stopped.</value></data>
+  <data name="ClonePlanning" xml:space="preserve"><value>Checking the stopped source and preparing the target plan…</value></data>
+  <data name="CloneCopying" xml:space="preserve"><value>Copying independent disks and registering the stopped target. This may take time…</value></data>
+  <data name="CloneReviewNote" xml:space="preserve"><value>Review this plan, then confirm below. The target name is reserved for this operation.</value></data>
+  <data name="CloneReady" xml:space="preserve"><value>Clone created and registered. It is stopped; start it explicitly when ready.</value></data>
+  <data name="CloneWaiting" xml:space="preserve"><value>Waiting for free disk space. Files and the operation are retained. Free space, then continue this clone.</value></data>
+  <data name="ClonePending" xml:space="preserve"><value>The operation is retained. Continue this same clone to inspect or resume it.</value></data>
+  <data name="CloneMenu" xml:space="preserve"><value>Clone native VM…</value></data>
+  <data name="CloneFailed" xml:space="preserve"><value>The clone operation failed. Its operation identity is retained for recovery.</value></data>
+  <data name="CloneRevise" xml:space="preserve"><value>Change target</value></data>
+  <data name="CloneStoppedRequired" xml:space="preserve"><value>Refresh the runtime status and stop the registered source before cloning.</value></data>
+  <data name="CloneNativeManagerTitle" xml:space="preserve"><value>Native virtual machine manager</value></data>
+  <data name="CloneNativeActions" xml:space="preserve"><value>Manage native virtual machine</value></data>
+  <data name="CloneAdvancedHostManagement" xml:space="preserve"><value>Advanced host management</value></data>
+  <data name="CloneVmGroupFileAccess" xml:space="preserve"><value>VM group file permissions…</value></data>
 </root>

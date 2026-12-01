@@ -1,6 +1,8 @@
 ﻿#include "pch.h"
 #include "NativeCheckpointCoordinator.h"
 #include "NativeCheckpointRecoveryPolicy.h"
+#include "NativeCheckpointStateCapability.h"
+#include "NativeCheckpointFreshState.h"
 #include "NativeCheckpointConsolidation.h"
 #include "NativeCheckpointGraph.h"
 #include "CheckpointStorageLocation.h"
@@ -206,7 +208,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureSto
     }
     auto record=Json{{"Id",id},{"ParentId",catalog.Value.value("CurrentParentId",std::string())},{"Name",name},{"CreatedUtc",Time()},
         {"Mode",CheckpointModeName(policy.Mode)},{"Automatic",policy.Automatic},{"Consistency",payload.at("Consistency")},
-        {"Configuration",Json::parse(SerializeConfiguration(frozen))},{"Disks",disks}};
+        {"Configuration",Json::parse(SerializeConfiguration(frozen))},{"StateCapture",NativeCheckpointStateCaptureWitness(frozen)},{"Disks",disks}};
     payload["NextConfiguration"]=Json::parse(SerializeConfiguration(next));payload["Checkpoint"]=record;
     operation=Store.AdvanceOperation(operation,"PublishingConfiguration",payload);
     CheckpointArtifactStore::Guard publication;
@@ -229,6 +231,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureRun
     if(::ReadAllTextFromUtf8TextFile(ConfigurationPath)!=expected)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     auto original=DeserializeConfiguration(expected);ValidateStorage(original);EnsureNoPending(Store);
+    RequireNativeOnlineProductionStateCapture(original);
     if(!original.SaveStateFile.empty())throw winrt::hresult_illegal_method_call(L"A live production checkpoint cannot contain saved RAM.");
     CheckpointArtifactRegistry artifacts;artifacts.EnrollConfiguration(ConfigurationPath,CheckpointArtifactWorkingDirectory());
     auto catalog=Store.Read();
@@ -284,7 +287,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureRun
     auto disks=payload.at("CreatedDisks");
     auto record=Json{{"Id",id},{"ParentId",catalog.Value.value("CurrentParentId",std::string())},{"Name",name},{"CreatedUtc",Time()},
         {"Mode","Production"},{"Automatic",policy.Automatic},{"Consistency","GuestQuiesced"},
-        {"Configuration",Json::parse(SerializeConfiguration(frozen))},{"Disks",disks}};
+        {"Configuration",Json::parse(SerializeConfiguration(frozen))},{"StateCapture",NativeCheckpointStateCaptureWitness(frozen)},{"Disks",disks}};
     payload["NextConfiguration"]=Json::parse(SerializeConfiguration(next));payload["Checkpoint"]=record;
     operation=Store.AdvanceOperation(operation,"OnlineCutConfirmed",payload);
     CheckpointArtifactStore::Guard publication;PublishConfiguration(ConfigurationPath,expected,next);
@@ -303,11 +306,14 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
     if(revision&&catalog.Value.at("Revision").get<std::uint64_t>()!=*revision)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The checkpoint catalog changed; refresh before continuing.");
     auto record=Find(catalog.Value,id);auto frozen=DeserializeConfiguration(record.at("Configuration").dump());ValidateStorage(frozen);
+    if(record.contains("StateCapture"))RequireNativeCheckpointStateCaptureWitness(record.at("StateCapture"),frozen);
+    else RequireNativeLegacyCheckpointStateRestore(frozen,current);
     ValidateDiskBindings(frozen,record.at("Disks"),false);
     if(frozen.HcsIdentity.KernelName(frozen.Name)!=current.HcsIdentity.KernelName(current.Name)||
         !SameHcsNamespaceIdentity(frozen.HcsIdentity,current.HcsIdentity))
         throw winrt::hresult_access_denied(L"Checkpoint identity does not match this VM.");
     CheckpointStorageLocation storage(ConfigurationPath,current.HasCheckpointSettings?current.CheckpointSettings.Location:std::string(),Store.Directory());
+    NativeCheckpointFreshState freshState(frozen.GuestStateFile.empty(),frozen.RuntimeStateFile.empty());
     auto operation=Store.BeginOperation(catalog,"Restore",{{"CheckpointId",id},{"ExpectedConfigurationContent",expected},{"CreatedDisks",Json::array()},{"ArtifactReferenceProtocol",1}});
     auto payload=operation.Value.at("Payload");
     Directory directory(storage.Path+L"\\Restore-"+winrt::to_hstring(Guid()).c_str());
@@ -315,8 +321,12 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
     auto operationId=operation.Value.at("Id").get<std::string>();CheckpointArtifactRegistry artifacts;
     try
     {
-    next.GuestStateFile=CopyState(frozen.GuestStateFile,directory,L"Guest.vmgs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::GuestState);
-    next.RuntimeStateFile=CopyState(frozen.RuntimeStateFile,directory,L"Runtime.vmrs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::RuntimeState);
+    next.GuestStateFile=frozen.GuestStateFile.empty()?
+        freshState.CreateArtifact(ConfigurationPath,operationId,storage.Path,directory.File(L"Guest.vmgs"),CheckpointArtifactKind::GuestState):
+        CopyState(frozen.GuestStateFile,directory,L"Guest.vmgs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::GuestState);
+    next.RuntimeStateFile=frozen.RuntimeStateFile.empty()?
+        freshState.CreateArtifact(ConfigurationPath,operationId,storage.Path,directory.File(L"Runtime.vmrs"),CheckpointArtifactKind::RuntimeState):
+        CopyState(frozen.RuntimeStateFile,directory,L"Runtime.vmrs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::RuntimeState);
     next.SaveStateFile=CopyState(frozen.SaveStateFile,directory,L"Memory.vmrs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::MemoryState);
     }
     catch(winrt::hresult_error const& error)
@@ -412,6 +422,10 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         auto const& disks=kind=="Create"?payload.at("Checkpoint").at("Disks"):payload.at("ActiveDisks");
         ValidateDiskBindings(next,disks,true);
         auto frozen=DeserializeConfiguration((kind=="Create"?payload.at("Checkpoint"):Find(catalog.Value,id)).at("Configuration").dump());
+        auto const& checkpoint=kind=="Create"?payload.at("Checkpoint"):Find(catalog.Value,id);
+        if(checkpoint.contains("StateCapture"))RequireNativeCheckpointStateCaptureWitness(checkpoint.at("StateCapture"),frozen);
+        else if(kind=="Restore")RequireNativeLegacyCheckpointStateRestore(frozen,beforeConfig);
+        if(payload.value("OnlineCapture",false))RequireNativeOnlineCheckpointRetainedState(beforeConfig,frozen);
         ValidateDiskBindings(frozen,disks,false);
         if(kind=="Create"&&disks!=payload.at("CreatedDisks"))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Checkpoint creation records disagree about the new disks.");

@@ -2,6 +2,7 @@
 #pragma once
 #include "HcsLayerOverlayCatalog.h"
 #include "HcsLayerOverlayDisk.h"
+#include "HcsLayerLegacyCatalog.h"
 
 namespace NanaBox::HcsLayers
 {
@@ -52,6 +53,7 @@ inline nlohmann::json ExecuteOverlay(nlohmann::json const& input)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         auto diskId = CanonicalNativeCheckpointId(input.at("DiskId").get<std::string>());
         overlays.RequireUnreferenced(diskId, true);
+        LegacyCatalog::Read(store).RequireUnreferenced(diskId, true);
         Json selected;
         for (auto const& entry : disks.Snapshot().at("Layers")) if (entry.at("Id") == diskId) selected = entry;
         if (selected.is_null() || selected.at("Phase") != "Ready" || selected.at("Kind") != "Writable" ||

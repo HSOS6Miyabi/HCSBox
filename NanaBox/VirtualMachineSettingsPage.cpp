@@ -34,6 +34,7 @@
 #include "HcnDiagnosticView.h"
 #include "NativeCheckpointPolicyView.h"
 #include "NativeRuntimeLifecycleView.h"
+#include "HcsVmGroupFileAccessView.h"
 #include "HcsComputeOptionsView.h"
 #include "HcsGuestServicesOptionsView.h"
 #include "HcsNetworkAdapterOptionsView.h"
@@ -1467,7 +1468,16 @@ namespace winrt::NanaBox::implementation
     void VirtualMachineSettingsPage::InitializeComponent()
     {
         VirtualMachineSettingsPageT::InitializeComponent();
+        this->NativeCheckpointTitle().Text(::NanaBox::CloneViewText(L"CloneNativeManagerTitle",L"Native virtual machine manager",L"原生虚拟机管理器"));
         using namespace winrt::Windows::UI::Xaml::Controls;
+        this->NativeVmManagementText().Text(::NanaBox::CloneViewText(L"CloneNativeActions",L"Manage native virtual machine",L"管理原生虚拟机"));
+        this->CloneNativeVmMenu().Text(::NanaBox::CloneViewText(L"CloneMenu",L"Clone native VM…",L"克隆原生虚拟机…"));
+        this->NativeCheckpointsButton().Text(::GetSettingsString(L"NativeCheckpointsButton"));
+        this->CheckpointArtifactsButton().Text(::GetSettingsString(L"CheckpointArtifactsButton.Text"));
+        this->AdvancedHostManagementText().Text(::NanaBox::CloneViewText(L"CloneAdvancedHostManagement",L"Advanced host management",L"高级宿主管理"));
+        this->HcsVmGroupFileAccessMenu().Text(::NanaBox::CloneViewText(L"CloneVmGroupFileAccess",L"VM group file permissions…",L"虚拟机组文件权限…"));
+        this->NativeVmManagementFlyout().Opening([weak=this->get_weak()](auto const&,auto const&)
+        {if(auto page=weak.get())page->CloneNativeVmMenu().IsEnabled(page->m_NativeRuntimeLifecycle&&page->m_NativeRuntimeLifecycle->CanClone());});
         for (auto const& Binding : ::NanaBox::SettingsText::Bindings)
         {
             auto Element = this->FindName(Binding.Element).try_as<winrt::Windows::UI::Xaml::DependencyObject>();
@@ -3783,6 +3793,25 @@ namespace winrt::NanaBox::implementation
         catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
     }
 
+    winrt::fire_and_forget VirtualMachineSettingsPage::CloneNativeVmClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();auto manager=this->m_NativeRuntimeLifecycle;
+        if(!manager)co_return;
+        try{co_await manager->ShowClone(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());}
+        catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
+    }
+    winrt::fire_and_forget VirtualMachineSettingsPage::HcsVmGroupFileAccessClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();auto manage=this->m_HostOperations->Manage;
+        try
+        {
+            if(!manage)throw winrt::hresult_not_implemented();
+            auto execute=[manage](nlohmann::json const& request)
+            {return nlohmann::json::parse(winrt::to_string(manage(winrt::to_hstring(request.at("Action").get<std::string>()),winrt::to_hstring(request.dump()))));};
+            co_await ::NanaBox::ShowHcsVmGroupFileAccessManager(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>(),std::move(execute));
+        }
+        catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
+    }
     winrt::fire_and_forget VirtualMachineSettingsPage::NativeCheckpointsClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
     {
         auto lifetime=this->get_strong();auto button=this->NativeCheckpointsButton();if(!button.IsEnabled())co_return;button.IsEnabled(false);
@@ -6226,7 +6255,7 @@ namespace winrt::NanaBox::implementation
         winrt::Grid PathRow = ::AddSettingRow(
             Row.Container,
             Row.Path,
-            L"ScsiDevicePathLabel",
+            Configuration.Type == NanaBox::ScsiDeviceType::PhysicalDevice ? L"PhysicalDiskPathLabel" : L"ScsiDevicePathLabel",
             L"ScsiDevicePathHelp",
             true);
 
@@ -6293,11 +6322,16 @@ namespace winrt::NanaBox::implementation
         Row.Path.TextChanged(InvalidatePhysicalDisk);
         Row.Type.SelectionChanged(InvalidatePhysicalDisk);
         Row.Type.SelectionChanged([
-            WeakBrowse = winrt::make_weak(BrowseButton)](
+            WeakBrowse = winrt::make_weak(BrowseButton),
+            WeakPathLabel = winrt::make_weak(PathRow.Children().GetAt(0).as<winrt::TextBlock>()),
+            WeakPathInput = winrt::make_weak(Row.Path)](
                 winrt::IInspectable const& Sender,
                 winrt::SelectionChangedEventArgs const& Arguments)
         {
             UNREFERENCED_PARAMETER(Arguments);
+            auto PathLabel = ::GetSettingsString(Sender.as<winrt::ComboBox>().SelectedIndex() == 2 ? L"PhysicalDiskPathLabel" : L"ScsiDevicePathLabel");
+            if (auto Label = WeakPathLabel.get()) Label.Text(PathLabel);
+            if (auto Input = WeakPathInput.get()) winrt::AutomationProperties::SetName(Input, PathLabel);
             if (auto Button = WeakBrowse.get())
             {
                 Button.Visibility(

@@ -273,6 +273,27 @@ function Invoke-ModalAction([int]$processId,[string]$id,[scriptblock]$Confirm) {
 }
 
 
+# Required dialog captures must contain actual pixels, not a black/transparent
+# placeholder. Decode the saved image so a helper's exit code alone cannot pass.
+function Assert-NanaBoxDialogScreenshot([string]$Path) {
+    Add-Type -AssemblyName System.Drawing
+    $bitmap = [System.Drawing.Bitmap]::new($Path)
+    try {
+        if ($bitmap.Width -le 0 -or $bitmap.Height -le 0) { throw "Dialog screenshot has no image area: $Path" }
+        $hasVisiblePixel = $false
+        for ($y = 0; $y -lt $bitmap.Height -and -not $hasVisiblePixel; $y++) {
+            for ($x = 0; $x -lt $bitmap.Width; $x++) {
+                $pixel = $bitmap.GetPixel($x,$y)
+                if ($pixel.A -gt 0 -and ($pixel.R -gt 0 -or $pixel.G -gt 0 -or $pixel.B -gt 0)) {
+                    $hasVisiblePixel = $true
+                    break
+                }
+            }
+        }
+        if (-not $hasVisiblePixel) { throw "Dialog screenshot is entirely black or transparent: $Path" }
+    } finally { $bitmap.Dispose() }
+}
+
 # Capture the actual XAML window surface, including when another window overlaps it.
 # Desktop CopyFromScreen is unreliable in minimized/disconnected RDP sessions.
 function Save-NanaBoxWindowScreenshot([string]$Executable, [IntPtr]$WindowHandle, [string]$Path) {

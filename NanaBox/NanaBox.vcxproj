@@ -85,6 +85,7 @@
     <ClCompile Include="NativeCheckpointConsolidation.cpp" />
     <ClCompile Include="NativeCheckpointGraph.cpp" />
     <ClCompile Include="VirtualMachineRuntime.Checkpoints.cpp" />
+    <ClCompile Include="VirtualMachineRuntime.Clone.cpp" />
     <ClCompile Include="RuntimeService.cpp" />
     <ClCompile Include="HostCompute.cpp" />
     <ClCompile Include="MirroredNetworking.cpp" />
@@ -252,6 +253,20 @@
     <ClInclude Include="NativeCheckpointGraph.h" />
     <ClInclude Include="CheckpointDiskConsolidation.h" />
     <ClInclude Include="CheckpointGuestLease.h" />
+    <ClInclude Include="HcsCloneStorage.h" />
+    <ClInclude Include="HcsCloneManagerView.h" />
+    <ClInclude Include="RuntimeService.Clone.h" />
+    <ClInclude Include="HcsLayerLegacyCatalog.h" />
+    <ClInclude Include="HcsLayerLegacyManagement.h" />
+    <ClInclude Include="HcsLayerLegacyView.h" />
+    <ClInclude Include="NativeCheckpointRecoveryView.h" />
+    <ClInclude Include="NativeCheckpointRecoveryPolicy.h" />
+    <ClInclude Include="NativeCheckpointStateCapability.h" />
+    <ClInclude Include="NativeCheckpointFreshState.h" />
+    <ClInclude Include="HcsVmGroupFileAccessRequest.h" />
+    <ClInclude Include="HcsVmGroupFileAccessManagement.h" />
+    <ClInclude Include="HcsVmGroupFileAccessCommand.h" />
+    <ClInclude Include="HcsVmGroupFileAccessView.h" />
     <ClInclude Include="NativeCheckpointRequest.h" />
     <ClInclude Include="NativeCheckpointListing.h" />
     <ClInclude Include="CheckpointStorageLocation.h" />
@@ -438,6 +453,7 @@
     <ClInclude Include="CheckpointArtifactStore.h" />
     <ClInclude Include="CheckpointArtifactFile.h" />
     <ClInclude Include="CheckpointArtifactRegistry.h" />
+    <ClInclude Include="CheckpointArtifactCreationOwner.h" />
     <ClInclude Include="CheckpointArtifactCensus.h" />
     <ClInclude Include="CheckpointArtifactIdentity.h" />
     <ClInclude Include="CheckpointArtifactSelection.h" />
@@ -505,6 +521,9 @@
     <ClInclude Include="HcsContainerCatalog.h" />
     <ClInclude Include="HcsContainerManagement.h" />
     <ClInclude Include="HcsContainerCommand.h" />
+    <ClInclude Include="HcsCloneCommand.h" />
+    <ClInclude Include="HcsCloneRequest.h" />
+    <ClInclude Include="HcsOwnedCloneManager.h" />
     <ClInclude Include="HcsLayerVirtualDisk.h" />
     <ClInclude Include="HcsLayerView.h" />
     <ClInclude Include="HcnGuestNetworkNotifications.h" />

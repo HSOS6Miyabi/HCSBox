@@ -23,11 +23,16 @@ namespace NanaBox
         // private directory; an existing file can never become a creation proof.
         std::string BeginCreation(std::wstring const& configuration,std::string const& operation,
             std::wstring const& storageRoot,std::wstring const& target,CheckpointArtifactKind kind,
-            std::vector<CheckpointArtifactReference> const& sourceFiles={});
+            std::vector<CheckpointArtifactReference> const& sourceFiles={},bool retainUnpublishedOutput=false);
         // Identity is supplied by the native API's successful creation result,
         // never by a management request. Data is flushed/sealed before ack.
         std::string AcknowledgeCreation(std::string const& intent,std::string const& expectedBackingIdentity);
         void CompleteCreationOperation(std::string const& operation);
+        // Publish newly acknowledged clone outputs under the final protected
+        // runtime configuration, before import/exposure processing. Unused
+        // partial outputs retain their original owner and recovery evidence.
+        void TransferCreationOperationOwner(std::string const& operation,std::wstring const& expectedSource,
+            std::wstring const& newOwner,std::wstring const& workingDirectory);
         void RetirePublished(std::wstring const& configuration,std::string const& operation,
             std::vector<std::wstring> const& files);
         void ReconcilePublishedRetirement(std::wstring const& configuration,std::string const& operation,

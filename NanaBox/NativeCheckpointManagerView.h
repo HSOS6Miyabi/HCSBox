@@ -110,6 +110,11 @@ namespace NanaBox
                     action=="Recover"?Text(L"Shut down the VM first. Continue or safely retire the exact protected operation journal. Disk files are retained when ownership is uncertain.",L"请先关闭虚拟机。继续或安全结束对应的受保护操作日志；无法确认所有权时保留磁盘文件。"):
                     action=="Create"?Text(L"Standard captures a running VM's RAM. Production requires real guest quiescing and excludes RAM from the checkpoint. The fallback option permits Standard when production is unavailable.",L"标准检查点会保存运行中虚拟机的内存。生产检查点需要真正冻结客体文件系统，且检查点不包含内存。允许回退时，生产能力不可用会改用标准检查点。"):
                     Text(L"Refresh the checkpoint tree and protected catalog revision.",L"刷新检查点树和受保护目录的修订版本。"));
+                if(create&&Catalog.contains("OnlineProductionStateSupported")&&!Catalog.at("OnlineProductionStateSupported").get<bool>())
+                    Description.Text(Description.Text()+Text(L"\nThis backend cannot consistently capture persistent firmware/runtime state during online production capture. Shut down for a production checkpoint, or select Standard / allow fallback.",L"\n此后端无法在线一致捕获持久固件和运行状态。请关闭虚拟机后创建生产检查点，或选择标准检查点／允许回退。"));
+                if(action=="Restore")Description.Text(Description.Text()+Text(
+                    L"\nOlder points without a state-capture witness show Unknown. Restore is refused when omitted firmware/runtime state cannot be proven safe; checkpoint files are retained.",
+                    L"\n没有状态捕获凭据的旧检查点标记为未知。无法确认缺失固件／运行状态可安全还原时会拒绝操作，并保留检查点文件。"));
             }
             void Fill(Json value)
             {
@@ -120,6 +125,9 @@ namespace NanaBox
                 }
                 auto layout=BuildCheckpointTree(ParseCheckpointTreeEntries(value.at("Checkpoints")),value.value("CurrentParentId",std::string()));
                 Catalog=std::move(value);Revision=Catalog.at("Revision").get<std::uint64_t>();Tree.RootNodes().Clear();Selected.clear();
+                std::map<std::string,bool> stateRecorded;
+                for(auto const& item:Catalog.at("Checkpoints"))
+                    stateRecorded.emplace(NormalizeCheckpointTreeId(item.at("Id").get<std::string>()),item.value("StateCaptureStatus",std::string())=="Recorded"||item.contains("StateCapture"));
                 std::map<std::string,Controls::TreeViewNode> nodes;
                 for(auto const& [id,entry]:layout.Entries)
                 {
@@ -128,6 +136,7 @@ namespace NanaBox
                     if(id==layout.CurrentParentId)label=label+(Chinese?L" · 当前位置":L" · Current");
                     Controls::TextBlock name;name.Text(label);
                     Controls::TextBlock detail;detail.FontSize(12);detail.Opacity(0.7);detail.Text(winrt::to_hstring(entry.CreatedUtc)+L" · "+winrt::to_hstring(entry.Mode));
+                    if(!stateRecorded[id])detail.Text(detail.Text()+Text(L" · State capture: Unknown",L" · 状态捕获：未知"));
                     panel.Children().Append(name);panel.Children().Append(detail);node.Content(panel);nodes.emplace(id,node);
                 }
                 for(auto const& [id,children]:layout.Children)for(auto const& child:children)nodes.at(id).Children().Append(nodes.at(child));

@@ -16,6 +16,7 @@
 #include "WorkspaceCatalog.h"
 #include "GuestFilesystemCatalogView.h"
 #include "RuntimeService.h"
+#include "HcsCloneManagerView.h"
 #include "HcsLayerView.h"
 #include "HostCompute.h"
 #include "GuestFilesystemSessionClient.h"
@@ -705,6 +706,9 @@ namespace winrt::NanaBox::implementation
         this->WorkspaceApplyConfigurationMenu().Text(::WelcomeText(L"WorkspaceApplyConfiguration"));
         this->WorkspaceApplyConfigurationMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceApplyConfigurationMenu().IsEnabled(Stopped && Valid);
+        this->WorkspaceCloneMenu().Text(::NanaBox::CloneViewText(L"CloneMenu",L"Clone native VM…",L"克隆原生虚拟机…"));
+        this->WorkspaceCloneMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
+        this->WorkspaceCloneMenu().IsEnabled(Stopped && Valid);
         this->WorkspaceStartButton().IsEnabled(Connect || (Valid && (Managed ? Stopped : Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr)));
         this->WorkspaceStopButton().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceStopButton().IsEnabled(Managed && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused"));
@@ -885,6 +889,27 @@ namespace winrt::NanaBox::implementation
         catch (...) { error = Mile::WinRT::ToHResultError(); }
         co_await ui;
         if (FAILED(error.code())) ::ShowErrorMessageDialog(this->m_WindowHandle, error);
+        this->RefreshWorkspaces(true);
+    }
+    winrt::fire_and_forget QuickStartPage::CloneWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();auto path=this->SelectedWorkspacePath();
+        auto found=std::find_if(this->m_Workspaces.begin(),this->m_Workspaces.end(),[&](auto const& entry)
+        {return entry.Managed&&entry.Valid&&entry.RuntimeState=="Stopped"&&::NanaBox::WorkspaceHistory::SamePath(entry.Path,path);});
+        if(found==this->m_Workspaces.end())co_return;
+        auto entry=*found;this->WorkspaceCloneMenu().IsEnabled(false);
+        try
+        {
+            ::NanaBox::HcsCloneViewOperations operations;
+            operations.SourceId=entry.ManagedId;operations.SourceName=winrt::to_string(entry.Name);operations.SourceConfigurationPath=winrt::to_string(entry.SourcePath);
+            operations.Execute=[entry](nlohmann::json request)
+            {
+                request["Id"]=entry.ManagedId;request["Root"]=winrt::to_string(entry.ServiceRoot);request["ServiceName"]=winrt::to_string(entry.ServiceName);
+                return ::NanaBox::ExecuteRuntimeServiceAction(request);
+            };
+            co_await ::NanaBox::ShowHcsCloneManager(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>(),std::move(operations));
+        }
+        catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
         this->RefreshWorkspaces(true);
     }
     winrt::fire_and_forget QuickStartPage::StopWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)

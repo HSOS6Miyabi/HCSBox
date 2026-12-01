@@ -84,7 +84,7 @@ namespace NanaBox::CheckpointConsolidation
     // writes/deletion during copying. Parents and external children are retained.
     // Failed/partial target files are deliberately never deleted or reused here.
     inline CheckpointDiskInformation CreateStandalone(std::wstring const& sourcePath,std::wstring const& targetPath,
-        CheckpointDiskInformation const& expected)
+        CheckpointDiskInformation const& expected,bool newLogicalIdentity=false)
     {
         auto source=::GetAbsolutePath(sourcePath),target=::GetAbsolutePath(targetPath);
         if(!::_wcsicmp(source.c_str(),target.c_str()))throw winrt::hresult_invalid_argument();
@@ -108,7 +108,11 @@ namespace NanaBox::CheckpointConsolidation
         if(!Same(chain.front().Identity,expected))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         VIRTUAL_STORAGE_TYPE type{expected.StorageType,VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT};
         CREATE_VIRTUAL_DISK_PARAMETERS parameters{};parameters.Version=CREATE_VIRTUAL_DISK_VERSION_2;
-        parameters.Version2.UniqueId=expected.Identifier;parameters.Version2.SourcePath=source.c_str();
+        parameters.Version2.UniqueId=expected.Identifier;
+        // Checkpoint consolidation preserves the guest-visible disk identity;
+        // independent stopped clones explicitly request a fresh VHDX identity.
+        if(newLogicalIdentity)winrt::check_hresult(::CoCreateGuid(&parameters.Version2.UniqueId));
+        parameters.Version2.SourcePath=source.c_str();
         parameters.Version2.SourceVirtualStorageType=type;parameters.Version2.SectorSizeInBytes=expected.SectorSize;
         CheckpointArtifacts::CreationSecurity security;
         HANDLE raw=nullptr;auto status=::CreateVirtualDisk(&type,target.c_str(),VIRTUAL_DISK_ACCESS_NONE,security.Descriptor,
@@ -123,7 +127,8 @@ namespace NanaBox::CheckpointConsolidation
             nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         if(!durable)winrt::throw_last_error();winrt::check_bool(::FlushFileBuffers(durable.get()));
         auto result=QueryCheckpointDisk(target);
-        if(identities.count(result.BackingIdentity)||result.VirtualSize!=expected.VirtualSize||
+        if(identities.count(result.BackingIdentity)||(newLogicalIdentity&&
+            (result.Identifier==expected.Identifier||result.Identifier!=winrt::guid(parameters.Version2.UniqueId)))||result.VirtualSize!=expected.VirtualSize||
             result.StorageType!=expected.StorageType||result.SectorSize!=expected.SectorSize)
             throw winrt::hresult_error(E_FAIL,L"The consolidation output identity could not be verified.");
         for(auto const& item:chain)if(!Same(QueryCheckpointDisk(item.Path),item.Identity))

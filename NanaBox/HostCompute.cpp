@@ -20,6 +20,7 @@
 #include "CheckpointArtifactRegistry.h"
 #include "CheckpointVmmsExposure.h"
 #include "HostComputeCpuGroupManagement.h"
+#include "HcsVmGroupFileAccessManagement.h"
 #include "HcnDiagnosticManagement.h"
 #include "Utils.h"
 #include "../GuestTool/WddmMapping.h"
@@ -2785,6 +2786,9 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
     std::unique_ptr<ProtectedMachineMutex> networkLock;
     if (networkMutation) networkLock = std::make_unique<ProtectedMachineMutex>(L"Global\\NanaBox.HostNetwork.Mutation.v1");
     Data["Action"] = winrt::to_string(Action);
+    if(std::wstring_view(Action.c_str()).starts_with(L"HcsVmGroupFileAccess") ||
+        Action==L"HcsGrantVmGroupAccess" || Action==L"HcsRevokeVmGroupAccess")
+        return winrt::to_hstring(ExecuteHcsVmGroupFileAccessManagement(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsLayer"))
         return winrt::to_hstring(HcsLayers::Execute(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsContainer"))

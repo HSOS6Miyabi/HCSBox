@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 [CmdletBinding()]
 param()
 $ErrorActionPreference='Stop'
@@ -44,7 +44,7 @@ Check((Contains $namespace 'catch \[Threading\.AbandonedMutexException\] \{ \$lo
 Check((Contains $namespace 'if \(-not \$lockHeld\) \{ throw .*?no changes were made'),'mutex timeout fails closed before protected operations')
 Check((Before $namespace 'if ([guid]$existing.Profile -ne $ProfileId)' 'Remove-Item -LiteralPath $key'),'retire compares the existing profile identity before removing its mapping')
 Check((Contains $namespace 'Require-Owned \$mapping.*?Require-Owned \$key.*?\$existing = Get-ItemProperty -LiteralPath \$key.*?\[guid\]\$existing\.Profile -ne \$ProfileId'),'retire confirms mapping ownership and exact profile identity')
-Check((Contains $namespace 'if \(\$old\.Profile -cne \$profileText\).*?Retire the previous namespace mapping'),'publish refuses to overwrite a mapping owned by another profile')
+Check((Contains $namespace 'if \(\$old\.Profile -cne \$profileText -or \$old\.RuntimeService -cne \$RuntimeService\).*?Retire the previous namespace mapping'),'publish refuses to overwrite a mapping owned by another profile or runtime service')
 Check((Contains $namespace 'NanaBox\.GuestFiles\.Bootstrap.*?RunAs -cne'),'namespace publication binds to an owned ordinary-user bootstrap record')
 Check((Contains $namespace 'New-ItemProperty -LiteralPath \$key -Name Instance.*?New-ItemProperty -LiteralPath \$key -Name Profile'),'mapping publishes instance identity before profile identity')
 Check((Contains $namespace 'finally\s*\{\s*if \(\$lockHeld\) \{ \$namespaceLock\.ReleaseMutex\(\) \}\s*\$namespaceLock\.Dispose\(\)'),'mutex is released and disposed in finally')

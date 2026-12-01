@@ -81,7 +81,7 @@ call "$vsvars" >nul
 if errorlevel 1 exit /b %errorlevel%
 cd /d "$OutputDirectory"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++20 /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE $includeArgs $sourceArgs /Fd"$pdb" /Fe"$executable"
+cl /nologo /std:c++20 /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE $includeArgs $sourceArgs /Fd"$pdb" /Fe"$executable" /link oleaut32.lib runtimeobject.lib
 if errorlevel 1 exit /b %errorlevel%
 "$executable"
 exit /b %errorlevel%

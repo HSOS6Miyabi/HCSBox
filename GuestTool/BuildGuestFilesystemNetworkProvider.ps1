@@ -7,9 +7,10 @@ param(
     [string]$WinFspSdkDirectory
 )
 $ErrorActionPreference = 'Stop'
-# NetworkType is the Microsoft-assigned provider type, not SMB, WinFsp, or
-# WNNC_NET_RDR2SAMPLE. There is deliberately no invented/default identifier.
-if (($NetworkType -band 0xffff) -ne 0) { throw 'Supply the assigned provider type with a zero subtype.' }
+# NetworkType must identify this provider, not SMB, WinFsp, or RDR2SAMPLE.
+# No type is selected implicitly. A development candidate is not evidence of
+# Microsoft allocation; the installer separately checks locally loaded types.
+if (($NetworkType -band 0xffff) -ne 0) { throw 'Supply a provider-specific network type with a zero subtype.' }
 $repository = Split-Path -Parent $PSScriptRoot
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 $winfsp = if ($WinFspSdkDirectory) { [IO.Path]::GetFullPath($WinFspSdkDirectory) } else {

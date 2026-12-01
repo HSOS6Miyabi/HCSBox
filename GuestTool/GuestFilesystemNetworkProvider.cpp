@@ -12,6 +12,7 @@ typedef NTSTATUS* PNTSTATUS;
 #include <winrt/base.h>
 #include "../NanaBox/GuestFilesystemInventoryRpc.h"
 #include "GuestFilesystemBootstrap.h"
+#include "GuestFilesystemVolumeList.h"
 #include <map>
 #include <mutex>
 #include <limits>
@@ -21,7 +22,7 @@ typedef NTSTATUS* PNTSTATUS;
 #include <optional>
 
 #ifndef NANABOX_NETWORK_TYPE
-#error Supply the Microsoft-assigned NanaBox network provider type; no borrowed type is permitted.
+#error Supply a provider-specific network type; do not borrow another provider's type.
 #endif
 static_assert((NANABOX_NETWORK_TYPE & 0xffff0000u)!=0,"A provider network type is required");
 
@@ -225,6 +226,30 @@ namespace
         auto status=start(name.data(),instance.data(),2,args,FALSE,TRUE,&error);
         if(status<0||error)throw NanaBox::WinFsp::LauncherError(status,error);
     }
+    bool SharePublished(HMODULE module,std::wstring_view remote)
+    {
+        // NP entry points cannot probe a UNC path: doing so can reenter MPR
+        // while its provider dispatch is in progress. Query the WinFsp driver
+        // directly instead. Publication is readiness only, never authorization.
+        using Query=NTSTATUS(*)(PWSTR,PWCHAR,PSIZE_T);
+        auto query=reinterpret_cast<Query>(::GetProcAddress(module,"FspFsctlGetVolumeList"));
+        if(!query)throw Hosted::Failure("WinFsp volume enumeration is unavailable",ERROR_PROC_NOT_FOUND);
+        wchar_t device[]=L"" FSP_FSCTL_NET_DEVICE_NAME;
+        for(size_t capacity=4096;capacity<=1024*1024;capacity*=2)
+        {
+            std::vector<wchar_t> buffer(capacity/sizeof(wchar_t));SIZE_T bytes=capacity;
+            auto status=query(device,buffer.data(),&bytes);
+            if(status==static_cast<NTSTATUS>(0xc0000023L))continue;
+            if(status<0)throw Hosted::Failure("Cannot enumerate WinFsp volumes",WN_NO_NETWORK);
+            if(bytes>capacity||bytes%sizeof(wchar_t))throw Hosted::Failure("Invalid WinFsp volume list",WN_NET_ERROR);
+            auto match=NanaBox::GuestFilesystemNamespace::FindPublishedShare(
+                std::wstring_view(buffer.data(),bytes/sizeof(wchar_t)),remote,Equal);
+            if(match==NanaBox::GuestFilesystemNamespace::VolumeListMatch::Malformed)
+                throw Hosted::Failure("Invalid WinFsp volume list",WN_NET_ERROR);
+            return match==NanaBox::GuestFilesystemNamespace::VolumeListMatch::Present;
+        }
+        throw Hosted::Failure("WinFsp volume list exceeds the namespace limit",WN_OUT_OF_MEMORY);
+    }
 }
 
 DWORD APIENTRY NPGetCaps(DWORD index)
@@ -325,15 +350,14 @@ DWORD APIENTRY NPAddConnection3(HWND,LPNETRESOURCEW resource,LPWSTR password,LPW
         auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         do
         {
-            auto attributes=::GetFileAttributesW((share.Remote+L"\\").c_str());
-            if(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY))
+            auto state=Hosted::QueryBootstrap(module,mapping.Profile,mapping.Instance);
+            if(!state.InstancePresent||state.Completed)return WN_NET_ERROR;
+            if(state.Initialized&&SharePublished(module,share.Remote))
             {
                 // Re-resolve before reporting success, so a changed runtime or
                 // grant cannot be accepted using a previous discovery result.
                 auto fresh=Resolve(remote);if(fresh!=item)return ERROR_RETRY;return WN_SUCCESS;
             }
-            auto state=Hosted::QueryBootstrap(module,mapping.Profile,mapping.Instance);
-            if(!state.InstancePresent||state.Completed)return WN_NET_ERROR;
             ::Sleep(100);
         }while(std::chrono::steady_clock::now()<deadline);
         return ERROR_TIMEOUT;

@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <npapi.h>
+#include "../GuestTool/GuestFilesystemVolumeList.h"
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -34,6 +35,32 @@ namespace
     {
         auto p=reinterpret_cast<std::uintptr_t>(pointer),b=reinterpret_cast<std::uintptr_t>(begin);
         return p>=b&&p-b<=size&&bytes<=size-(p-b);
+    }
+    void TestVolumeListParser()
+    {
+        using NanaBox::GuestFilesystemNamespace::FindPublishedShare;
+        using NanaBox::GuestFilesystemNamespace::VolumeListMatch;
+        auto equal=[](std::wstring_view left,std::wstring_view right)
+        {return ::CompareStringOrdinal(left.data(),static_cast<int>(left.size()),right.data(),static_cast<int>(right.size()),TRUE)==CSTR_EQUAL;};
+        constexpr std::wstring_view remote=L"\\\\vm$\\share";
+        constexpr std::wstring_view volume=L"\\Device\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\vm$\\share";
+        Check(FindPublishedShare({},remote,equal)==VolumeListMatch::Absent,"empty volume list is absent");
+        std::wstring one(volume);one.push_back(L'\0');
+        Check(FindPublishedShare(one,remote,equal)==VolumeListMatch::Present,"one exact published share matches");
+        std::wstring many(L"\\Device\\Volume{11111111-1111-1111-1111-111111111111}\\other\\share");
+        many.push_back(L'\0');many.append(volume);many.push_back(L'\0');
+        Check(FindPublishedShare(many,remote,equal)==VolumeListMatch::Present,"multi-entry list finds an exact share");
+        Check(FindPublishedShare(volume,remote,equal)==VolumeListMatch::Malformed,"unterminated entry is malformed");
+        std::wstring badTail=one;badTail.append(L"broken");
+        Check(FindPublishedShare(badTail,remote,equal)==VolumeListMatch::Malformed,"malformed tail invalidates a prior match");
+        std::wstring collision(L"\\Device\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\vm$\\share-extra");
+        collision.push_back(L'\0');
+        Check(FindPublishedShare(collision,remote,equal)==VolumeListMatch::Absent,"share-prefix collision is not an exact match");
+        std::wstring folded(L"\\device\\volume{01234567-89AB-CDEF-0123-456789ABCDEF}\\VM$\\SHARE");
+        folded.push_back(L'\0');
+        Check(FindPublishedShare(folded,remote,equal)==VolumeListMatch::Present,"case-insensitive NT name comparison matches");
+        std::wstring doubled=one;doubled.push_back(L'\0');
+        Check(FindPublishedShare(doubled,remote,equal)==VolumeListMatch::Malformed,"extra empty multi-string terminator is malformed");
     }
     void Run(wchar_t const* path)
     {
@@ -156,6 +183,7 @@ int wmain(int argc,wchar_t** argv)
 {
     try
     {
+        TestVolumeListParser();
         if(argc!=2){std::cerr<<"usage: GuestFilesystemNetworkProvider.Tests <provider.dll>\n";return ERROR_INVALID_PARAMETER;}
         Run(argv[1]);
     }

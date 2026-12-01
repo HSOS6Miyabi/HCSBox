@@ -4,6 +4,7 @@
 #include "GuestFilesystemInventoryCollection.h"
 #include <chrono>
 #include <cwchar>
+#include "../GuestTool/GuestFilesystemAsyncRpc.h"
 #pragma comment(lib,"ole32.lib")
 
 namespace
@@ -28,31 +29,6 @@ namespace
         RpcEndExcept
         return Code;
     }
-    class PendingCall
-    {
-        winrt::handle Event;
-    public:
-        RPC_ASYNC_STATE State{};
-        PendingCall()
-        {
-            CheckRpc(::RpcAsyncInitializeHandle(&State,sizeof(State)));
-            Event.attach(::CreateEventW(nullptr,TRUE,FALSE,nullptr));winrt::check_bool(static_cast<bool>(Event));
-            State.NotificationType=RpcNotificationTypeEvent;State.u.hEvent=Event.get();
-        }
-        RPC_STATUS Complete(RPC_STATUS Started,DWORD budget)
-        {
-            if(Started!=RPC_S_OK)return Started;
-            bool Expired=::WaitForSingleObject(Event.get(),budget)!=WAIT_OBJECT_0;
-            if(Expired)
-            {
-                // ncalrpc ignores CALL_TIMEOUT. Cancel abortively and retain
-                // the NDR buffers until RPC signals its local completion.
-                (void)::RpcAsyncCancelCall(&State,TRUE);(void)::WaitForSingleObject(Event.get(),INFINITE);
-            }
-            RPC_STATUS Reply=RPC_S_OK;auto Code=::RpcAsyncCompleteCall(&State,&Reply);
-            return Expired?RPC_S_CALL_CANCELLED:Code==RPC_S_OK?Reply:Code;
-        }
-    };
     SERVICE_STATUS_PROCESS Status(SC_HANDLE Service)
     {
         SERVICE_STATUS_PROCESS Result{};DWORD Bytes=0;
@@ -123,7 +99,10 @@ nlohmann::json NanaBox::GuestFilesystemInventoryRpc::RequestPage(std::wstring co
     CheckRpc(::RpcBindingSetAuthInfoExW(Binding.Value,nullptr,RPC_C_AUTHN_LEVEL_PKT_PRIVACY,RPC_C_AUTHN_WINNT,nullptr,
         RPC_C_AUTHZ_NONE,reinterpret_cast<RPC_SECURITY_QOS*>(&Security)));
     Stage=L"Enumerate authorized running guests";
-    NBGFI_PAGE Page{};PendingCall Call;CheckRpc(Call.Complete(StartCall(&Call.State,Binding.Value,Offset,&Page),BudgetMilliseconds));
+    using Call=NanaBox::GuestFilesystemAsyncRpc::Call<ULONG,NBGFI_PAGE>;
+    std::unique_ptr<Call> call;CheckRpc(Call::Create(Binding.Value,SystemSid,call));call->Input=Offset;
+    CheckRpc(Call::Finish(call,StartCall(&call->State,call->Binding,call->Input,&call->Output),BudgetMilliseconds));
+    auto const& Page=call->Output;
     Stage=L"Validate guest file discovery reply";
     if(Page.Version!=1||Page.Count>8||Page.Complete>1||Page.ServiceProcessId!=Before.dwProcessId||
         !Page.ServiceCreationTime||Page.Count>UINT32_MAX-Offset||Page.NextOffset!=Offset+Page.Count||

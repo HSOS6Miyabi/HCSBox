@@ -65,14 +65,14 @@
      <Grid Grid.Row="1" ColumnSpacing="7">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <ComboBox x:Name="WorkspaceScopeBox" HorizontalAlignment="Stretch" MinWidth="90" SelectionChanged="WorkspaceScopeChanged" AutomationProperties.AutomationId="WorkspaceScopeBox"/>
-      <Button x:Name="WorkspaceAddFolderButton" Grid.Column="1" Click="AddWorkspaceFolderButtonClick" AutomationProperties.AutomationId="WorkspaceAddFolderButton" Padding="10,7"><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xED43;" FontSize="15"/></Button>
-      <Button x:Name="WorkspaceRemoveFolderButton" Grid.Column="2" Click="RemoveWorkspaceFolderButtonClick" AutomationProperties.AutomationId="WorkspaceRemoveFolderButton" Padding="10,7"><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE738;" FontSize="15"/></Button>
+      <Button x:Name="WorkspaceAddFolderButton" Grid.Column="1" Click="AddWorkspaceFolderButtonClick" AutomationProperties.AutomationId="WorkspaceAddFolderButton" AutomationProperties.Name="Add workspace folder" ToolTipService.ToolTip="Add workspace folder" Padding="10,7"><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xED43;" FontSize="15"/></Button>
+      <Button x:Name="WorkspaceRemoveFolderButton" Grid.Column="2" Click="RemoveWorkspaceFolderButtonClick" AutomationProperties.AutomationId="WorkspaceRemoveFolderButton" AutomationProperties.Name="Remove workspace folder" ToolTipService.ToolTip="Remove workspace folder" Padding="10,7"><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE738;" FontSize="15"/></Button>
      </Grid>
     </Grid>
     <Grid Grid.Row="1" ColumnSpacing="8">
      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <TextBox x:Name="WorkspaceSearchBox" PlaceholderText="Search by name, OS or path" AutomationProperties.AutomationId="WorkspaceSearchBox" TextChanged="WorkspaceSearchChanged"/>
-     <Button Grid.Column="1" x:Name="WorkspaceRefreshButton" Click="RefreshWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceRefreshButton" Padding="10,7"><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE72C;" FontSize="15"/></Button>
+     <Button Grid.Column="1" x:Name="WorkspaceRefreshButton" Click="RefreshWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceRefreshButton" AutomationProperties.Name="Refresh virtual machines" ToolTipService.ToolTip="Refresh virtual machines" Padding="10,7"><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE72C;" FontSize="15"/></Button>
     </Grid>
     <Border Grid.Row="2" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource SystemControlForegroundBaseLowBrush}" MinHeight="54">
      <Grid>

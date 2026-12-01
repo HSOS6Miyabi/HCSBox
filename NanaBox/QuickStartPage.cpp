@@ -17,6 +17,7 @@
 #include "GuestFilesystemCatalogView.h"
 #include "RuntimeService.h"
 #include "HcsCloneManagerView.h"
+#include "HcsRuntimeDiagnosticsBinding.h"
 #include "HcsLayerView.h"
 #include "HostCompute.h"
 #include "GuestFilesystemSessionClient.h"
@@ -709,6 +710,11 @@ namespace winrt::NanaBox::implementation
         this->WorkspaceCloneMenu().Text(::NanaBox::CloneViewText(L"CloneMenu",L"Clone native VM…",L"克隆原生虚拟机…"));
         this->WorkspaceCloneMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceCloneMenu().IsEnabled(Stopped && Valid);
+        this->WorkspaceDiagnosticsMenu().Text(::NanaBox::CloneViewText(L"DiagnosticsAdvancedMenu",L"Advanced diagnostics",L"高级诊断"));
+        this->WorkspaceGuestCrashMenu().Text(::NanaBox::CloneViewText(L"DiagnosticsGuestCrashMenu",L"Guest crash diagnosis (NMI)…",L"客体崩溃诊断（NMI）…"));
+        this->WorkspaceWerReportMenu().Text(::NanaBox::CloneViewText(L"DiagnosticsWerReportMenu",L"Retained crash report (WER)…",L"保留的崩溃报告（WER）…"));
+        this->WorkspaceDiagnosticsMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
+        this->WorkspaceDiagnosticsMenu().IsEnabled(Managed&&Valid);
         this->WorkspaceStartButton().IsEnabled(Connect || (Valid && (Managed ? Stopped : Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr)));
         this->WorkspaceStopButton().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceStopButton().IsEnabled(Managed && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused"));
@@ -908,6 +914,28 @@ namespace winrt::NanaBox::implementation
                 return ::NanaBox::ExecuteRuntimeServiceAction(request);
             };
             co_await ::NanaBox::ShowHcsCloneManager(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>(),std::move(operations));
+        }
+        catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
+        this->RefreshWorkspaces(true);
+    }
+    winrt::fire_and_forget QuickStartPage::WorkspaceDiagnosticsClick(winrt::IInspectable const& sender, winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();auto path=this->SelectedWorkspacePath();
+        auto found=std::find_if(this->m_Workspaces.begin(),this->m_Workspaces.end(),[&](auto const& entry)
+        {return entry.Managed&&entry.Valid&&::NanaBox::WorkspaceHistory::SamePath(entry.Path,path);});
+        if(found==this->m_Workspaces.end())co_return;
+        auto entry=*found;
+        auto action=winrt::unbox_value<winrt::hstring>(sender.as<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem>().Tag());
+        if(action!=L"GuestCrash"&&action!=L"WerReport")co_return;
+        this->WorkspaceDiagnosticsMenu().IsEnabled(false);
+        try
+        {
+            nlohmann::json scope={{"Root",winrt::to_string(entry.ServiceRoot)},{"ServiceName",winrt::to_string(entry.ServiceName)}};
+            auto binding=std::make_shared<::NanaBox::HcsRuntimeDiagnosticsBinding>(std::move(scope),entry.ManagedId,
+                [](nlohmann::json const& request){return ::NanaBox::ExecuteRuntimeServiceAction(request);});
+            auto anchor=lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>();
+            if(action==L"WerReport")co_await ::NanaBox::ShowHcsWerReportDiagnostics(anchor,::NanaBox::HcsRuntimeDiagnosticsBinding::WerOperations(binding));
+            else co_await ::NanaBox::ShowGuestCrashDiagnostics(anchor,::NanaBox::HcsRuntimeDiagnosticsBinding::GuestCrashOperations(binding));
         }
         catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
         this->RefreshWorkspaces(true);

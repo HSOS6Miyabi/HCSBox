@@ -6,6 +6,9 @@
 #include "NativeCheckpointRequest.h"
 #include "HcsOwnedProcessManager.h"
 #include "HcsOwnedCloneManager.h"
+#include "HcsOwnedMigrationManager.h"
+#include "HcsGuestCrashManager.h"
+#include "HcsWerReport.h"
 #include "RuntimePresence.h"
 #include <optional>
 #include <functional>
@@ -45,9 +48,16 @@ namespace NanaBox
         nlohmann::json ExecuteNativeCheckpointRequest(nlohmann::json const& Request,ExitCallback Exited,
             std::function<void(char const*)> Progress = {});
         bool AcceptExit(UINT_PTR Generation);
+        bool CompleteRetainedExit();
         nlohmann::json ExecuteGuestProcessRequest(nlohmann::json const& Request);
         nlohmann::json ExecuteHcsCloneRequest(nlohmann::json const& Request);
+        nlohmann::json ExecuteHcsMigrationRequest(nlohmann::json const& Request);
+        nlohmann::json ExecuteGuestCrashRequest(nlohmann::json const& Request);
+        nlohmann::json ExecuteHcsWerReportRequest(nlohmann::json const& Request);
         bool HasHcsTemplateTransition() const noexcept { return m_HcsTemplateTransition; }
+        bool HasHcsMigrationTransition() const noexcept { return m_HcsMigrationTransition; }
+        bool HasCommittedMigrationTarget() const noexcept { return m_MigrationManager&&m_MigrationManager->HasCommittedTarget(); }
+        bool HasRetainedWerReport() const noexcept { return m_WerReport&&m_WerReport->HasRetainedReport(); }
 
         bool IsRunning() const noexcept { return m_VirtualMachineRunning; }
         bool IsPaused() const noexcept { return m_VirtualMachinePaused; }
@@ -74,7 +84,11 @@ namespace NanaBox
         std::unique_ptr<NanaBox::Plan9MountManager> m_Plan9MountManager;
         std::unique_ptr<HcsWorkflows::OwnedProcessManager> m_ProcessManager;
         std::unique_ptr<HcsClones::OwnedCloneManager> m_CloneManager;
+        std::unique_ptr<HcsMigration::OwnedMigrationManager> m_MigrationManager;
+        std::unique_ptr<HcsGuestCrash::OwnedManager> m_GuestCrashManager;
+        std::shared_ptr<HcsWerReports::OwnerReport> m_WerReport;
         bool m_HcsTemplateTransition = false;
+        bool m_HcsMigrationTransition = false;
         nlohmann::json m_Plan9Builtins = nlohmann::json::array();
         nlohmann::json m_VirtualSmbManifest = nlohmann::json::array();
         std::string m_VirtualMachineGuid;

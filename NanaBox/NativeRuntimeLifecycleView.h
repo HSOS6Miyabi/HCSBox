@@ -2,6 +2,7 @@
 #pragma once
 #include "RuntimeService.h"
 #include "HcsCloneManagerView.h"
+#include "HcsRuntimeDiagnosticsBinding.h"
 #include "Utils.h"
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
@@ -168,6 +169,22 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
 public:
     Panel Root;
     bool CanClone()const{return !Busy&&!Closed&&!Unknown&&!RemovalPending&&!Id.empty()&&State=="Stopped";}
+    bool CanDiagnose()const{return !Busy&&!Closed&&!Unknown&&!RemovalPending&&!Id.empty();}
+    winrt::Windows::Foundation::IAsyncAction ShowDiagnostics(winrt::Windows::UI::Xaml::FrameworkElement anchor,bool wer)
+    {
+        if(!CanDiagnose())throw winrt::hresult_illegal_method_call(L"Refresh the selected VM's runtime registration before opening diagnostics.");
+        auto lifetime=shared_from_this();
+        auto binding=std::make_shared<HcsRuntimeDiagnosticsBinding>(Scope,Id,Execute);
+        Busy=true;Buttons();winrt::hstring error;
+        try
+        {
+            if(wer)co_await ShowHcsWerReportDiagnostics(anchor,HcsRuntimeDiagnosticsBinding::WerOperations(binding));
+            else co_await ShowGuestCrashDiagnostics(anchor,HcsRuntimeDiagnosticsBinding::GuestCrashOperations(binding));
+        }
+        catch(winrt::hresult_error const& failure){error=failure.message();}
+        catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
+        if(!Closed){Busy=false;Buttons();if(!error.empty())Result.Text(error);else Run("Refresh");}
+    }
     winrt::Windows::Foundation::IAsyncAction ShowClone(winrt::Windows::UI::Xaml::FrameworkElement anchor)
     {
         if(!CanClone())throw winrt::hresult_illegal_method_call(CloneViewText(L"CloneStoppedRequired",L"Refresh the runtime status and stop the registered source before cloning.",L"请刷新运行状态，并先关闭已注册的源虚拟机。"));

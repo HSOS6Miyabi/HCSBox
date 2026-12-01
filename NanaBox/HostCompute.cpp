@@ -318,8 +318,17 @@ void CALLBACK NanaBox::ComputeSystem::ComputeSystemCallback(
         Object->SystemExited(winrt::hstring(Event->EventData));
         break;
     case HcsEventSystemCrashInitiated:
+        try { Object->SystemCrashInitiated(); } catch (...) {}
         break;
     case HcsEventSystemCrashReport:
+        // Notification only: submission is exclusively an explicitly confirmed
+        // owner-queue action. Never open a dump path or call WER here.
+        try
+        {
+            if(Event->EventData&&::wcsnlen_s(Event->EventData,1024*1024+1)<=1024*1024)
+                Object->SystemCrashReport(winrt::hstring(Event->EventData));
+        }
+        catch (...) {} // Exceptions must not cross the native HCS callback.
         break;
     case HcsEventSystemRdpEnhancedModeStateChanged:
         Object->SystemRdpEnhancedModeStateChanged();

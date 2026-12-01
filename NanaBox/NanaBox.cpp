@@ -29,6 +29,9 @@
 #include "HcsLayerCommand.h"
 #include "HcsContainerCommand.h"
 #include "HcsCloneCommand.h"
+#include "HcsMigrationCommand.h"
+#include "HcsGuestCrashCommand.h"
+#include "HcsWerReportCommand.h"
 #include "HcsVmGroupFileAccessCommand.h"
 #include "ConfigurationCheckCommand.h"
 #include "GuestFilesystemHost.h"
@@ -155,6 +158,26 @@ int WINAPI wWinMain(
         {
             if(Count!=4)return ERROR_INVALID_PARAMETER;
             return NanaBox::RunHcsContainerCommand(Arguments[2],Arguments[3]);
+        }
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--manage-hcs-migration"))
+        {
+            if(Count!=4)return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunHcsMigrationCommand(Arguments[2],Arguments[3]);
+        }
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--run-hcs-migration-target"))
+        {
+            if(Count!=3)return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunHcsMigrationTargetCommand(Arguments[2]);
+        }
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--manage-guest-crash"))
+        {
+            if(Count!=4)return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunGuestCrashCommand(Arguments[2],Arguments[3]);
+        }
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--manage-hcs-wer-report"))
+        {
+            if(Count!=4)return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunHcsWerReportCommand(Arguments[2],Arguments[3]);
         }
         if(Count>1&&0==::_wcsicmp(Arguments[1],L"--manage-hcs-clone"))
         {

@@ -11,7 +11,9 @@
 #include "CheckpointArtifactNative.h"
 #include "HcsNamespaceApi.h"
 #include "DisconnectedNetworkStore.h"
+#include "HcsMigrationStartAdmission.h"
 #include "NetworkDeviceAdmission.h"
+#include "HcsWerReport.h"
 #include <map>
 #include <Mile.Helpers.h>
 #include <Shlwapi.h>
@@ -19,6 +21,9 @@
 
 void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<void(char const*)> Progress,RuntimeStartReason Reason)
 {
+    // A new startup never inherits another VM epoch's report or grace timer.
+    // Existing native callbacks retain their own old shared owner until close.
+    this->m_WerReport.reset();
     auto Report = [&](char const* Stage) noexcept { if (Progress) try { Progress(Stage); } catch (...) {} };
     Report("Reading configuration");
     std::string ConfigurationFileContent = ::ReadAllTextFromUtf8TextFile(
@@ -52,6 +57,10 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     else if (::_stricmp(this->m_LockedVmName.c_str(), kernelId.c_str()) != 0 ||
         !SameHcsNamespaceIdentity(this->m_LockedHcsIdentity,this->m_Configuration.HcsIdentity))
         throw winrt::hresult_invalid_argument(L"The virtual machine name changed while it was running.");
+
+    // Cross-epoch evidence must fence this identity before any automatic
+    // checkpoint, storage preparation or native create/start can mutate it.
+    HcsMigration::RequireSourceStartAdmission(this->m_Configuration.HcsIdentity.NamespaceId,kernelId);
 
     if (!NanaBox::NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation").is_null())
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),
@@ -236,6 +245,12 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     this->m_VirtualMachine = winrt::make_self<NanaBox::ComputeSystem>(
         HcsVmId, winrt::to_hstring(HcsConfiguration),this->m_Configuration.HcsIdentity.NamespaceId);
 
+    this->m_WerReport=std::make_shared<HcsWerReports::OwnerReport>(kernelId);
+    this->m_VirtualMachine->SystemCrashInitiated.add([report=this->m_WerReport]()
+    {report->ObserveInitiated();});
+    this->m_VirtualMachine->SystemCrashReport.add([report=this->m_WerReport](winrt::hstring const& data)
+    {report->Observe(data);});
+
     UINT_PTR Generation = ++this->m_VirtualMachineGeneration;
     this->m_VirtualMachine->SystemExited.add([Exited = std::move(Exited), Generation](winrt::hstring const&)
     {
@@ -264,6 +279,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     nlohmann::json Properties = nlohmann::json::parse(
         winrt::to_string(this->m_VirtualMachine->GetProperties()));
     this->m_VirtualMachineGuid = Properties["RuntimeId"];
+    this->m_WerReport->BindRuntime(this->m_VirtualMachineGuid);
     artifactRegistry.ActivateRuntimeReferences(this->m_CheckpointArtifactRuntimeLease,this->m_VirtualMachineGuid);
     Report("Preparing guest services");
     this->m_Plan9Builtins = nlohmann::json::array();
@@ -351,6 +367,9 @@ void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
     this->m_ProcessManager.reset();
     this->m_CloneManager.reset();
     this->m_HcsTemplateTransition=false;
+    this->m_GuestCrashManager.reset();
+    this->m_MigrationManager.reset();
+    this->m_HcsMigrationTransition=false;
     this->m_Plan9MountManager.reset();
     if (this->m_MirroredNetworking) this->m_MirroredNetworking->VmExited();
     this->m_MirroredNetworking.reset();
@@ -616,7 +635,18 @@ bool NanaBox::VirtualMachineRuntime::AcceptExit(UINT_PTR Generation)
     this->m_VirtualMachineRunning = false;
     this->m_VirtualMachinePaused = false;
     this->m_PowerTransitionPending = false;
+    // The owner queue must stay reachable after source Stop for CommitTarget,
+    // and after a crash while the bounded report grace period is active.
+    if((this->m_HcsMigrationTransition&&!this->HasCommittedMigrationTarget())||this->HasRetainedWerReport())return true;
     this->ReleaseExitedResources();
+    return true;
+}
+
+bool NanaBox::VirtualMachineRuntime::CompleteRetainedExit()
+{
+    if(this->m_VirtualMachineRunning||this->HasRetainedWerReport()||
+        (this->m_HcsMigrationTransition&&!this->HasCommittedMigrationTarget()))return false;
+    if(this->m_OwnsVmResources)this->ReleaseExitedResources();
     return true;
 }
 

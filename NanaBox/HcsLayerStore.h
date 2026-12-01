@@ -39,8 +39,10 @@ class Store
         return result;
     }
 public:
+    enum class OpenMode { Create, Existing };
     std::filesystem::path const& RootPath() const { return Root; }
-    Store()
+    bool Exists()const noexcept{return RootPin.get()!=nullptr;}
+    explicit Store(OpenMode mode=OpenMode::Create)
     {
         HostCpuGroups::RequireAdministrator();
         PWSTR raw = nullptr;
@@ -62,6 +64,7 @@ public:
         if(legacyExists&&fallbackExists)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME),L"Multiple HCS layer stores exist; resolve their ownership before continuing.");
         Root=fallbackExists?fallback:legacy;
+        if(mode==OpenMode::Existing&&!legacyExists&&!fallbackExists)return;
         (void)CheckpointArtifacts::Canonical(winrt::to_string(Root.wstring()));
         try { Ancestors=CheckpointArtifacts::PinAncestors(Root); }
         catch(winrt::hresult_error const& error)
@@ -73,12 +76,12 @@ public:
             (void)CheckpointArtifacts::Canonical(winrt::to_string(Root.wstring()));
             Ancestors=CheckpointArtifacts::PinAncestors(Root);
         }
-        CreateDirectory(Root);
+        if(mode==OpenMode::Create)CreateDirectory(Root);
         RootPin = RuntimeStorage::RequireProtectedStorage(Root);
         CheckpointArtifacts::CreationSecurity security;
         auto lockPath = Root / L"catalog.lock";
-        Lock.attach(::CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
-            0, &security.Attributes, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        Lock.attach(::CreateFileW(lockPath.c_str(), GENERIC_READ | READ_CONTROL | (mode==OpenMode::Create?GENERIC_WRITE:0),
+            0, &security.Attributes, mode==OpenMode::Create?OPEN_ALWAYS:OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (Lock.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
         CheckpointArtifacts::PrivateAcl(Lock.get());
         (void)CheckpointArtifacts::Inspect(Lock.get());

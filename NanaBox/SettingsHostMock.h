@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include "VirtualMachineSettingsPage.h"
 #include "CheckpointArtifactRequest.h"
+#include "HcsGuestCrashRequest.h"
+#include "HcsWerReport.h"
 #include "GpuDeploymentMock.h"
 #include "../GuestTool/GuestLinuxInstallationOptions.h"
 #include <Mile.Json.h>
@@ -43,6 +45,8 @@ namespace NanaBox
             bool ArtifactPresent=true;
             unsigned CloneAttempts=0;
             std::string CloneTargetName;
+            bool DiagnosticCrashSubmitted=false,DiagnosticWerRetained=true;
+            std::uint64_t DiagnosticWerRevision=1;
             Json CpuGroups=Json::array({Json{{"GroupId","00000000-0000-0000-0000-000000000027"},
                 {"Affinity",{{"LogicalProcessorCount",2},{"LogicalProcessors",Json::array({0,1})}}},
                 {"GroupProperties",Json::array({Json{{"PropertyCode",0x10000},{"PropertyValue",65536}}})}}});
@@ -105,6 +109,41 @@ namespace NanaBox
             std::lock_guard Lock(Data->Mutex);
             auto Action = Request.at("Action").get<std::string>();
             auto Id = Data->RuntimeMachineId;
+            if(Action=="GuestRuntimeStatus"||Action=="GuestCrash"||Action=="HcsWerReport")
+            {
+                // This explicit UI fixture is entirely in memory: no HCS,
+                // runtime-service, WER, guest or storage call occurs here.
+                constexpr char runtime[]="00000000-0000-4000-8000-000000000072";
+                constexpr char report[]="00000000-0000-4000-8000-000000000073";
+                Json instance={{"RuntimeId",runtime},{"ProcessId",65535},{"ProcessCreationTime",1},{"Generation",1}};
+                if(Request.at("Id")!=Id)throw winrt::hresult_invalid_argument();
+                if(Action=="GuestRuntimeStatus")return Json{{"Success",true},{"Synthetic",true},{"RuntimeId",runtime},{"Instance",instance}}.dump();
+                if(Request.at("ExpectedInstance")!=instance)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                auto inner=Request.at("Request");
+                if(Action=="GuestCrash")
+                {
+                    auto parsed=HcsGuestCrash::Parse(inner);
+                    if(parsed.RuntimeId!=runtime)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                    if(parsed.Operation==HcsGuestCrash::Action::Inspect)return Json{{"Success",true},{"Synthetic",true},
+                        {"RuntimeId",runtime},{"Revision",1},{"CrashExportPresent",true},{"State","Running"},{"Submitted",Data->DiagnosticCrashSubmitted}}.dump();
+                    if(parsed.ExpectedRevision!=1||Data->DiagnosticCrashSubmitted)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                    Data->DiagnosticCrashSubmitted=true;
+                    return Json{{"Success",true},{"Synthetic",true},{"Submitted",true},{"NativeCallMade",false},
+                        {"Message","Synthetic NMI preview only. No guest was interrupted or crashed."}}.dump();
+                }
+                HcsWerReports::ValidateRequest(inner);
+                if(inner.at("RuntimeId")!=runtime)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                auto operation=inner.at("Action").get<std::string>();
+                if(operation=="HcsWerReportPlan")return Json{{"Success",true},{"Synthetic",true},{"RuntimeId",runtime},
+                    {"Revision",Data->DiagnosticWerRevision},{"ReportId",report},{"Available",true},
+                    {"ReportAvailable",Data->DiagnosticWerRetained},{"CanSubmit",Data->DiagnosticWerRetained},{"Attempted",false},
+                    {"ContainsMemoryDump",true},{"ContainsGuestLog",true}}.dump();
+                if(!Data->DiagnosticWerRetained||inner.at("ExpectedRevision")!=Data->DiagnosticWerRevision||inner.at("ReportId")!=report)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                Data->DiagnosticWerRetained=false;++Data->DiagnosticWerRevision;
+                return Json{{"Success",true},{"Synthetic",true},{"Dismissed",operation=="HcsDismissWerReport"},
+                    {"NativeCallMade",false},{"Message","Synthetic report preview only. Nothing was submitted to WER."}}.dump();
+            }
             if(Action=="Discover")
                 return Json{{"Success",true},{"Synthetic",true},{"UnavailableServices",Json::array()},
                     {"Machines",Json::array({Json{{"Id",Id},{"Name",Data->RuntimeMachineName},

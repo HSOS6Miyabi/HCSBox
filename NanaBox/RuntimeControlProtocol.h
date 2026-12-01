@@ -9,6 +9,9 @@
 #include "NativeCheckpointRequest.h"
 #include "HcsProcessRequest.h"
 #include "HcsCloneRequest.h"
+#include "HcsMigrationRequest.h"
+#include "HcsGuestCrashRequest.h"
+#include "HcsWerReport.h"
 
 // Shared wire/identity rules for the client, worker and their internal checks.
 // No HCS ownership, XAML or application-window dependency belongs here.
@@ -149,15 +152,25 @@ namespace NanaBox::RuntimeControlDetail
         bool Checkpoint = Command == "NativeCheckpoint";
         bool Process = Command == "GuestProcess";
         bool Clone = Command == "HcsClone";
-        if (!Network && !Checkpoint && !Process && !Clone && Command != "Status" && Command != "Pause" && Command != "Resume" &&
+        bool Migration = Command == "HcsMigration";
+        bool Crash = Command == "GuestCrash";
+        bool Wer = Command == "HcsWerReport";
+        if (!Network && !Checkpoint && !Process && !Clone && !Migration && !Crash && !Wer && Command != "Status" && Command != "Pause" && Command != "Resume" &&
             Command != "Shutdown" && Command != "Restart" && Command != "ForcePowerOff" &&
             Command != "ForceRestart" && Command != "Save" && Command != "Reload")
             throw winrt::hresult_invalid_argument(L"Unknown runtime operation.");
         for (auto It = Request.begin(); It != Request.end(); ++It)
             if (It.key() != "Version" && It.key() != "Command" && It.key() != "ExpectedInstance" &&
-                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process||Clone) && It.key() == "Request"))
+                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process||Clone||Migration||Crash||Wer) && It.key() == "Request"))
                 throw winrt::hresult_invalid_argument(L"Unexpected runtime control argument.");
         if (Request.contains("ExpectedInstance")) ValidateInstance(Request.at("ExpectedInstance"));
+        if(Migration||Crash||Wer)
+        {
+            if(!Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument(L"Migration and diagnostics require the exact runtime instance.");
+            if(Migration)(void)HcsMigration::Parse(Request.at("Request"));
+            else if(Crash)(void)HcsGuestCrash::Parse(Request.at("Request"));
+            else HcsWerReports::ValidateRequest(Request.at("Request"));
+        }
         if(Clone)
         {
             if(!Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument(L"Clone control requires the exact source runtime instance.");

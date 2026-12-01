@@ -43,6 +43,7 @@ namespace winrt::NanaBox::implementation
         winrt::fire_and_forget StartWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget RefreshWorkspaceConfigurationClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget CloneWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        winrt::fire_and_forget WorkspaceDiagnosticsClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget StopWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void WorkspaceSettingsButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void WorkspaceFolderButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);

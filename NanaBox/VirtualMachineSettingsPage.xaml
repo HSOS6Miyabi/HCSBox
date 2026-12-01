@@ -1533,6 +1533,10 @@
                     <MenuFlyoutItem x:Name="CheckpointArtifactsButton" x:Uid="/VirtualMachineSettingsPage/CheckpointArtifactsButton" Text="Review checkpoint storage reclamation" Click="CheckpointArtifactsClick" AutomationProperties.AutomationId="CheckpointArtifactsButton"/>
                     <MenuFlyoutSeparator/>
                     <MenuFlyoutItem x:Name="CloneNativeVmMenu" Text="Clone native VM…" Click="CloneNativeVmClick" IsEnabled="False" AutomationProperties.AutomationId="CloneNativeVmMenu"/>
+                    <MenuFlyoutSubItem x:Name="NativeVmDiagnosticsMenu" Text="Advanced diagnostics" IsEnabled="False" AutomationProperties.AutomationId="NativeVmDiagnosticsMenu">
+                      <MenuFlyoutItem x:Name="NativeGuestCrashMenu" Text="Guest crash diagnosis (NMI)…" Tag="GuestCrash" Click="NativeVmDiagnosticsClick" AutomationProperties.AutomationId="NativeGuestCrashMenu"/>
+                      <MenuFlyoutItem x:Name="NativeWerReportMenu" Text="Retained crash report (WER)…" Tag="WerReport" Click="NativeVmDiagnosticsClick" AutomationProperties.AutomationId="NativeWerReportMenu"/>
+                    </MenuFlyoutSubItem>
                   </MenuFlyout></Button.Flyout>
                 </Button>
               </StackPanel>

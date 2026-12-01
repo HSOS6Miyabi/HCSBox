@@ -151,6 +151,8 @@ namespace NanaBox
             winrt::hstring const& Configuration);
 
         Mile::WinRT::Event<winrt::delegate<winrt::hstring>> SystemExited;
+        Mile::WinRT::Event<winrt::delegate<>> SystemCrashInitiated;
+        Mile::WinRT::Event<winrt::delegate<winrt::hstring>> SystemCrashReport;
         Mile::WinRT::Event<winrt::delegate<>> SystemRdpEnhancedModeStateChanged;
 
     private:

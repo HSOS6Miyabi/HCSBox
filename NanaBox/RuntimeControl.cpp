@@ -34,7 +34,7 @@ namespace
     // thread. HCS callbacks only publish notifications; they never touch state.
     void Serve(std::wstring const& PipeName, HANDLE Exited, std::function<bool()> const& ObserveExit,
         std::function<Json(Json const&)> const& Dispatch, std::wstring const& Security,
-        std::function<void()> const& Ready = {})
+        std::function<void()> const& Ready = {},bool PollExit = false)
     {
         PSECURITY_DESCRIPTOR Descriptor = nullptr;
         winrt::check_bool(::ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -50,7 +50,9 @@ namespace
         if (Ready) Ready();
         for (;;)
         {
-            if (::WaitForSingleObject(Exited, 0) == WAIT_OBJECT_0 && ObserveExit()) return;
+            // A stopped owner may retain a bounded crash-report grace period.
+            // Reevaluate it even if no further native notification arrives.
+            if ((PollExit||::WaitForSingleObject(Exited,0)==WAIT_OBJECT_0)&&ObserveExit()) return;
             ::ResetEvent(ConnectedEvent.get());
             OVERLAPPED Connect{};
             Connect.hEvent = ConnectedEvent.get();
@@ -59,7 +61,7 @@ namespace
             if (Error == ERROR_IO_PENDING)
             {
                 HANDLE Events[]{Exited, ConnectedEvent.get()};
-                auto Wait = ::WaitForMultipleObjects(2, Events, FALSE, INFINITE);
+                auto Wait = ::WaitForMultipleObjects(2, Events, FALSE, PollExit?1000:INFINITE);
                 if (Wait != WAIT_OBJECT_0 + 1)
                 {
                     auto WaitError = ::GetLastError();
@@ -67,7 +69,7 @@ namespace
                     DWORD Ignored = 0;
                     ::GetOverlappedResult(Pipe.get(), &Connect, &Ignored, TRUE);
                     ::DisconnectNamedPipe(Pipe.get());
-                    if (Wait != WAIT_OBJECT_0) winrt::throw_hresult(HRESULT_FROM_WIN32(WaitError));
+                    if (Wait != WAIT_OBJECT_0 && Wait != WAIT_TIMEOUT) winrt::throw_hresult(HRESULT_FROM_WIN32(WaitError));
                     if (ObserveExit()) return;
                     continue;
                 }
@@ -95,7 +97,7 @@ namespace
                     ValidateRequest(Request);
                     Response = Dispatch(Request);
                     Response["Version"] = 1;
-                    Response["Success"] = true;
+                    if(!Response.contains("Success"))Response["Success"] = true;
                 }
                 catch (...) { Response = ErrorResponse(); }
                 WriteMessage(Pipe.get(), Response, ::GetTickCount64() + 5000);
@@ -148,7 +150,11 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
         auto ObserveExit = [&]()
         {
             ::ResetEvent(Notification->Event.get());
+            if(!Runtime.IsRunning()&&(!Runtime.HasHcsMigrationTransition()||Runtime.HasCommittedMigrationTarget())&&
+                !Runtime.HasRetainedWerReport())
+            { return Runtime.CompleteRetainedExit(); }
             if (!Runtime.AcceptExit(Notification->Generation.exchange(0))) return false;
+            if(Runtime.HasHcsMigrationTransition()||Runtime.HasRetainedWerReport())return false;
             if (!Restarting) return true;
             Restarting = false;
             Start();
@@ -162,6 +168,18 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             if (Request.contains("ExpectedInstance")) RequireInstance(Request.at("ExpectedInstance"), Identity);
             if(Runtime.HasHcsTemplateTransition()&&Command!="Status"&&Command!="HcsClone"&&Command!="ForcePowerOff")
                 throw winrt::hresult_error(E_PENDING,L"The source has entered a template transition. Inspect the template journal or terminate this runtime before other work.");
+            if(Runtime.HasHcsMigrationTransition()&&Command!="Status"&&Command!="HcsMigration")
+                throw winrt::hresult_error(E_PENDING,L"The source is restricted to migration recovery and inspection until its migration session is resolved.");
+            if(!Runtime.IsRunning()&&Runtime.HasRetainedWerReport()&&Command!="Status"&&Command!="HcsWerReport")
+                throw winrt::hresult_error(E_PENDING,L"Review or discard the retained crash report before ending this runtime owner.");
+            if(Command=="HcsMigration"||Command=="GuestCrash"||Command=="HcsWerReport")
+            {
+                if(Restarting)throw winrt::hresult_error(E_PENDING,L"Finish the pending restart before migration or diagnostics.");
+                auto result=Command=="HcsMigration"?Runtime.ExecuteHcsMigrationRequest(Request.at("Request")):
+                    Command=="GuestCrash"?Runtime.ExecuteGuestCrashRequest(Request.at("Request")):
+                    Runtime.ExecuteHcsWerReportRequest(Request.at("Request"));
+                result["Instance"]=Identity;return result;
+            }
             if(Command=="HcsClone")
             {
                 if(Restarting)throw winrt::hresult_error(E_PENDING,L"Finish the pending restart before clone work.");
@@ -229,6 +247,8 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 {"NetworkAdmissionSchemaMinor", Runtime.NetworkAdmissionSchemaMinor()},
                 {"SupportsNetworkEndpointIdentity", true},
                 {"HcsTemplateTransition", Runtime.HasHcsTemplateTransition()},
+                {"HcsMigrationTransition", Runtime.HasHcsMigrationTransition()},
+                {"RetainedCrashReport", Runtime.HasRetainedWerReport()},
                 {"ScsiControllers", Controllers}, {"NetworkAdapters", Adapters}, {"RestartPending", Restarting}};
         };
         unsigned Retries = 0;
@@ -239,12 +259,13 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 // Reserve the listener before starting the VM; a conflicting
                 // pipe or invalid security descriptor cannot strand a new VM.
                 Serve(PipeName, Notification->Event.get(), ObserveExit, Dispatch,
-                    L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", [&]() { if (!Runtime.IsRunning()) Start(); });
+                    L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", [&]()
+                    { if (!Runtime.IsRunning()&&!Runtime.HasHcsMigrationTransition()&&!Runtime.HasRetainedWerReport()) Start(); },true);
                 return 0;
             }
             catch (...)
             {
-                if (!Runtime.IsRunning()) throw;
+                if (!Runtime.IsRunning()&&!Runtime.HasHcsMigrationTransition()&&!Runtime.HasRetainedWerReport()) throw;
                 // Retain HCS handles and owned endpoints when the listener is
                 // unavailable. Reopening control must not power off its guest.
                 if (++Retries <= 3 || Retries % 60 == 0)

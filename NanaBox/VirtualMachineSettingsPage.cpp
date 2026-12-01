@@ -1472,12 +1472,21 @@ namespace winrt::NanaBox::implementation
         using namespace winrt::Windows::UI::Xaml::Controls;
         this->NativeVmManagementText().Text(::NanaBox::CloneViewText(L"CloneNativeActions",L"Manage native virtual machine",L"管理原生虚拟机"));
         this->CloneNativeVmMenu().Text(::NanaBox::CloneViewText(L"CloneMenu",L"Clone native VM…",L"克隆原生虚拟机…"));
+        this->NativeVmDiagnosticsMenu().Text(::GetSettingsString(L"DiagnosticsAdvancedMenu"));
+        this->NativeGuestCrashMenu().Text(::GetSettingsString(L"DiagnosticsGuestCrashMenu"));
+        this->NativeWerReportMenu().Text(::GetSettingsString(L"DiagnosticsWerReportMenu"));
         this->NativeCheckpointsButton().Text(::GetSettingsString(L"NativeCheckpointsButton"));
         this->CheckpointArtifactsButton().Text(::GetSettingsString(L"CheckpointArtifactsButton.Text"));
         this->AdvancedHostManagementText().Text(::NanaBox::CloneViewText(L"CloneAdvancedHostManagement",L"Advanced host management",L"高级宿主管理"));
         this->HcsVmGroupFileAccessMenu().Text(::NanaBox::CloneViewText(L"CloneVmGroupFileAccess",L"VM group file permissions…",L"虚拟机组文件权限…"));
         this->NativeVmManagementFlyout().Opening([weak=this->get_weak()](auto const&,auto const&)
-        {if(auto page=weak.get())page->CloneNativeVmMenu().IsEnabled(page->m_NativeRuntimeLifecycle&&page->m_NativeRuntimeLifecycle->CanClone());});
+        {
+            if(auto page=weak.get())
+            {
+                page->CloneNativeVmMenu().IsEnabled(page->m_NativeRuntimeLifecycle&&page->m_NativeRuntimeLifecycle->CanClone());
+                page->NativeVmDiagnosticsMenu().IsEnabled(page->m_NativeRuntimeLifecycle&&page->m_NativeRuntimeLifecycle->CanDiagnose());
+            }
+        });
         for (auto const& Binding : ::NanaBox::SettingsText::Bindings)
         {
             auto Element = this->FindName(Binding.Element).try_as<winrt::Windows::UI::Xaml::DependencyObject>();
@@ -3793,6 +3802,14 @@ namespace winrt::NanaBox::implementation
         catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
     }
 
+    winrt::fire_and_forget VirtualMachineSettingsPage::NativeVmDiagnosticsClick(winrt::IInspectable const& sender,winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();auto manager=this->m_NativeRuntimeLifecycle;if(!manager)co_return;
+        auto action=winrt::unbox_value<winrt::hstring>(sender.as<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem>().Tag());
+        if(action!=L"GuestCrash"&&action!=L"WerReport")co_return;
+        try{co_await manager->ShowDiagnostics(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>(),action==L"WerReport");}
+        catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
+    }
     winrt::fire_and_forget VirtualMachineSettingsPage::CloneNativeVmClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
     {
         auto lifetime=this->get_strong();auto manager=this->m_NativeRuntimeLifecycle;

@@ -325,4 +325,31 @@
     <ClInclude Include="HcnGuestNetworkNotificationRelay.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="NativeCheckpointProcessorRequirements.h"><Filter>HostCompute</Filter></ClInclude>
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="VirtualMachineRuntime.Migration.cpp"><Filter>HostCompute</Filter></ClCompile>
+    <ClCompile Include="VirtualMachineRuntime.GuestCrash.cpp"><Filter>HostCompute</Filter></ClCompile>
+    <ClCompile Include="VirtualMachineRuntime.WerReport.cpp"><Filter>HostCompute</Filter></ClCompile>
+    <ClCompile Include="HcsMigrationTransport.cpp"><Filter>HostCompute</Filter></ClCompile>
+    <ClCompile Include="HcsMigrationTargetCommand.cpp"><Filter>HostCompute</Filter></ClCompile>
+    <ClInclude Include="HcsMigrationCommand.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationStartFence.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationStartAdmission.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationRequest.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsOwnedMigrationManager.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationTransport.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationPeerEnrollment.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationPeerLease.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationPeerEndpoint.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationPeerCommand.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationTargetAgent.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsGuestCrashCommand.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsGuestCrashRequest.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsGuestCrashManager.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsGuestCrashManagement.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsGuestCrashView.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsWerReport.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsWerReportView.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsWerReportCommand.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsRuntimeDiagnosticsBinding.h"><Filter>HostCompute</Filter></ClInclude>
+  </ItemGroup>
 </Project>

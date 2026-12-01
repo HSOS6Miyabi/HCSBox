@@ -209,12 +209,23 @@ class Api
         auto mount = MountPath(vhd);
         return Require(SetupVolume)(root.c_str(), mount.c_str(), settings.c_str());
     }
-    HRESULT Overlay(HANDLE vhd, std::vector<Parent> const &parents, bool attach)
+    HRESULT Overlay(HANDLE vhd, std::vector<Parent> const &parents, bool attach,
+                    std::string const& filterType = "WCIFS")
     {
         auto mount = MountPath(vhd);
-        auto data = Data(parents);
-        return attach ? Require(AttachOverlay)(mount.c_str(), data.c_str())
-                      : Require(DetachOverlay)(mount.c_str(), data.c_str());
+        return OverlayVolume(mount, parents, filterType, attach);
+    }
+    HRESULT OverlayVolume(std::wstring const& mount, std::vector<Parent> const& parents,
+                          std::string const& filterType, bool attach)
+    {
+        Path(mount);
+        if (filterType != "WCIFS" && filterType != "UnionFS") throw winrt::hresult_invalid_argument();
+        // Microsoft hcsshim's overlay API uses LayerData.FilterType. Detach
+        // supplies only that selector; it is not the directory-filter schema.
+        nlohmann::json data = attach ? nlohmann::json::parse(winrt::to_string(Data(parents))) : nlohmann::json::object();
+        data["FilterType"] = filterType;
+        auto text = winrt::to_hstring(data.dump());
+        return attach ? Require(AttachOverlay)(mount.c_str(), text.c_str()) : Require(DetachOverlay)(mount.c_str(), text.c_str());
     }
 };
 } // namespace NanaBox::HcsLayers

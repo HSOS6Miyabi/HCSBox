@@ -88,8 +88,10 @@ Container lifecycle has a separate typed workflow described in
 compatible-host integration acceptance; code and exported APIs alone do not
 prove successful attachment or container operation.
 
-Legacy writable mount ownership, overlay leases and remaining container-layer
-recovery cases still need their product workflows. No actual container-layer
+Owned formatted scratch overlay leases now have a separate typed workflow; see
+[HcsOverlayLeases.md](HcsOverlayLeases.md). Native mount, overlay attachment and
+failure recovery remain unverified on this host. Legacy writable mount ownership
+and remaining container-layer recovery cases still need their product workflows. No actual container-layer
 import, initialization, export or destruction has been verified on the
 development host.
 

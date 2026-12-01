@@ -2,6 +2,7 @@
 #pragma once
 #include "HcsLayerApi.h"
 #include "HcsLayerVirtualDisk.h"
+#include "HcsLayerOverlayCatalog.h"
 #include <memory>
 
 namespace NanaBox::HcsLayers
@@ -50,6 +51,7 @@ inline nlohmann::json ExecuteDisk(nlohmann::json const& input)
         throw winrt::hresult_invalid_argument(L"Confirm this destructive operation on the managed scratch disk.");
     auto id = create ? catalog.Create("Writable", {}, "CreateVirtualDisk", revision)
                      : CanonicalNativeCheckpointId(input.at("Id").get<std::string>());
+    if (!create) OverlayCatalog::Read(store).RequireUnreferenced(id, true);
     std::string nonce;
     if (create)
     {

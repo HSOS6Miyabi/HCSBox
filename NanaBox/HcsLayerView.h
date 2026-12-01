@@ -2,6 +2,7 @@
 #pragma once
 #include "HcsLayerRequest.h"
 #include "HcsNamespaceIdentity.h"
+#include "HcsLayerOverlayView.h"
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <shobjidl.h>
 #include <functional>
@@ -87,6 +88,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
             Confirm.Visibility(destroy||formatDisk||recoverFilter ? Xaml::Visibility::Visible : Xaml::Visibility::Collapsed);
             Confirm.Content(winrt::box_value(recoverFilter?Text(L"Detach this failed filter lease using its recorded owner and operation",L"按已记录的所有者和操作分离失败的筛选器租约"):action=="HcsLayerDiscardVirtualDisk"?Text(L"Permanently discard this failed scratch disk; its contents will be lost",L"永久丢弃此失败临时磁盘，内容将丢失"):formatDisk?Text(L"Erase and format this managed scratch disk",L"清除并格式化此受管临时磁盘"):DiskAction()?Text(L"Permanently delete this managed scratch disk",L"永久删除此受管临时磁盘"):Text(L"Permanently delete this owned layer",L"永久删除此管理层")));
             Actions.IsEnabled(!Busy); Layers.IsEnabled(!Busy); Parents.IsEnabled(!Busy);
+            Dialog.IsSecondaryButtonEnabled(!Busy);
             Browse.IsEnabled(!Busy); Refresh.IsEnabled(!Busy); Confirm.IsEnabled(!Busy);
             Dialog.IsPrimaryButtonEnabled(!Busy && CatalogReady && (create || SelectedReady()) &&
                 (!folder || !SelectedFolder.empty()) &&
@@ -164,6 +166,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
     std::weak_ptr<State> weak = state;
     state->Dialog.XamlRoot(anchor.XamlRoot()); state->Dialog.Title(winrt::box_value(State::Text(L"Container storage layers", L"容器存储层")));
     state->Dialog.PrimaryButtonText(State::Text(L"Apply", L"应用")); state->Dialog.CloseButtonText(State::Text(L"Close", L"关闭"));
+    state->Dialog.SecondaryButtonText(State::Text(L"Overlay volume leases…", L"覆盖层卷租约…"));
     state->Dialog.DefaultButton(Controls::ContentDialogButton::Close);
     for (auto const& [action, text] : {std::pair{L"HcsLayerImport", State::Text(L"Import read-only layer", L"导入只读层")},
         {L"HcsLayerInitializeWritable", State::Text(L"Create writable layer", L"创建可写层")},
@@ -237,7 +240,10 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
     { args.Cancel(true); auto deferral = args.GetDeferral(); if (auto s = weak.lock()) co_await s->Run(false); deferral.Complete(); });
     auto unloaded = anchor.Unloaded(winrt::auto_revoke, [weak](auto const&, auto const&) { if (auto s = weak.lock()) { s->Closed = true; s->Dialog.Hide(); } });
     co_await state->Run(true);
-    if (!state->Closed && anchor.IsLoaded()) co_await state->Dialog.ShowAsync();
+    auto result = Controls::ContentDialogResult::None;
+    if (!state->Closed && anchor.IsLoaded()) result = co_await state->Dialog.ShowAsync();
     state->Closed = true;
+    if (result == Controls::ContentDialogResult::Secondary && anchor.IsLoaded())
+        co_await ShowHcsOverlayManager(anchor, state->Execute);
 }
 } // namespace NanaBox

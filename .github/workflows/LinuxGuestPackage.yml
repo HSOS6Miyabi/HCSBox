@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'GuestTool/GuestTool.cpp'
+      - 'GuestTool/GuestNetworkInventory.h'
       - 'GuestTool/GuestLinuxPlatform.h'
       - 'GuestTool/GuestLinuxDevices.h'
       - 'GuestTool/GuestLinuxGpuLibraries.h'

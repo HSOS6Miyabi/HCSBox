@@ -74,6 +74,7 @@
 #include "GuestLinuxShutdown.h"
 #include "GuestLinuxGpuPackage.h"
 #include "GuestLinuxGpuMaintenance.h"
+#include "GuestNetworkInventory.h"
 
 namespace
 {
@@ -678,6 +679,7 @@ namespace
 #endif
         return {{"HostName", name}, {"OperatingSystem", os}, {"Release", release}, {"Version", version},
             {"Architecture", arch}, {"LogicalProcessorCount", processors}, {"UtcTime", Utc()},
+            {"Network",NanaBox::GuestNetworkInventory::Query()},
             {"ServiceUptimeSeconds", Uptime()}, {"ProtocolVersion", 1},
             {"QueryCapabilities", {"Heartbeat", "GuestInformation", "TimeSync", "FileExchange"}},
             {"Capabilities", {{"FileExchange", exchange}, {"ClockSet", clock}, {"FileChunkSize", Chunk},

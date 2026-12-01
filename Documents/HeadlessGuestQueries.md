@@ -20,6 +20,14 @@ existing query APIs. It accepts no guest command, executable, arguments, resourc
 settings, credentials or caller-provided runtime identifier. An unknown resource
 is rejected before contacting a runtime or guest.
 
+New guest tools include `Data.Network` in the `system` report: a bounded local
+interface inventory with names, indexes, Ethernet MAC addresses and IPv4/IPv6
+addresses, prefix lengths and IPv6 scope IDs. Collection uses OS interface APIs,
+without shell commands, DNS queries or network probes. `Available` distinguishes
+an API failure from an empty inventory; `Complete: false` indicates a collection
+limit. These are guest observations at query time, not a reachability test or
+authority to contact another system. Older guest tools may omit the field.
+
 Run as the elevated runtime owner. A protected SYSTEM worker is accepted only
 with protected platform-owned configuration and executable files. The command
 retains the selected owner's OS process handle, creation time and SID, binds the

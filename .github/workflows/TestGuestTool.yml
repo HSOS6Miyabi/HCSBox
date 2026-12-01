@@ -8,6 +8,7 @@ on:
       - 'NanaBox/KeyboardText*.h'
       - 'Tests/KeyboardTextTests.cpp'
       - 'Tests/Plan9ClientTests.cpp'
+      - 'Tests/GuestNetworkInventory.Tests.cpp'
       - 'Tests/InstallLinuxGuestTests.py'
       - 'Tests/InstallWindowsGuestFilesystem.Tests.ps1'
       - 'Tests/KeyboardGtkIntegration.py'
@@ -20,6 +21,7 @@ on:
       - 'NanaBox/KeyboardText*.h'
       - 'Tests/KeyboardTextTests.cpp'
       - 'Tests/Plan9ClientTests.cpp'
+      - 'Tests/GuestNetworkInventory.Tests.cpp'
       - 'Tests/InstallLinuxGuestTests.py'
       - 'Tests/InstallWindowsGuestFilesystem.Tests.ps1'
       - 'Tests/KeyboardGtkIntegration.py'
@@ -81,6 +83,17 @@ jobs:
         shell: pwsh
         run: |
           .\GuestTool\BuildWindowsGuestTool.ps1 -RunTests
+          $vswhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC was not found for GuestNetworkInventory tests.' }
+          if (-not $env:VCPKG_INSTALLATION_ROOT) { throw 'VCPKG_INSTALLATION_ROOT is required for the provisioned nlohmann-json headers.' }
+          $inc = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed\x64-windows\include'
+          if (-not (Test-Path -LiteralPath (Join-Path $inc 'nlohmann\json.hpp'))) { throw 'nlohmann-json headers are missing.' }
+          $vc = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $exe = Join-Path $env:RUNNER_TEMP 'nanabox-guest-network-inventory-tests.exe'
+          $cmd = 'call "' + $vc + '" && cl /nologo /EHsc /std:c++17 /W4 /O2 /MT /I"' + $inc + '" /I"GuestTool" "Tests\GuestNetworkInventory.Tests.cpp" /Fe:"' + $exe + '" && "' + $exe + '"'
+          cmd /c $cmd
+          if ($LASTEXITCODE -ne 0) { throw 'GuestNetworkInventory tests failed.' }
           & .\GuestTool\nanabox-guest-tool.exe --unicode-input-ui-test
           if ($LASTEXITCODE -ne 0) { throw 'Windows Unicode input UI test failed.' }
           .\GuestTool\BuildWindowsGuestTool.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
@@ -89,6 +102,8 @@ jobs:
         shell: bash
         run: |
           sudo apt-get install -y nlohmann-json3-dev libssl-dev
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I GuestTool Tests/GuestNetworkInventory.Tests.cpp -o /tmp/nanabox-guest-network-inventory-tests
+          /tmp/nanabox-guest-network-inventory-tests
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread GuestTool/GuestTool.cpp -lcrypto -o GuestTool/nanabox-guest-tool
           GuestTool/nanabox-guest-tool --self-test
           sudo unshare --net GuestTool/nanabox-guest-tool --network-self-test

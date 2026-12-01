@@ -157,6 +157,37 @@ if ($package.Version -ne 1 -or $package.Architecture -cne $nativeArchitecture -o
     throw 'The native provider build manifest does not match this DLL and architecture.'
 }
 $installRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'NanaBox\GuestFilesystemNamespace'
+# Run outside provider callbacks: querying MPR from the NP DLL would reenter it.
+# Reject an already loaded provider claiming this type before publishing any
+# registry or filesystem changes. This is a local collision check, not evidence
+# that a type was allocated by Microsoft or is globally unique.
+if (-not ('NanaBoxNamespaceProviderTypes' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+public static class NanaBoxNamespaceProviderTypes {
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern uint WNetGetProviderNameW(uint type, StringBuilder name, ref uint length);
+}
+'@
+}
+$providerBuffer = [Text.StringBuilder]::new(32768)
+[uint32]$providerCharacters = $providerBuffer.Capacity
+$typeResult = [NanaBoxNamespaceProviderTypes]::WNetGetProviderNameW([uint32]$package.NetworkType,$providerBuffer,[ref]$providerCharacters)
+if ($typeResult -eq 0) {
+    if ($providerBuffer.ToString() -cne 'NanaBox Guest Files' -or -not (Test-Path -LiteralPath $service)) {
+        throw 'Another loaded network provider claims the selected network type.'
+    }
+    Require-Owned $service
+    Require-Owned $providerKey
+    $existingProvider = Get-ItemProperty -LiteralPath $providerKey
+    if ($existingProvider.ProviderPath -ine (Join-Path $installRoot $package.Name) -or
+        $existingProvider.NanaBoxNetworkType -ne [uint32]$package.NetworkType) {
+        throw 'The loaded network type does not match this owned provider registration.'
+    }
+} elseif ($typeResult -ne 1222) { # ERROR_NO_NETWORK: no provider for this type.
+    throw "Cannot verify network provider type availability (Win32 $typeResult)."
+}
 $parent = Split-Path -Parent $installRoot
 foreach ($directory in @([Environment]::GetFolderPath('ProgramFiles'),$parent,$installRoot)) {
     if (-not (Test-Path -LiteralPath $directory)) {
@@ -189,6 +220,8 @@ if (Test-Path -LiteralPath $destination) {
 if (Test-Path -LiteralPath $service) { Require-Owned $service } else { Protect-Key $service }
 New-ItemProperty -LiteralPath $service -Name NanaBoxOwner -Value $owner -PropertyType String -Force | Out-Null
 Protect-Key $providerKey
+New-ItemProperty -LiteralPath $providerKey -Name NanaBoxOwner -Value $owner -PropertyType String -Force | Out-Null
+New-ItemProperty -LiteralPath $providerKey -Name NanaBoxNetworkType -Value ([uint32]$package.NetworkType) -PropertyType DWord -Force | Out-Null
 New-ItemProperty -LiteralPath $providerKey -Name Name -Value 'NanaBox Guest Files' -PropertyType String -Force | Out-Null
 New-ItemProperty -LiteralPath $providerKey -Name ProviderPath -Value $destination -PropertyType ExpandString -Force | Out-Null
 New-ItemProperty -LiteralPath $providerKey -Name Class -Value 1 -PropertyType DWord -Force | Out-Null

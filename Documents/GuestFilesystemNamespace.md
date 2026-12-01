@@ -24,11 +24,15 @@ remain enforced by the existing client. A successful browse grants no mount acce
 resolve fresh inventory, select the current account's protected profile mapping,
 pin the owned installed frontend, and call the official `FspLaunchStartEx` API.
 The existing SYSTEM host must independently validate protected approval and the
-current runtime instance. The provider waits up to 15 seconds between filesystem
-probes, checks a real UNC directory response, and rechecks inventory before
-reporting success. Launcher presence or its initialized event alone is insufficient.
-The filesystem probe itself follows Windows I/O timeout behavior; this is not a
-hard cancellation deadline for a stalled driver call.
+current runtime instance. The provider polls the WinFsp driver's
+`FspFsctlGetVolumeList` for the exact share prefix for up to 15 seconds, then
+rechecks inventory before reporting success. The volume list is bounded to
+1 MiB and malformed entries fail closed. Launcher presence or its initialized
+event alone is insufficient. Provider callbacks never probe a UNC path or call
+WNet/Shell APIs: these can reenter MPR and deadlock its caller. Driver publication
+is a readiness observation, not an authorization grant or proof of successful
+guest file I/O. Driver calls follow their own timeout behavior; the polling
+deadline cannot cancel a stalled driver call.
 
 `NPCancelConnection` requests the existing graceful bootstrap stop. Active-handle
 busy refusal remains authoritative. Forced cancellation, alternate credentials,
@@ -48,12 +52,14 @@ separate integration gate.
 
 ## Network type allocation
 
-Microsoft documents that new providers must obtain a network type from Microsoft.
-The builder therefore requires `-NetworkType` and has no default, sample, SMB or
-WinFsp identifier. Supply only the value assigned to this provider, with zero
-subtype. Until that allocation exists, production provider deployment is blocked.
-Passing an arbitrary number does not satisfy this requirement. There is no claim
-that source implementation alone allocates a network type.
+Microsoft recommends that new providers obtain a network type from Microsoft,
+and warns that an incorrect type can make WNet behavior unpredictable.
+The builder requires an explicit `-NetworkType` and has no default, sample, SMB
+or WinFsp identifier. Use a zero subtype. For isolated integration, an explicitly
+selected development candidate can be tested after checking local collisions;
+this does not establish global uniqueness or Microsoft allocation. Obtain the
+provider's allocated type before distributing a production provider package.
+The builder and manifest cannot verify that an allocation exists.
 
 Build with `GuestTool/BuildGuestFilesystemNetworkProvider.ps1`, supplying the
 output directory, architecture, assigned network type and optionally the WinFsp
@@ -67,7 +73,14 @@ Run `RegisterGuestFilesystemNamespace.ps1 -Action InstallProvider -ProviderDll
 <built-DLL> -PackageManifest <build-manifest>` as administrator. It installs the
 native DLL under a protected Program Files directory and publishes the documented
 NetworkProvider registry records and provider order. Existing unrelated entries
-are retained. Updating a loaded DLL requires unregistering, signing out and
+are retained. Before publication, the installer queries `WNetGetProviderNameW`
+for a locally loaded provider claiming the selected type. A different provider
+or unexpected query failure is refused. An existing NanaBox provider is accepted
+only when its protected ownership marker, binary path and recorded type match.
+This check cannot establish global type allocation or find every unloaded
+provider. Older NanaBox registrations without the type witness must be removed
+with `UninstallProvider` before reinstalling.
+Updating a loaded DLL requires unregistering, signing out and
 replacing the old binary through a reviewed installation step. Explorer refresh
 requires signing out and back in. No host adapter, virtual switch, bridge, IP
 address, route, network service logon or credential is modified.

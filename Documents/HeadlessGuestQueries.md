@@ -4,6 +4,7 @@
 NanaBox.exe --query-guest C:\Example\machine.7b lifecycle C:\Example\lifecycle.json
 NanaBox.exe --query-guest C:\Example\machine.7b system C:\Example\system.json
 NanaBox.exe --query-guest C:\Example\machine.7b heartbeat C:\Example\heartbeat.json
+NanaBox.exe --query-guest C:\Example\machine.7b shutdown C:\Example\shutdown-readiness.json
 ```
 
 The example paths are placeholders. Pass the absolute configuration path actually
@@ -13,9 +14,10 @@ does not search another VM, substitute the source path or start an unavailable
 runtime. Configuration and report must be separate ordinary local files; report
 names use `.json`.
 
-Only the three fixed resources are accepted. `lifecycle` reads Linux platform,
+Only the four fixed resources are accepted. `lifecycle` reads Linux platform,
 service and GPU capability observations; `system` reads guest system information;
-`heartbeat` reads the integration service heartbeat. The command reuses the
+`heartbeat` reads the integration service heartbeat. `shutdown` uses the lightweight
+read-only shutdown capability query; it does not request shutdown. The command reuses the
 existing query APIs. It accepts no guest command, executable, arguments, resource
 settings, credentials or caller-provided runtime identifier. An unknown resource
 is rejected before contacting a runtime or guest.

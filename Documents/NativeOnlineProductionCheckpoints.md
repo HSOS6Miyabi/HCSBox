@@ -1,0 +1,37 @@
+﻿# Native online production checkpoints
+
+The native production path now prepares differencing VHDX children before the
+guest freeze, verifies the guest lease around each disk pivot, and switches SCSI
+attachments while HCS remains Running. It does not save RAM or GPU state. The
+standard checkpoint path still requires supported execution-state capture.
+
+Each child is created in an owned protected directory on its parent volume.
+Checkpoint catalog and configured storage-location handling remain separate.
+A synthetic live HCS test verified a child in a subdirectory using the relative
+parent locator `..\parent.vhdx`, current parent write generation, normal chain
+opening, same-address attachment update, sector inheritance and child write
+isolation. This is evidence for that disk primitive, not the full checkpoint.
+Arbitrary cross-volume child placement remains unimplemented: the tested live
+parent-path repair encountered sharing violation. Multiple parent volumes do not
+require placing every child on the catalog volume.
+
+The coordinator journals each disk as Prepared, Attempted and Confirmed before
+publishing CutConfirmed, the configuration and the checkpoint catalog. An unknown
+or partial pivot is retained for recovery; it never guesses which file HCS used.
+Pending online operations block ordinary resume and device configuration reload.
+A fully confirmed cut can complete publication during stopped recovery. Unknown
+attachment recovery still requires a future authoritative reconciliation workflow.
+
+Each pivot and the final cut require fresh guest status bound to the runtime
+epoch, operation nonce and freeze token, within a conservative lease deadline.
+An independently opened, identity-checked HCS watchdog attempts pause and then
+termination before the deadline. This is best-effort failure containment, not a
+hard real-time guarantee or cancellation of an accepted native operation. Pending
+native operations retain their observers until terminal. A stalled native call
+can therefore keep the owning operation waiting.
+
+Remaining acceptance includes full disposable-guest freeze/pivot/thaw, GPU-PV,
+multiple disks, injected partial failures, low space, guest lease expiry, host
+interruption, stopped recovery, and restore readback. Live firmware/VMGS state is
+not captured by this disk-only path; firmware-dependent restore behavior remains
+unverified. No production guest freeze or checkpoint is claimed by this document.

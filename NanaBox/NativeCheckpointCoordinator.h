@@ -5,6 +5,7 @@
 #include "NanaBox.Configuration.Specification.h"
 #include <string>
 #include <optional>
+#include <functional>
 
 namespace NanaBox
 {
@@ -18,9 +19,9 @@ namespace NanaBox
         nlohmann::json Catalog;
         VirtualMachineConfiguration Configuration;
     };
-    // Storage transactions run after the owner has released the HCS system.
-    // They reacquire the same VM mutex and independently reject any live HCS
-    // instance. The live runtime adapter owns pause/save/quiesce/restart.
+    // Stopped transactions reacquire VM ownership and reject any live HCS
+    // instance. Online production capture runs only through the current live
+    // runtime owner, which retains ownership and supplies quiesce/pivot proof.
     class NativeCheckpointCoordinator
     {
         std::wstring ConfigurationPath;
@@ -32,6 +33,17 @@ namespace NanaBox
             CheckpointPolicy const& Policy,NativeCheckpointConsistency Consistency,
             std::optional<std::uint64_t> ExpectedRevision = {},
             std::optional<std::string> ExpectedConfigurationContent = {});
+        // Called only by the live runtime owner, which retains its VM mutex.
+        // BeginCut freezes the guest without pausing CPUs; Pivot runs HCS Update
+        // synchronously and ConfirmCut validates the original freeze deadline.
+        NativeCheckpointResult CaptureRunningProduction(std::string const& Name,
+            CheckpointPolicy const& Policy, std::string const& ExpectedConfigurationContent,
+            std::string const& RuntimeEpoch, std::uint64_t RuntimeGeneration,
+            std::function<void()> const& BeginCut,
+            std::function<void(ScsiDeviceConfiguration const&)> const& Pivot,
+            std::function<void()> const& ConfirmCut,
+            std::function<void()> const& FinishCut,
+            std::optional<std::uint64_t> ExpectedRevision = {});
         NativeCheckpointResult RestoreStopped(std::string const& Id,std::optional<std::uint64_t> ExpectedRevision = {});
         NativeCheckpointResult RecoverStopped(std::optional<std::uint64_t> ExpectedRevision = {},
             std::optional<std::string> ExpectedCaptureConfigurationContent = {});

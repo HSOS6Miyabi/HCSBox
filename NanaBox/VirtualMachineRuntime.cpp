@@ -383,6 +383,16 @@ void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
  }
 void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
 {
+    if (!Paused && this->m_VirtualMachinePaused)
+    {
+        auto pending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
+        if (!pending.is_null())
+        {
+            auto const& payload=pending.at("Payload");
+            if (payload.value("OnlineCapture",false))
+                throw winrt::hresult_illegal_method_call(L"Recover the incomplete online checkpoint before resuming the guest.");
+        }
+    }
     if (!Paused && !this->m_UnverifiedNetworkAdapters.empty())
         throw winrt::hresult_illegal_method_call(L"Disconnect or repair the adapter with an unverified port policy before resuming the guest.");
     if (!this->m_VirtualMachine || this->m_VirtualMachinePaused == Paused) return;
@@ -815,6 +825,9 @@ void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bo
 
 void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConfiguration& Configuration, std::wstring& Errors)
 {
+    auto checkpointPending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
+    if (!checkpointPending.is_null() && checkpointPending.at("Payload").value("OnlineCapture",false))
+        throw winrt::hresult_illegal_method_call(L"Recover the pending online checkpoint before changing device configuration.");
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending)
         throw winrt::hresult_error(E_PENDING, L"The virtual machine is changing power state.");
     auto Report = [&](std::wstring const& Setting)
@@ -1161,6 +1174,9 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
 
 void NanaBox::VirtualMachineRuntime::ReloadConfiguration()
 {
+    auto checkpointPending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
+    if (!checkpointPending.is_null() && checkpointPending.at("Payload").value("OnlineCapture",false))
+        throw winrt::hresult_illegal_method_call(L"Recover the pending online checkpoint before changing device configuration.");
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending)
         throw winrt::hresult_error(E_PENDING, L"The virtual machine is changing power state.");
     auto Expected = ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);

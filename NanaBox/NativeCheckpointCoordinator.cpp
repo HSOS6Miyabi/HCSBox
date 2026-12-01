@@ -216,6 +216,83 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureSto
     return {id,published.Value,std::move(next)};
 }
 
+NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureRunningProduction(
+    std::string const& name,CheckpointPolicy const& policy,std::string const& expected,
+    std::string const& runtimeEpoch,std::uint64_t generation,std::function<void()> const& beginCut,
+    std::function<void(ScsiDeviceConfiguration const&)> const& pivot,std::function<void()> const& confirmCut,
+    std::function<void()> const& finishCut,std::optional<std::uint64_t> revision)
+{
+    (void)SerializeCheckpointPolicy(policy);
+    if(!policy.Enabled||policy.Mode!=CheckpointMode::Production||name.empty()||name.size()>4096||
+        name.find('\0')!=std::string::npos||!beginCut||!pivot||!confirmCut||!finishCut)throw winrt::hresult_invalid_argument();
+    if(::ReadAllTextFromUtf8TextFile(ConfigurationPath)!=expected)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    auto original=DeserializeConfiguration(expected);ValidateStorage(original);EnsureNoPending(Store);
+    if(!original.SaveStateFile.empty())throw winrt::hresult_illegal_method_call(L"A live production checkpoint cannot contain saved RAM.");
+    CheckpointArtifactRegistry artifacts;artifacts.EnrollConfiguration(ConfigurationPath,CheckpointArtifactWorkingDirectory());
+    auto catalog=Store.Read();
+    if(revision&&catalog.Value.at("Revision").get<std::uint64_t>()!=*revision)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    // Policy storage is still validated for catalog/state storage. Each writable
+    // child is placed beside its parent volume until cross-volume live binding
+    // has an independently verified implementation.
+    CheckpointStorageLocation storage(ConfigurationPath,policy.Location,Store.Directory());
+    auto id=Guid();Json payload={{"CheckpointId",id},{"ExpectedConfigurationContent",expected},
+        {"OriginalConfiguration",Json::parse(expected)},{"Consistency","GuestQuiesced"},
+        {"OnlineCapture",true},{"RuntimeEpoch",runtimeEpoch},{"RuntimeGeneration",generation},
+        {"CreatedDisks",Json::array()},{"ArtifactReferenceProtocol",1},{"CutConfirmed",false}};
+    auto operation=Store.BeginOperation(catalog,"Create",payload);
+    auto operationId=operation.Value.at("Id").get<std::string>();auto frozen=original,next=original;
+    frozen.SaveStateFile.clear();frozen.RuntimeStateFile.clear();frozen.GuestStateFile.clear();
+    for(std::size_t i=0;i<original.ScsiDevices.size();++i)
+    {
+        auto const& device=original.ScsiDevices[i];if(device.Type!=ScsiDeviceType::VirtualDisk)continue;
+        auto parent=Absolute(device.Path);auto info=QueryCheckpointDisk(parent);
+        auto root=std::filesystem::path(parent).parent_path().wstring()+L"\\NanaBox-Checkpoint-"+winrt::to_hstring(id).c_str()+L"-"+std::to_wstring(i);
+        Directory directory(root);auto staging=directory.File(L"Staging.vhdx"),child=directory.File(L"Current.vhdx");
+        Json disk={{"ControllerId",device.ControllerId},{"Location",device.Location},{"Parent",winrt::to_string(parent)},
+            {"ParentInfo",DiskInfo(info)},{"Child",winrt::to_string(child)},{"StagingParent",winrt::to_string(staging)},
+            {"DeviceIndex",i},{"PivotState","Prepared"}};
+        payload["CreatedDisks"].push_back(disk);operation=Store.AdvanceOperation(operation,"PreparingOnlineDisks",payload);
+        RequireCheckpointAvailableSpace(child,128ull*1024*1024);
+        auto stageIntent=artifacts.BeginCreation(ConfigurationPath,operationId,root,staging,CheckpointArtifactKind::VirtualDisk);
+        auto childIntent=artifacts.BeginCreation(ConfigurationPath,operationId,root,child,CheckpointArtifactKind::VirtualDisk,{{parent,CheckpointArtifactKind::VirtualDisk}});
+        auto created=PrepareOnlineCheckpointDiskChild(parent,staging,child);
+        (void)AcknowledgeNativeCheckpointFile(artifacts,stageIntent,staging);
+        (void)AcknowledgeNativeCheckpointFile(artifacts,childIntent,child,created.BackingIdentity);
+        disk["ChildInfo"]=DiskInfo(created);payload["CreatedDisks"].back()=disk;
+        next.ScsiDevices[i].Path=winrt::to_string(child);
+        operation=Store.AdvanceOperation(operation,"OnlineDisksPrepared",payload);
+    }
+    if(::ReadAllTextFromUtf8TextFile(ConfigurationPath)!=expected)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    beginCut();
+    for(auto& disk:payload["CreatedDisks"])
+    {
+        confirmCut();auto parent=Absolute(disk.at("Parent").get<std::string>()),child=Absolute(disk.at("Child").get<std::string>());
+        BindOnlineCheckpointDiskChild(parent,child,ParseDisk(disk.at("ParentInfo")),ParseDisk(disk.at("ChildInfo")));
+        disk["ParentInfo"]=DiskInfo(QueryCheckpointDisk(parent));
+        // The durable Attempted marker deliberately precedes HCS. A crash in
+        // this interval is ambiguous and recovery must not guess a backing path.
+        disk["PivotState"]="Attempted";operation=Store.AdvanceOperation(operation,"PivotingOnlineDisk",payload);
+        confirmCut();pivot(next.ScsiDevices[disk.at("DeviceIndex").get<std::size_t>()]);
+        disk["PivotState"]="Confirmed";operation=Store.AdvanceOperation(operation,"OnlineDiskPivoted",payload);
+        confirmCut();
+    }
+    confirmCut();finishCut();payload["CutConfirmed"]=true;
+    auto disks=payload.at("CreatedDisks");
+    auto record=Json{{"Id",id},{"ParentId",catalog.Value.value("CurrentParentId",std::string())},{"Name",name},{"CreatedUtc",Time()},
+        {"Mode","Production"},{"Automatic",policy.Automatic},{"Consistency","GuestQuiesced"},
+        {"Configuration",Json::parse(SerializeConfiguration(frozen))},{"Disks",disks}};
+    payload["NextConfiguration"]=Json::parse(SerializeConfiguration(next));payload["Checkpoint"]=record;
+    operation=Store.AdvanceOperation(operation,"OnlineCutConfirmed",payload);
+    CheckpointArtifactStore::Guard publication;PublishConfiguration(ConfigurationPath,expected,next);
+    operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
+    auto updated=catalog.Value;updated["Checkpoints"].push_back(record);updated["CurrentParentId"]=id;updated["ActiveDisks"]=disks;
+    auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated));
+    return {id,published.Value,std::move(next)};
+}
+
 NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreStopped(std::string const& requested,std::optional<std::uint64_t> revision)
 {
     auto id=NormalizeCheckpointTreeId(requested);auto expected=::ReadAllTextFromUtf8TextFile(ConfigurationPath);
@@ -308,6 +385,20 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
     if(kind=="Consolidate")return RecoverNativeCheckpointConsolidationStopped(ConfigurationPath,revision);
     if(kind=="RemoveGraph")return RecoverNativeCheckpointGraphStopped(ConfigurationPath,
         revision.value_or(catalog.Value.at("Revision").get<std::uint64_t>()));
+    if(payload.value("OnlineCapture",false))
+    {
+        bool attempted=false;
+        for(auto const& disk:payload.at("CreatedDisks"))
+        {
+            auto state=disk.value("PivotState",std::string());
+            if(state=="Attempted")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_RECOVERY_FAILURE),
+                L"An online disk pivot has an unknown result. Retain all files and obtain authoritative attachment evidence before recovery.");
+            attempted=attempted||state=="Confirmed";
+        }
+        if(attempted&&(!payload.value("CutConfirmed",false)||!payload.contains("NextConfiguration")))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_RECOVERY_FAILURE),
+                L"The online multi-disk cut was not confirmed. Its journal and files were retained; no consistent checkpoint was published.");
+    }
     auto before=payload.at("ExpectedConfigurationContent").get<std::string>();
     auto beforeConfig=DeserializeConfiguration(before);
     if(beforeConfig.Name!=current.Name)throw winrt::hresult_access_denied(L"Recovery VM identity changed.");

@@ -15,6 +15,107 @@
 #pragma comment(lib,"bcrypt.lib")
 #include <chrono>
 #include <exception>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include "HcsNamespaceApi.h"
+
+namespace
+{
+    // This is failure containment, not a cancellation mechanism or a hard real-
+    // time guarantee. A successful production result still requires fresh guest
+    // freeze evidence after every pivot and after the complete multi-disk cut.
+    class OnlineCheckpointDeadlineGuard
+    {
+        using Clock=std::chrono::steady_clock;
+        NanaBox::HcsSystem System;
+        NanaBox::HcsOperation PauseOperation,TerminateOperation;
+        std::mutex Gate;std::condition_variable Wake;std::thread Worker;
+        Clock::time_point At{};bool Armed=false,Done=false,Fired=false;
+        bool Paused=false,Terminated=false;
+        static HRESULT Observe(HCS_OPERATION operation,DWORD timeout)noexcept
+        {
+            PWSTR result=nullptr;auto status=::HcsWaitForOperationResult(operation,timeout,&result);
+            if(result)::LocalFree(result);return status;
+        }
+        void Run()noexcept
+        {
+            {
+                std::unique_lock lock(Gate);
+                for(;;)
+                {
+                    if(Done)return;
+                    if(!Armed){Wake.wait(lock);continue;}
+                    if(Clock::now()<At){Wake.wait_until(lock,At);continue;}
+                    Fired=true;break;
+                }
+            }
+            // Independent operations and an independently opened, epoch-checked
+            // system handle are retained until every accepted request is terminal.
+            // A wait timeout never closes an in-flight operation or claims that
+            // the concurrent attachment modification has been cancelled.
+            auto pause=::HcsPauseComputeSystem(System.get(),PauseOperation.get(),nullptr);
+            PauseAccepted=SUCCEEDED(pause);
+            if(PauseAccepted)
+            {
+                pause=Observe(PauseOperation.get(),1500);
+                if(SUCCEEDED(pause)){Paused=true;return;}
+            }
+            auto terminate=::HcsTerminateComputeSystem(System.get(),TerminateOperation.get(),nullptr);
+            if(SUCCEEDED(terminate))Terminated=SUCCEEDED(Observe(TerminateOperation.get(),INFINITE));
+            // Observe again even if the bounded wait returned a terminal error;
+            // repeat observation is safe, abandoning a pending pause is not.
+            // HcsPauseComputeSystem returning failure did not accept a request.
+            if(PauseAccepted) (void)Observe(PauseOperation.get(),INFINITE);
+        }
+        bool PauseAccepted=false;
+    public:
+        OnlineCheckpointDeadlineGuard(std::string const& kernelName,std::string const& namespaceId,
+            std::string const& owner,std::string const& epoch)
+        {
+            winrt::check_hresult(NanaBox::HcsNamespaceApi::Instance().Open(namespaceId,kernelName,System.put()));
+            NanaBox::HcsOperation query(::HcsCreateOperation(nullptr,nullptr));winrt::check_pointer(query.get());
+            winrt::check_hresult(::HcsGetComputeSystemProperties(System.get(),query.get(),nullptr));
+            PWSTR raw=nullptr;auto status=::HcsWaitForOperationResult(query.get(),INFINITE,&raw);
+            std::wstring content=raw?raw:L"";if(raw)::LocalFree(raw);winrt::check_hresult(status);
+            auto properties=nlohmann::json::parse(winrt::to_string(content));
+            if(properties.at("Owner").get<std::string>()!=owner||
+                NanaBox::CanonicalNativeCheckpointId(properties.at("RuntimeId").get<std::string>())!=NanaBox::CanonicalNativeCheckpointId(epoch))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The checkpoint deadline guard opened a different runtime owner.");
+            PauseOperation.attach(::HcsCreateOperation(nullptr,nullptr));winrt::check_pointer(PauseOperation.get());
+            TerminateOperation.attach(::HcsCreateOperation(nullptr,nullptr));winrt::check_pointer(TerminateOperation.get());
+            Worker=std::thread([this]{Run();});
+        }
+        ~OnlineCheckpointDeadlineGuard(){StopAndJoin();}
+        OnlineCheckpointDeadlineGuard(OnlineCheckpointDeadlineGuard const&)=delete;
+        OnlineCheckpointDeadlineGuard& operator=(OnlineCheckpointDeadlineGuard const&)=delete;
+        void Update(Clock::time_point deadline)
+        {
+            std::lock_guard lock(Gate);if(Fired||Done)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            auto next=deadline-std::chrono::seconds(3);if(!Armed||next<At)At=next;
+            Armed=true;Wake.notify_one();
+        }
+        void RequireSafe()
+        {
+            std::lock_guard lock(Gate);
+            if(Fired||(Armed&&Clock::now()>=At))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+                L"The online checkpoint reached its host safety deadline.");
+        }
+        void FinishCut()
+        {
+            {std::lock_guard lock(Gate);if(Fired||(Armed&&Clock::now()>=At))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT));Done=true;Wake.notify_one();}
+            if(Worker.joinable())Worker.join();
+        }
+        void StopAndJoin()noexcept
+        {
+            {std::lock_guard lock(Gate);Done=true;Wake.notify_one();}
+            if(Worker.joinable())Worker.join();
+        }
+        bool PauseConfirmed()const noexcept{return Paused;}
+        bool TerminationConfirmed()const noexcept{return Terminated;}
+    };
+}
 
 nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
 {
@@ -41,7 +142,6 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
         this->m_Configuration.AdditionalHcsSettings.empty();
     for(auto const& disk:this->m_Configuration.ScsiDevices)
         if(disk.Type==ScsiDeviceType::PhysicalDevice)capabilities.SavedState=false;
-    if(running&&!exited)throw winrt::hresult_invalid_argument(L"Recreated runtime exit handling is required.");
     if(name.empty()||name.size()>4096||name.find('\0')!=std::string::npos)
         throw winrt::hresult_invalid_argument(L"Enter a valid checkpoint name.");
     NativeCheckpointCoordinator coordinator(this->m_ConfigurationFilePath);
@@ -52,7 +152,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
     CheckpointCatalogStore metadata(this->m_ConfigurationFilePath);
     CheckpointStorageLocation storage(this->m_ConfigurationFilePath,policy.Location,metadata.Directory());
     std::string guestKind;
-    if(running&&!paused&&capabilities.SavedState&&policy.Mode==CheckpointMode::Production)
+    if(running&&!paused&&this->m_Configuration.AdditionalHcsSettings.empty()&&policy.Mode==CheckpointMode::Production)
     {
         try
         {
@@ -67,7 +167,8 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
         catch(...){if(!policy.FallbackToStandard)throw;}
     }
     auto plan=PlanCheckpointCapture(policy,running,capabilities);
-    if(running)
+    if(running&&plan.CaptureMemory&&!exited)throw winrt::hresult_invalid_argument(L"Recreated runtime exit handling is required.");
+    if(running&&plan.CaptureMemory)
     {
         if(this->m_Configuration.MemorySize>UINT64_MAX/(1024ull*1024))throw winrt::hresult_invalid_argument();
         // Saving continuation RAM follows immediately after production freeze.
@@ -75,7 +176,8 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
         RequireCheckpointAvailableSpace(::GetAbsolutePath(L"NanaBox.CheckpointSpaceProbe.vmrs"),this->m_Configuration.MemorySize*1024ull*1024);
     }
     std::unique_ptr<CheckpointGuestLease> lease;
-    bool thawRequired=false;
+    std::unique_ptr<OnlineCheckpointDeadlineGuard> deadlineGuard;
+    bool thawRequired=false,unsafeOnlinePivot=false;
     auto thaw=[&]()
     {
         if(!thawRequired||!lease||lease->Token().empty())return;
@@ -92,9 +194,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
         // Failure is already reported to the caller. Make a final recovery
         // attempt when CPUs are available; the guest watchdog remains active
         // when an incomplete save prevents a round trip.
-        if(thawRequired&&this->m_VirtualMachineRunning&&!this->m_PowerTransitionPending)try{thaw();}catch(...){}
+        if(!unsafeOnlinePivot&&thawRequired&&this->m_VirtualMachineRunning&&!this->m_PowerTransitionPending)try{thaw();}catch(...){}
     });
-    if(plan.QuiesceGuest)
+    auto freezeGuest=[&]()
     {
         std::array<UCHAR,32> random{};
         winrt::check_hresult(HRESULT_FROM_NT(::BCryptGenRandom(nullptr,random.data(),static_cast<ULONG>(random.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)));
@@ -108,7 +210,73 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
         thawRequired=true;lease->AcceptFreeze(response,std::chrono::steady_clock::now());
         auto checkStarted=std::chrono::steady_clock::now();
         lease->AcceptActiveStatus(CheckGuestCheckpointLease(winrt::guid(this->m_VirtualMachineGuid),epoch,nonce,lease->Token()),checkStarted);
-        this->SetPaused(true);lease->RequireCutBudget();
+        lease->RequireCutBudget();
+        if(deadlineGuard)deadlineGuard->Update(lease->Deadline());
+    };
+    if(running&&plan.QuiesceGuest)
+    {
+        if(progress)progress("Preparing online production checkpoint disks");
+        auto generation=this->m_VirtualMachineGeneration;
+        deadlineGuard=std::make_unique<OnlineCheckpointDeadlineGuard>(
+            this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name),
+            this->m_Configuration.HcsIdentity.NamespaceId,this->m_Configuration.Name,this->m_VirtualMachineGuid);
+        auto verifyOwner=[&]()
+        {
+            if(!this->m_VirtualMachineRunning||this->m_VirtualMachinePaused||this->m_PowerTransitionPending||
+                !this->m_VirtualMachine||this->m_VirtualMachineGeneration!=generation)
+                throw winrt::hresult_illegal_method_call(L"The online checkpoint runtime owner changed.");
+            deadlineGuard->RequireSafe();lease->RequireCutBudget();
+            auto callStarted=std::chrono::steady_clock::now();
+            lease->AcceptActiveStatus(CheckGuestCheckpointLease(winrt::guid(this->m_VirtualMachineGuid),
+                lease->OriginalEpoch(),lease->Nonce(),lease->Token()),callStarted);
+            deadlineGuard->Update(lease->Deadline());deadlineGuard->RequireSafe();
+        };
+        NativeCheckpointResult online;
+        try
+        {
+            online=coordinator.CaptureRunningProduction(name,policy,this->m_PersistedConfigurationContent,
+                this->m_VirtualMachineGuid,generation,freezeGuest,
+                [&](ScsiDeviceConfiguration const& disk)
+                {
+                    verifyOwner();unsafeOnlinePivot=true;
+                    ComputeSystemUpdateScsiDevice(this->m_VirtualMachine,disk);
+                    verifyOwner();
+                },verifyOwner,[&]{deadlineGuard->FinishCut();},revision);
+            // Publication is durable before any guest is allowed to thaw.
+            auto content=std::string("\xEF\xBB\xBF")+SerializeConfiguration(online.Configuration);
+            if(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath)!=content)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            this->m_Configuration=online.Configuration;this->m_PersistedConfigurationContent=std::move(content);
+            unsafeOnlinePivot=false;thaw();
+        }
+        catch(...)
+        {
+            deadlineGuard->StopAndJoin();
+            if(deadlineGuard->PauseConfirmed())
+            {
+                this->m_VirtualMachinePaused=true;
+                // Preserve the original capture error if presentation or mirror
+                // bookkeeping fails while adopting independently confirmed pause.
+                try{if(this->m_MirroredNetworking)this->m_MirroredNetworking->PauseSynchronization();}catch(...){}
+                try{this->m_Presence.Publish(this->m_ConfigurationFilePath,this->m_Configuration.Name,this->m_VirtualMachineGuid,"Paused");}catch(...){}
+            }
+            if(deadlineGuard->TerminationConfirmed())this->m_PowerTransitionPending=true;
+            if(unsafeOnlinePivot)
+            {
+                // HCS can fail after accepting a modification. Never roll back
+                // a potentially writable child, or guess which attachment won.
+                // Best-effort pause contains failure; it cannot guarantee that
+                // the guest watchdog has not already thawed. Retain the journal
+                // without publishing any consistency claim or guessing a disk.
+                try{if(this->m_VirtualMachineRunning&&!this->m_VirtualMachinePaused&&!this->m_PowerTransitionPending)this->SetPaused(true);}catch(...)
+                {try{this->ForcePowerOff();}catch(...){}}
+            }
+            throw;
+        }
+        return {{"Success",true},{"Id",online.Id},{"RequestedMode","Production"},{"ActualMode","Production"},
+            {"FellBackToStandard",false},{"CapturedMemory",false},{"GuestQuiesced",true},
+            {"ArtifactMaintenancePending",online.Catalog.value("ArtifactMaintenancePending",false)},
+            {"Catalog",std::move(online.Catalog)}};
     }
     if(running)
     {

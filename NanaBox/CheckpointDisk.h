@@ -27,6 +27,14 @@ namespace NanaBox
         std::wstring const& ParentPath, std::wstring const& NewChildPath,
         bool ProtectedArtifact = false);
 
+    // Prepare against a private staging parent; bind only during the freeze.
+    CheckpointDiskInformation PrepareOnlineCheckpointDiskChild(
+        std::wstring const& ParentPath, std::wstring const& StagingParentPath,
+        std::wstring const& ChildPath);
+    void BindOnlineCheckpointDiskChild(std::wstring const& ParentPath,
+        std::wstring const& ChildPath, CheckpointDiskInformation const& ExpectedParent,
+        CheckpointDiskInformation const& ExpectedChild);
+
     enum class CheckpointDiskMergeResult { Complete, WaitingForSpace };
 
     // Only for a detached, exclusively owned chain whose parent is no longer

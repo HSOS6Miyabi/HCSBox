@@ -84,6 +84,10 @@ namespace NanaBox
             if(!Confirmed||!StatusConfirmed||Clock::now()+std::chrono::milliseconds(500)>=Expires)
                 throw std::runtime_error("The guest freeze lease has insufficient cut budget");
         }
+        Clock::time_point Deadline()const
+        {
+            RequireCutBudget();return Expires;
+        }
         void AcceptThaw(nlohmann::json const& reply)
         {
             if(!reply.is_object()||!reply.at("Thawed").is_boolean()||!reply.at("Thawed").get<bool>())

@@ -6,6 +6,7 @@
 #include <virtdisk.h>
 #include <vector>
 #include <cstddef>
+#include <filesystem>
 #pragma comment(lib, "virtdisk.lib")
 
 namespace
@@ -144,6 +145,53 @@ NanaBox::CheckpointDiskInformation NanaBox::CreateCheckpointDiskChild(
         throw winrt::hresult_error(E_FAIL, L"The checkpoint differencing disk identity could not be verified.");
     Verified = true;
     return After;
+}
+
+NanaBox::CheckpointDiskInformation NanaBox::PrepareOnlineCheckpointDiskChild(
+    std::wstring const& ParentPath,std::wstring const& StagingParentPath,std::wstring const& ChildPath)
+{
+    auto parent=QueryCheckpointDisk(ParentPath);
+    if(parent.StorageType!=VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)
+        throw winrt::hresult_not_implemented(L"Online checkpoints require VHDX virtual disks.");
+    VIRTUAL_STORAGE_TYPE type{VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT};
+    CREATE_VIRTUAL_DISK_PARAMETERS parameters{};parameters.Version=CREATE_VIRTUAL_DISK_VERSION_2;
+    parameters.Version2.MaximumSize=parent.VirtualSize;parameters.Version2.SectorSizeInBytes=parent.SectorSize;
+    auto source=OpenInformation(::GetAbsolutePath(ParentPath));
+    parameters.Version2.PhysicalSectorSizeInBytes=Information(source.get(),GET_VIRTUAL_DISK_INFO_VHD_PHYSICAL_SECTOR_SIZE).VhdPhysicalSectorSize;
+    CheckpointArtifacts::CreationSecurity security;HANDLE raw=nullptr;
+    winrt::check_hresult(HRESULT_FROM_WIN32(::CreateVirtualDisk(&type,StagingParentPath.c_str(),VIRTUAL_DISK_ACCESS_NONE,
+        security.Descriptor,CREATE_VIRTUAL_DISK_FLAG_NONE,0,&parameters,nullptr,&raw)));
+    winrt::handle staging(raw);staging.close();
+    return CreateCheckpointDiskChild(StagingParentPath,ChildPath,true);
+}
+
+void NanaBox::BindOnlineCheckpointDiskChild(std::wstring const& ParentPath,std::wstring const& ChildPath,
+    CheckpointDiskInformation const& ExpectedParent,CheckpointDiskInformation const& ExpectedChild)
+{
+    auto parentPath=::GetAbsolutePath(ParentPath),childPath=::GetAbsolutePath(ChildPath);
+    auto parent=QueryCheckpointDisk(parentPath),child=QueryCheckpointDisk(childPath);
+    if(parent.BackingIdentity!=ExpectedParent.BackingIdentity||parent.VirtualSize!=ExpectedParent.VirtualSize||
+        parent.SectorSize!=ExpectedParent.SectorSize||child.BackingIdentity!=ExpectedChild.BackingIdentity||
+        child.VirtualSize!=parent.VirtualSize||child.SectorSize!=parent.SectorSize||
+        parent.StorageType!=VIRTUAL_STORAGE_TYPE_DEVICE_VHDX||child.StorageType!=VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Online checkpoint backing identity changed.");
+    if(parent.BackingIdentity.substr(0,parent.BackingIdentity.find(':'))!=child.BackingIdentity.substr(0,child.BackingIdentity.find(':')))
+        throw winrt::hresult_not_implemented(L"Online checkpoint disk children must be on their parent's volume.");
+    auto relative=std::filesystem::path(parentPath).lexically_relative(std::filesystem::path(childPath).parent_path()).wstring();
+    if(relative.empty()||std::filesystem::path(relative).is_absolute())throw winrt::hresult_invalid_argument();
+    VIRTUAL_STORAGE_TYPE type{VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT};
+    OPEN_VIRTUAL_DISK_PARAMETERS open{};open.Version=OPEN_VIRTUAL_DISK_VERSION_2;
+    open.Version2.GetInfoOnly=FALSE;open.Version2.ReadOnly=FALSE;HANDLE raw=nullptr;
+    winrt::check_hresult(HRESULT_FROM_WIN32(::OpenVirtualDisk(&type,childPath.c_str(),VIRTUAL_DISK_ACCESS_NONE,
+        OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS,&open,&raw)));
+    winrt::handle disk(raw);SET_VIRTUAL_DISK_INFO locator{};locator.Version=SET_VIRTUAL_DISK_INFO_PARENT_LOCATOR;
+    locator.ParentLocator.LinkageId=parent.Identifier;locator.ParentLocator.ParentFilePath=relative.c_str();
+    winrt::check_hresult(HRESULT_FROM_WIN32(::SetVirtualDiskInformation(disk.get(),&locator)));
+    disk.close();
+    auto bound=OpenInformation(childPath);
+    if(BackingFile(ResolvedParent(bound.get())).Identity!=parent.BackingIdentity||
+        winrt::guid(Information(bound.get(),GET_VIRTUAL_DISK_INFO_PARENT_IDENTIFIER).ParentIdentifier)!=parent.Identifier)
+        throw winrt::hresult_error(E_FAIL,L"Online checkpoint parent linkage verification failed.");
 }
 
 NanaBox::CheckpointDiskMergeResult NanaBox::MergeDetachedCheckpointChildIntoParent(

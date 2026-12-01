@@ -39,15 +39,40 @@ class Store
         return result;
     }
 public:
+    std::filesystem::path const& RootPath() const { return Root; }
     Store()
     {
         HostCpuGroups::RequireAdministrator();
         PWSTR raw = nullptr;
         winrt::check_hresult(::SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT, nullptr, &raw));
         struct Free { PWSTR Value; ~Free() { ::CoTaskMemFree(Value); } } free{raw};
-        Root = std::filesystem::path(raw) / L"NanaBox.HcsLayers";
+        auto legacy=std::filesystem::path(raw)/L"NanaBox.HcsLayers";
+        PWSTR programs=nullptr;
+        winrt::check_hresult(::SHGetKnownFolderPath(FOLDERID_ProgramFiles,KF_FLAG_DEFAULT,nullptr,&programs));
+        Free freePrograms{programs};
+        auto fallback=std::filesystem::path(programs)/L"NanaBox.HcsLayers";
+        auto exists=[](std::filesystem::path const& path)
+        {
+            if(::GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES)return true;
+            auto error=::GetLastError();
+            if(error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND)return false;
+            winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+        };
+        auto legacyExists=exists(legacy),fallbackExists=exists(fallback);
+        if(legacyExists&&fallbackExists)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME),L"Multiple HCS layer stores exist; resolve their ownership before continuing.");
+        Root=fallbackExists?fallback:legacy;
         (void)CheckpointArtifacts::Canonical(winrt::to_string(Root.wstring()));
-        Ancestors = CheckpointArtifacts::PinAncestors(Root);
+        try { Ancestors=CheckpointArtifacts::PinAncestors(Root); }
+        catch(winrt::hresult_error const& error)
+        {
+            // Select a safe location for a NEW store only. An existing store
+            // is never hidden, migrated or repaired by changing ancestor ACLs.
+            if(error.code()!=E_ACCESSDENIED||legacyExists||fallbackExists)throw;
+            Root=fallback;
+            (void)CheckpointArtifacts::Canonical(winrt::to_string(Root.wstring()));
+            Ancestors=CheckpointArtifacts::PinAncestors(Root);
+        }
         CreateDirectory(Root);
         RootPin = RuntimeStorage::RequireProtectedStorage(Root);
         CheckpointArtifacts::CreationSecurity security;

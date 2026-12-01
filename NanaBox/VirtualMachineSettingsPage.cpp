@@ -1525,6 +1525,15 @@ namespace winrt::NanaBox::implementation
             if (auto Page = Weak.get())
             {
                 Page->m_NavigationAccessibilityBound = false;
+                // Test-mode initial presentation only. This does not invoke
+                // controls, dispatch backend operations or affect normal editors.
+                // RebuildNavigation resolves the identifier against real nodes.
+                if(Page->m_HostOperations->ReportTestResult)
+                {
+                    wchar_t initialPage[128]{};
+                    auto length=::GetEnvironmentVariableW(L"NANABOX_TEST_INITIAL_SETTINGS_PAGE",initialPage,ARRAYSIZE(initialPage));
+                    if(length&&length<ARRAYSIZE(initialPage))Page->m_SelectedNavigation=initialPage;
+                }
                 Page->RebuildNavigation();
             }
         });

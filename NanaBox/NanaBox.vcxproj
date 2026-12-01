@@ -491,6 +491,9 @@
     <ClInclude Include="HcsLayerCatalog.h" />
     <ClInclude Include="HcsLayerStore.h" />
     <ClInclude Include="HcsLayerManagement.h" />
+    <ClInclude Include="HcsLayerDiskManagement.h" />
+    <ClInclude Include="HcsLayerCommand.h" />
+    <ClInclude Include="HcsLayerVirtualDisk.h" />
     <ClInclude Include="HcsLayerView.h" />
     <ClInclude Include="HcnGuestNetworkNotifications.h" />
     <ClInclude Include="HcnGuestNetworkNotificationRelay.h" />

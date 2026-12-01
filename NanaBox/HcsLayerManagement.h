@@ -2,6 +2,7 @@
 #pragma once
 #include "HcsLayerApi.h"
 #include "HcsLayerStore.h"
+#include "HcsLayerDiskManagement.h"
 
 namespace NanaBox::HcsLayers
 {
@@ -10,6 +11,12 @@ namespace NanaBox::HcsLayers
 inline nlohmann::json Execute(nlohmann::json const& input)
 {
     using Json = nlohmann::json;
+    if(input.is_object()&&input.contains("Action")&&input.at("Action").is_string())
+    {
+        auto action=input.at("Action").get<std::string>();
+        if(action=="HcsLayerVirtualDiskList"||action=="HcsLayerCreateVirtualDisk"||action=="HcsLayerFormatVirtualDisk"||action=="HcsLayerDeleteVirtualDisk")
+            return ExecuteDisk(input);
+    }
     auto request = Parse(input);
     HostCpuGroups::RequireAdministrator();
     Api api;

@@ -160,10 +160,10 @@ inline std::string Read(HANDLE file)
     }
     return text;
 }
-inline void Write(HANDLE file, nlohmann::json const &value)
+inline void Write(HANDLE file, nlohmann::json const &value,std::size_t maximum=1024*1024)
 {
     auto text = value.dump(2) + "\n";
-    if (text.size() > 1024 * 1024)
+    if (text.size() > maximum)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW));
     LARGE_INTEGER zero{};
     winrt::check_bool(::SetFilePointerEx(file, zero, nullptr, FILE_BEGIN));

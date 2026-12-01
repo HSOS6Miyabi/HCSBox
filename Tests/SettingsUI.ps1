@@ -230,9 +230,45 @@ function Select-Tab([string]$id) {
     } while ([DateTime]::UtcNow -lt $until)
     throw "Selected settings section did not appear: $id"
 }
-function Select-Choice([string]$id,[string]$choice) {
+function Show-ComboBox([string]$id) {
     $e = Find-Control $id
     Scroll $e
+    # XAML ComboBox peers can report IsOffscreen=false even when a section's
+    # ScrollViewer clips the entire control, and may not expose ScrollItemPattern.
+    # An off-viewport Expand() can then leave the dropdown closed. Check the
+    # actual viewport before expanding, scanning once from the top if needed.
+    $ancestor = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($e)
+    while ($null -ne $ancestor) {
+        $viewportScroll = $null
+        if ($ancestor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$viewportScroll) -and
+            $viewportScroll.Current.VerticallyScrollable) {
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            $scanStarted = $false
+            do {
+                $e = Find-Control $id
+                $bounds = $e.Current.BoundingRectangle
+                $viewport = $ancestor.Current.BoundingRectangle
+                if (-not $e.Current.IsOffscreen -and $bounds.Height -gt 0 -and $viewport.Height -gt 0 -and
+                    $bounds.Top -ge $viewport.Top -and $bounds.Bottom -le $viewport.Bottom) { return $e }
+                if (-not $scanStarted) {
+                    $viewportScroll.SetScrollPercent(-1,0)
+                    $scanStarted = $true
+                } elseif ($viewportScroll.Current.VerticalScrollPercent -lt 100) {
+                    $step = [Math]::Max(1,$viewportScroll.Current.VerticalViewSize * 0.5)
+                    $next = [Math]::Min(100,$viewportScroll.Current.VerticalScrollPercent + $step)
+                    $viewportScroll.SetScrollPercent(-1,$next)
+                } else { break }
+                Start-Sleep -Milliseconds 80
+            } while ([DateTime]::UtcNow -lt $deadline)
+            throw "ComboBox did not enter its scroll viewport: $id; Bounds=$bounds; Viewport=$viewport"
+        }
+        $ancestor = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($ancestor)
+    }
+    return $e
+}
+function Select-Choice([string]$id,[string]$choice) {
+    if ([string]::IsNullOrWhiteSpace($choice)) { throw "ComboBox choice ID is empty: $id" }
+    $e = Show-ComboBox $id
     $expand = Pattern $e ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $expand.Expand()
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
@@ -284,6 +320,9 @@ function Select-Choice([string]$id,[string]$choice) {
             $candidates,[Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllLines((Join-Path $OutputDirectory 'missing-combo-choice-scrollables.txt'),
             $scrollables,[Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllLines((Join-Path $OutputDirectory 'missing-combo-choice-context.txt'),@(
+            "Control=$id", "Choice=$choice", "ExpandState=$($expand.Current.ExpandCollapseState)",
+            "Bounds=$($e.Current.BoundingRectangle)", "Offscreen=$($e.Current.IsOffscreen)"),[Text.UTF8Encoding]::new($false))
         throw "ComboBox choice unavailable after bounded wait: $id / $choice; candidate item evidence: missing-combo-choice-items.txt"
     }
     Scroll $item

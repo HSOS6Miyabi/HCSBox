@@ -57,7 +57,9 @@ namespace NanaBox::GuestLinux
         result["CompiledLibc"]="non-glibc";
 #endif
         result["ShutdownConfirmed"]=false;
-        if(includeDeviceDiagnostics)result["DeviceCapabilities"]=Devices::Inspect();return result;
+        if (includeDeviceDiagnostics)
+            result["DeviceCapabilities"] = Devices::Inspect();
+        return result;
     }
 }
 #endif

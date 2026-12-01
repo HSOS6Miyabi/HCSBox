@@ -25,6 +25,7 @@ class FilesystemInstallerSandbox:
             self.system / "etc/systemd/system",
             self.system / "var/lib/nanabox-gns/exchange",
             self.system / "usr/local/bin",
+            self.system / "run/systemd/system",
             self.system / "run/nanabox-gns",
             self.system / "tmp",
             self.source,
@@ -43,9 +44,10 @@ class FilesystemInstallerSandbox:
                 "/var/lib/nanabox-gns": self.posix_path(self.system / "var/lib/nanabox-gns"),
                 "/var": self.posix_path(self.system / "var"),
                 "/usr/local/bin": self.posix_path(self.system / "usr/local/bin"),
+                "/run/systemd/system": self.posix_path(self.system / "run/systemd/system"),
                 "/run/nanabox-gns": self.posix_path(self.system / "run/nanabox-gns"),
             }
-            roots = re.compile(r"/(?:etc/systemd/system|etc/systemd|etc|opt/nanabox-gns|opt|var/lib/nanabox-gns|var|usr/local/bin|run/nanabox-gns)(?=/|\s|$|[\"'])")
+            roots = re.compile(r"/(?:etc/systemd/system|etc/systemd|etc|opt/nanabox-gns|opt|var/lib/nanabox-gns|var|usr/local/bin|run/systemd/system|run/nanabox-gns)(?=/|\s|$|[\"'])")
             original = roots.sub(lambda match: replacements[match.group(0)], original)
             copied = self.source / name
             with copied.open("w", encoding="utf-8", newline="\n") as stream:
@@ -87,8 +89,11 @@ case "$1" in
     cat)
         case " ${INSTALL_TEST_SERVICES:-} " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac ;;
     show)
-        [ -n "${INSTALL_TEST_FRAGMENT:-}" ] && printf '%s\n' "$INSTALL_TEST_FRAGMENT"
-        exit 0 ;;
+        case "$2" in
+            --property=FragmentPath) printf 'FragmentPath=%s\n' "${INSTALL_TEST_FRAGMENT:-}" ;;
+            --property=DropInPaths) printf 'DropInPaths=%s\n' "${INSTALL_TEST_DROPIN_PATHS:-}" ;;
+            *) exit 1 ;;
+        esac ;;
     is-active)
         [ -f "$INSTALL_TEST_ACTIVE_FILE" ] || exit 1
         while IFS= read -r service; do [ "$service" = "$3" ] && exit 0; done < "$INSTALL_TEST_ACTIVE_FILE"
@@ -224,8 +229,14 @@ class InstallLinuxGuestTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / "GuestTool" / "InstallLinuxGuest.sh"
         with tempfile.TemporaryDirectory(prefix="nanabox-install-test-") as directory:
             root = Path(directory)
+            systemd_runtime = root / "run/systemd/system"
+            systemd_runtime.mkdir(parents=True)
             installer = root / "InstallLinuxGuest.sh"
-            shutil.copyfile(source, installer)
+            installer.write_text(
+                source.read_text(encoding="utf-8").replace(
+                    "/run/systemd/system", str(systemd_runtime)),
+                encoding="utf-8",
+            )
             commands = root / "bin"
             commands.mkdir()
             calls = root / "calls"

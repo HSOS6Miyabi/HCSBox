@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <initializer_list>
+#include <string>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>

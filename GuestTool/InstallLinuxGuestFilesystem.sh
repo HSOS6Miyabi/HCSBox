@@ -1,6 +1,17 @@
 #!/bin/sh
 # Run inside a Linux guest with systemd, after installing the core GuestTool.
 set -eu
+systemd_property() (
+    property=$1
+    unit_name=$2
+    case "$property" in FragmentPath) ;; *) return 1 ;; esac
+    output=$(systemctl show --property="$property" "$unit_name") || return 1
+    case "$output" in "$property="*) ;; *) return 1 ;; esac
+    value=${output#*=}
+    case "$value" in *'
+'*) return 1 ;; esac
+    printf '%s\n' "$value"
+)
 if [ "$(id -u)" -ne 0 ]; then echo 'Run as root inside the guest.' >&2; exit 1; fi
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 executable="$source_dir/nanabox-guest-files"
@@ -49,7 +60,7 @@ if [ -e "$unit" ] && ! grep -Fxq "$marker" "$unit"; then
     echo 'The filesystem service unit belongs to another installation.' >&2; exit 1
 fi
 # Refuse a differently located service rather than stopping a foreign unit.
-fragment=$(systemctl show --property=FragmentPath --value nanabox-guest-files.service 2>/dev/null || true)
+fragment=$(systemd_property FragmentPath nanabox-guest-files.service) || { echo 'Cannot establish the systemd service identity.' >&2; exit 1; }
 if [ -n "$fragment" ] && [ "$fragment" != "$unit" ]; then
     echo 'The filesystem service name is already used by another unit.' >&2; exit 1
 fi

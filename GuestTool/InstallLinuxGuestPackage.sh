@@ -3,6 +3,20 @@
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+# systemd 219 does not implement `show --value`. Preserve the command status
+# and require exactly one named property; an unsupported query is never proof
+# that a service name or its drop-ins are absent.
+systemd_property() (
+    property=$1
+    unit_name=$2
+    case "$property" in FragmentPath|DropInPaths) ;; *) return 1 ;; esac
+    output=$(systemctl show --property="$property" "$unit_name") || return 1
+    case "$output" in "$property="*) ;; *) return 1 ;; esac
+    value=${output#*=}
+    case "$value" in *'
+'*) return 1 ;; esac
+    printf '%s\n' "$value"
+)
 umask 077
 [ "$(id -u)" = 0 ] || { echo 'Run the guest package installer as root.' >&2; exit 1; }
 package=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -160,9 +174,9 @@ for service in "$unit" "$init"; do
     if [ -e "$service" ]; then regular "$service"; grep -Fxq '# Managed by NanaBox Guest Services v1' "$service" || { echo 'A foreign startup service uses this name.' >&2; exit 1; }; fi
 done
 if [ -e "$unit" ] && command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
-    fragment=$(systemctl show --property=FragmentPath --value nanabox-guest-bundle.service 2>/dev/null || true)
+    fragment=$(systemd_property FragmentPath nanabox-guest-bundle.service) || { echo 'Cannot establish the systemd service identity.' >&2; exit 1; }
     [ -z "$fragment" ] || [ "$fragment" = "$unit" ] || { echo 'The startup service name resolves to another unit.' >&2; exit 1; }
-    dropins=$(systemctl show --property=DropInPaths --value nanabox-guest-bundle.service 2>/dev/null || true)
+    dropins=$(systemd_property DropInPaths nanabox-guest-bundle.service) || { echo 'Cannot establish the systemd drop-in identity.' >&2; exit 1; }
     [ -z "$dropins" ] || { echo 'Preserve the customized startup drop-ins; resolve them before replacing this bundle.' >&2; exit 1; }
 fi
 if [ -e /run/nanabox-guest/state.json ] || [ -e /run/nanabox-guest/supervisor.lock ]; then

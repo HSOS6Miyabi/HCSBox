@@ -3,6 +3,17 @@
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+systemd_property() (
+    property=$1
+    unit_name=$2
+    case "$property" in FragmentPath|DropInPaths) ;; *) return 1 ;; esac
+    output=$(systemctl show --property="$property" "$unit_name") || return 1
+    case "$output" in "$property="*) ;; *) return 1 ;; esac
+    value=${output#*=}
+    case "$value" in *'
+'*) return 1 ;; esac
+    printf '%s\n' "$value"
+)
 [ "$(id -u)" = 0 ] || { echo 'Run as root inside the guest.' >&2; exit 1; }
 protected() {
     path=$1
@@ -29,9 +40,10 @@ done
 case "$backend" in
     systemd)
         [ -f "$unit" ] || { echo 'The owned systemd unit is missing.' >&2; exit 1; }
-        fragment=$(systemctl show --property=FragmentPath --value nanabox-guest-bundle.service)
+        fragment=$(systemd_property FragmentPath nanabox-guest-bundle.service) || { echo 'Cannot establish the systemd service identity.' >&2; exit 1; }
         [ "$fragment" = "$unit" ] || { echo 'The startup service resolves to another unit.' >&2; exit 1; }
-        [ -z "$(systemctl show --property=DropInPaths --value nanabox-guest-bundle.service)" ] || { echo 'Customized service drop-ins were retained; resolve them before uninstalling.' >&2; exit 1; } ;;
+        dropins=$(systemd_property DropInPaths nanabox-guest-bundle.service) || { echo 'Cannot establish the systemd drop-in identity.' >&2; exit 1; }
+        [ -z "$dropins" ] || { echo 'Customized service drop-ins were retained; resolve them before uninstalling.' >&2; exit 1; } ;;
     openrc|sysv) [ -f "$init" ] || { echo 'The owned init script is missing.' >&2; exit 1; } ;;
     manual) ;;
     *) echo 'Unknown startup backend; no service was stopped.' >&2; exit 1 ;;

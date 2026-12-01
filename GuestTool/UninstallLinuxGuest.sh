@@ -1,5 +1,16 @@
 #!/bin/sh
 set -eu
+systemd_property() (
+    property=$1
+    unit_name=$2
+    case "$property" in FragmentPath) ;; *) return 1 ;; esac
+    output=$(systemctl show --property="$property" "$unit_name") || return 1
+    case "$output" in "$property="*) ;; *) return 1 ;; esac
+    value=${output#*=}
+    case "$value" in *'
+'*) return 1 ;; esac
+    printf '%s\n' "$value"
+)
 if [ "$(id -u)" -ne 0 ]; then echo 'Run as root.' >&2; exit 1; fi
 if [ -e /etc/nanabox-guest/owner ] || [ -L /etc/nanabox-guest/owner ]; then
     portable_script=/opt/nanabox-gns/uninstall-guest-package
@@ -33,7 +44,7 @@ if systemctl cat nanabox-guest-files.service >/dev/null 2>&1; then
         ! grep -Fxq '# Managed by NanaBox Guest Filesystem' "$filesystem_unit"; then
         echo 'Refusing to remove an unrecognized guest filesystem service.' >&2; exit 1
     fi
-    fragment=$(systemctl show --property=FragmentPath --value nanabox-guest-files.service)
+    fragment=$(systemd_property FragmentPath nanabox-guest-files.service) || { echo 'Cannot establish the systemd service identity.' >&2; exit 1; }
     [ "$fragment" = "$filesystem_unit" ] || { echo 'Foreign guest filesystem service unit.' >&2; exit 1; }
     systemctl disable --now nanabox-guest-files.service
     rm -f -- "$filesystem_unit" /opt/nanabox-gns/nanabox-guest-files

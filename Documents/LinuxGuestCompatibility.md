@@ -110,6 +110,13 @@ shutdown checks require a separately authorized disposable guest.
 
 ## Reusable appliance installation profile
 
+The systemd installers read named `systemctl show` properties, so they also
+work with older managers such as systemd 219 that lack `show --value`.
+Service identity checks require a successful query with exactly one expected
+property. A failed query is not treated as an absent service, and existing
+foreign units or customized drop-ins remain protected during replacement and
+uninstallation. This compatibility does not supply missing kernel transports.
+
 The settings page's guest agent section can export a portable Linux installation
 profile. It contains only architecture, startup-manager selection and Boolean
 capability choices. It does not contain a VM identity, a host/guest path, network

@@ -17,6 +17,7 @@
 #endif
 #ifndef _WIN32
 #include "GuestLinuxRandom.h"
+#include "GuestLinuxCloseDescriptors.h"
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/random.h>
@@ -111,18 +112,7 @@ namespace NanaBox::GuestCheckpoint
             ::signal(SIGTERM,SIG_IGN);::signal(SIGINT,SIG_IGN);::signal(SIGPIPE,SIG_IGN);
             // Never inherit the integration listener, client socket, logging
             // descriptors or unrelated concurrent child-process pipes.
-#ifdef SYS_close_range
-            unsigned first=0;
-            for(size_t i=0;i<keepCount;++i)
-            {
-                auto preserved=static_cast<unsigned>(keep[i]);
-                if(first<preserved&&::syscall(SYS_close_range,first,preserved-1,0))::_exit(1);
-                first=preserved+1;
-            }
-            if(::syscall(SYS_close_range,first,~0u,0))::_exit(1);
-#else
-            (void)keep;(void)keepCount;::_exit(1);
-#endif
+            if(!NanaBox::GuestLinux::CloseDescriptors::CloseExcept(keep,keepCount))::_exit(1);
             std::array<bool,128> frozen{};auto deadline=Milliseconds()+lifetime;char response='E';bool complete=true;
             for(size_t i=0;i<count;++i)
             {

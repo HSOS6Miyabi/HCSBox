@@ -66,8 +66,23 @@ monotonic lease and parent pipe closure; service death therefore requests thaw.
 Only successfully frozen filesystems are thawed. A pre-existing foreign freeze is
 not accepted as this operation's success.
 
-Linux `close_range` support is required to isolate inherited descriptors. A kernel
-without it fails before the first freeze. A blocked freeze ioctl may exceed the
+Descriptor isolation prefers Linux `close_range`. If the syscall is unavailable
+at build time or returns `ENOSYS` (including on DSM's Linux 4.4 kernels), the child
+enumerates `/proc/self/fd` using raw `openat`/`getdents64`/`close` syscalls and a
+fixed stack buffer before any freeze. It preserves only the exact sorted mount
+and control-pipe descriptors, plus the enumeration descriptor until traversal
+finishes. It does not infer the highest open descriptor from `RLIMIT_NOFILE`;
+already-open descriptors above a lowered limit are also closed. A partial
+`close_range` pass can safely continue through this enumeration fallback.
+Permission errors, missing procfs, unavailable `getdents64`, malformed entries
+and descriptor-close failures reject the operation before the first freeze;
+errors other than `ENOSYS` from `close_range` are not silently bypassed.
+`GuestLinuxCloseDescriptors.h` exposes an operation-only `CloseExceptWith<Ops>`
+seam for syscall injection and disposable fork descriptor-isolation checks;
+the helper has no freeze operation. Such checks must never call `Freeze` or
+exercise `FIFREEZE`, and do not establish end-to-end checkpoint consistency.
+
+A blocked freeze ioctl may exceed the
 request budget; the host receives no success, the parent closes cancellation,
 and the independent helper remains responsible for thaw after that syscall
 finishes. It is not killed on timeout. Failed thaws are retried while retaining

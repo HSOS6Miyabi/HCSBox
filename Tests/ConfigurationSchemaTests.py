@@ -41,6 +41,23 @@ class ConfigurationSchemaTests(unittest.TestCase):
     def test_future_version_is_rejected(self):
         self.assert_invalid(vm_config(6))
 
+    def test_legacy_version_without_checkpoint_policy_remains_valid(self):
+        self.assert_valid(vm_config(4))
+
+    def test_checkpoint_policy_requires_version_five(self):
+        policy = {"Enabled": True, "Mode": "Production"}
+        self.assert_invalid(vm_config(4, CheckpointSettings=policy))
+        self.assert_valid(vm_config(5, CheckpointSettings=policy))
+
+    def test_physical_disk_identity_rejects_null_boolean_and_unsigned_overflow(self):
+        for identity in (None, True, 18446744073709551616):
+            with self.subTest(identity=identity):
+                self.assert_invalid(vm_config(5, ScsiDevices=[{
+                    "Type": "PhysicalDevice",
+                    "Path": r"\\.\PhysicalDrive7",
+                    "PhysicalDiskIdentity": identity,
+                }]))
+
     def test_dynamic_mac_with_last_observed_address_is_valid(self):
         self.assert_valid(vm_config(4, NetworkAdapters=[{
             "Connected": True,

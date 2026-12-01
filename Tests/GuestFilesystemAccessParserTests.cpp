@@ -144,6 +144,57 @@ namespace
         CheckRejected("native parser rejects a nonstring physical identity", [&] {
             NanaBox::ToVirtualMachineConfiguration(Input);
         });
+        Input["ScsiDevices"][0]["PhysicalDiskIdentity"] = nullptr;
+        CheckRejected("native parser rejects null physical identity", [&] {
+            NanaBox::ToVirtualMachineConfiguration(Input);
+        });
+        Input["ScsiDevices"][0]["PhysicalDiskIdentity"] = true;
+        CheckRejected("native parser rejects Boolean physical identity", [&] {
+            NanaBox::ToVirtualMachineConfiguration(Input);
+        });
+    }
+
+    void TestCheckpointPolicyCompatibilityAndStrictTypes()
+    {
+        auto oldVersion = MinimalConfiguration();
+        oldVersion["Version"] = json::parse("4");
+        auto legacy = NanaBox::ToVirtualMachineConfiguration(oldVersion);
+        Check(!legacy.HasCheckpointSettings, "version four without checkpoint policy retains legacy defaults");
+        auto legacySaved = NanaBox::FromVirtualMachineConfiguration(legacy);
+        Check(legacySaved.value("Version", 0u) == 4, "version four remains version four after old-field round-trip");
+        Check(!legacySaved.contains("CheckpointSettings"), "legacy serialization omits default checkpoint policy");
+
+        NanaBox::CheckpointPolicy policy;
+        policy.Enabled = false; policy.Mode = NanaBox::CheckpointMode::Standard;
+        policy.FallbackToStandard = false; policy.Automatic = true; policy.Location = "checkpoints";
+        auto policyJson = NanaBox::SerializeCheckpointPolicy(policy);
+        auto reparsedPolicy = NanaBox::ParseCheckpointPolicy(policyJson);
+        Check(NanaBox::SerializeCheckpointPolicy(reparsedPolicy) == policyJson,
+            "checkpoint policy round-trip is stable");
+        auto currentVersion = MinimalConfiguration();
+        currentVersion["Version"] = json::parse("5");
+        currentVersion["CheckpointSettings"] = policyJson;
+        auto currentSaved = NanaBox::FromVirtualMachineConfiguration(
+            NanaBox::ToVirtualMachineConfiguration(currentVersion));
+        Check(currentSaved.value("Version", 0u) == 5 && currentSaved.at("CheckpointSettings") == policyJson,
+            "version five checkpoint policy survives the full native parser round-trip");
+        Check(NanaBox::FromVirtualMachineConfiguration(NanaBox::ToVirtualMachineConfiguration(currentSaved)) == currentSaved,
+            "version five checkpoint policy JSON round-trip remains stable");
+
+        for (auto invalid : {
+            json(nullptr), json::array(), json{{"Enabled", nullptr}}, json{{"Enabled", 1}},
+            json{{"Automatic", "false"}}, json{{"Mode", nullptr}}, json{{"Mode", "Invalid"}},
+            json{{"UnknownPolicy", true}}
+        })
+        {
+            CheckRejected("checkpoint policy parser rejects malformed values", [&] {
+                NanaBox::ParseCheckpointPolicy(invalid);
+            });
+            auto input = MinimalConfiguration(); input["CheckpointSettings"] = invalid;
+            CheckRejected("NativeParser rejects malformed checkpoint policy", [&] {
+                NanaBox::ToVirtualMachineConfiguration(input);
+            });
+        }
     }
 }
 
@@ -153,6 +204,7 @@ int main()
     TestPreferencesSurviveNativeParserRoundTrip();
     TestNativeParserRejectsInvalidPreferences();
     TestPhysicalDiskIdentityLegacyReadAndRoundTrip();
+    TestCheckpointPolicyCompatibilityAndStrictTypes();
     std::cout << Cases << " NativeParser GuestFilesystemAccess/PhysicalDiskIdentity checks; " << Failures << " failed\n";
     return Failures == 0 ? 0 : 1;
 }

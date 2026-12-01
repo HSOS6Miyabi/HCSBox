@@ -239,6 +239,8 @@ try {
     Test-Command 'VmmsDiskAttach' @{ControllerType='SCSI';ControllerNumber=0;ControllerLocation=2;Path=$disk} 'Add-VMHardDiskDrive' @{VM=$vm;ControllerType='SCSI';ControllerNumber=0;ControllerLocation=2;Path=$disk}
     Test-Command 'VmmsDiskDetach' @{DeviceId='Disk:disk1'} 'Remove-VMHardDiskDrive' @{VMHardDiskDrive='disk1'}
     Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=100;MaximumIOPS=1000} 'Set-VMHardDiskDrive' @{VMHardDiskDrive='disk1';MinimumIOPS=100;MaximumIOPS=1000}
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=100;MaximumIOPS=0} 'Set-VMHardDiskDrive' @{VMHardDiskDrive='disk1';MinimumIOPS=100;MaximumIOPS=0}
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=1001;MaximumIOPS=1000} '' @{} $true
     Test-Command 'VmmsDvdAdd' @{ControllerNumber=0;ControllerLocation=2;Path=$iso} 'Add-VMDvdDrive' @{VM=$vm;ControllerNumber=0;ControllerLocation=2;Path=$iso}
     Test-Command 'VmmsDvdMount' @{DeviceId='Dvd:dvd1';Path=$iso} 'Set-VMDvdDrive' @{VMDvdDrive='dvd1';Path=$iso}
     Test-Command 'VmmsDvdMount' @{DeviceId='Dvd:dvd1';Path=''} 'Set-VMDvdDrive' @{VMDvdDrive='dvd1';Path=''}

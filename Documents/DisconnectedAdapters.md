@@ -20,6 +20,17 @@ Reload also checks observed device presence and policy verification before
 reusing an unchanged configuration, so a failed attachment can be retried even
 when the adapter's logical state remains disconnected.
 
+Live attachment with explicit port policies uses the native schema-2.4
+`ConnectionState`: create the device disabled, apply the policies, then enable
+the connection. The active compute document must already use schema 2.4 or
+later on a supporting host. Older schemas reject this connection before any
+device mutation and require applying it while stopped. They still support
+retained isolated devices at startup. The implementation does not pause a VM
+to remove/add its NICs; HCS can reject those device operations while paused.
+The connection menu explains the stopped-application requirement and disables
+the unsupported live-connect action. Native 2.4 admission needs a compatible
+host for integration testing; a host advertising only 2.3 cannot establish it.
+
 The optional Boolean `RetainDisconnectedDevice` requires configuration version 7.
 Version 7 also retains an explicit `HcsIdentity`: `null` for a global VM or the
 existing namespace/kernel identity object for a scoped VM. Removing this
@@ -62,3 +73,10 @@ Remove returned `0xC0370105` before any Add. The device remained present but
 disconnected. Until the live path supports this HCS version, apply explicit
 port-setting changes while the VM is stopped; the live reconnect gate remains
 open.
+
+Live policy admission also requires a successful HCS Basic service-properties
+report containing a supported 2.x schema at least 2.4. NanaBox limits the usable
+admission version to both this report and the document used to create the active
+VM. Missing, malformed or failed capability discovery grants no live admission;
+a configuration requesting a newer schema alone is insufficient. Runtime status
+reports `ActiveHcsSchemaMinor` and the separate `NetworkAdmissionSchemaMinor`.

@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "NetworkReconciliation.h"
+#include "NetworkDeviceAdmission.h"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -114,6 +115,35 @@ namespace
         Check(result.size() == 1 && result[0].RetainDisconnectedDevice && !result[0].Connected,
             "Rebuilding an unverified adapter changed its logical configuration.");
     }
+
+    void HostSchemaAdmissionIsBoundedAndAuthoritative()
+    {
+        using Json = nlohmann::json;
+        auto hostReport = [](std::uint32_t minor)
+        {
+            return Json{{"Properties",Json::array({Json{{"SupportedSchemaVersions",
+                Json::array({Json{{"Major",2},{"Minor",minor}}})}}})}};
+        };
+        Check(NanaBox::NetworkAdmissionSchemaMinor(4,hostReport(3))==3,
+            "An active schema 4 document exceeded the host's schema 3 capability.");
+        Check(NanaBox::NetworkAdmissionSchemaMinor(3,hostReport(4))==3,
+            "An active schema 3 document exceeded the host's schema 4 capability.");
+        Check(NanaBox::NetworkAdmissionSchemaMinor(4,hostReport(4))==4,
+            "Matching active and host schema 4 capability was not retained.");
+        Check(NanaBox::NetworkAdmissionSchemaMinor(4,Json::object())==0,
+            "A missing HCS capability report granted live network admission.");
+        Check(NanaBox::NetworkAdmissionSchemaMinor(4,Json{{"Properties",false}})==0,
+            "A malformed HCS capability property granted live network admission.");
+        Check(NanaBox::NetworkAdmissionSchemaMinor(4,Json{{"Properties",Json::array({Json{{"SupportedSchemaVersions",
+            Json::array({Json{{"Major",2},{"Minor",-1}}})}}})}})==0,
+            "A negative host schema version granted live network admission.");
+        Check(NanaBox::NetworkAdmissionSchemaMinor(4,Json{{"Properties",Json::array({Json{{"SupportedSchemaVersions",
+            Json::array({Json{{"Major",2},{"Minor",65536}}})}}})}})==0,
+            "An out-of-range host schema version granted live network admission.");
+        Check(!NanaBox::SupportsNativeNetworkAdmission(NanaBox::NetworkAdmissionSchemaMinor(4,hostReport(3))) &&
+            NanaBox::SupportsNativeNetworkAdmission(NanaBox::NetworkAdmissionSchemaMinor(4,hostReport(4))),
+            "The host capability result did not gate the native network-admission predicate.");
+    }
 }
 
 int main()
@@ -123,7 +153,8 @@ int main()
         FailedRetainedAddRetriesOnSameConfiguration();
         VerifiedPhysicalMatchIsReused();
         UnverifiedPhysicalMatchIsRebuilt();
-        std::cout << "Network reconciliation tests passed (3 focused cases).\n";
+        HostSchemaAdmissionIsBoundedAndAuthoritative();
+        std::cout << "Network reconciliation and host-schema admission tests passed (4 focused cases).\n";
         return 0;
     }
     catch (std::exception const& error)

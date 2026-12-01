@@ -25,7 +25,8 @@ $nativeInclude = Join-Path $repository 'NanaBox'
 $source = Join-Path $PSScriptRoot 'NetworkReconciliation.Tests.cpp'
 foreach ($input in @((Join-Path $jsonInclude 'Mile.Json.h'),
         (Join-Path $jsonInclude 'Mile.Json.Implementation\json.hpp'),
-        (Join-Path $nativeInclude 'NetworkReconciliation.h'), $source)) {
+        (Join-Path $nativeInclude 'NetworkReconciliation.h'),
+        (Join-Path $nativeInclude 'NetworkDeviceAdmission.h'), $source)) {
     if (-not (Test-Path -LiteralPath $input -PathType Leaf)) { throw "Required network reconciliation test input not found: $input" }
 }
 

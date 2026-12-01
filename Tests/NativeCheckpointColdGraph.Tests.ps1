@@ -4,7 +4,8 @@
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Executable,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$OutputDirectory,
-    [string]$CheckpointLocation = ''
+    [string]$CheckpointLocation = '',
+    [ValidateSet('Disabled','Mirror')][string]$GpuAssignmentMode = 'Disabled'
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -26,6 +27,7 @@ $logPath = Join-Path $runDirectory 'checkpoint-cold-graph.log'
 $serviceInstalled = $false
 $machineId = $null
 $failure = $null
+$ancestorAclBefore = @{}
 
 if (-not ('NanaBoxCheckpointCatalogKey' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -49,6 +51,16 @@ public static class NanaBoxCheckpointCatalogKey
 
 function Write-Audit([string]$Message) {
     Add-Content -LiteralPath $logPath -Value ('{0:o} {1}' -f [DateTime]::UtcNow,$Message) -Encoding UTF8
+}
+function Get-AncestorAclSnapshot {
+    $paths = @(($env:SystemDrive + '\'),[Environment]::GetFolderPath('ProgramFiles'),[Environment]::GetFolderPath('CommonApplicationData'))
+    $snapshot = @{}
+    foreach ($path in $paths) {
+        $acl = Get-Acl -LiteralPath $path -ErrorAction Stop
+        $sections = [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group -bor [Security.AccessControl.AccessControlSections]::Access
+        $snapshot[[IO.Path]::GetFullPath($path)] = $acl.GetSecurityDescriptorSddlForm($sections)
+    }
+    return $snapshot
 }
 function Invoke-Process([string]$File,[string[]]$Arguments,[int]$TimeoutMilliseconds=300000) {
     $startInfo = [Diagnostics.ProcessStartInfo]::new()
@@ -111,6 +123,22 @@ function Invoke-CheckpointCreate([string]$Name) {
     return Invoke-Checkpoint @{Version=1;Action='Create';ExpectedRevision=[uint64]$catalog.Revision;Name=$Name;
         Policy=@{Enabled=$true;Mode='Standard';FallbackToStandard=$false;Automatic=$false;Location=''}}
 }
+function Write-Utf8Json([string]$Path,[object]$Value) {
+    [IO.File]::WriteAllText($Path,($Value | ConvertTo-Json -Depth 60),[Text.UTF8Encoding]::new($true))
+}
+function Assert-RestoreRejectedBeforeJournal([string]$CheckpointId,[string]$ExpectedText) {
+    $currentCatalog = Get-CheckpointCatalog
+    $snapshot = Join-Path $root ($machineId + '.7b')
+    $snapshotHash = (Get-FileHash -LiteralPath $snapshot -Algorithm SHA256).Hash
+    $result = Invoke-RuntimeAction 'NativeCheckpoint' @{Id=$machineId;Request=@{Version=1;Action='Restore';ExpectedRevision=[uint64]$currentCatalog.Revision;Id=$CheckpointId}} -AllowFailure
+    if ($result.Success -ne $false -or [string]$result.Message -notlike "*$ExpectedText*") {
+        throw "Malformed checkpoint bindings were not rejected by the expected validation: $($result.Message)"
+    }
+    if (Test-Path -LiteralPath $journalPath) { throw 'Restore created an operation journal before rejecting malformed disk bindings.' }
+    if ((Get-FileHash -LiteralPath $snapshot -Algorithm SHA256).Hash -cne $snapshotHash) {
+        throw 'Restore changed the active configuration before rejecting malformed disk bindings.'
+    }
+}
 function Wait-Service([string]$Expected,[int]$TimeoutSeconds=90) {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
@@ -124,6 +152,9 @@ function Wait-Service([string]$Expected,[int]$TimeoutSeconds=90) {
 
 New-Item -ItemType Directory -Path $runDirectory,$sourceDirectory,$requestDirectory,$resultDirectory,$helperOutput -Force | Out-Null
 try {
+    $ancestorAclBefore = Get-AncestorAclSnapshot
+    foreach ($path in $ancestorAclBefore.Keys) { Write-Audit "Ancestor ACL before: $path $($ancestorAclBefore[$path])" }
+
     # Compile only the private raw-VHDX marker helper; never relink the application.
     & (Join-Path $PSScriptRoot 'CheckpointVhdxBranchReadback.Tests.ps1') -OutputDirectory $helperOutput -CompileOnly
     if ($LASTEXITCODE -ne 0) { throw "Raw-VHDX helper compilation failed: $LASTEXITCODE" }
@@ -137,7 +168,7 @@ try {
     $baseMarker = Invoke-Helper @('--write-marker',$parent,'2048','41')
     $config = @{NanaBox=@{
         Type='VirtualMachine';Version=2;Name=$configName;GuestType='Linux';ProcessorCount=1;MemorySize=512;SecureBoot=$false;
-        Gpu=@{AssignmentMode='Disabled'};NetworkAdapters=@();
+        Gpu=@{AssignmentMode=$GpuAssignmentMode};NetworkAdapters=@();
         ScsiDevices=@(@{Type='VirtualDisk';Path=$parent;ControllerId='NanaBox Scsi Controller';Location=0});
         ScsiControllers=@(@{Id='NanaBox Scsi Controller';Name='Synthetic SCSI'});
         CheckpointSettings=@{Enabled=$true;Mode='Standard';FallbackToStandard=$false;Automatic=$false;Location=$CheckpointLocation}
@@ -147,6 +178,17 @@ try {
         Policy=@{StartAction='Nothing';StopAction='TurnOff';StartDelaySeconds=0;StopTimeoutSeconds=15;ForceOnTimeout=$false}}
     $machineId = [string]$registration.Id
     if (-not $machineId) { throw 'Register did not return the synthetic machine Id.' }
+    $snapshotPath = Join-Path $root ($machineId + '.7b')
+    $catalogKey = [NanaBoxCheckpointCatalogKey]::ForPath($snapshotPath)
+    $metadataRoot = Join-Path ([IO.Path]::Combine([Environment]::GetFolderPath('CommonApplicationData'),'NanaBox','Checkpoints')) $catalogKey
+    $catalogPath = Join-Path $metadataRoot 'catalog.json'
+    $journalPath = Join-Path $metadataRoot 'operation.json'
+    $bulkRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'NanaBox.Checkpoints'
+    $bulkMachineRoot = Join-Path $bulkRoot $catalogKey
+    if (Test-Path -LiteralPath $catalogPath -PathType Leaf) { throw 'Unique synthetic catalog unexpectedly existed before checkpoint actions.' }
+    if (Test-Path -LiteralPath $bulkMachineRoot) { throw 'Unique synthetic bulk-storage directory unexpectedly existed before checkpoint actions.' }
+    Write-Audit "Default bulk location selected; expected new bulk root: $bulkMachineRoot"
+    Write-Audit "Fixed metadata paths: catalog=$catalogPath; journal=$journalPath"
     $listed = @(Invoke-RuntimeAction 'List').Machines | Where-Object { $_.Id -eq $machineId }
     if ($listed.Count -ne 1 -or $listed[0].Phase -ne 'Stopped' -or [int]$listed[0].ProcessId -ne 0) {
         throw 'Synthetic VM was not registered in Stopped/PID 0 state; refusing checkpoint mutations.'
@@ -184,14 +226,25 @@ try {
 
     # Verify the retained descendant's rewritten standalone binding contains its
     # pre-checkpoint state, including B's marker but excluding C's later marker.
-    $snapshotPath = Join-Path $root ($machineId + '.7b')
-    $catalogKey = [NanaBoxCheckpointCatalogKey]::ForPath($snapshotPath)
-    $catalogPath = Join-Path ([IO.Path]::Combine([Environment]::GetFolderPath('CommonApplicationData'),'NanaBox','Checkpoints')) $catalogKey
-    $catalogPath = Join-Path $catalogPath 'catalog.json'
     $rawCatalog = Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json -Depth 50
     $recordC = @($rawCatalog.Checkpoints | Where-Object { $_.Id -eq $idC })
     if ($recordC.Count -ne 1 -or $recordC[0].Disks.Count -ne 1) { throw 'Retained descendant checkpoint disk record is missing.' }
     $descendantDisk = [string]$recordC[0].Disks[0].Parent
+    $records = @($rawCatalog.Checkpoints | Where-Object { $_.Id -eq $idA -or $_.Id -eq $idC })
+    if ($records.Count -ne 2) { throw 'Expected ancestor and retained descendant records are missing from the fixed ProgramData catalog.' }
+    foreach ($record in $records) {
+        foreach ($disk in $record.Disks) {
+            $diskPath = [IO.Path]::GetFullPath([string]$disk.Parent)
+            if (-not $diskPath.StartsWith($bulkMachineRoot + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {
+                throw "Checkpoint bulk output escaped the expected fallback root: $diskPath"
+            }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $catalogPath -PathType Leaf)) { throw 'Checkpoint catalog did not remain in the fixed ProgramData metadata store.' }
+    if ((Test-Path -LiteralPath $journalPath) -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($journalPath)) -ne [IO.Path]::GetFullPath($metadataRoot)) {
+        throw 'Checkpoint operation journal did not remain in the fixed ProgramData metadata store.'
+    }
+    Write-Audit "PASS bulk outputs are beneath $bulkMachineRoot; catalog and journal remain under $metadataRoot"
     $null = Invoke-Helper @('--verify-marker',$descendantDisk,'2048','41')
     $null = Invoke-Helper @('--verify-marker',$descendantDisk,'4096','113')
     $null = Invoke-Helper @('--verify-marker',$descendantDisk,'6144','177')
@@ -200,6 +253,84 @@ try {
     Write-Audit "Marker SHA-256: $baseMarker; $aMarker; $bMarker; $cMarker"
     Write-Audit "PASS Create A/B/C, Restore B, Delete internal B; catalog revision=$($after.Revision), retained A/C; no VM was started."
     Write-Audit "PASS active restored branch and retained C branch sector readback; helper SHA outputs recorded in action responses."
+
+    # Feed malformed records through the product Restore action. Keep and
+    # restore the exact original catalog bytes around each adversarial case.
+    $catalogBeforeBindings = [IO.File]::ReadAllBytes($catalogPath)
+    try {
+        $catalogForMutation = Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json -AsHashtable -Depth 60
+        $recordIndex = -1
+        for ($index = 0; $index -lt $catalogForMutation.Checkpoints.Count; ++$index) {
+            if ([string]$catalogForMutation.Checkpoints[$index].Id -eq $idC) { $recordIndex = $index; break }
+        }
+        if ($recordIndex -lt 0 -or @($catalogForMutation.Checkpoints[$recordIndex].Disks).Count -ne 1) {
+            throw 'The synthetic checkpoint disk record needed for binding tests is missing.'
+        }
+        $catalogForMutation.Checkpoints[$recordIndex].Disks = @()
+        Write-Utf8Json $catalogPath $catalogForMutation
+        Assert-RestoreRejectedBeforeJournal $idC 'every virtual disk exactly once'
+        Write-Audit 'PASS incomplete checkpoint disk binding rejected before BeginOperation.'
+
+        [IO.File]::WriteAllBytes($catalogPath,$catalogBeforeBindings)
+        $catalogForMutation = Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json -AsHashtable -Depth 60
+        $recordIndex = -1
+        for ($index = 0; $index -lt $catalogForMutation.Checkpoints.Count; ++$index) {
+            if ([string]$catalogForMutation.Checkpoints[$index].Id -eq $idC) { $recordIndex = $index; break }
+        }
+        if ($recordIndex -lt 0 -or @($catalogForMutation.Checkpoints[$recordIndex].Disks).Count -ne 1) {
+            throw 'The original synthetic checkpoint disk record could not be restored for the duplicate test.'
+        }
+        $diskBinding = $catalogForMutation.Checkpoints[$recordIndex].Disks[0]
+        $catalogForMutation.Checkpoints[$recordIndex].Disks = @($diskBinding,$diskBinding)
+        Write-Utf8Json $catalogPath $catalogForMutation
+        Assert-RestoreRejectedBeforeJournal $idC 'every virtual disk exactly once'
+        Write-Audit 'PASS duplicate checkpoint disk binding rejected before BeginOperation.'
+    } finally {
+        [IO.File]::WriteAllBytes($catalogPath,$catalogBeforeBindings)
+    }
+
+    # Construct one well-formed pending Restore journal whose address mapping
+    # is complete but whose saved parent identity is false. Recovery must keep
+    # the journal and leave the active configuration untouched.
+    $catalog = Get-CheckpointCatalog
+    $recoveryCatalog = Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json -AsHashtable -Depth 60
+    $recoveryRecord = @($recoveryCatalog.Checkpoints | Where-Object { [string]$_.Id -eq $idC })
+    if ($recoveryRecord.Count -ne 1 -or $recoveryRecord[0].Disks.Count -ne 1) { throw 'Recovery checkpoint disk binding is missing.' }
+    $recoveryDisk = $recoveryRecord[0].Disks[0]
+    $badParentInfo = $recoveryDisk.ParentInfo
+    $badParentInfo.BackingIdentity = ([string]$badParentInfo.BackingIdentity + '-mismatch')
+    $badActiveDisk = $recoveryDisk.Clone()
+    $badActiveDisk.ParentInfo = $badParentInfo
+    $badActiveDisk.Child = [string]$badActiveDisk.Parent
+    $recoveryNext = Get-Content -LiteralPath (Join-Path $root ($machineId + '.7b')) -Raw | ConvertFrom-Json -AsHashtable -Depth 60
+    $virtualDevice = @($recoveryNext.NanaBox.ScsiDevices | Where-Object { $_.Type -eq 'VirtualDisk' })
+    if ($virtualDevice.Count -ne 1) { throw 'Recovery fixture no longer has exactly one virtual disk.' }
+    $virtualDevice[0].Path = [string]$badActiveDisk.Child
+    $snapshotForRecovery = Join-Path $root ($machineId + '.7b')
+    # Read the UTF-8 BOM as part of the exact configuration content; the
+    # coordinator's transaction guard compares the raw bytes including BOM.
+    $expectedConfiguration = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($snapshotForRecovery))
+    $pendingRecovery = @{
+        Version=1;OwnerConfiguration=(Join-Path $root ($machineId + '.7b'));Id=[guid]::NewGuid().ToString()
+        Kind='Restore';Phase='ConfigurationPublished';BaseRevision=[uint64]$catalog.Revision;Revision=0
+        Payload=@{CheckpointId=$idC;ExpectedConfigurationContent=$expectedConfiguration;CreatedDisks=@();
+            ArtifactReferenceProtocol=1;NextConfiguration=$recoveryNext;ActiveDisks=@($badActiveDisk)}
+    }
+    $snapshotHashForRecovery = (Get-FileHash -LiteralPath $snapshotForRecovery -Algorithm SHA256).Hash
+    Write-Utf8Json $journalPath $pendingRecovery
+    try {
+        $recover = Invoke-RuntimeAction 'NativeCheckpoint' @{Id=$machineId;Request=@{Version=1;Action='Recover';ExpectedRevision=[uint64]$catalog.Revision}} -AllowFailure
+        if ($recover.Success -ne $false -or [string]$recover.Message -notlike '*Checkpoint disk identity changed*') {
+            throw "Recovery did not reject the mismatched parent identity: $($recover.Message)"
+        }
+        if (-not (Test-Path -LiteralPath $journalPath -PathType Leaf)) { throw 'Recovery removed the journal after rejecting a mismatched disk identity.' }
+        if ((Get-FileHash -LiteralPath $snapshotForRecovery -Algorithm SHA256).Hash -cne $snapshotHashForRecovery) {
+            throw 'Recovery changed the active configuration after rejecting a mismatched disk identity.'
+        }
+        Write-Audit 'PASS recovery rejected mismatched ParentInfo identity and retained the journal/configuration.'
+    } finally {
+        Remove-Item -LiteralPath $journalPath -Force -ErrorAction SilentlyContinue
+    }
     Write-Output "PASS: cold native checkpoint graph transaction. Diagnostics: $runDirectory"
 } catch {
     $failure = $_
@@ -211,6 +342,21 @@ try {
             $null = Wait-Service 'Absent' 45
             Write-Audit 'Unique runtime service removed; private test files and journal retained.'
         } catch { Write-Audit "Cleanup failure removing unique runtime service: $_" }
+    }
+    if ($ancestorAclBefore.Count) {
+        try {
+            $ancestorAclAfter = Get-AncestorAclSnapshot
+            foreach ($path in $ancestorAclBefore.Keys) {
+                if (-not $ancestorAclAfter.ContainsKey($path) -or $ancestorAclAfter[$path] -cne $ancestorAclBefore[$path]) {
+                    Write-Audit "FAIL: public ancestor ACL changed: $path"
+                    if (-not $failure) { $failure = "Public ancestor ACL changed: $path" }
+                }
+                else { Write-Audit "Ancestor ACL unchanged: $path $($ancestorAclAfter[$path])" }
+            }
+        } catch {
+            Write-Audit "FAIL: Could not verify public ancestor ACL after run: $_"
+            if (-not $failure) { $failure = "Could not verify public ancestor ACL after run: $_" }
+        }
     }
 }
 if ($failure) { throw "$failure`nDiagnostics retained: $runDirectory" }

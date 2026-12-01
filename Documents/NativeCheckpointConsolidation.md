@@ -37,12 +37,18 @@ but not later B/C markers; C's retained branch contained the base, A and B
 markers but not C's later marker. This validates that cold graph/catalog
 transaction for this synthetic one-disk case.
 
-In this validation environment the empty/default bulk-storage location was
-rejected because `C:\ProgramData` is owned by the interactive user and grants
-an inheritable mutation ACE to BUILTIN\Users. No ACL was changed. The graph
-transaction therefore used a separate existing protected custom location;
-the default-location rejection remains an environment-specific finding and
-has not been rechecked against the pending fallback change.
+In this validation environment the Native147 empty/default bulk-storage path
+was rejected because `C:\ProgramData` is owned by the interactive user and
+grants an inheritable mutation ACE to BUILTIN\Users. No ACL was changed. The
+graph transaction was then verified with a separate existing protected custom
+location. Native148's fallback was tested with an empty `Location`: the new
+bulk VHDX outputs were created under
+`%ProgramFiles%\NanaBox.Checkpoints\<configuration-key>`, while the catalog
+and operation journal remained in the fixed
+`%ProgramData%\NanaBox\Checkpoints\<configuration-key>` metadata store. The
+test used a fresh configuration key and found no existing catalog or bulk
+directory to migrate. SDDL for `C:\`, `%ProgramFiles%` and `%ProgramData%` was
+identical before and after the run.
 
 The transaction keeps the stopped-VM ownership and protected catalog revision gates, then:
 
@@ -76,3 +82,16 @@ References: [CreateVirtualDisk](https://learn.microsoft.com/en-us/windows/win32/
 [creation parameters](https://learn.microsoft.com/en-us/windows/win32/api/virtdisk/ns-virtdisk-create_virtual_disk_parameters),
 [disk information and provider subtypes](https://learn.microsoft.com/en-us/windows/win32/api/virtdisk/ns-virtdisk-get_virtual_disk_info),
 [creation flags](https://learn.microsoft.com/en-us/windows/win32/api/virtdisk/ne-virtdisk-create_virtual_disk_flag).
+
+## GPU configuration and disk-only operations
+
+A stopped VM with assigned GPUs can create and restore a disk-only checkpoint
+when its configuration has no saved execution-state file. Cold consolidation
+likewise retains the GPU configuration and never claims to save GPU state.
+Assigned GPUs together with saved execution state remain unsupported; expert HCS
+devices and physical disks retain their separate capability restrictions.
+
+Running production capture currently uses temporary execution-state save for
+continuation. A GPU-PV VM therefore still needs an independent live disk-pivot
+implementation before online production checkpoints can be offered. A cold
+checkpoint test does not establish that live capability.

@@ -73,3 +73,17 @@ depends on the guest's installed init/helper implementation and its local policy
 Sources: [Linux Hyper-V utility driver](https://github.com/torvalds/linux/blob/master/drivers/hv/hv_util.c),
 [BusyBox normal and forced poweroff paths](https://git.busybox.net/busybox/tree/init/halt.c),
 and [Microsoft GPU compute guidance for WSL](https://learn.microsoft.com/en-us/windows/wsl/tutorials/gpu-compute).
+
+## Shutdown capability queries
+
+Normal shutdown uses the read-only `GuestLifecycle / QueryShutdown` request.
+It observes local platform/shutdown support and the current boot/operation
+identity without scanning GPU user-mode libraries, optional host-backed shares,
+installation inventories, PCI devices or DRM devices. The general `Query`
+request retains its full platform diagnostics for settings and diagnostics UI.
+
+A newer host falls back once to the original `Query` only when an older agent
+explicitly replies that the lifecycle operation is unsupported. A transport
+timeout or any other failure does not trigger that retry. This separation removes
+an unnecessary diagnostic dependency from shutdown; it is not proof that an
+observed transport timeout was caused by GPU metadata I/O.

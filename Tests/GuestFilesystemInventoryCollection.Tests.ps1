@@ -43,7 +43,7 @@ $obj = Join-Path $OutputDirectory 'GuestFilesystemInventoryCollection.Tests.obj'
 $pdb = Join-Path $OutputDirectory 'GuestFilesystemInventoryCollection.Tests.pdb'
 $includes = @("/I$nativeInclude", "/I$jsonInclude")
 if ($clCommand) {
-    & $clCommand.Source /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE @includes `
+    & $clCommand.Source /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE @includes `
         /c $source "/Fo$obj" "/Fd$pdb"
     if ($LASTEXITCODE -ne 0) { throw "Guest filesystem inventory collection test compile failed: $LASTEXITCODE" }
     & link.exe /nologo $obj "/OUT:$exe" Ole32.lib Advapi32.lib User32.lib WindowsApp.lib
@@ -57,7 +57,7 @@ if ($clCommand) {
 @echo off
 call "$vsvars" >nul
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE $quotedIncludes /c "$source" /Fo"$obj" /Fd"$pdb"
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE $quotedIncludes /c "$source" /Fo"$obj" /Fd"$pdb"
 if errorlevel 1 exit /b %errorlevel%
 link /nologo "$obj" /OUT:"$exe" Ole32.lib Advapi32.lib User32.lib WindowsApp.lib
 if errorlevel 1 exit /b %errorlevel%

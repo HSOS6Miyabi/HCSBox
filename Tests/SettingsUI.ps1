@@ -207,7 +207,7 @@ function Select-Tab([string]$id) {
         '^TabSession(Redirection|Display)$' { 'TabSession'; break }
         '^TabHost(Switches|Firewall)$' { 'TabHostManagement'; break }
         '^(HostSwitchCreate|HostSwitch_)' { 'TabHostSwitches'; break }
-        '^Tab(Advanced|Security|Firmware)$' { 'TabGeneral'; break }
+        '^Tab(Advanced|Security|Firmware|NativeLifecycle)$' { 'TabGeneral'; break }
     }
     if ($parentId) {
         $parent = Find-Control $parentId
@@ -580,8 +580,11 @@ function Wait-MockUiGone([System.Windows.Automation.ControlType]$type,[string]$n
     throw "Mock UI control remained open: $type / $namePattern"
 }
 function Open-NativeVmMenuItem([string]$itemId) {
-    Select-Tab 'TabVmms'
+    # Registration status belongs to Startup and shutdown, while the native VM
+    # management menu belongs to VMMS. Assert the real visible status on its page.
+    Select-Tab 'TabNativeLifecycle'
     $null = Wait-MockUiText 'Registered with .*Stopped|已注册到 .*已停止'
+    Select-Tab 'TabVmms'
     Invoke-Control 'NativeVmManagementButton'
     $item = Find-Control $itemId
     if ($itemId -eq 'NativeVmDiagnosticsMenu') {

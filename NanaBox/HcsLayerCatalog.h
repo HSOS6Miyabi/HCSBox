@@ -153,12 +153,80 @@ public:
         (void)Id(consumer);
         auto& layer = Find(id);
         if (layer.at("Phase") != "Ready") throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        // A runtime consumer must not impersonate a filter owner, even when
+        // both administrative requests happen to carry the same consumer UUID.
+        if (layer.at("Operation") == "AttachStorageFilter")
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY), L"Release the managed filter lease before acquiring runtime references.");
         auto& refs = layer["References"];
         auto found = std::find(refs.begin(), refs.end(), Json(consumer));
         if (acquire && found != refs.end()) return;
         if (!acquire && found == refs.end()) return;
         Advance(revision);
         if (acquire) refs.push_back(consumer); else refs.erase(found);
+    }
+    struct FilterIntent { bool Native; std::string OperationId; };
+    // A filter owns the writable directory for its entire attachment lifetime.
+    // References and the native intent are published together in this catalog.
+    FilterIntent BeginFilter(std::string const& id, std::string const& consumer,
+        bool acquire, bool recover, std::string const& expectedOperationId, std::uint64_t revision)
+    {
+        (void)Id(consumer);
+        if (Unsigned(Value.at("Revision")) != revision)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        auto& layer = Find(id);
+        auto& refs = layer["References"];
+        auto found = std::find(refs.begin(), refs.end(), Json(consumer));
+        auto phase = layer.at("Phase").get<std::string>();
+        auto operation = layer.at("Operation").get<std::string>();
+        if (layer.at("Kind") != "Writable") throw winrt::hresult_invalid_argument();
+        for (auto const& child : Value.at("Layers"))
+            if (child.at("Phase") != "Deleted") for (auto const& parent : child.at("Parents"))
+                if (parent == id) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        if (recover)
+        {
+            (void)Id(expectedOperationId);
+            if (layer.at("OperationId") != expectedOperationId)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            if (acquire || (phase != "Pending" && phase != "Uncertain") || refs.size() != 1 ||
+                found == refs.end() || (operation != "AttachStorageFilter" && operation != "DetachStorageFilter"))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY), L"Only the owner of a failed filter operation can recover it.");
+        }
+        else
+        {
+            if (phase != "Ready") throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+            if (!refs.empty() && operation != "AttachStorageFilter")
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+            if (acquire && found != refs.end()) return {false, layer.at("OperationId").get<std::string>()};
+            if (!acquire && found == refs.end())
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), L"The selected consumer does not own a filter lease.");
+            if (acquire && !refs.empty())
+            {
+                if (refs.size() >= 4096) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TOO_MANY_OPEN_FILES));
+                Advance(revision); refs.push_back(consumer);
+                return {false, layer.at("OperationId").get<std::string>()};
+            }
+            if (!acquire && refs.size() > 1)
+            {
+                Advance(revision); refs.erase(found);
+                return {false, layer.at("OperationId").get<std::string>()};
+            }
+        }
+        auto nonce = HcsNamespaceIdentity::NewKernelId();
+        Advance(revision);
+        if (acquire) refs.push_back(consumer);
+        layer["Phase"] = "Pending";
+        layer["Operation"] = acquire ? "AttachStorageFilter" : "DetachStorageFilter";
+        layer["OperationId"] = nonce;
+        return {true, nonce};
+    }
+    void CompleteFilter(std::string const& id, std::string const& nonce, HRESULT result, std::uint64_t revision)
+    {
+        auto& layer = Find(id);
+        auto operation = layer.at("Operation").get<std::string>();
+        if ((operation != "AttachStorageFilter" && operation != "DetachStorageFilter") || layer.at("References").empty())
+            throw winrt::hresult_invalid_argument();
+        Complete(id, nonce, result, false, revision);
+        if (SUCCEEDED(result) && operation == "DetachStorageFilter") layer["References"] = Json::array();
     }
 };
 } // namespace NanaBox::HcsLayers

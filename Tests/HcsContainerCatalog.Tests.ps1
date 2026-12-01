@@ -68,4 +68,20 @@ exit /b %errorlevel%
     & $env:ComSpec /d /c $batch
     if ($LASTEXITCODE -ne 0) { throw "HCS container catalog build or tests failed: $LASTEXITCODE" }
 }
+$managementSource = Get-Content -LiteralPath (Join-Path $nativeInclude 'HcsContainerManagement.h') -Raw
+$resourceAdmission = $managementSource.Substring($managementSource.IndexOf('struct Resources'))
+foreach ($contract in @(
+        @{ Pattern = 'selected\.at\("Phase"\)!="Ready"'; Name = 'writable layer must remain Ready' },
+        @{ Pattern = 'selected\.at\("Kind"\)!=\(writable\?"Writable":"ReadOnly"\)'; Name = 'managed layer kind must match' },
+        @{ Pattern = 'selected\.at\("Parents"\)!=Json\(configuration\.LayerIds\)'; Name = 'writable layer parent chain must be identical' },
+        @{ Pattern = 'selected\.at\("Operation"\)!="DetachStorageFilter"'; Name = 'only detach operation may follow initialization' },
+        @{ Pattern = 'FAILED\(static_cast<HRESULT>\(HcsLayers::Unsigned\(selected\.at\("LastHResult"\)\)\)\)'; Name = 'detached filter must have successful HRESULT' },
+        @{ Pattern = 'if\(writable&&reference!=item\.at\("Id"\)\)'; Name = 'writable layer references remain exclusive' },
+        @{ Pattern = 'PinOwnedDirectory\(store\.ReadWitness\(id\)\)'; Name = 'directory witness remains pinned' }
+    )) {
+    if ($resourceAdmission -notmatch $contract.Pattern) {
+        throw "Container resource admission contract missing: $($contract.Name)"
+    }
+    Write-Output "Verified source contract: $($contract.Name)"
+}
 Write-Output "HCS container catalog tests passed. Output: $OutputDirectory"

@@ -3,6 +3,7 @@
 #include "HcsLayerApi.h"
 #include "HcsLayerStore.h"
 #include "HcsLayerDiskManagement.h"
+#include "HcsLayerFilterManagement.h"
 
 namespace NanaBox::HcsLayers
 {
@@ -14,6 +15,8 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     if(input.is_object()&&input.contains("Action")&&input.at("Action").is_string())
     {
         auto action=input.at("Action").get<std::string>();
+        if(action=="HcsLayerAttachStorageFilter"||action=="HcsLayerDetachStorageFilter"||action=="HcsLayerRecoverStorageFilter")
+            return ExecuteFilter(input);
         if(action=="HcsLayerVirtualDiskList"||action=="HcsLayerCreateVirtualDisk"||action=="HcsLayerFormatVirtualDisk"||action=="HcsLayerDeleteVirtualDisk"||action=="HcsLayerDiscardVirtualDisk")
             return ExecuteDisk(input);
     }

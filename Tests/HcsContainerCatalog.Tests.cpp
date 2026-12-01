@@ -7,6 +7,7 @@
 
 using NanaBox::HcsContainers::Catalog;
 using NanaBox::HcsContainers::HcsContainerConfiguration;
+using LayerCatalog = NanaBox::HcsLayers::Catalog;
 using Json = nlohmann::json;
 
 namespace
@@ -135,6 +136,40 @@ void TypedRequestShapesRejectExtrasAndMissingFields()
     auto stringConfirmation = registration; stringConfirmation["Confirmed"] = "true";
     Check(!NanaBox::HcsContainers::Confirmed(stringConfirmation), "string confirmation was treated as consent");
 }
+
+void ContainerReferencesRequireDetachedWritableLayer()
+{
+    constexpr char const* consumer = "66666666-6666-4666-8666-666666666666";
+    auto layer = [](char const* phase, char const* operation, Json refs, std::uint32_t lastResult = 0)
+    {
+        return Json{{"Id", writableId}, {"Kind", "Writable"}, {"Parents", Json::array()},
+            {"References", std::move(refs)}, {"Phase", phase}, {"Operation", operation},
+            {"OperationId", "44444444-4444-4444-8444-444444444444"}, {"LastHResult", lastResult}};
+    };
+    LayerCatalog attached({{"Version", 1}, {"Revision", 7},
+        {"Layers", Json::array({layer("Ready", "AttachStorageFilter", Json::array({parentId}))})}});
+    auto attachedBefore = attached.Snapshot();
+    Reject([&] { attached.Reference(writableId, consumer, true, 7); },
+        "container acquired a writable layer with an active storage filter");
+    Reject([&] { attached.Reference(writableId, parentId, false, 7); },
+        "generic release removed an active filter owner");
+    Check(attached.Snapshot() == attachedBefore, "active-filter reference rejection mutated catalog");
+
+    LayerCatalog detached({{"Version", 1}, {"Revision", 7},
+        {"Layers", Json::array({layer("Ready", "DetachStorageFilter", Json::array())})}});
+    detached.Reference(writableId, consumer, true, 7);
+    Check(detached.Snapshot().at("Layers").at(0).at("References") == Json::array({consumer}),
+        "container lease could not acquire successfully detached writable layer");
+    detached.Reference(writableId, consumer, false, 8);
+    Check(detached.Snapshot().at("Layers").at(0).at("References").empty(),
+        "container lease could not release detached writable layer");
+
+    LayerCatalog uncertain({{"Version", 1}, {"Revision", 7},
+        {"Layers", Json::array({layer("Uncertain", "AttachStorageFilter", Json::array({parentId}),
+            static_cast<std::uint32_t>(E_FAIL))})}});
+    Reject([&] { uncertain.Reference(writableId, consumer, true, 7); },
+        "container acquired an uncertain filter attachment");
+}
 }
 
 int main()
@@ -146,6 +181,7 @@ int main()
         IntentJournalRetainsNonceAndUncertainOutcome();
         CatalogRejectsMalformedScopeAndIntent();
         TypedRequestShapesRejectExtrasAndMissingFields();
+        ContainerReferencesRequireDetachedWritableLayer();
         std::cout << "HCS container configuration/catalog checks passed.\n";
         return 0;
     }

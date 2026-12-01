@@ -494,6 +494,7 @@
     <ClInclude Include="HcsLayerCatalog.h" />
     <ClInclude Include="HcsLayerStore.h" />
     <ClInclude Include="HcsLayerManagement.h" />
+    <ClInclude Include="HcsLayerFilterManagement.h" />
     <ClInclude Include="HcsLayerDiskManagement.h" />
     <ClInclude Include="HcsLayerCommand.h" />
     <ClInclude Include="HcsContainerConfiguration.h" />

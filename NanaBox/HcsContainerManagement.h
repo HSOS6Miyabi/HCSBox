@@ -137,7 +137,10 @@ struct Resources
             for(auto const& layer:layers.Snapshot().at("Layers"))if(layer.at("Id")==id)selected=layer;
             bool writable=id==configuration.WritableLayerId;
             if(selected.is_null()||selected.at("Phase")!="Ready"||selected.at("Kind")!=(writable?"Writable":"ReadOnly")||
-                (writable&&(selected.at("Parents")!=Json(configuration.LayerIds)||selected.at("Operation")!="InitializeWritable")))
+                (writable&&(selected.at("Parents")!=Json(configuration.LayerIds)||
+                    (selected.at("Operation")!="InitializeWritable"&&
+                        (selected.at("Operation")!="DetachStorageFilter"||
+                            FAILED(static_cast<HRESULT>(HcsLayers::Unsigned(selected.at("LastHResult")))))))))
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Select ready immutable layers and their initialized writable container layer. A formatted scratch VHD is not a container layer.");
             bool own=false;
             for(auto const& reference:selected.at("References"))

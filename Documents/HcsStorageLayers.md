@@ -81,11 +81,17 @@ for audit. Preflight refusals leave the persisted catalog unchanged. Failed or
 interrupted destructive operations remain uncertain and trigger no fallback
 cleanup or automatic retry.
 
-Legacy writable mount ownership, filter/overlay leases, recovery of container
-layers or scratch records without a verified remaining disk, and container runtime attachment still need their
-product workflows. These incomplete operations must not be presented as working
-merely because an API export is available. No actual container-layer import,
-initialization, export or destruction has been verified on the development host.
+Managed writable storage-filter leases now have typed acquire, release and
+explicit recovery workflows, described in [HcsStorageFilterLeases.md](HcsStorageFilterLeases.md).
+Container lifecycle has a separate typed workflow described in
+[HcsContainers.md](HcsContainers.md). These implementations still require
+compatible-host integration acceptance; code and exported APIs alone do not
+prove successful attachment or container operation.
+
+Legacy writable mount ownership, overlay leases and remaining container-layer
+recovery cases still need their product workflows. No actual container-layer
+import, initialization, export or destruction has been verified on the
+development host.
 
 On Windows 10 build 19044, the native scratch CLI passed dynamic creation,
 revision/confirmation/foreign-ID rejection, busy-disk refusal without a catalog

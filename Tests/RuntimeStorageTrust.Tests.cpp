@@ -32,7 +32,52 @@ namespace
         ~LocalMemory() { if (Value) ::LocalFree(Value); }
     };
 
-    std::wstring NewFixturePath()
+    struct UserFixtureSecurity
+    {
+        std::vector<BYTE> UserInformation;
+        LocalMemory Acl;
+        SECURITY_DESCRIPTOR Descriptor{};
+        SECURITY_ATTRIBUTES Attributes{};
+        PSID User = nullptr;
+
+        UserFixtureSecurity()
+        {
+            Handle Token;
+            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &Token.Value))
+                throw std::runtime_error("Cannot open fixture user token");
+            DWORD Size = 0;
+            if (::GetTokenInformation(Token.Value, TokenUser, nullptr, 0, &Size) ||
+                ::GetLastError() != ERROR_INSUFFICIENT_BUFFER || !Size)
+                throw std::runtime_error("Cannot size fixture user information");
+            UserInformation.resize(Size);
+            if (!::GetTokenInformation(Token.Value, TokenUser, UserInformation.data(), Size, &Size))
+                throw std::runtime_error("Cannot read fixture user information");
+            User = reinterpret_cast<TOKEN_USER*>(UserInformation.data())->User.Sid;
+            if (!::IsValidSid(User) || ::IsWellKnownSid(User, WinLocalSystemSid) ||
+                ::IsWellKnownSid(User, WinBuiltinAdministratorsSid))
+                throw std::runtime_error("Untrusted-owner fixture requires an ordinary user SID");
+
+            // Elevated tokens may default new objects to Administrators ownership.
+            // Specify TokenUser explicitly instead of depending on host defaults.
+            EXPLICIT_ACCESSW Access{};
+            Access.grfAccessPermissions = FILE_ALL_ACCESS;
+            Access.grfAccessMode = SET_ACCESS;
+            Access.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+            Access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            Access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+            Access.Trustee.ptstrName = static_cast<LPWSTR>(User);
+            if (::SetEntriesInAclW(1, &Access, nullptr, reinterpret_cast<PACL*>(&Acl.Value)) != ERROR_SUCCESS ||
+                !::InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+                !::SetSecurityDescriptorOwner(&Descriptor, User, FALSE) ||
+                !::SetSecurityDescriptorDacl(&Descriptor, TRUE, static_cast<PACL>(Acl.Value), FALSE) ||
+                !::SetSecurityDescriptorControl(&Descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
+                throw std::runtime_error("Cannot initialize private user fixture security");
+            Attributes.nLength = static_cast<DWORD>(sizeof(Attributes));
+            Attributes.lpSecurityDescriptor = &Descriptor;
+        }
+    };
+
+    std::wstring NewFixturePath(SECURITY_ATTRIBUTES* Security)
     {
         wchar_t Temporary[MAX_PATH + 1]{};
         auto Length = ::GetTempPathW(ARRAYSIZE(Temporary), Temporary);
@@ -43,21 +88,31 @@ namespace
         std::wstring Root(Temporary, Length);
         Root += L"NanaBox.RuntimeStorageTrustTest.";
         Root += Text;
-        if (!::CreateDirectoryW(Root.c_str(), nullptr)) throw std::runtime_error("Cannot create private user fixture directory");
+        if (!::CreateDirectoryW(Root.c_str(), Security)) throw std::runtime_error("Cannot create private user fixture directory");
         return Root + L"\\untrusted.txt";
     }
 
-    void EnsureUntrustedAndNonReparse(std::wstring const& Path)
+    void EnsureUntrustedAndNonReparse(std::wstring const& Path, PSID ExpectedOwner)
     {
         NanaBox::RuntimeStorage::CheckNoReparse(Path);
-        PSID Owner = nullptr; LocalMemory Security;
+        PSID Owner = nullptr; PACL Acl = nullptr; LocalMemory Security;
         auto Result = ::GetNamedSecurityInfoW(const_cast<wchar_t*>(Path.c_str()), SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION, &Owner, nullptr, nullptr, nullptr,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &Owner, nullptr, &Acl, nullptr,
             reinterpret_cast<PSECURITY_DESCRIPTOR*>(&Security.Value));
         if (Result != ERROR_SUCCESS || !Owner || !::IsValidSid(Owner))
             throw std::runtime_error("Cannot inspect user fixture owner");
-        if (::IsWellKnownSid(Owner, WinLocalSystemSid) || ::IsWellKnownSid(Owner, WinBuiltinAdministratorsSid))
-            throw std::runtime_error("Temporary fixture unexpectedly has a trusted owner");
+        if (!::EqualSid(Owner, ExpectedOwner) || ::IsWellKnownSid(Owner, WinLocalSystemSid) ||
+            ::IsWellKnownSid(Owner, WinBuiltinAdministratorsSid))
+            throw std::runtime_error("Temporary fixture did not retain its explicit untrusted user owner");
+        SECURITY_DESCRIPTOR_CONTROL Control{}; DWORD Revision = 0;
+        void* Ace = nullptr;
+        if (!::GetSecurityDescriptorControl(Security.Value, &Control, &Revision) ||
+            !(Control & SE_DACL_PROTECTED) || !Acl || Acl->AceCount != 1 || !::GetAce(Acl, 0, &Ace))
+            throw std::runtime_error("Temporary fixture did not retain its private protected ACL");
+        auto Allowed = static_cast<ACCESS_ALLOWED_ACE*>(Ace);
+        if (Allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || Allowed->Mask != FILE_ALL_ACCESS ||
+            !::EqualSid(&Allowed->SidStart, ExpectedOwner))
+            throw std::runtime_error("Temporary fixture ACL differs from its explicit user-only grant");
     }
 
     template<class Action>
@@ -71,10 +126,12 @@ namespace
 
     void TestUntrustedUserFixture()
     {
-        auto Path = NewFixturePath();
+        UserFixtureSecurity Security;
+        auto Path = NewFixturePath(&Security.Attributes);
         auto Root = std::filesystem::path(Path).parent_path();
         struct Cleanup { std::filesystem::path Root; ~Cleanup() { std::error_code Error; std::filesystem::remove_all(Root, Error); } } Remove{Root};
-        Handle File{::CreateFileW(Path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)};
+        EnsureUntrustedAndNonReparse(Root.native(), Security.User);
+        Handle File{::CreateFileW(Path.c_str(), GENERIC_WRITE, 0, &Security.Attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)};
         if (File.Value == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot create synthetic untrusted file");
         constexpr char Content[] = "synthetic-runtime-storage-test";
         DWORD Written = 0;
@@ -83,7 +140,7 @@ namespace
         auto RawFile = File.Value;
         if (!::CloseHandle(RawFile)) throw std::runtime_error("Cannot close synthetic untrusted file");
         File.Value = nullptr;
-        EnsureUntrustedAndNonReparse(Path);
+        EnsureUntrustedAndNonReparse(Path, Security.User);
         Check(IsAccessDenied([&] { (void)NanaBox::RuntimeStorage::RequireProtectedStorage(Path); }),
             "untrusted user-owned file is rejected by protected storage validation");
         Check(IsAccessDenied([&] { (void)NanaBox::RuntimeStorage::ReadProtectedText(Path); }),

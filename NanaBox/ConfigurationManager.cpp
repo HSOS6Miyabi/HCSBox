@@ -13,6 +13,7 @@
 #include "Utils.h"
 #include "KeyboardText.h"
 #include "ScsiTopology.h"
+#include "PhysicalDiskPreflight.h"
 #include "NetworkPortSettings.h"
 #include "DisconnectedNetworkStore.h"
 #include "HcsConfigurationOptions.h"
@@ -76,6 +77,8 @@ void NanaBox::ValidateScsiDeviceConfiguration(
             return;
         }
     }
+    if (NanaBox::ScsiDeviceType::PhysicalDevice == Configuration.Type)
+        NanaBox::RequireOfflinePhysicalDisk(Path);
     winrt::check_hresult(::HcsGrantVmAccess(HcsVmId.c_str(), Path.c_str()));
 }
 

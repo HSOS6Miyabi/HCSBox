@@ -53,6 +53,7 @@ on:
       - 'Documents/HcsStorageLayers.md'
       - 'Documents/GuestShutdownReadiness.md'
       - 'Tests/HcsLayerDiscard.Tests.*'
+      - 'Tests/PhysicalDiskPreflight.Tests.*'
       - 'Tests/ConfigurationSchemaTests.py'
       - 'Tests/GuestFilesystemAccess*.cpp'
       - 'Tests/GuestFilesystemAccess*.ps1'
@@ -140,6 +141,7 @@ on:
       - 'Documents/HcsStorageLayers.md'
       - 'Documents/GuestShutdownReadiness.md'
       - 'Tests/HcsLayerDiscard.Tests.*'
+      - 'Tests/PhysicalDiskPreflight.Tests.*'
       - 'Tests/ConfigurationSchemaTests.py'
       - 'Tests/GuestFilesystemAccess*.cpp'
       - 'Tests/GuestFilesystemAccess*.ps1'
@@ -238,6 +240,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./Tests/HcsLayerDiscard.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsLayerDiscardTests')
+      - name: Test physical disk passthrough preflight with mock IOCTLs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./Tests/PhysicalDiskPreflight.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'PhysicalDiskPreflightTests')
       - name: Test WinFsp startup policy removal delta
         if: runner.os == 'Windows'
         shell: pwsh

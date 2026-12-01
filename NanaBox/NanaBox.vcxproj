@@ -242,6 +242,7 @@
     <ClInclude Include="WorkspaceHistory.h" />
     <ClInclude Include="WorkspaceCatalog.h" />
     <ClInclude Include="ScsiTopology.h" />
+    <ClInclude Include="PhysicalDiskPreflight.h" />
     <ClInclude Include="NetworkPortSettings.h" />
     <ClInclude Include="CheckpointTree.h" />
     <ClInclude Include="CheckpointTreeView.h" />

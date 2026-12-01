@@ -2,6 +2,7 @@
 #pragma once
 #include "CheckpointTree.h"
 #include "CheckpointPolicy.h"
+#include "NativeCheckpointRecoveryView.h"
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -9,8 +10,8 @@
 
 namespace NanaBox
 {
-    // The management tree does not need saved VM configurations, disk paths or
-    // operation payloads. Project metadata before fitting it into the bounded
+    // The management tree excludes VM configurations, disk paths and opaque
+    // operation payloads. Project approved recovery diagnostics into the bounded
     // existing control transport; never truncate a name or hide an entry.
     inline nlohmann::json BuildNativeCheckpointManagementPage(nlohmann::json const& catalog,std::uint32_t offset,
         std::optional<std::uint64_t> expectedRevision={})
@@ -25,12 +26,16 @@ namespace NanaBox
         {
             auto const& operation=catalog.at("PendingOperation");pending={{"Id",operation.at("Id")},{"Kind",operation.at("Kind")},
                 {"Phase",operation.at("Phase")},{"BaseRevision",operation.at("BaseRevision")}};
+            if(operation.contains("Payload")&&operation.at("Payload").is_object()&&
+                operation.at("Payload").value("OnlineCapture",false))
+                pending["Recovery"]=BuildNativeCheckpointPendingRecovery(operation);
         }
         auto policy=catalog.contains("Policy")?ParseCheckpointPolicy(catalog.at("Policy")):CheckpointPolicy{};policy.Location.clear();
         Json projected={{"Version",1},{"Revision",revision},{"CurrentParentId",catalog.value("CurrentParentId",std::string())},
             {"Policy",SerializeCheckpointPolicy(policy)},{"PendingOperation",std::move(pending)},{"Checkpoints",Json::array()}};
         Json result={{"Version",1},{"Success",true},{"ListingVersion",1},{"Catalog",std::move(projected)},
             {"Offset",offset},{"NextOffset",offset},{"Total",entries.size()},{"Complete",false}};
+        if(result.dump().size()>48*1024)throw std::invalid_argument("Checkpoint recovery diagnostics exceed the management transport budget");
         std::uint32_t next=offset;
         for(;next<entries.size()&&next-offset<32;++next)
         {

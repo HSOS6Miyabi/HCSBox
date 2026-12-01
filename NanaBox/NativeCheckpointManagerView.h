@@ -2,6 +2,7 @@
 #pragma once
 #include "CheckpointTree.h"
 #include "NativeCheckpointRequest.h"
+#include "NativeCheckpointRecoveryView.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
@@ -30,7 +31,7 @@ namespace NanaBox
             Controls::ContentDialog Dialog;
             Controls::TreeView Tree;
             Controls::ComboBox Action,Mode;
-            Controls::TextBox Name;
+            Controls::TextBox Name,RecoveryDetails;
             Controls::CheckBox Fallback;
             Controls::TextBlock Description,Result;
             Controls::StackPanel Fields;
@@ -42,6 +43,52 @@ namespace NanaBox
             std::wstring Text(wchar_t const* English,wchar_t const* Local)const{return Chinese?Local:English;}
             std::string ActionName()const
             {return winrt::to_string(winrt::unbox_value<winrt::hstring>(Action.SelectedItem().as<Controls::ComboBoxItem>().Tag()));}
+            Json Recovery()const
+            {
+                if(!Catalog.contains("PendingOperation")||Catalog.at("PendingOperation").is_null())return nullptr;
+                auto const& pending=Catalog.at("PendingOperation");
+                if(pending.contains("Recovery"))return pending.at("Recovery");
+                if(pending.contains("Payload")&&pending.at("Payload").is_object()&&pending.at("Payload").value("OnlineCapture",false))
+                    return BuildNativeCheckpointPendingRecovery(pending);
+                return nullptr;
+            }
+            void ShowRecovery()
+            {
+                auto recovery=Recovery();RecoveryDetails.Visibility(recovery.is_null()?Xaml::Visibility::Collapsed:Xaml::Visibility::Visible);
+                if(recovery.is_null()){RecoveryDetails.Text(L"");return;}
+                auto const& pending=Catalog.at("PendingOperation");
+                std::wstring report=Text(L"Pending operation: ",L"未完成操作：")+std::wstring(winrt::to_hstring(pending.at("Id").get<std::string>()).c_str());
+                report+=Text(L"\nLast journal phase: ",L"\n日志最后阶段：")+std::wstring(winrt::to_hstring(recovery.value("LastPhase",std::string())).c_str());
+                report+=L"\nCutConfirmed: "+Text(recovery.value("CutConfirmed",false)?L"recorded":L"not recorded",recovery.value("CutConfirmed",false)?L"已记录":L"未记录");
+                auto state=recovery.value("Status",std::string());
+                report+=L"\n"+Text(L"Recovery status: ",L"恢复状态：")+std::wstring(winrt::to_hstring(state).c_str());
+                if(recovery.value("CanAttemptStoppedRecovery",false))
+                    report+=state=="ConfirmedCutAwaitingPublication"?
+                        Text(L"\nEvery disk pivot and the guest freeze cut were recorded as confirmed. Shut down and release the VM, then select Recover. Recovery still validates the exact journal, configuration and file identities before publishing; this is not proof of the current HCS attachments.",
+                            L"\n日志已确认全部磁盘切换及客体冻结切点。请关闭并释放虚拟机，再选择恢复。恢复仍会验证精确日志、配置及文件身份后才发布；此信息不证明 HCS 当前实际挂载了哪些盘。"):
+                        Text(L"\nNo disk pivot was recorded. Shut down and release the VM, then select Recover to retire the preparation safely. No consistent checkpoint is promised.",
+                            L"\n尚未记录磁盘切换。请关闭并释放虚拟机，再选择恢复以安全结束预备操作。此项不承诺已生成一致检查点。");
+                else
+                    report+=Text(L"\nAutomatic recovery is unavailable for this unknown, partial or incomplete cut. Keep the VM stopped, preserve every parent/child disk and the protected journal, and have an administrator review authoritative attachment evidence. Do not guess an active disk, edit the journal or delete files. Automatic attachment reconciliation is not implemented; repeatedly selecting Recover cannot resolve this state.",
+                        L"\n此切点结果未知、部分完成或证据不全，无法自动恢复。请保持虚拟机关闭，保留全部父盘、子盘和受保护日志，由管理员审查权威挂载证据。不要猜测活动盘、修改日志或删除文件。尚未实现自动挂载协调；反复选择恢复无法解决此状态。");
+                report+=Text(L"\nIf the failure left the guest paused, do not resume it to retry. Power off and release that runtime before stopped recovery; unsaved RAM will be lost. Preserve all disk files and the journal.",
+                    L"\n如果故障后客体处于暂停状态，请勿恢复运行后重试。请先强制关闭并释放该运行实例，再执行离线恢复；未保存的内存内容会丢失。保留全部磁盘文件和日志。");
+                report+=Text(L"\nReason: ",L"\n原因：")+std::wstring(winrt::to_hstring(recovery.value("Reason",std::string())).c_str());
+                report+=Text(L"\nDisk identities below come from the journal, not a query of current HCS attachments. Prepared = not yet attempted; Attempted = result unknown; Confirmed = HCS request completed. A complete production cut additionally requires CutConfirmed and all publication data.\n",
+                    L"\n以下磁盘身份来自日志，并非对 HCS 当前挂载的查询。Prepared 表示尚未尝试；Attempted 表示结果未知；Confirmed 表示 HCS 请求已完成。完整生产切点还必须具有 CutConfirmed 及全部发布数据。\n");
+                for(auto const& row:recovery.at("Disks"))
+                {
+                    auto index=row.at(0).get<std::size_t>();auto const& controllers=recovery.at("Controllers");
+                    auto controller=index<controllers.size()?controllers.at(index).get<std::string>():std::string("?");
+                    report+=L"\n"+Text(L"Controller ",L"控制器 ")+std::wstring(winrt::to_hstring(controller).c_str())+L", LUN "+std::to_wstring(row.at(1).get<std::uint32_t>())+
+                        L": "+std::wstring(winrt::to_hstring(row.at(2).get<std::string>()).c_str());
+                    auto identity=[&](std::size_t column){auto value=row.at(column).get<std::string>();return value.empty()?Text(L"not recorded",L"尚未记录"):std::wstring(winrt::to_hstring(value).c_str());};
+                    report+=L"\n  "+Text(L"Parent backing identity: ",L"父盘文件身份：")+identity(3);
+                    report+=L"\n  "+Text(L"Child backing identity: ",L"子盘文件身份：")+identity(4)+L"\n";
+                }
+                if(!recovery.value("DiskDiagnosticsComplete",true))report+=Text(L"\nDisk diagnostics are incomplete: the journal exceeds the supported topology. Preserve the original journal for review.",L"\n磁盘诊断不完整：日志超出了支持的拓扑。请保留原始日志供审查。");
+                RecoveryDetails.Text(report);
+            }
             void Form()
             {
                 auto action=ActionName();bool create=action=="Create",inspect=action=="ProcessorRequirements"||action=="MemoryProcessorRequirements";
@@ -49,11 +96,12 @@ namespace NanaBox
                 Mode.Visibility(Name.Visibility());Fallback.Visibility(Name.Visibility());
                 bool selected=!Selected.empty();bool pending=Catalog.contains("PendingOperation")&&!Catalog.at("PendingOperation").is_null();
                 bool enabled=!Catalog.contains("Policy")||ParseCheckpointPolicy(Catalog.at("Policy")).Enabled;
-                Dialog.IsPrimaryButtonEnabled(!Busy&&(inspect?selected:action=="Refresh"||action=="Recover"?action=="Refresh"||pending:!pending&&((create&&enabled)||(!create&&selected))));
+                auto recovery=Recovery();bool recoverable=recovery.is_null()||recovery.value("CanAttemptStoppedRecovery",false);
+                Dialog.IsPrimaryButtonEnabled((action!="Recover"||recoverable)&&!Busy&&(inspect?selected:action=="Refresh"||action=="Recover"?action=="Refresh"||pending:!pending&&((create&&enabled)||(!create&&selected))));
                 auto label=inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
                     action=="Delete"?Text(L"Delete selected checkpoint",L"删除所选检查点"):action=="DeleteSubtree"?Text(L"Delete selected subtree",L"删除所选子树"):
                     action=="DeleteCurrentLeaf"?Text(L"Delete and consolidate",L"删除并整理"):action=="Recover"?Text(L"Recover operation",L"恢复未完成操作"):Text(L"Refresh",L"刷新");
-                Dialog.PrimaryButtonText(label);
+                Dialog.PrimaryButtonText(label);ShowRecovery();
                 Description.Text(inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
                     action=="Restore"?Text(L"Shut down the VM first. Restoring replaces its current disk and saved execution state. The VM remains stopped until you start it.",L"请先关闭虚拟机。还原会替换其当前磁盘和保存的执行状态，之后虚拟机保持关闭，直到你主动启动。"):
                     action=="Delete"?Text(L"Shut down the VM first. Remove only the selected restore point and preserve its descendants. Current contents are preserved. Cold disks are copied into independent files; RAM checkpoints retain their exact original bindings. Extra space is required, and original files are retained.",L"请先关闭虚拟机。仅删除所选还原点，其后代和当前内容均保留。冷磁盘复制到独立文件，含内存的检查点保留原有精确绑定。需要额外空间，原文件保留。"):
@@ -110,7 +158,12 @@ namespace NanaBox
         Current->Fallback.Content(winrt::box_value(Chinese?L"生产能力不可用时允许回退到标准检查点":L"Allow Standard fallback when production is unavailable"));Current->Fallback.IsChecked(true);
         Current->Description.TextWrapping(Xaml::TextWrapping::Wrap);Current->Result.TextWrapping(Xaml::TextWrapping::Wrap);Current->Result.IsTextSelectionEnabled(true);
         Content.Children().Append(Current->Tree);Content.Children().Append(Current->Action);Content.Children().Append(Current->Name);Content.Children().Append(Current->Mode);
-        Content.Children().Append(Current->Fallback);Content.Children().Append(Current->Description);Content.Children().Append(Current->Result);
+        Current->RecoveryDetails.Header(winrt::box_value(Chinese?L"未完成检查点的恢复诊断":L"Pending checkpoint recovery diagnostics"));
+        Current->RecoveryDetails.IsReadOnly(true);Current->RecoveryDetails.AcceptsReturn(true);Current->RecoveryDetails.TextWrapping(Xaml::TextWrapping::Wrap);
+        Current->RecoveryDetails.MaxHeight(240);Current->RecoveryDetails.Visibility(Xaml::Visibility::Collapsed);
+        Controls::ScrollViewer::SetVerticalScrollBarVisibility(Current->RecoveryDetails,Controls::ScrollBarVisibility::Auto);
+        Xaml::Automation::AutomationProperties::SetAutomationId(Current->RecoveryDetails,L"NativeCheckpointRecoveryDiagnostics");
+        Content.Children().Append(Current->Fallback);Content.Children().Append(Current->Description);Content.Children().Append(Current->RecoveryDetails);Content.Children().Append(Current->Result);
         Controls::ScrollViewer Scroll;Scroll.MaxHeight(680);Scroll.Content(Content);Scroll.HorizontalScrollBarVisibility(Controls::ScrollBarVisibility::Disabled);Current->Dialog.Content(Scroll);
         Current->Tree.ItemInvoked([Weak](auto const&,Controls::TreeViewItemInvokedEventArgs const& args)
         {if(auto state=Weak.lock())if(auto node=args.InvokedItem().try_as<Controls::TreeViewNode>())
@@ -156,8 +209,19 @@ namespace NanaBox
             catch(winrt::hresult_error const& error){failure=error.code();failureMessage=error.message();}
             catch(std::exception const& error){failure=winrt::to_hresult();failureMessage=winrt::to_hstring(error.what());}
             catch(...){failure=winrt::to_hresult();}
+            // A failed capture can create a journal after the previous Read.
+            // Refresh its diagnostics immediately instead of showing a stale
+            // enabled Create/Recover button until the user manually refreshes.
+            Json failedCatalog;
+            if(FAILED(failure))
+            {
+                try{co_await winrt::resume_background();failedCatalog=state->Operations.Read();}catch(...){}
+            }
             co_await ui;if(FAILED(failure)&&!state->Closed)
+            {
+                if(failedCatalog.is_object()&&failedCatalog.contains("Checkpoints"))state->Fill(std::move(failedCatalog));
                 state->Result.Text(failureMessage.empty()?winrt::hresult_error(failure).message():failureMessage);
+            }
             state->Busy=false;if(!state->Closed){state->Action.IsEnabled(true);state->Tree.IsEnabled(true);state->Form();}deferral.Complete();
         });
         auto unloaded=Anchor.Unloaded(winrt::auto_revoke,[Weak](auto const&,auto const&){if(auto state=Weak.lock()){state->Closed=true;state->Dialog.Hide();}});

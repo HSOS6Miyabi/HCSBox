@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "NativeCheckpointCoordinator.h"
+#include "NativeCheckpointRecoveryPolicy.h"
 #include "NativeCheckpointConsolidation.h"
 #include "NativeCheckpointGraph.h"
 #include "CheckpointStorageLocation.h"
@@ -387,17 +388,16 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         revision.value_or(catalog.Value.at("Revision").get<std::uint64_t>()));
     if(payload.value("OnlineCapture",false))
     {
-        bool attempted=false;
-        for(auto const& disk:payload.at("CreatedDisks"))
+        try
         {
-            auto state=disk.value("PivotState",std::string());
-            if(state=="Attempted")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_RECOVERY_FAILURE),
-                L"An online disk pivot has an unknown result. Retain all files and obtain authoritative attachment evidence before recovery.");
-            attempted=attempted||state=="Confirmed";
+            if(kind!="Create")throw std::invalid_argument("Unexpected online checkpoint operation kind");
+            RequireNativeOnlineCheckpointRecoveryState(payload);
         }
-        if(attempted&&(!payload.value("CutConfirmed",false)||!payload.contains("NextConfiguration")))
+        catch(std::exception const&)
+        {
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_RECOVERY_FAILURE),
-                L"The online multi-disk cut was not confirmed. Its journal and files were retained; no consistent checkpoint was published.");
+                L"The online disk cut is unknown, partial or malformed. Retain all files and obtain authoritative attachment evidence before recovery.");
+        }
     }
     auto before=payload.at("ExpectedConfigurationContent").get<std::string>();
     auto beforeConfig=DeserializeConfiguration(before);

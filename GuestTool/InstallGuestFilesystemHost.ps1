@@ -5,7 +5,10 @@ param([string]$PackageDirectory = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
 if (-not [Environment]::Is64BitProcess) { throw 'Use native 64-bit PowerShell on the host.' }
 $PackageDirectory = (Resolve-Path -LiteralPath $PackageDirectory).Path
-$manifest = Get-Content -LiteralPath (Join-Path $PackageDirectory 'package.json') -Raw | ConvertFrom-Json
+$manifestPath = Join-Path $PackageDirectory 'package.json'
+$manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+$manifestHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($manifestBytes)).ToLowerInvariant()
+$manifest = [Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xfeff) | ConvertFrom-Json
 $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($manifest.Version -ne 1 -or $manifest.Architecture.ToLowerInvariant() -cne $architecture -or @($manifest.Files).Count -gt 64) {
     throw 'The guest filesystem host package does not match this host architecture.'
@@ -50,8 +53,15 @@ function Assert-ProtectedPath([string]$Path) {
     }
 }
 $base = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'NanaBox\GuestFilesystemHost'
-$version = 'Host-' + ([string]$selected['NanaBox.exe'].SHA256).Substring(0,24).ToLowerInvariant()
+$version = 'Host-' + $manifestHash
 $destination = Join-Path $base $version
+$witness = Join-Path $destination 'package.json'
+if (Test-Path -LiteralPath $destination) {
+    Assert-ProtectedPath $destination
+    if (-not (Test-Path -LiteralPath $witness -PathType Leaf)) { throw 'An existing host package has no manifest witness; it was retained.' }
+    Assert-ProtectedPath $witness
+    if ((Get-FileHash -LiteralPath $witness -Algorithm SHA256).Hash -ine $manifestHash) { throw 'The retained host package manifest does not match its identity.' }
+}
 foreach ($directory in @((Split-Path -Parent $base),$base,$destination)) {
     if (-not (Test-Path -LiteralPath $directory)) {
         $acl=[Security.AccessControl.DirectorySecurity]::new()
@@ -75,12 +85,20 @@ foreach ($name in $selected.Keys) {
     Assert-ProtectedPath $target
     if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $file.SHA256) { throw 'An installed component failed its integrity check.' }
 }
+# Publish the exact manifest only after every component passed verification.
+# The full manifest hash covers frontend, resources and agent changes too.
+if (-not (Test-Path -LiteralPath $witness)) {
+    $output=[IO.File]::Open($witness,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $output.Write($manifestBytes,0,$manifestBytes.Length); $output.Flush($true) } finally { $output.Dispose() }
+}
+Assert-ProtectedPath $witness
+if ((Get-FileHash -LiteralPath $witness -Algorithm SHA256).Hash -ine $manifestHash) { throw 'The protected host manifest failed verification.' }
 $hostImage=Join-Path $destination 'NanaBox.exe'; Assert-ProtectedPath $hostImage
 $start=[Diagnostics.ProcessStartInfo]::new(); $start.FileName=$hostImage; $start.UseShellExecute=$false; $start.CreateNoWindow=$true
 $start.WorkingDirectory=$destination; $start.ArgumentList.Add('--guest-files-install-support')
 $process=[Diagnostics.Process]::Start($start)
 try {
-    if (-not $process.WaitForExit(30000)) { throw 'Host component registration exceeded its budget. Inspect the exact child before retrying.' }
+    if (-not $process.WaitForExit(90000)) { throw 'Host component registration exceeded its budget. Inspect the exact child before retrying.' }
     if ($process.ExitCode -ne 0) { throw "Host component registration failed: $($process.ExitCode)" }
 } finally { $process.Dispose() }
 Write-Output 'Protected host components installed. Use NanaBox guest filesystem settings to approve accounts and manage desktop access.'

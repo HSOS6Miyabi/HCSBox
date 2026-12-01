@@ -76,9 +76,15 @@ namespace
             auto path=L"SOFTWARE\\WOW6432Node\\WinFsp\\Services\\"+(host?prepared.HostClass:prepared.BootstrapClass);
             auto key=Session::Open(path,true);if(!key.Value)continue;
             if(Session::Read(key,L"NanaBoxOwner")!=L"NanaBox.GuestFilesystem.v1"||
-                Session::Read(key,L"CommandLine")!=(host?prepared.HostCommand:prepared.BootstrapCommand)||
-                !Session::Equal(WinFsp::GuestProfiles::HostedExecutable(profile.Id,host?WinFsp::HostedProfileRole::Host:WinFsp::HostedProfileRole::Bootstrap),host?installation.Host:installation.Frontend))
+                Session::Read(key,L"CommandLine")!=(host?prepared.HostCommand:prepared.BootstrapCommand))
                 throw winrt::hresult_access_denied(L"A hosted profile belongs to another installation or mapping.");
+            // An upgrade retains owned profiles and the old immutable package.
+            // Check the actual protected executable rather than requiring the
+            // current installation pointer, which may select a newer package.
+            auto executable=WinFsp::GuestProfiles::HostedExecutable(profile.Id,host?WinFsp::HostedProfileRole::Host:WinFsp::HostedProfileRole::Bootstrap);
+            auto pin=WinFsp::GuestProfiles(nullptr,executable).PinExecutable();
+            auto expected=host?L"NanaBox.exe":L"nanabox-plan9-winfsp.exe";
+            if(!Session::Equal(std::filesystem::path(pin.Path()).filename().wstring(),expected))throw winrt::hresult_access_denied();
         }
     }
     DWORD Stop(HMODULE module,Profile const& profile,DWORD timeout)
@@ -227,10 +233,6 @@ nlohmann::json NanaBox::MaintainGuestFilesystemHostSupport(GuestFilesystemHostMa
 {
     Hosted::RequireSystem();GuestFilesystemNamespaceLock lock;
     auto installationKey=Session::Open(Session::InstallationRoot,false,KEY_READ|KEY_WRITE|READ_CONTROL);Installation installation(installationKey);
-    // Retain image guards for the entire administrative transaction.
-    auto hostPin=WinFsp::GuestProfiles(nullptr,installation.Host).PinExecutable();
-    auto frontendPin=WinFsp::GuestProfiles(nullptr,installation.Frontend).PinExecutable();
-    auto agentPin=WinFsp::GuestProfiles(nullptr,installation.Agent).PinExecutable();
     if(action==GuestFilesystemHostMaintenanceAction::Repair)
     {
         if(auto pending=Session::Open(Journal,true);pending.Value)throw winrt::hresult_illegal_method_call(L"Finish the pending uninstall before reinstalling host support.");
@@ -238,6 +240,10 @@ nlohmann::json NanaBox::MaintainGuestFilesystemHostSupport(GuestFilesystemHostMa
         repairRegistration();return {{"Version",1},{"Success",true},{"Action","Repair"},{"GuestApprovalsChanged",false}};
     }
     if(action!=GuestFilesystemHostMaintenanceAction::Uninstall)throw winrt::hresult_invalid_argument();
+    // Retain image guards for the entire administrative transaction.
+    auto hostPin=WinFsp::GuestProfiles(nullptr,installation.Host).PinExecutable();
+    auto frontendPin=WinFsp::GuestProfiles(nullptr,installation.Frontend).PinExecutable();
+    auto agentPin=WinFsp::GuestProfiles(nullptr,installation.Agent).PinExecutable();
     auto journal=Create(Journal);std::set<std::wstring> known,complete;
     for(auto const& id:Children(journal))
     {auto canonical=Hosted::Guid(id);auto record=Session::Open(std::wstring(Journal)+L"\\"+canonical);if(Ready(record))complete.emplace(canonical);known.emplace(canonical);}

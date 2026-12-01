@@ -10,7 +10,7 @@ nlohmann::json NanaBox::LaunchGuestFilesystemHostMaintenance(GuestFilesystemHost
     namespace Session=GuestFilesystemSession;namespace Hosted=GuestFilesystemHosted;
     auto installation=Session::Open(Session::InstallationRoot);
     if(Session::Read(installation,L"NanaBoxOwner")!=Session::InstallationOwner||Session::Read(installation,L"RuntimeService")!=L"NanaBox.Runtime")throw winrt::hresult_access_denied();
-    auto executable=Session::Read(installation,L"Host");auto pin=WinFsp::GuestProfiles(nullptr,executable).PinExecutable();
+    auto executable=action==GuestFilesystemHostMaintenanceAction::Repair?Hosted::Image(::GetCurrentProcess()):Session::Read(installation,L"Host");auto pin=WinFsp::GuestProfiles(nullptr,executable).PinExecutable();
     auto directory=std::filesystem::path(pin.Path()).parent_path().wstring();
     SHELLEXECUTEINFOW info{};info.cbSize=sizeof(info);info.hwnd=owner;
     info.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;info.lpVerb=L"runas";

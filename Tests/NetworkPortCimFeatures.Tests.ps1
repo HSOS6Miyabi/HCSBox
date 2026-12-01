@@ -27,8 +27,13 @@ $script:State = @{}
 $script:Calls = [System.Collections.Generic.List[object]]::new()
 $script:CorruptReadback = $false
 $script:CorruptionConsumed = $false
+$script:MissingReadbackProperty = ''
+$script:MissingPropertyConsumed = $false
+$script:DuplicateFeatureClass = ''
 $script:FailMethod = ''
 $script:FailOnce = $false
+$script:FailOnCall = 0
+$script:RenameCalls = [System.Collections.Generic.List[object]]::new()
 $script:FeatureSchemas = @{
     Msvm_EthernetSwitchPortSecuritySettingData = @('AllowMacSpoofing','EnableDhcpGuard','EnableRouterGuard','MonitorMode','AllowTeaming')
     Msvm_EthernetSwitchPortVlanSettingData = @('OperationMode','AccessVlanId')
@@ -68,6 +73,19 @@ function Get-PortWmi([string]$Class, [string]$Filter='') {
 function Get-PortRelated($Object, [string]$Class) {
     if ($Object.Kind -eq 'Port' -and $Class -eq 'Msvm_EthernetPortAllocationSettingData') { return $script:Allocation }
     if ($Object.Kind -ne 'Allocation') { return }
+    if ($script:DuplicateFeatureClass -eq $Class -and $script:State.ContainsKey($Class)) {
+        $values = @{}
+        foreach ($name in $script:FeatureSchemas[$Class]) { $values[$name] = $script:State[$Class][$name] }
+        return @($script:State[$Class], (New-FakeFeature $Class $values 'Duplicate.Feature.Path'))
+    }
+    if ($script:MissingReadbackProperty -and -not $script:MissingPropertyConsumed -and $script:Calls.Count -gt 0 -and $script:State.ContainsKey($Class)) {
+        $script:MissingPropertyConsumed = $true
+        $values = @{}
+        foreach ($name in $script:FeatureSchemas[$Class]) { $values[$name] = $script:State[$Class][$name] }
+        $copy = New-FakeFeature $Class $values $script:State[$Class].__PATH
+        $copy.Remove($script:MissingReadbackProperty)
+        return $copy
+    }
     if ($script:CorruptReadback -and -not $script:CorruptionConsumed -and $script:Calls.Count -gt 0 -and $script:State.ContainsKey($Class)) {
         $script:CorruptionConsumed = $true
         $copyValues = @{}
@@ -95,6 +113,7 @@ function Invoke-PortFeature([string]$Method, [string[]]$Features) {
     $record = [pscustomobject]@{ Method=$Method; Feature=$Features[0] }
     $script:Calls.Add($record)
     if ($script:FailOnce -and $Method -eq $script:FailMethod) { $script:FailOnce = $false; throw 'Injected provider failure.' }
+    if ($script:FailOnCall -gt 0 -and $script:Calls.Count -eq $script:FailOnCall) { $script:FailOnCall = 0; throw 'Injected nth provider failure.' }
     if ($Method -in @('AddFeatureSettings','ModifyFeatureSettings')) {
         $decoded = ConvertFrom-Json -InputObject $Features[0]
         $values = @{}
@@ -112,8 +131,12 @@ function Reset-Fixtures {
     $script:Calls.Clear()
     $script:CorruptReadback = $false
     $script:CorruptionConsumed = $false
+    $script:MissingReadbackProperty = ''
+    $script:MissingPropertyConsumed = $false
+    $script:DuplicateFeatureClass = ''
     $script:FailMethod = ''
     $script:FailOnce = $false
+    $script:FailOnCall = 0
 }
 
 function Invoke-Test([object[]]$Features) {
@@ -128,6 +151,31 @@ function Feature-Input([string]$Class, [hashtable]$Properties) {
         $list += [pscustomobject]@{ Name=$name; Type=$type; Value=$value }
     }
     return [pscustomobject]@{ Class=$Class; Properties=$list }
+}
+
+# Isolated VMMS rename seam: execute the production switch clause and production
+# Select-Device/RequireName helpers with only Get-VMNetworkAdapter and Rename-
+# VMNetworkAdapter replaced by in-memory NICs.
+$vmmsScript = @(Get-EmbeddedHostScripts $source | Where-Object Name -eq 'VmmsManagementScript')
+if ($vmmsScript.Count -ne 1) { throw 'The VMMS management script was not found.' }
+$vmmsTokens = $null; $vmmsErrors = $null
+$vmmsAst = [System.Management.Automation.Language.Parser]::ParseInput($vmmsScript[0].Source, [ref]$vmmsTokens, [ref]$vmmsErrors)
+if ($vmmsErrors.Count) { throw "Embedded VMMS script has parse errors: $($vmmsErrors.Message -join '; ')" }
+$requireNameAst = $vmmsAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'RequireName' }, $true)
+$selectDeviceAst = $vmmsAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Select-Device' }, $true)
+if (-not $requireNameAst -or -not $selectDeviceAst) { throw 'VMMS name validation or device-selection function AST was not found.' }
+. ([scriptblock]::Create($requireNameAst.Extent.Text))
+. ([scriptblock]::Create($selectDeviceAst.Extent.Text))
+$renameSwitch = $vmmsAst.Find({ param($node) $node -is [System.Management.Automation.Language.SwitchStatementAst] -and $node.Condition.Extent.Text -eq '$a.Action' }, $true)
+if (-not $renameSwitch) { throw 'VMMS action switch AST was not found.' }
+$renameClause = @($renameSwitch.Clauses | Where-Object { $_.Item1.Extent.Text -eq "'VmmsNicRename'" })
+if ($renameClause.Count -ne 1) { throw 'VmmsNicRename switch clause AST was not found.' }
+$renameBody = [scriptblock]::Create(($renameClause[0].Item2.Statements | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine)
+$script:RenameNicInventory = @()
+function Get-VMNetworkAdapter($VM) { return $script:RenameNicInventory }
+function Rename-VMNetworkAdapter($VMNetworkAdapter, [string]$NewName, [bool]$Confirm) {
+    $script:RenameCalls.Add([pscustomobject]@{ Adapter=$VMNetworkAdapter; NewName=$NewName; Confirm=$Confirm })
+    $VMNetworkAdapter.Name = $NewName
 }
 
 $securityClass = 'Msvm_EthernetSwitchPortSecuritySettingData'
@@ -182,7 +230,55 @@ try {
     Assert ($script:State[$securityClass].AllowMacSpoofing -eq $oldSecurity.AllowMacSpoofing) 'Rollback restored prior security state'
     Assert (($script:Calls.Method -join ',') -eq 'ModifyFeatureSettings,ModifyFeatureSettings') 'Rollback modifies the existing feature back'
 
-    Write-Output "Port CIM PowerShell mock passed: $script:Checks assertions; AST extracted Invoke-OwnedEndpointPortFeatures; no WMI or host APIs used."
+    # Missing-property readback is rejected and rolls back the attempted change.
+    Reset-Fixtures
+    $script:State[$securityClass] = New-FakeFeature $securityClass $oldSecurity 'Original.Security.Path'
+    $script:MissingReadbackProperty = 'EnableRouterGuard'
+    $failed = $false
+    try { $null = Invoke-Test @((Feature-Input $securityClass $securityValues)) } catch { $failed = $true }
+    Assert $failed 'Missing readback property fails closed'
+    Assert $script:MissingPropertyConsumed 'Missing readback field was injected'
+    Assert ($script:State[$securityClass].EnableRouterGuard -eq $oldSecurity.EnableRouterGuard) 'Missing-field failure restores prior state'
+    Assert ($script:Calls.Count -eq 2 -and $script:Calls[1].Method -eq 'ModifyFeatureSettings') 'Missing-field rollback modifies original feature'
+
+    # Duplicate related feature instances are rejected during preflight.
+    Reset-Fixtures
+    $script:State[$securityClass] = New-FakeFeature $securityClass $oldSecurity 'Original.Security.Path'
+    $script:DuplicateFeatureClass = $securityClass
+    $failed = $false
+    try { $null = Invoke-Test @((Feature-Input $securityClass $securityValues)) } catch { $failed = $true }
+    Assert $failed 'Duplicate CIM feature fails closed'
+    Assert ($script:Calls.Count -eq 0) 'Duplicate preflight performs no provider mutation'
+
+    # A failure on the third provider call rolls back earlier successful adds.
+    Reset-Fixtures
+    $script:FailOnCall = 3
+    $failed = $false
+    try {
+        $null = Invoke-Test @((Feature-Input $securityClass $securityValues), (Feature-Input $vlanClass $vlanValues), (Feature-Input $bandwidthClass $bandwidthValues))
+    } catch { $failed = $true }
+    Assert $failed 'Nth provider call failure is propagated'
+    Assert ($script:State.Count -eq 0) 'Nth provider failure removes earlier successful additions'
+    Assert (($script:Calls.Method -join ',') -eq 'AddFeatureSettings,AddFeatureSettings,AddFeatureSettings,RemoveFeatureSettings,RemoveFeatureSettings') 'Nth failure rolls back in reverse attempted order'
+
+    # Production VMMS rename clause passes the validated trimmed name and exact NIC.
+    $script:RenameNicInventory = @([pscustomobject]@{ Id='nic1'; Name='Original NIC' })
+    $script:RenameCalls.Clear()
+    $vm = [pscustomobject]@{ Id='test-vm' }
+    $a = [pscustomobject]@{ DeviceId='Nic:nic1'; Name='  Renamed NIC  ' }
+    & $renameBody
+    Assert ($script:RenameCalls.Count -eq 1) ('VMMS rename invokes Hyper-V exactly once; observed ' + $script:RenameCalls.Count)
+    Assert ($script:RenameCalls[0].NewName -eq 'Renamed NIC') 'VMMS rename trims and passes the requested name'
+    Assert (-not $script:RenameCalls[0].Confirm) 'VMMS rename disables confirmation for its explicit action'
+    Assert ([object]::ReferenceEquals($script:RenameCalls[0].Adapter, $script:RenameNicInventory[0])) 'VMMS rename targets the selected NIC object'
+    $script:RenameCalls.Clear()
+    $a.Name = '   '
+    $failed = $false
+    try { & $renameBody } catch { $failed = $true }
+    Assert $failed 'VMMS rename rejects blank names'
+    Assert ($script:RenameCalls.Count -eq 0) 'Invalid VMMS name makes no Hyper-V call'
+
+    Write-Output "Port CIM/VMMS PowerShell mock passed: $script:Checks assertions; AST extracted production functions; no WMI or host APIs used."
 } catch {
     [Console]::Error.WriteLine($_.Exception.ToString())
     exit 1

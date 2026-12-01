@@ -9,6 +9,8 @@ on:
       - 'Tests/KeyboardTextTests.cpp'
       - 'Tests/Plan9ClientTests.cpp'
       - 'Tests/GuestNetworkInventory.Tests.cpp'
+      - 'Tests/GuestLinuxCloseDescriptorsTests.cpp'
+      - 'Tests/GuestLinuxCloseDescriptors.Tests.sh'
       - 'Tests/InstallLinuxGuestTests.py'
       - 'Tests/InstallWindowsGuestFilesystem.Tests.ps1'
       - 'Tests/KeyboardGtkIntegration.py'
@@ -22,6 +24,8 @@ on:
       - 'Tests/KeyboardTextTests.cpp'
       - 'Tests/Plan9ClientTests.cpp'
       - 'Tests/GuestNetworkInventory.Tests.cpp'
+      - 'Tests/GuestLinuxCloseDescriptorsTests.cpp'
+      - 'Tests/GuestLinuxCloseDescriptors.Tests.sh'
       - 'Tests/InstallLinuxGuestTests.py'
       - 'Tests/InstallWindowsGuestFilesystem.Tests.ps1'
       - 'Tests/KeyboardGtkIntegration.py'
@@ -49,6 +53,10 @@ jobs:
           bash -n GuestTool/InstallLinuxGuest.sh
           bash -n GuestTool/UninstallLinuxGuest.sh
           python Tests/InstallLinuxGuestTests.py
+      - name: Test Linux freeze-helper descriptor isolation
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sh Tests/GuestLinuxCloseDescriptors.Tests.sh
       - name: Build and test native Plan 9 GuestTool
         if: runner.os == 'Linux'
         shell: bash

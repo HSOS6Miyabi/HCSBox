@@ -15,11 +15,12 @@ inline nlohmann::json ExecuteDisk(nlohmann::json const& input)
         throw winrt::hresult_invalid_argument();
     auto action = input.at("Action").get<std::string>();
     bool list = action == "HcsLayerVirtualDiskList", create = action == "HcsLayerCreateVirtualDisk",
-        format = action == "HcsLayerFormatVirtualDisk",remove=action=="HcsLayerDeleteVirtualDisk";
+        format = action == "HcsLayerFormatVirtualDisk",discard=action=="HcsLayerDiscardVirtualDisk",
+        remove=action=="HcsLayerDeleteVirtualDisk"||discard;
     if (!list && !create && !format && !remove) throw winrt::hresult_invalid_argument();
     for (auto const& [key, value] : input.items())
         if (key != "Version" && key != "Action" && !(key == "ExpectedRevision" && !list) &&
-            !(key == "CapacityBytes" && create) && !(key == "Id" && (format||remove)) && !(key == "Confirmed" && (format||remove)))
+            !(key=="ExpectedOperationId"&&discard) && !(key == "CapacityBytes" && create) && !(key == "Id" && (format||remove)) && !(key == "Confirmed" && (format||remove)))
             throw winrt::hresult_invalid_argument();
     HostCpuGroups::RequireAdministrator();
     std::unique_ptr<Api> api;
@@ -55,7 +56,7 @@ inline nlohmann::json ExecuteDisk(nlohmann::json const& input)
         for (auto const& disk : catalog.Snapshot().at("Layers"))
             if (disk.at("Id") == id) nonce = disk.at("OperationId").get<std::string>();
     }
-    else nonce = catalog.Begin(id, remove?"Destroy":"FormatWritableVhd", revision);
+    else nonce = discard?catalog.BeginDiscard(id,input.at("ExpectedOperationId").get<std::string>(),revision):catalog.Begin(id, remove?"Destroy":"FormatWritableVhd", revision);
     auto identityPath=root/(std::wstring(winrt::to_hstring(id))+L".disk.json");
     Json metadata;std::unique_ptr<VirtualDisk> disk;
     if(!create)
@@ -65,7 +66,7 @@ inline nlohmann::json ExecuteDisk(nlohmann::json const& input)
         if(metadata.size()!=5||metadata.at("Version")!=1||metadata.at("Id")!=id||!metadata.at("Formatted").is_boolean())
             throw winrt::hresult_access_denied();
         capacity=Unsigned(metadata.at("CapacityBytes"));
-        disk=std::make_unique<VirtualDisk>(store,directory,false,capacity,metadata.at("FileIdentity").get<std::string>());
+        disk=std::make_unique<VirtualDisk>(store,directory,false,capacity,metadata.at("FileIdentity").get<std::string>(),discard);
         if(remove)disk->PrepareRemoval();
     }
     // Busy/identity/preflight failures above leave the persisted catalog Ready.

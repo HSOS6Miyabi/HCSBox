@@ -14,8 +14,9 @@ class VirtualDisk
     std::filesystem::path Path;
 public:
     VirtualDisk(Store& store, nlohmann::json const& directoryWitness, bool create,
-                std::uint64_t capacity, std::string const& expectedFileIdentity = {})
+                std::uint64_t capacity, std::string const& expectedFileIdentity = {}, bool deletionOnly = false)
     {
+        if(create&&deletionOnly)throw winrt::hresult_invalid_argument();
         Directory = store.PinOwnedDirectory(directoryWitness);
         Path = store.LayerPath(directoryWitness.at("LayerId").get<std::string>()) / L"scratch.vhdx";
         if (create)
@@ -42,6 +43,9 @@ public:
         File = RuntimeStorage::RequireProtectedStorage(Path);
         auto stamp = CheckpointArtifacts::Inspect(File.get());
         if (!create && stamp.Identity != expectedFileIdentity) throw winrt::hresult_access_denied();
+        // Recovery deletion does not interpret a possibly damaged VHDX. The
+        // exclusive DELETE lease below proves no live consumer can retain it.
+        if(deletionOnly)return;
         if (!create)
         {
             VIRTUAL_STORAGE_TYPE type{VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT};

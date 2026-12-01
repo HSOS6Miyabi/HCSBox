@@ -3532,7 +3532,7 @@ namespace winrt::NanaBox::implementation
 
             auto Cancellation = std::make_shared<std::atomic<bool>>(false);
             std::function<std::string(std::string const&)> Query;
-            if ((Resource == "Heartbeat" || Resource == "GuestInformation" || Resource == "Diagnostics" || Resource == "GuestLifecycle") && this->m_GuestQuery)
+            if ((Resource == "Heartbeat" || Resource == "GuestInformation" || Resource == "Diagnostics" || Resource == "GuestLifecycle" || Resource == "GuestShutdownReadiness") && this->m_GuestQuery)
                 Query = this->m_GuestQuery;
             else if (this->m_HostOperations->GuestAction)
                 Query = [Operations = this->m_HostOperations, Path, Name, Overwrite, Cancellation](std::string const& Action)
@@ -3730,7 +3730,8 @@ namespace winrt::NanaBox::implementation
             {auto execute=operations->GuestAction;query=[execute](std::string const& action){return execute(action,L"","",false,{});};}
             if(query)
             {
-                actions.Query=[query](){auto value=nlohmann::json::parse(query("GuestLifecycle"));return value.value("Data",value);};
+                actions.Query=[query](){auto value=nlohmann::json::parse(query("GuestShutdownReadiness"));return value.value("Data",value);};
+                actions.QueryDiagnostics=[query](){auto value=nlohmann::json::parse(query("GuestLifecycle"));return value.value("Data",value);};
                 if(operations->GuestLinuxShutdown)
                 {auto execute=operations->GuestLinuxShutdown;actions.Shutdown=[execute](std::string const& boot,std::string const& nonce){return nlohmann::json::parse(execute(boot,nonce));};}
             }
@@ -3739,7 +3740,8 @@ namespace winrt::NanaBox::implementation
             else if(this->m_MainWindow)
             {
                 auto runtime=this->m_MainWindow->GuestRuntimeId();
-                actions.Query=[runtime](){return ::NanaBox::QueryGuestLinuxLifecycle(runtime);};
+                actions.Query=[runtime](){return ::NanaBox::QueryGuestLinuxLifecycle(runtime,true);};
+                actions.QueryDiagnostics=[runtime](){return ::NanaBox::QueryGuestLinuxLifecycle(runtime);};
                 actions.Shutdown=[runtime](std::string const& boot,std::string const& nonce){return ::NanaBox::RequestGuestLinuxShutdown(runtime,boot,nonce);};
             }
             else actions=::NanaBox::CreateGuestLinuxLifecycleOperations(this->m_ConfigurationFilePath);

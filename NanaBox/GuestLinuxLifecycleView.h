@@ -4,6 +4,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <functional>
+#include <exception>
 
 namespace NanaBox
 {
@@ -11,6 +12,7 @@ namespace NanaBox
     {
         std::function<nlohmann::json()> Query;
         std::function<nlohmann::json(std::string const&,std::string const&)> Shutdown;
+        std::function<nlohmann::json()> QueryDiagnostics;
     };
     inline winrt::Windows::Foundation::IAsyncAction ShowGuestLinuxLifecycle(
         winrt::Windows::UI::Xaml::FrameworkElement anchor,GuestLinuxLifecycleOperations operations)
@@ -19,16 +21,16 @@ namespace NanaBox
         if(!anchor||!anchor.IsLoaded()||!anchor.XamlRoot()||!operations.Query)co_return;
         struct State
         {
-            Controls::ContentDialog Dialog;Controls::TextBox Observations;Controls::TextBlock Note,Result;
+            Controls::ContentDialog Dialog;Controls::Button Diagnostics;Controls::TextBox Observations;Controls::TextBlock Note,Result;
             GuestLinuxLifecycleOperations Operations;std::string Boot,Nonce;bool Closed=false,Busy=false,Available=false,Requested=false,Chinese=false;
             winrt::hstring Text(wchar_t const* en,wchar_t const* zh)const{return Chinese?zh:en;}
             void Buttons()
-            {Dialog.IsPrimaryButtonEnabled(!Busy&&!Requested&&Available&&static_cast<bool>(Operations.Shutdown));Dialog.IsSecondaryButtonEnabled(!Busy);}
+            {Dialog.IsPrimaryButtonEnabled(!Busy&&!Requested&&Available&&static_cast<bool>(Operations.Shutdown));Dialog.IsSecondaryButtonEnabled(!Busy);Diagnostics.IsEnabled(!Busy&&!Requested&&static_cast<bool>(Operations.QueryDiagnostics));}
             void Fill(nlohmann::json const& value)
             {
                 auto shutdown=value.value("GuestToolShutdown",nlohmann::json::object());Available=shutdown.value("Available",false);Boot=shutdown.value("BootId",std::string());
                 if(Available)Boot=CanonicalNativeCheckpointId(Boot);
-                Observations.Text(winrt::to_hstring(value.dump(2)));Buttons();
+                Observations.Text(winrt::to_hstring(value.dump(2)));Result.Text(L"");Buttons();
             }
         };
         auto state=std::make_shared<State>();state->Operations=std::move(operations);state->Chinese=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;
@@ -37,11 +39,21 @@ namespace NanaBox
         state->Note.Text(state->Text(L"Use the connection's normal shutdown first. This fallback requires an explicitly enabled NanaBox guest service and a protected normal-shutdown helper. It does not force power off. A successful request or helper exit does not confirm the VM has stopped. GPU libraries, devices and tools are only observed; no vendor tool, loader, ioctl or workload runs.",
             L"请优先使用连接窗口的正常关机。此后备通道需要显式启用 NanaBox 客体服务权限，并具备受保护的正常关机程序，不会强制断电。请求成功或辅助程序退出不代表虚拟机已关闭。GPU 库、设备和工具仅做观察，不运行厂商工具、加载器、ioctl 或工作负载。"));state->Note.TextWrapping(Xaml::TextWrapping::Wrap);
         state->Observations.IsReadOnly(true);state->Observations.AcceptsReturn(true);state->Observations.TextWrapping(Xaml::TextWrapping::Wrap);state->Observations.MinWidth(540);state->Observations.MinHeight(220);state->Observations.MaxHeight(420);state->Result.TextWrapping(Xaml::TextWrapping::Wrap);
-        Controls::StackPanel panel;panel.Spacing(10);panel.Children().Append(state->Note);panel.Children().Append(state->Observations);panel.Children().Append(state->Result);
+        Controls::StackPanel panel;panel.Spacing(10);panel.Children().Append(state->Note);panel.Children().Append(state->Diagnostics);panel.Children().Append(state->Observations);panel.Children().Append(state->Result);
         Controls::ScrollViewer scroll;scroll.MaxHeight(650);scroll.Content(panel);state->Dialog.Content(scroll);state->Buttons();std::weak_ptr<State> weak=state;
+        state->Diagnostics.Content(winrt::box_value(state->Text(L"Inspect GPU and platform support",L"检查 GPU 与平台支持")));
+        state->Diagnostics.Visibility(state->Operations.QueryDiagnostics?Xaml::Visibility::Visible:Xaml::Visibility::Collapsed);
+        state->Diagnostics.Click([weak](auto const&,auto const&)->winrt::fire_and_forget
+        {
+            auto state=weak.lock();if(!state||state->Closed||state->Busy||state->Requested||!state->Operations.QueryDiagnostics)co_return;
+            auto ui=winrt::apartment_context();state->Busy=true;state->Available=false;state->Boot.clear();state->Buttons();winrt::hstring error;
+            try{co_await winrt::resume_background();auto value=state->Operations.QueryDiagnostics();co_await ui;if(!state->Closed)state->Fill(value);}
+            catch(winrt::hresult_error const& failure){error=failure.message();}catch(std::exception const& failure){error=winrt::to_hstring(failure.what());}catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
+            co_await ui;if(!state->Closed){state->Busy=false;if(!error.empty())state->Result.Text(error);state->Buttons();}
+        });
         state->Dialog.SecondaryButtonClick([weak](auto const&,Controls::ContentDialogButtonClickEventArgs args)->winrt::fire_and_forget
         {
-            args.Cancel(true);auto state=weak.lock();if(!state||state->Closed||state->Busy)co_return;auto deferral=args.GetDeferral();auto ui=winrt::apartment_context();state->Busy=true;state->Buttons();winrt::hstring error;
+            args.Cancel(true);auto state=weak.lock();if(!state||state->Closed||state->Busy)co_return;auto deferral=args.GetDeferral();auto ui=winrt::apartment_context();state->Busy=true;state->Available=false;state->Boot.clear();state->Buttons();winrt::hstring error;
             try{co_await winrt::resume_background();auto value=state->Operations.Query();co_await ui;if(!state->Closed)state->Fill(value);}
             catch(winrt::hresult_error const& failure){error=failure.message();}catch(std::exception const& failure){error=winrt::to_hstring(failure.what());}catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
             co_await ui;if(!state->Closed){state->Busy=false;if(!error.empty())state->Result.Text(error);state->Buttons();}deferral.Complete();
@@ -67,7 +79,12 @@ namespace NanaBox
             deferral.Complete();
         });
         auto unloaded=anchor.Unloaded(winrt::auto_revoke,[weak](auto const&,auto const&){if(auto state=weak.lock()){state->Closed=true;state->Dialog.Hide();}});
-        auto ui=winrt::apartment_context();co_await winrt::resume_background();auto initial=state->Operations.Query();co_await ui;
-        if(state->Closed||!anchor.IsLoaded())co_return;state->Fill(initial);co_await state->Dialog.ShowAsync();state->Closed=true;
+        auto ui=winrt::apartment_context();nlohmann::json initial;std::exception_ptr failure;
+        co_await winrt::resume_background();
+        try{initial=state->Operations.Query();}catch(...){failure=std::current_exception();}
+        co_await ui;
+        if(state->Closed||!anchor.IsLoaded())co_return;
+        if(failure)std::rethrow_exception(failure);
+        state->Fill(initial);co_await state->Dialog.ShowAsync();state->Closed=true;
     }
 }

@@ -1,4 +1,4 @@
-﻿# HCS container storage layers
+# HCS container storage layers
 
 The layer manager uses the native ComputeStorage APIs, separately from virtual
 machine SCSI disk attachment. Container layers are not VM checkpoints.
@@ -81,8 +81,8 @@ for audit. Preflight refusals leave the persisted catalog unchanged. Failed or
 interrupted destructive operations remain uncertain and trigger no fallback
 cleanup or automatic retry.
 
-Legacy writable mount ownership, filter/overlay leases, explicit
-uncertain-operation recovery, and container runtime attachment still need their
+Legacy writable mount ownership, filter/overlay leases, recovery of container
+layers or scratch records without a verified remaining disk, and container runtime attachment still need their
 product workflows. These incomplete operations must not be presented as working
 merely because an API export is available. No actual container-layer import,
 initialization, export or destruction has been verified on the development host.
@@ -101,3 +101,21 @@ References:
 - [Microsoft storage API overview](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/apioverview)
 - [HcsImportLayer](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcsimportlayer)
 - [HcsDestroyLayer and its privileged deletion behavior](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcsdestroylayer)
+
+## Explicit discard after a failed scratch operation
+
+`HcsLayerDiscardVirtualDisk` is a destructive recovery choice for a managed
+scratch disk left `Pending` or `Uncertain` by creation, formatting or deletion.
+It requires `Id`, `ExpectedRevision`, the observed `ExpectedOperationId`, and
+`Confirmed: true`. The dialog exposes it separately as “Discard failed scratch
+disk”. It never retries formatting or changes an uncertain disk to Ready.
+
+The store lock excludes a still-running operation. Only an unreferenced writable
+scratch record without parents or live children qualifies. The protected directory
+witness, persisted file identity and exclusive DELETE lease must still match.
+Recovery deletion does not parse a potentially damaged VHDX or attach it; an open
+consumer prevents deletion. The pending destructive operation is persisted before
+file disposition, and Deleted still requires observed file absence. Metadata,
+ownership witness and directory remain. Missing metadata, a replaced file, and
+an already absent file are refused rather than guessed or recursively cleaned.
+This flow is implemented but awaits isolated failure-recovery validation.

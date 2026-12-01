@@ -26,12 +26,12 @@ namespace NanaBox
                 if(status.value("State",std::string())!="Running")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),L"The guest must be running before lifecycle work.");
                 return winrt::guid(CanonicalNativeCheckpointId(status.at("RuntimeId").get<std::string>()));
             }
-            nlohmann::json Query()
-            {std::lock_guard lock(Gate);auto runtime=Runtime();auto result=QueryGuestLinuxLifecycle(runtime);if(Runtime()!=runtime)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));return result;}
+            nlohmann::json Query(bool diagnostics=false)
+            {std::lock_guard lock(Gate);auto runtime=Runtime();auto result=QueryGuestLinuxLifecycle(runtime,!diagnostics);if(Runtime()!=runtime)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));return result;}
             nlohmann::json Shutdown(std::string const& boot,std::string const& nonce)
             {std::lock_guard lock(Gate);return RequestGuestLinuxShutdown(Runtime(),boot,nonce);}
         };
         auto state=std::make_shared<State>();state->Path=::GetAbsolutePath(path.c_str());
-        return {[state](){return state->Query();},[state](std::string const& boot,std::string const& nonce){return state->Shutdown(boot,nonce);}};
+        return {[state](){return state->Query();},[state](std::string const& boot,std::string const& nonce){return state->Shutdown(boot,nonce);},[state](){return state->Query(true);}};
     }
 }

@@ -36,12 +36,13 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
             return winrt::to_string(winrt::unbox_value<winrt::hstring>(Actions.SelectedItem().as<Controls::ComboBoxItem>().Tag()));
         }
         bool DiskAction() const
-        {auto action=Action();return action=="HcsLayerCreateVirtualDisk"||action=="HcsLayerFormatVirtualDisk"||action=="HcsLayerDeleteVirtualDisk";}
+        {auto action=Action();return action=="HcsLayerCreateVirtualDisk"||action=="HcsLayerFormatVirtualDisk"||action=="HcsLayerDeleteVirtualDisk"||action=="HcsLayerDiscardVirtualDisk";}
         bool SelectedReady() const
         {
             if(Layers.SelectedIndex()<0)return false;
             auto id=winrt::to_string(winrt::unbox_value<winrt::hstring>(Layers.SelectedItem().as<Controls::ComboBoxItem>().Tag()));
-            for(auto const& entry:Catalog.at("Layers"))if(entry.at("Id")==id)return entry.at("Phase")=="Ready";
+            for(auto const& entry:Catalog.at("Layers"))if(entry.at("Id")==id)return Action()=="HcsLayerDiscardVirtualDisk"?
+                (entry.at("Phase")=="Pending"||entry.at("Phase")=="Uncertain"):entry.at("Phase")=="Ready";
             return false;
         }
         std::uint64_t CapacityBytes() const
@@ -58,7 +59,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
             auto action = Action();
             bool createLayer = action == "HcsLayerImport" || action == "HcsLayerInitializeWritable";
             bool createDisk=action=="HcsLayerCreateVirtualDisk",formatDisk=action=="HcsLayerFormatVirtualDisk";
-            bool destroy=action=="HcsLayerDestroy"||action=="HcsLayerDeleteVirtualDisk";
+            bool destroy=action=="HcsLayerDestroy"||action=="HcsLayerDeleteVirtualDisk"||action=="HcsLayerDiscardVirtualDisk";
             bool create=createLayer||createDisk;
             bool folder = action == "HcsLayerImport" || action == "HcsLayerExport";
             Parents.Visibility(createLayer ? Xaml::Visibility::Visible : Xaml::Visibility::Collapsed);
@@ -68,7 +69,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
             Browse.Visibility(folder ? Xaml::Visibility::Visible : Xaml::Visibility::Collapsed);
             Folder.Visibility(Browse.Visibility());
             Confirm.Visibility(destroy||formatDisk ? Xaml::Visibility::Visible : Xaml::Visibility::Collapsed);
-            Confirm.Content(winrt::box_value(formatDisk?Text(L"Erase and format this managed scratch disk",L"清除并格式化此受管临时磁盘"):DiskAction()?Text(L"Permanently delete this managed scratch disk",L"永久删除此受管临时磁盘"):Text(L"Permanently delete this owned layer",L"永久删除此管理层")));
+            Confirm.Content(winrt::box_value(action=="HcsLayerDiscardVirtualDisk"?Text(L"Permanently discard this failed scratch disk; its contents will be lost",L"永久丢弃此失败临时磁盘，内容将丢失"):formatDisk?Text(L"Erase and format this managed scratch disk",L"清除并格式化此受管临时磁盘"):DiskAction()?Text(L"Permanently delete this managed scratch disk",L"永久删除此受管临时磁盘"):Text(L"Permanently delete this owned layer",L"永久删除此管理层")));
             Actions.IsEnabled(!Busy); Layers.IsEnabled(!Busy); Parents.IsEnabled(!Busy);
             Browse.IsEnabled(!Busy); Refresh.IsEnabled(!Busy); Confirm.IsEnabled(!Busy);
             Dialog.IsPrimaryButtonEnabled(!Busy && CatalogReady && (create || SelectedReady()) &&
@@ -97,8 +98,10 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
                     }
                     else if(action=="HcsLayerCreateVirtualDisk")request["CapacityBytes"]=CapacityBytes();
                     else request["Id"] = winrt::to_string(winrt::unbox_value<winrt::hstring>(Layers.SelectedItem().as<Controls::ComboBoxItem>().Tag()));
+                    if(action=="HcsLayerDiscardVirtualDisk")
+                        for(auto const& disk:Catalog.at("Layers"))if(disk.at("Id")==request.at("Id"))request["ExpectedOperationId"]=disk.at("OperationId");
                     if (action == "HcsLayerImport" || action == "HcsLayerExport") request["Folder"] = SelectedFolder;
-                    if (action == "HcsLayerDestroy"||action=="HcsLayerFormatVirtualDisk"||action=="HcsLayerDeleteVirtualDisk") request["Confirmed"] = true;
+                    if (action == "HcsLayerDestroy"||action=="HcsLayerFormatVirtualDisk"||action=="HcsLayerDeleteVirtualDisk"||action=="HcsLayerDiscardVirtualDisk") request["Confirmed"] = true;
                 }
                 CatalogReady=false;
                 co_await winrt::resume_background();
@@ -149,7 +152,8 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
         {L"HcsLayerExport", State::Text(L"Export selected layer", L"导出所选层")}, {L"HcsLayerDestroy", State::Text(L"Delete selected layer", L"删除所选层")},
         {L"HcsLayerCreateVirtualDisk",State::Text(L"Create managed scratch disk",L"创建受管临时磁盘")},
         {L"HcsLayerFormatVirtualDisk",State::Text(L"Format managed scratch disk",L"格式化受管临时磁盘")},
-        {L"HcsLayerDeleteVirtualDisk",State::Text(L"Delete managed scratch disk",L"删除受管临时磁盘")}})
+        {L"HcsLayerDeleteVirtualDisk",State::Text(L"Delete managed scratch disk",L"删除受管临时磁盘")},
+        {L"HcsLayerDiscardVirtualDisk",State::Text(L"Discard failed scratch disk",L"丢弃失败的临时磁盘")}})
     {
         Controls::ComboBoxItem item; item.Tag(winrt::box_value(action)); item.Content(winrt::box_value(text)); state->Actions.Items().Append(item);
     }

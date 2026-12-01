@@ -1866,7 +1866,7 @@ std::string NanaBox::RunGuestToolsAction(winrt::guid const& RuntimeId, std::stri
     std::wstring const& LocalPath, std::string const& GuestName, bool Overwrite,
     std::shared_ptr<std::atomic<bool>> const& Cancellation)
 {
-    if(Action=="GuestLifecycle")RegisterGuestSocket(false,false,false,true);
+    if(Action=="GuestLifecycle"||Action=="GuestShutdownReadiness")RegisterGuestSocket(false,false,false,true);
     else RegisterGuestSocket();
     WSADATA Data{};
     auto Result = ::WSAStartup(MAKEWORD(2, 2), &Data);
@@ -1874,6 +1874,8 @@ std::string NanaBox::RunGuestToolsAction(winrt::guid const& RuntimeId, std::stri
     auto Cleanup = Mile::ScopeExitTaskHandler([]() { ::WSACleanup(); });
     std::atomic<bool> LocalStop{false};
     auto const& Stop = Cancellation ? *Cancellation : LocalStop;
+    if(Action=="GuestShutdownReadiness")
+        return Json{{"Success",true},{"ResourceType",Action},{"Data",QueryGuestLinuxLifecycle(RuntimeId,true)}}.dump(2);
     if(Action=="GuestLifecycle")
     {
         // This read-only capability belongs to the native core service. Do not

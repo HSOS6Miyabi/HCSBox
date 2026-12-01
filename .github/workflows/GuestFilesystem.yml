@@ -34,6 +34,14 @@ on:
       - 'NanaBox/RuntimeControlProtocol.h'
       - 'NanaBox/RuntimeStorageTrust.h'
       - 'NanaBox/GuestFilesystemRuntimeBinding.h'
+      - 'NanaBox/HcsLayer*.h'
+      - 'NanaBox/GuestLinuxLifecycleManagement.h'
+      - 'NanaBox/GuestLinuxLifecycleView.h'
+      - 'NanaBox/HeadlessGuestQuery.h'
+      - 'NanaBox/MirroredNetworking.cpp'
+      - 'NanaBox/NanaBox.cpp'
+      - 'NanaBox/SettingsHostMock.h'
+      - 'NanaBox/VirtualMachineSettingsPage.cpp'
       - 'NanaBox/AbsolutePath.*'
       - 'NanaBox/NanaBox.vcxproj'
       - 'Documents/ConfigurationSchema.json'
@@ -42,6 +50,9 @@ on:
       - 'Documents/GuestFilesystemThirdPartyNotices.md'
       - 'Documents/GuestCheckpoint*'
       - 'Documents/RuntimeManagement.md'
+      - 'Documents/HcsStorageLayers.md'
+      - 'Documents/GuestShutdownReadiness.md'
+      - 'Tests/HcsLayerDiscard.Tests.*'
       - 'Tests/ConfigurationSchemaTests.py'
       - 'Tests/GuestFilesystemAccess*.cpp'
       - 'Tests/GuestFilesystemAccess*.ps1'
@@ -110,6 +121,14 @@ on:
       - 'NanaBox/RuntimeControlProtocol.h'
       - 'NanaBox/RuntimeStorageTrust.h'
       - 'NanaBox/GuestFilesystemRuntimeBinding.h'
+      - 'NanaBox/HcsLayer*.h'
+      - 'NanaBox/GuestLinuxLifecycleManagement.h'
+      - 'NanaBox/GuestLinuxLifecycleView.h'
+      - 'NanaBox/HeadlessGuestQuery.h'
+      - 'NanaBox/MirroredNetworking.cpp'
+      - 'NanaBox/NanaBox.cpp'
+      - 'NanaBox/SettingsHostMock.h'
+      - 'NanaBox/VirtualMachineSettingsPage.cpp'
       - 'NanaBox/AbsolutePath.*'
       - 'NanaBox/NanaBox.vcxproj'
       - 'Documents/ConfigurationSchema.json'
@@ -118,6 +137,9 @@ on:
       - 'Documents/GuestFilesystemThirdPartyNotices.md'
       - 'Documents/GuestCheckpoint*'
       - 'Documents/RuntimeManagement.md'
+      - 'Documents/HcsStorageLayers.md'
+      - 'Documents/GuestShutdownReadiness.md'
+      - 'Tests/HcsLayerDiscard.Tests.*'
       - 'Tests/ConfigurationSchemaTests.py'
       - 'Tests/GuestFilesystemAccess*.cpp'
       - 'Tests/GuestFilesystemAccess*.ps1'
@@ -212,6 +234,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./Tests/CheckpointArtifactSelection.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CheckpointArtifactSelectionTests')
+      - name: Test failed scratch disk discard catalog rules
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./Tests/HcsLayerDiscard.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsLayerDiscardTests')
       - name: Test WinFsp startup policy removal delta
         if: runner.os == 'Windows'
         shell: pwsh

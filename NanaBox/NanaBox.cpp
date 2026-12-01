@@ -146,7 +146,7 @@ int WINAPI wWinMain(
             if(Count!=5)
             {
                 std::fprintf(stderr,"%s\n",nlohmann::json{{"Version",1},{"Success",false},{"HResult",static_cast<std::uint32_t>(E_INVALIDARG)},
-                    {"Error","Use --query-guest <absolute worker configuration> <lifecycle|system|heartbeat> <absolute report.json>"}}.dump().c_str());
+                    {"Error","Use --query-guest <absolute worker configuration> <lifecycle|system|heartbeat|shutdown> <absolute report.json>"}}.dump().c_str());
                 return ERROR_INVALID_PARAMETER;
             }
             return NanaBox::RunHeadlessGuestQuery(Arguments[2],winrt::to_string(Arguments[3]),Arguments[4]);
@@ -1953,7 +1953,7 @@ int WINAPI wWinMain(
                         nlohmann::json Data = {{"ProtocolVersion", 1}};
                         if (Resource == "Heartbeat") Data["Alive"] = true;
                         else if (Resource == "GuestInformation") Data["HostName"] = "mock-guest";
-                        else if(Resource=="GuestLifecycle")Data={{"ReadOnly",true},{"Supported",true},{"InitProcess","init"},
+                        else if(Resource=="GuestLifecycle"||Resource=="GuestShutdownReadiness")Data={{"ReadOnly",true},{"Supported",true},{"InitProcess","init"},
                             {"SuggestedServiceBackend","manual"},{"TransportConnectionTested",false},{"ShutdownConfirmed",false},{"ShutdownCommandExecuted",false}};
                         else throw winrt::hresult_invalid_argument();
                         return nlohmann::json{{"Success", true}, {"ResourceType", Resource}, {"Data", Data}}.dump(2);

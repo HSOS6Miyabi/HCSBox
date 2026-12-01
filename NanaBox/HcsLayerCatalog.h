@@ -127,6 +127,27 @@ public:
         layer["LastHResult"] = static_cast<std::uint32_t>(result);
         layer["Phase"] = FAILED(result) || (layer.at("Operation") == "Destroy" && !deletionConfirmed) ? "Uncertain" : deletionConfirmed ? "Deleted" : "Ready";
     }
+    // Explicit discard of a failed scratch operation. This never declares the
+    // failed format/create successful and is not used for container layers.
+    std::string BeginDiscard(std::string const& id, std::string const& expectedOperationId, std::uint64_t revision)
+    {
+        (void)Id(expectedOperationId);
+        auto& disk=Find(id);
+        if(disk.at("OperationId")!=expectedOperationId)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        auto phase=disk.at("Phase").get<std::string>();
+        auto operation=disk.at("Operation").get<std::string>();
+        if((phase!="Pending"&&phase!="Uncertain")||disk.at("Kind")!="Writable"||
+            !disk.at("Parents").empty()||!disk.at("References").empty()||
+            (operation!="CreateVirtualDisk"&&operation!="FormatWritableVhd"&&operation!="Destroy"))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"Only an unreferenced failed scratch operation can be discarded.");
+        for(auto const& child:Value.at("Layers"))
+            if(child.at("Phase")!="Deleted")for(auto const& parent:child.at("Parents"))
+                if(parent==id)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        auto nonce=HcsNamespaceIdentity::NewKernelId();
+        Advance(revision);disk["Phase"]="Pending";disk["Operation"]="Destroy";disk["OperationId"]=nonce;
+        return nonce;
+    }
     void Reference(std::string const& id, std::string const& consumer, bool acquire, std::uint64_t revision)
     {
         (void)Id(consumer);

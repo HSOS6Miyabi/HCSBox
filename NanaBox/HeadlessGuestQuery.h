@@ -228,8 +228,8 @@ inline nlohmann::json Query(Paths &paths, std::wstring const &configurationPath,
     if (epoch != CanonicalNativeCheckpointId(instance.at("RuntimeId").get<std::string>()))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     nlohmann::json data;
-    if (resource == "lifecycle")
-        data = QueryGuestLinuxLifecycle(winrt::guid(epoch));
+    if (resource == "lifecycle"||resource=="shutdown")
+        data = QueryGuestLinuxLifecycle(winrt::guid(epoch),resource=="shutdown");
     else
     {
         auto result = nlohmann::json::parse(
@@ -289,8 +289,8 @@ inline int RunHeadlessGuestQuery(std::wstring const &configuration, std::string 
             winrt::throw_last_error();
         paths.ValidateFile(report.get());
         reportValidated = true;
-        if (resource != "lifecycle" && resource != "system" && resource != "heartbeat")
-            throw winrt::hresult_invalid_argument(L"Guest query resource must be lifecycle, system or heartbeat.");
+        if (resource != "lifecycle" && resource != "system" && resource != "heartbeat"&&resource!="shutdown")
+            throw winrt::hresult_invalid_argument(L"Guest query resource must be lifecycle, system, heartbeat or shutdown.");
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         apartment.Initialized = true;
         paths.PinParents(sourcePath);

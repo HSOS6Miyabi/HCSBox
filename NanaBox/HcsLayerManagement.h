@@ -14,7 +14,7 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     if(input.is_object()&&input.contains("Action")&&input.at("Action").is_string())
     {
         auto action=input.at("Action").get<std::string>();
-        if(action=="HcsLayerVirtualDiskList"||action=="HcsLayerCreateVirtualDisk"||action=="HcsLayerFormatVirtualDisk"||action=="HcsLayerDeleteVirtualDisk")
+        if(action=="HcsLayerVirtualDiskList"||action=="HcsLayerCreateVirtualDisk"||action=="HcsLayerFormatVirtualDisk"||action=="HcsLayerDeleteVirtualDisk"||action=="HcsLayerDiscardVirtualDisk")
             return ExecuteDisk(input);
     }
     auto request = Parse(input);

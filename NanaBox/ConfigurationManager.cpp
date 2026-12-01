@@ -1194,7 +1194,8 @@ void NanaBox::ComputeSystemUpdateComPort(
 
 void NanaBox::ComputeSystemAddNetworkAdapter(
     winrt::com_ptr<NanaBox::ComputeSystem> const& Instance,
-    NanaBox::NetworkAdapterConfiguration const& Configuration)
+    NanaBox::NetworkAdapterConfiguration const& Configuration,
+    bool HoldDisconnected)
 {
     nlohmann::json Result;
 
@@ -1204,8 +1205,21 @@ void NanaBox::ComputeSystemAddNetworkAdapter(
     Result["RequestType"] = "Add";
     Result["Settings"] = NanaBox::MakeHcsNetworkAdapterConfiguration(
         Configuration);
+    if (HoldDisconnected) Result["Settings"]["ConnectionState"] = "Disabled";
 
     Instance->Modify(winrt::to_hstring(Result.dump()));
+}
+
+void NanaBox::ComputeSystemSetNetworkAdapterConnection(
+    winrt::com_ptr<NanaBox::ComputeSystem> const& Instance,
+    NanaBox::NetworkAdapterConfiguration const& Configuration, bool Connected)
+{
+    nlohmann::json result;
+    result["ResourcePath"] = Mile::FormatString("VirtualMachine/Devices/NetworkAdapters/%s", Configuration.EndpointId.c_str());
+    result["RequestType"] = "Update";
+    result["Settings"] = NanaBox::MakeHcsNetworkAdapterConfiguration(Configuration);
+    result["Settings"]["ConnectionState"] = Connected ? "Enabled" : "Disabled";
+    Instance->Modify(winrt::to_hstring(result.dump()));
 }
 
 void NanaBox::ComputeSystemRemoveNetworkAdapter(

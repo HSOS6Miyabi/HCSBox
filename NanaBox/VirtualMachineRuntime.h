@@ -49,6 +49,8 @@ namespace NanaBox
         bool IsRunning() const noexcept { return m_VirtualMachineRunning; }
         bool IsPaused() const noexcept { return m_VirtualMachinePaused; }
         bool IsNetworkDevicePresent(std::string const& Id) const { return m_NetworkDeviceIds.count(Id) != 0; }
+        std::uint32_t ActiveHcsSchemaMinor() const noexcept { return m_ActiveHcsSchemaMinor; }
+        std::uint32_t NetworkAdmissionSchemaMinor() const noexcept { return m_NetworkAdmissionSchemaMinor; }
         bool IsPowerTransitionPending() const noexcept { return m_PowerTransitionPending; }
         VirtualMachineConfiguration const& Configuration() const noexcept { return m_Configuration; }
         std::string const& RuntimeId() const noexcept { return m_VirtualMachineGuid; }
@@ -74,6 +76,8 @@ namespace NanaBox
         bool m_VirtualMachineRunning = false;
         bool m_VirtualMachinePaused = false;
         bool m_PowerTransitionPending = false;
+        std::uint32_t m_ActiveHcsSchemaMinor = 1;
+        std::uint32_t m_NetworkAdmissionSchemaMinor = 0;
         std::set<std::string> m_UnverifiedNetworkAdapters;
         std::set<std::string> m_NetworkDeviceIds;
         bool m_OwnsVmResources = false;

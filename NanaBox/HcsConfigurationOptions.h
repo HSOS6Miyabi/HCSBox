@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsComputeOptions.h"
+#include "NanaBox.Configuration.Parser.h"
 #include "HcsGuestServicesOptions.h"
 #include "HcsNetworkAdapterOptions.h"
 #include "HcsNamespaceIdentity.h"
@@ -34,6 +35,32 @@ namespace NanaBox
     template<typename Configuration>
     bool SameRunningHcsCreationOptions(Configuration const& active,Configuration const& desired)
     {
+        // These properties describe creation of the compute system, not a live
+        // update. Compare JSON values so formatting and object key order do not
+        // manufacture a pending change; an omitted expert object means {}.
+        auto expert=[](std::string const& text)
+        {
+            if(text.empty())return nlohmann::json::object();
+            auto value=nlohmann::json::parse(text);
+            if(!value.is_object())throw std::invalid_argument("Additional HCS settings must be an object");
+            return value;
+        };
+        if(active.HcsSchemaMinor!=desired.HcsSchemaMinor||
+            expert(active.AdditionalHcsSettings)!=expert(desired.AdditionalHcsSettings))return false;
+        auto activePolicies=active.Policies,desiredPolicies=desired.Policies;
+        std::sort(activePolicies.begin(),activePolicies.end());
+        std::sort(desiredPolicies.begin(),desiredPolicies.end());
+        if(activePolicies!=desiredPolicies)return false;
+        if(active.GuestType!=desired.GuestType||active.Name!=desired.Name||
+            active.ProcessorCount!=desired.ProcessorCount||active.ProcessorLimit!=desired.ProcessorLimit||
+            active.ProcessorWeight!=desired.ProcessorWeight||
+            active.AllowMemoryOvercommit!=desired.AllowMemoryOvercommit||
+            active.EnableDeferredCommit!=desired.EnableDeferredCommit||
+            active.ExposeVirtualizationExtensions!=desired.ExposeVirtualizationExtensions||
+            active.SecureBoot!=desired.SecureBoot||active.Tpm!=desired.Tpm||
+            active.ComPorts.UefiConsole!=desired.ComPorts.UefiConsole||
+            FromChipsetInformationConfiguration(active.ChipsetInformation)!=
+                FromChipsetInformationConfiguration(desired.ChipsetInformation))return false;
         if(!SameHcsNamespaceIdentity(active.HcsIdentity,desired.HcsIdentity))return false;
         auto activeCompute=active.ComputeOptions.Configured?FromHcsComputeOptions(active.ComputeOptions):FromHcsComputeOptions(HcsComputeOptions{});
         auto desiredCompute=desired.ComputeOptions.Configured?FromHcsComputeOptions(desired.ComputeOptions):FromHcsComputeOptions(HcsComputeOptions{});

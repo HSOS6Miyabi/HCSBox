@@ -24,7 +24,7 @@ namespace NanaBox::GuestLinux
     }
     inline bool Exists(std::filesystem::path const& path)
     {std::error_code error;return std::filesystem::exists(path,error);}
-    inline nlohmann::json Inspect()
+    inline nlohmann::json Inspect(bool includeDeviceDiagnostics=true)
     {
         namespace fs=std::filesystem;using Json=nlohmann::json;utsname kernel{};
         auto identified=::uname(&kernel)==0;auto init=Read("/proc/1/comm",256);std::string backend="Unrecognized";
@@ -56,7 +56,8 @@ namespace NanaBox::GuestLinux
 #else
         result["CompiledLibc"]="non-glibc";
 #endif
-        result["ShutdownConfirmed"]=false;result["DeviceCapabilities"]=Devices::Inspect();return result;
+        result["ShutdownConfirmed"]=false;
+        if(includeDeviceDiagnostics)result["DeviceCapabilities"]=Devices::Inspect();return result;
     }
 }
 #endif

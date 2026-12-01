@@ -49,7 +49,6 @@ namespace
     using ServiceHandle = winrt::handle_type<ServiceHandleTraits>;
     constexpr wchar_t ServiceSecurity[] = L"O:BAG:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
     constexpr DWORD WakeControl = 128;
-
     struct Descriptor
     {
         PSECURITY_DESCRIPTOR Value = nullptr;
@@ -253,14 +252,60 @@ namespace
         auto HostGuard = RequireProtectedStorage(Image.parent_path());
         auto ImageGuard = RequireProtectedStorage(Image);
     }
+    SERVICE_STATUS_PROCESS ServiceState(SC_HANDLE service)
+    {
+        SERVICE_STATUS_PROCESS state{};DWORD bytes=0;
+        winrt::check_bool(::QueryServiceStatusEx(service,SC_STATUS_PROCESS_INFO,
+            reinterpret_cast<BYTE*>(&state),sizeof(state),&bytes));
+        return state;
+    }
+    void WaitForServiceState(SC_HANDLE service,DWORD desired,ULONGLONG deadline)
+    {
+        for(;;)
+        {
+            auto state=ServiceState(service);
+            if(state.dwCurrentState==desired)return;
+            if(desired==SERVICE_RUNNING&&state.dwCurrentState==SERVICE_STOPPED)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(state.dwWin32ExitCode?state.dwWin32ExitCode:ERROR_SERVICE_NOT_ACTIVE),
+                    L"The runtime service stopped before startup completed.");
+            if(::GetTickCount64()>=deadline)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+                    L"The runtime service did not reach the requested state; its registration and data were retained.");
+            ::Sleep(250);
+        }
+    }
+    void StopForUpgrade(Catalog const& store)
+    {
+        auto service=OpenService(store,SERVICE_STOP|SERVICE_QUERY_STATUS);
+        auto state=ServiceState(service.get());
+        if(state.dwCurrentState==SERVICE_STOPPED)return;
+        if(state.dwCurrentState!=SERVICE_RUNNING&&state.dwCurrentState!=SERVICE_STOP_PENDING)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_SERVICE_CANNOT_ACCEPT_CTRL),
+                L"Wait for the runtime service transition before upgrading.");
+        if(state.dwCurrentState==SERVICE_RUNNING)
+        {
+            SERVICE_STATUS ignored{};
+            if(!::ControlService(service.get(),SERVICE_CONTROL_STOP,&ignored)&&::GetLastError()!=ERROR_SERVICE_NOT_ACTIVE)
+                winrt::throw_last_error();
+        }
+        // The service applies each managed VM's configured stop policy. Never
+        // kill the owner or replace its executable while that work is pending.
+        WaitForServiceState(service.get(),SERVICE_STOPPED,::GetTickCount64()+670000);
+    }
     void Install(Catalog const& Store)
     {
         // Inspect an existing registration before creating machine data or
         // copying executable files. Never reconfigure a foreign same-name service.
         {
             auto Manager = OpenManager(SC_MANAGER_CONNECT);
-            ServiceHandle Existing(::OpenServiceW(Manager.get(), Store.Name.c_str(), SERVICE_QUERY_CONFIG));
-            if (Existing) ValidateServiceRegistration(Store, Existing.get());
+            ServiceHandle Existing(::OpenServiceW(Manager.get(), Store.Name.c_str(), SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS));
+            if (Existing)
+            {
+                ValidateServiceRegistration(Store, Existing.get());
+                if(ServiceState(Existing.get()).dwCurrentState!=SERVICE_STOPPED)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_SERVICE_ALREADY_RUNNING),
+                        L"The runtime service is active. Use the confirmed Upgrade operation, or stop it before installing an update.");
+            }
             else if (::GetLastError() != ERROR_SERVICE_DOES_NOT_EXIST) winrt::throw_last_error();
         }
         Store.Initialize();
@@ -280,15 +325,17 @@ namespace
         auto Manager = OpenManager(SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT);
         auto DisplayName = L"NanaBox Virtual Machine Runtime (" + Store.Name + L")";
         ServiceHandle Service(::CreateServiceW(Manager.get(), Store.Name.c_str(), DisplayName.c_str(),
-            SERVICE_CHANGE_CONFIG | SERVICE_START, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
+            SERVICE_CHANGE_CONFIG | SERVICE_START | SERVICE_QUERY_STATUS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
             Command.c_str(), nullptr, nullptr, L"vmcompute\0", nullptr, nullptr));
         if (!Service)
         {
             auto Error = ::GetLastError();
             if (Error != ERROR_SERVICE_EXISTS) winrt::throw_hresult(HRESULT_FROM_WIN32(Error));
-            Service.attach(::OpenServiceW(Manager.get(), Store.Name.c_str(), SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG | SERVICE_START));
+            Service.attach(::OpenServiceW(Manager.get(), Store.Name.c_str(), SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG | SERVICE_START | SERVICE_QUERY_STATUS));
             winrt::check_pointer(Service.get());
             ValidateServiceRegistration(Store, Service.get());
+            if(ServiceState(Service.get()).dwCurrentState!=SERVICE_STOPPED)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_SERVICE_ALREADY_RUNNING), L"The runtime service started during installation; its executable was not changed.");
             winrt::check_bool(::ChangeServiceConfigW(Service.get(), SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
                 Command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
         }
@@ -300,7 +347,19 @@ namespace
         winrt::check_bool(::ChangeServiceConfig2W(Service.get(), SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &FailureFlag));
         SERVICE_PRESHUTDOWN_INFO Shutdown{660000};
         winrt::check_bool(::ChangeServiceConfig2W(Service.get(), SERVICE_CONFIG_PRESHUTDOWN_INFO, &Shutdown));
-        if (!::StartServiceW(Service.get(), 0, nullptr) && ::GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) winrt::throw_last_error();
+        winrt::check_bool(::StartServiceW(Service.get(), 0, nullptr));
+        WaitForServiceState(Service.get(),SERVICE_RUNNING,::GetTickCount64()+60000);
+        auto state=ServiceState(Service.get());
+        winrt::handle process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,state.dwProcessId));
+        winrt::check_pointer(process.get());
+        std::wstring image(32768,L'\0');DWORD length=static_cast<DWORD>(image.size());
+        winrt::check_bool(::QueryFullProcessImageNameW(process.get(),0,image.data(),&length));image.resize(length);
+        auto expected=Host/L"NanaBox.exe";
+        auto current=ServiceState(Service.get());
+        if(current.dwCurrentState!=SERVICE_RUNNING||current.dwProcessId!=state.dwProcessId||
+            ::WaitForSingleObject(process.get(),0)!=WAIT_TIMEOUT||::_wcsicmp(image.c_str(),expected.c_str()))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                L"The running runtime service does not match the newly installed executable.");
     }
 
     struct Context
@@ -1011,7 +1070,19 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
     auto Root = Request.contains("Root") ? winrt::to_hstring(Request.at("Root").get<std::string>()) : winrt::hstring(DefaultRoot());
     Catalog Store(Root.c_str(), Name.c_str());
     auto Action = Request.at("Action").get<std::string>();
-    if (Action == "Install") { Install(Store); return {{"Success", true}}; }
+    if (Action == "Install" || Action == "Upgrade")
+    {
+        for(auto const& [key,value]:Request.items())
+            if(key!="Action"&&key!="Root"&&key!="ServiceName"&&!(Action=="Upgrade"&&key=="Confirmed"))
+                throw winrt::hresult_invalid_argument(L"Unexpected runtime installation argument.");
+        if(Action=="Upgrade")
+        {
+            if(!Request.contains("Confirmed")||!Request.at("Confirmed").is_boolean()||!Request.at("Confirmed").get<bool>())
+                throw winrt::hresult_invalid_argument(L"Confirm upgrading the service and applying the managed virtual machines' configured stop and startup policies.");
+            StopForUpgrade(Store);
+        }
+        Install(Store);return {{"Success",true},{"State","Running"}};
+    }
     if (Action == "RemoveService")
     {
         auto Service = OpenService(Store, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);

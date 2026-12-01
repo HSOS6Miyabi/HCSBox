@@ -1,4 +1,5 @@
 ﻿#include "Utils.h"
+#include "LocalizedText.h"
 
 #include <Mile.Helpers.h>
 #include <Mile.Xaml.h>
@@ -862,7 +863,7 @@ void ShowErrorMessageDialog(
     }
     ::ShowMessageDialog(
         ParentWindowHandle,
-        Mile::WinRT::GetLocalizedString(
+        ::NanaBox::GetAppLocalizedString(
             L"Messages/ErrorInstructionText"),
         winrt::hstring(Mile::FormatWideString(
             L"[0x%08lX] - %s",
@@ -1205,7 +1206,7 @@ winrt::handle ShowCompactVirtualHardDiskDialog(
                 FALSE,
                 ARRAYSIZE(SupportedFileTypes),
                 SupportedFileTypes,
-                Mile::WinRT::GetLocalizedString(
+                ::NanaBox::GetAppLocalizedString(
                     L"CompactVirtualHardDiskWizard/PathTip").c_str(),
                 nullptr,
                 nullptr,
@@ -1221,10 +1222,10 @@ winrt::handle ShowCompactVirtualHardDiskDialog(
             }
 
             winrt::hstring SuccessInstructionText =
-                Mile::WinRT::GetLocalizedString(
+                ::NanaBox::GetAppLocalizedString(
                     L"CompactVirtualHardDiskWizard/SuccessInstructionText");
             winrt::hstring SuccessContentText =
-                Mile::WinRT::GetLocalizedString(
+                ::NanaBox::GetAppLocalizedString(
                     L"CompactVirtualHardDiskWizard/SuccessContextText");
 
             try

@@ -97,6 +97,8 @@
     <ClInclude Include="RuntimePresence.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="DisconnectedNetworkStore.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="ProtectedMachineMutex.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="LocalizedText.h" />
+    <ClInclude Include="NetworkDeviceAdmission.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestFilesystemRuntimeBinding.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="AbsolutePath.h" />
     <ClInclude Include="RuntimeService.h" />

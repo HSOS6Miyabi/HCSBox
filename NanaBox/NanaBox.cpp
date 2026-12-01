@@ -9,6 +9,7 @@
  */
 
 #include <Windows.h>
+#include "LocalizedText.h"
 
 #include <ShlObj.h>
 
@@ -89,16 +90,16 @@ void PrerequisiteCheck()
 
         if (ex.code() == HCS_E_ACCESS_DENIED)
         {
-            InstructionText = Mile::WinRT::GetLocalizedString(
+            InstructionText = ::NanaBox::GetAppLocalizedString(
                 L"Messages/AccessDeniedInstructionText");
-            ContentText = Mile::WinRT::GetLocalizedString(
+            ContentText = ::NanaBox::GetAppLocalizedString(
                 L"Messages/AccessDeniedContentText");
         }
         else if (ex.code() == HCS_E_SERVICE_NOT_AVAILABLE)
         {
-            InstructionText = Mile::WinRT::GetLocalizedString(
+            InstructionText = ::NanaBox::GetAppLocalizedString(
                 L"Messages/HyperVNotAvailableInstructionText");
-            ContentText = Mile::WinRT::GetLocalizedString(
+            ContentText = ::NanaBox::GetAppLocalizedString(
                 L"Messages/HyperVNotAvailableContentText");
         }
         else

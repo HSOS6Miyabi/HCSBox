@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "LocalizedText.h"
 #include "NewVirtualHardDiskPage.h"
 #if __has_include("NewVirtualHardDiskPage.g.cpp")
 #include "NewVirtualHardDiskPage.g.cpp"
@@ -23,7 +24,7 @@ namespace winrt::NanaBox::implementation
     {
         ::SetWindowTextW(
             this->m_WindowHandle,
-            Mile::WinRT::GetLocalizedString(
+            ::NanaBox::GetAppLocalizedString(
                 L"NewVirtualHardDiskPage/GridTitleTextBlock/Text").c_str());
     }
 
@@ -155,10 +156,10 @@ namespace winrt::NanaBox::implementation
         this->DiskValidationMessage().Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed);
 
         winrt::hstring SuccessInstructionText =
-            Mile::WinRT::GetLocalizedString(
+            ::NanaBox::GetAppLocalizedString(
                 L"NewVirtualHardDiskPage/SuccessInstructionText");
         winrt::hstring SuccessContentText =
-            Mile::WinRT::GetLocalizedString(
+            ::NanaBox::GetAppLocalizedString(
                 L"NewVirtualHardDiskPage/SuccessContentText");
 
         winrt::handle(Mile::CreateThread([=]()

@@ -191,7 +191,15 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             else if (Command == "ForcePowerOff" || Command == "ForceRestart")
             { Runtime.ForcePowerOff(); Restarting = Command == "ForceRestart"; }
             else if (Command == "SetNetworkConnection")
-                Runtime.SetNetworkAdapterConnected(Request.at("Index").get<std::size_t>(), Request.at("Connected").get<bool>());
+            {
+                auto index=Request.at("Index").get<std::size_t>();
+                auto const& adapters=Runtime.Configuration().NetworkAdapters;
+                if(Request.contains("ExpectedEndpointId")&&(index>=adapters.size()||
+                    ::_stricmp(adapters[index].EndpointId.c_str(),Request.at("ExpectedEndpointId").get<std::string>().c_str())!=0))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                        L"The network adapter list changed; refresh it before changing a connection.");
+                Runtime.SetNetworkAdapterConnected(index, Request.at("Connected").get<bool>());
+            }
             auto Controllers = Json::array();
             for (auto const& Controller : Runtime.Configuration().ScsiControllers)
                 Controllers.push_back({{"Id", Controller.Id}, {"Name", Controller.Name}});
@@ -201,12 +209,18 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                     {"Name", Adapter.Name}, {"NetworkId", Adapter.NetworkId}, {"Connected", Adapter.Connected},
                     {"DevicePresent", Runtime.IsNetworkDevicePresent(Adapter.EndpointId)},
                     {"RetainDisconnectedDevice", Adapter.RetainDisconnectedDevice},
+                    {"PortSettingsConfigured", Adapter.PortSettings.Configured},
+                    {"CanConnectLive", Runtime.IsRunning() && !Runtime.IsPaused() && !Runtime.IsPowerTransitionPending() &&
+                        (!Adapter.PortSettings.Configured || Runtime.NetworkAdmissionSchemaMinor() >= 4)},
                     {"MacAddress", Adapter.MacAddress},
                     {"MacAddressMode", NanaBox::UsesDynamicMacAddress(Adapter) ? "Dynamic" : "Static"},
                     {"ExplicitMacAddressMode", !Adapter.MacAddressMode.empty()}});
             return Json{{"State", !Runtime.IsRunning() ? "Stopped" : Runtime.IsPowerTransitionPending() ? "Stopping" : Runtime.IsPaused() ? "Paused" : "Running"},
                 {"Name", Runtime.Configuration().Name}, {"HcsIdentity",Runtime.Configuration().HcsIdentity.Describe()}, {"KernelId",Runtime.Configuration().HcsIdentity.KernelName(Runtime.Configuration().Name)}, {"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()},
+                {"ActiveHcsSchemaMinor", Runtime.ActiveHcsSchemaMinor()},
+                {"NetworkAdmissionSchemaMinor", Runtime.NetworkAdmissionSchemaMinor()},
+                {"SupportsNetworkEndpointIdentity", true},
                 {"ScsiControllers", Controllers}, {"NetworkAdapters", Adapters}, {"RestartPending", Restarting}};
         };
         unsigned Retries = 0;

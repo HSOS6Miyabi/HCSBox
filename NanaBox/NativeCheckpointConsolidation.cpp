@@ -41,8 +41,8 @@ namespace
         NanaBox::NormalizeScsiTopology(configuration);
         if(!configuration.SaveStateFile.empty())throw winrt::hresult_not_implemented(
             L"Resume and shut down this saved VM before consolidating its active disks; saved execution state was retained.");
-        if(!configuration.AdditionalHcsSettings.empty()||configuration.Gpu.AssignmentMode!=NanaBox::GpuAssignmentMode::Disabled)
-            throw winrt::hresult_not_implemented(L"Expert HCS or assigned GPU devices require a consolidation capability audit.");
+        if(!configuration.AdditionalHcsSettings.empty())
+            throw winrt::hresult_not_implemented(L"Expert HCS devices require a consolidation capability audit.");
         for(auto const& disk:configuration.ScsiDevices)if(disk.Type==NanaBox::ScsiDeviceType::PhysicalDevice)
             throw winrt::hresult_not_implemented(L"Physical passthrough disks cannot be consolidated.");
     }

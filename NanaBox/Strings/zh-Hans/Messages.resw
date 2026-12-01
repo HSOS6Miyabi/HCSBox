@@ -118,8 +118,8 @@
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
   <data name="AccessDeniedContentText" xml:space="preserve">
-    <value>请以管理员权限运行 NanaBox，或者将当前用户加入 Hyper-V Administrators 安全组，允许你在没有管理员权限的情况下运行 NanaBox。你必须再次登录才能使权限生效。</value>
-    <comment>Please run NanaBox in elevated mode, or join the current user to the Hyper-V Administrators security group allows you to run NanaBox without elevation. You must log on again for the permissions to take effect.</comment>
+    <value>请以管理员权限运行 NanaBox，以管理虚拟机及宿主资源。</value>
+    <comment>Run NanaBox as administrator to manage virtual machines and host resources.</comment>
   </data>
   <data name="AccessDeniedInstructionText" xml:space="preserve">
     <value>你没有运行 NanaBox 的权限。</value>
@@ -138,8 +138,8 @@
     <comment>Hyper-V is not enabled.</comment>
   </data>
   <data name="VirtualMachineConnectionFailedContentText" xml:space="preserve">
-    <value>NanaBox 无法建立基本会话连接，因为通常由虚拟机管理服务配置的证书未能成功配置。如果重试后问题仍然存在，请前往 https://github.com/M2Team/NanaBox 报告此问题。</value>
-    <comment>NanaBox could not establish a basic session connection because the certificate normally configured by the Virtual Machine Management Service could not be configured. If the problem persists after trying again, please report it at https://github.com/M2Team/NanaBox.</comment>
+    <value>NanaBox 无法建立基本会话连接，因为通常由虚拟机管理服务配置的证书未能成功配置。如果重试后问题仍然存在，请前往 https://github.com/HSOS6Miyabi/HCSBox/issues 报告此问题。</value>
+    <comment>NanaBox could not establish a basic session connection because the certificate normally configured by the Virtual Machine Management Service could not be configured. If the problem persists after trying again, please report it at https://github.com/HSOS6Miyabi/HCSBox/issues.</comment>
   </data>
   <data name="VirtualMachineConnectionFailedInstructionText" xml:space="preserve">
     <value>无法连接虚拟机</value>

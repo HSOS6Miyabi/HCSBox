@@ -129,7 +129,7 @@ namespace winrt::NanaBox::implementation
             winrt::RoutedEventArgs const& e);
 
         void SetNetworkAdapters(std::vector<::NanaBox::NetworkAdapterConfiguration> const& Adapters,
-            bool Enabled, std::function<void(size_t, bool)> ChangeConnection);
+            bool Enabled, std::function<void(size_t, bool)> ChangeConnection, std::uint32_t ActiveSchemaMinor = 1);
 
         void SetToggleState(winrt::Windows::UI::Xaml::Controls::AppBarToggleButton const& Button, bool Checked);
 

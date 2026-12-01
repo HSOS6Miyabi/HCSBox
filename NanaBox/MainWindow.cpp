@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "LocalizedText.h"
 
 #include "MainWindow.h"
 #include "ExitConfirmationPage.h"
@@ -73,7 +74,7 @@ namespace
         try
         {
             auto Answer = co_await ::ShowModernMessageBoxAsync(Window,
-                Mile::WinRT::GetLocalizedString(Restart ? L"MainWindow/ForceRestartConfirm" : L"MainWindow/ForcePowerOffConfirm"),
+                ::NanaBox::GetAppLocalizedString(Restart ? L"MainWindow/ForceRestartConfirm" : L"MainWindow/ForcePowerOffConfirm"),
                 L"NanaBox", MB_YESNO | MB_ICONWARNING);
             if (Answer == IDYES && ::IsWindow(Window))
                 ::PostMessageW(Window, WM_COMMAND, MAKEWPARAM(Restart ? NanaBox::MainWindowCommands::ConfirmedForceRestart : NanaBox::MainWindowCommands::ConfirmedPowerOff, BN_CLICKED), 0);
@@ -126,7 +127,7 @@ int NanaBox::MainWindow::OnCreate(
         this->m_ProcessQueue=std::make_shared<HcsProcessOwnerQueue>(this->m_hWnd);
         ::ShutdownBlockReasonCreate(
             this->m_hWnd,
-            Mile::WinRT::GetLocalizedString(
+            ::NanaBox::GetAppLocalizedString(
                 L"ExitConfirmationPage/GridTitleTextBlock/Text").c_str());
 
         this->InitializeVirtualMachine();
@@ -140,8 +141,6 @@ int NanaBox::MainWindow::OnCreate(
             IID_IRDPENCPlatformContext,
             this->m_PlatformContext.put_void()));
         winrt::check_hresult(this->m_PlatformContext->InitializeInstance());
-        this->m_RdpNamedPipeCallbacks.attach(
-            new NanaBox::RdpNamedPipeCallbacks(this));
 
         initializationStage = L"Initialize RDP client";
         this->RdpClientInitialize();
@@ -746,10 +745,12 @@ void NanaBox::MainWindow::OnSize(
     winrt::check_bool(this->GetClientRect(&RdpClientRect));
     RdpClientRect.top += MainWindowControlScaledHeight;
 
-    this->m_RdpClientWindow.SetWindowPos(
-        nullptr,
-        &RdpClientRect,
-        SWP_NOZORDER | SWP_NOACTIVATE);
+    RdpClientRect.top = (std::min)(RdpClientRect.top, RdpClientRect.bottom);
+    if (this->m_RdpClientWindow.IsWindow())
+        this->m_RdpClientWindow.SetWindowPos(
+            nullptr,
+            &RdpClientRect,
+            SWP_NOZORDER | SWP_NOACTIVATE);
 
     winrt::com_ptr<IDesktopWindowXamlSourceNative> XamlSourceNative =
         XamlSource.as<IDesktopWindowXamlSourceNative>();
@@ -870,18 +871,28 @@ void NanaBox::MainWindow::UpdatePowerControls()
     // Keep the power menu available while a graceful shutdown is pending.
     Control->PowerMenuButton().IsEnabled(this->m_VirtualMachineRunning);
     Control->ShutdownAction().IsEnabled(Enabled);
-    Control->SetNetworkAdapters(this->m_Configuration.NetworkAdapters, Enabled,
-        [this](size_t Index, bool Connected)
+    Control->SetNetworkAdapters(this->m_Configuration.NetworkAdapters, Enabled && !this->m_VirtualMachinePaused &&
+        (!this->m_ConnectedRuntime || this->m_RuntimeNetworkIdentitySupported),
+        [this, Adapters=this->m_Configuration.NetworkAdapters](size_t Index, bool Connected)
         {
             try
             {
+                auto const& expected=Adapters.at(Index).EndpointId;
                 if (this->m_ConnectedRuntime)
-                { this->ConnectedRequest("SetNetworkConnection", {{"Index", Index}, {"Connected", Connected}}); this->RefreshConnectedRuntime(); }
-                else this->SetNetworkAdapterConnected(Index, Connected);
+                { this->ConnectedRequest("SetNetworkConnection", {{"Index", Index}, {"Connected", Connected},
+                    {"ExpectedEndpointId", expected}}); this->RefreshConnectedRuntime(); }
+                else
+                {
+                    if(Index>=this->m_Configuration.NetworkAdapters.size()||
+                        this->m_Configuration.NetworkAdapters[Index].EndpointId!=expected)
+                        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                            L"The network adapter list changed; reopen the network menu.");
+                    this->SetNetworkAdapterConnected(Index, Connected);
+                }
             }
             catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Mile::WinRT::ToHResultError()); }
             this->UpdatePowerControls();
-        });
+        }, this->m_NetworkAdmissionSchemaMinor);
 }
 
 void NanaBox::MainWindow::SetVirtualMachinePaused(bool Paused)
@@ -974,6 +985,7 @@ void NanaBox::MainWindow::SaveAndCloseVirtualMachine()
 
 void NanaBox::MainWindow::OnDestroy()
 {
+    ++this->m_RdpConnectionEpoch;
     if(this->m_ProcessQueue)this->m_ProcessQueue->Close();
     if(this->m_CheckpointQueue)this->m_CheckpointQueue->Close();
     if (this->m_ClipboardInputStop) this->m_ClipboardInputStop->store(true);
@@ -1046,15 +1058,33 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
     this->m_VirtualMachineRestarting = status.value("RestartPending", false);
     this->m_VirtualMachineRunning = state == "Running" || state == "Paused" || state == "Stopping";
     this->m_VirtualMachinePaused = state == "Paused";
+    this->m_ActiveHcsSchemaMinor = status.value("ActiveHcsSchemaMinor", 1u);
+    this->m_NetworkAdmissionSchemaMinor = status.value("NetworkAdmissionSchemaMinor", 0u);
     this->m_PowerTransitionPending = state == "Stopping";
     this->m_VirtualMachineGuid = status.value("RuntimeId", std::string());
     if (this->m_VirtualMachineRunning) this->m_ConnectedInstance = RuntimeInstanceFromStatus(status);
-    for (auto const& adapter : status.at("NetworkAdapters"))
+    this->m_RuntimeNetworkIdentitySupported=status.value("SupportsNetworkEndpointIdentity",false);
+    std::vector<NetworkAdapterConfiguration> adapters;
+    for (auto const& item : status.at("NetworkAdapters"))
     {
-        auto index = adapter.at("Index").get<std::size_t>();
-        if (index < this->m_Configuration.NetworkAdapters.size())
-            this->m_Configuration.NetworkAdapters[index].Connected = adapter.at("Connected").get<bool>();
+        if(item.at("Index").get<std::size_t>()!=adapters.size())
+            throw winrt::hresult_invalid_argument(L"Invalid runtime network adapter order.");
+        auto endpoint=item.at("EndpointId").get<std::string>();
+        auto previousAdapter=std::find_if(this->m_Configuration.NetworkAdapters.begin(),this->m_Configuration.NetworkAdapters.end(),
+            [&](auto const& value){return value.EndpointId==endpoint;});
+        NetworkAdapterConfiguration adapter;
+        if(previousAdapter!=this->m_Configuration.NetworkAdapters.end())adapter=*previousAdapter;
+        adapter.EndpointId=endpoint;
+        adapter.Name=item.value("Name",std::string());
+        adapter.NetworkId=item.value("NetworkId",std::string());
+        adapter.MacAddress=item.value("MacAddress",std::string());
+        adapter.MacAddressMode=item.value("MacAddressMode",std::string());
+        adapter.Connected=item.at("Connected").get<bool>();
+        adapter.RetainDisconnectedDevice=item.value("RetainDisconnectedDevice",false);
+        adapter.PortSettings.Configured=item.value("PortSettingsConfigured",true);
+        adapters.push_back(std::move(adapter));
     }
+    this->m_Configuration.NetworkAdapters=std::move(adapters);
     this->UpdatePowerControls();
     if (previous != this->m_VirtualMachineGuid || previousGeneration != this->m_VirtualMachineGeneration)
     {
@@ -1245,7 +1275,7 @@ void NanaBox::MainWindow::SetConsoleState(wchar_t const* Key)
     auto fallback = !wcscmp(Key, L"ConsoleConnected") ? (chinese ? L"控制台已连接" : L"Console connected") :
         !wcscmp(Key, L"ConsoleConnecting") ? (chinese ? L"正在连接控制台" : L"Connecting console") :
         (chinese ? L"控制台已断开" : L"Console disconnected");
-    this->m_ConsoleState = Mile::WinRT::GetLocalizedString((std::wstring(L"MainWindow/") + Key).c_str(), fallback).c_str();
+    this->m_ConsoleState = ::NanaBox::GetAppLocalizedString((std::wstring(L"MainWindow/") + Key).c_str(), fallback).c_str();
     this->SetWindowTextW((this->m_WindowTitle + L" · " + this->m_ConsoleState).c_str());
 }
 
@@ -1288,11 +1318,9 @@ void NanaBox::MainWindow::RdpClientOnDisconnected(
     this->m_MouseCaptureMode = false;
     ::ClipCursor(nullptr);
 
-    if (this->m_RdpNamedPipe)
-    {
-        this->m_RdpNamedPipe->TerminateInstance();
-        this->m_RdpNamedPipe = nullptr;
-    }
+    ++this->m_RdpConnectionEpoch;
+    auto connector=std::move(this->m_RdpNamedPipe);
+    if (connector) connector->TerminateInstance();
 
     if (this->m_RdpClientMode == RdpClientMode::EnhancedVideoSyncedSession)
     {
@@ -1326,9 +1354,9 @@ void NanaBox::MainWindow::RdpClientOnDisconnected(
 
             ::ShowMessageDialog(
                 nullptr,
-                Mile::WinRT::GetLocalizedString(
+                ::NanaBox::GetAppLocalizedString(
                     L"Messages/VirtualMachineConnectionFailedInstructionText"),
-                Mile::WinRT::GetLocalizedString(
+                ::NanaBox::GetAppLocalizedString(
                     L"Messages/VirtualMachineConnectionFailedContentText"));
 
             if (!this->m_ConnectedRuntime && this->m_VirtualMachine) this->m_VirtualMachine->Terminate();
@@ -1628,11 +1656,18 @@ void NanaBox::MainWindow::RdpClientInitialize()
 
     this->m_RdpClient->MarkRdpSettingsSecure(true);
 
+    // Every creation/recreation path needs a real child viewport, even when
+    // the outer window has not resized since the previous RDP control.
+    this->SendMessageW(WM_SIZE);
     this->RdpClientConnect();
 }
 
 void NanaBox::MainWindow::RdpClientUninitialize()
 {
+    ++this->m_RdpConnectionEpoch;
+    auto connector=std::move(this->m_RdpNamedPipe);
+    if (connector) connector->TerminateInstance();
+    this->m_RdpNamedPipeCallbacks = nullptr;
     this->KillTimer(
         NanaBox::MainWindowTimerEvents::SyncDisplaySettings);
     if (this->m_RdpClient) this->m_RdpClient->DisableEventsDispatcher();
@@ -1642,6 +1677,9 @@ void NanaBox::MainWindow::RdpClientUninitialize()
 
 void NanaBox::MainWindow::RdpClientConnect()
 {
+    ++this->m_RdpConnectionEpoch;
+    this->m_RdpNamedPipeCallbacks.attach(
+        new NanaBox::RdpNamedPipeCallbacks(this, this->m_RdpConnectionEpoch));
     this->SetConsoleState(L"ConsoleConnecting");
     winrt::check_hresult(::RDPBASE_CreateInstance(
         this->m_PlatformContext.get(),
@@ -1661,8 +1699,8 @@ void NanaBox::MainWindow::RdpClientConnect()
 }
 
 NanaBox::RdpNamedPipeCallbacks::RdpNamedPipeCallbacks(
-    _In_ MainWindow* Instance)
-    : m_Instance(Instance)
+    _In_ MainWindow* Instance, std::uint64_t Epoch)
+    : m_Instance(Instance), m_Epoch(Epoch)
 {
 
 }
@@ -1670,6 +1708,7 @@ NanaBox::RdpNamedPipeCallbacks::RdpNamedPipeCallbacks(
 void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectionCompleted(
     _In_ IUnknown* pNetStream)
 {
+    if (this->m_Epoch != this->m_Instance->RdpConnectionEpoch() || !this->m_Instance->m_RdpClient) return;
     this->m_Instance->m_RdpClient->ConnectWithEndpoint(pNetStream);
 
     this->m_Instance->m_RdpClient->Connect();
@@ -1680,6 +1719,7 @@ void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectionCompleted(
 void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectorError(
     _In_ HRESULT hrError)
 {
+    if (this->m_Epoch != this->m_Instance->RdpConnectionEpoch() || !this->m_Instance->m_RdpClient) return;
     this->m_Instance->RdpClientOnConnectorFailure(hrError);
 
     this->m_Instance->RdpClientOnDisconnected(

@@ -283,6 +283,8 @@
     <ClInclude Include="RuntimePresence.h" />
     <ClInclude Include="DisconnectedNetworkStore.h" />
     <ClInclude Include="ProtectedMachineMutex.h" />
+    <ClInclude Include="LocalizedText.h" />
+    <ClInclude Include="NetworkDeviceAdmission.h" />
     <ClInclude Include="GuestFilesystemRuntimeBinding.h" />
     <ClInclude Include="AbsolutePath.h" />
     <ClInclude Include="GuestFilesystemAccess.h" />

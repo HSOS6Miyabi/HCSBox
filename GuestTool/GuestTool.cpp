@@ -802,8 +802,15 @@ namespace
                     Fields(settings,{});if(action!="Query")GuestFail("Guest-tool shutdown is available only on enabled Linux services");
                     result={{"ReadOnly",true},{"Supported",false},{"Platform","Windows"},{"ShutdownCommandExecuted",false}};
 #else
-                    if(action=="Query")
-                    {Fields(settings,{});result=NanaBox::GuestLinux::Capabilities::Inspect();result["Supported"]=true;result["GuestToolShutdown"]=Shutdown.Query();}
+                    if(action=="Query"||action=="QueryShutdown")
+                    {
+                        Fields(settings,{});
+                        // Power control must not wait for library observations
+                        // on optional host-backed GPU/share filesystems.
+                        result=action=="QueryShutdown"?NanaBox::GuestLinux::Inspect(false):NanaBox::GuestLinux::Capabilities::Inspect();
+                        result["Supported"]=true;result["GuestToolShutdown"]=Shutdown.Query();
+                        result["ObservationScope"]=action=="QueryShutdown"?"Shutdown":"PlatformDiagnostics";
+                    }
                     else if(action=="Shutdown")
                     {
                         auto quiesce=Checkpoint.Query();

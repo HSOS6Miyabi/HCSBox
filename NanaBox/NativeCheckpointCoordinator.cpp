@@ -11,6 +11,8 @@
 #include "ScsiTopology.h"
 #include "Utils.h"
 #include <filesystem>
+#include <map>
+#include <set>
 #include <computecore.h>
 #include "HcsStoppedOwnership.h"
 #include <virtdisk.h>
@@ -84,8 +86,8 @@ namespace
         NanaBox::NormalizeScsiTopology(config);
         if(!config.AdditionalHcsSettings.empty())
             throw winrt::hresult_not_implemented(L"Expert HCS devices require a checkpoint capability audit before capture.");
-        if(config.Gpu.AssignmentMode!=NanaBox::GpuAssignmentMode::Disabled)
-            throw winrt::hresult_not_implemented(L"Disable GPU assignment before native checkpoint capture.");
+        if(config.Gpu.AssignmentMode!=NanaBox::GpuAssignmentMode::Disabled&&!config.SaveStateFile.empty())
+            throw winrt::hresult_not_implemented(L"Assigned GPU devices cannot capture or restore saved execution state. Shut down the guest before taking a disk-only checkpoint.");
         bool disk=false;
         for(auto const& device:config.ScsiDevices)
         {
@@ -95,6 +97,28 @@ namespace
             {if(device.Path.empty())throw winrt::hresult_invalid_argument();(void)NanaBox::QueryCheckpointDisk(Absolute(device.Path));disk=true;}
         }
         if(!disk)throw winrt::hresult_invalid_argument(L"A checkpoint needs at least one supported virtual disk.");
+    }
+    void ValidateDiskBindings(NanaBox::VirtualMachineConfiguration const& configuration,Json const& bindings,bool active)
+    {
+        auto normalized=configuration;NanaBox::NormalizeScsiTopology(normalized);
+        using Address=std::pair<std::string,std::uint32_t>;
+        std::map<Address,std::wstring> expected;std::set<Address> seen;
+        for(auto const& disk:normalized.ScsiDevices)
+            if(disk.Type==NanaBox::ScsiDeviceType::VirtualDisk)
+                expected.emplace(Address{NanaBox::ScsiControllerKey(disk.ControllerId),disk.Location},Absolute(disk.Path));
+        if(!bindings.is_array()||expected.empty()||bindings.size()!=expected.size())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"The checkpoint does not bind every virtual disk exactly once.");
+        for(auto const& binding:bindings)
+        {
+            auto const& location=binding.at("Location");
+            if(!location.is_number_integer()||(!location.is_number_unsigned()&&location.get<std::int64_t>()<0)||location.get<std::uint64_t>()>=64)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Invalid checkpoint disk address.");
+            Address address{NanaBox::ScsiControllerKey(binding.at("ControllerId").get<std::string>()),location.get<std::uint32_t>()};
+            auto found=expected.find(address);
+            if(found==expected.end()||!seen.emplace(address).second||
+                ::_wcsicmp(found->second.c_str(),Absolute(binding.at(active?"Child":"Parent").get<std::string>()).c_str()))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"The checkpoint disk binding does not match its saved configuration.");
+        }
     }
     void EnsureNoPending(NanaBox::CheckpointCatalogStore const& store)
     {if(store.ReadOperation().Exists)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"Recover the pending checkpoint journal before starting the VM or another operation.");}
@@ -201,6 +225,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
     if(revision&&catalog.Value.at("Revision").get<std::uint64_t>()!=*revision)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The checkpoint catalog changed; refresh before continuing.");
     auto record=Find(catalog.Value,id);auto frozen=DeserializeConfiguration(record.at("Configuration").dump());ValidateStorage(frozen);
+    ValidateDiskBindings(frozen,record.at("Disks"),false);
     if(frozen.HcsIdentity.KernelName(frozen.Name)!=current.HcsIdentity.KernelName(current.Name)||
         !SameHcsNamespaceIdentity(frozen.HcsIdentity,current.HcsIdentity))
         throw winrt::hresult_access_denied(L"Checkpoint identity does not match this VM.");
@@ -291,6 +316,20 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
     if(content!=before&&content!=nextContent)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The configuration changed outside the pending checkpoint transaction.");
     if(next.Name!=current.Name)throw winrt::hresult_access_denied(L"Recovered checkpoint configuration changed the VM identity.");
+    if(payload.contains("NextConfiguration")&&(kind=="Create"||kind=="Restore"))
+    {
+        auto const& disks=kind=="Create"?payload.at("Checkpoint").at("Disks"):payload.at("ActiveDisks");
+        ValidateDiskBindings(next,disks,true);
+        auto frozen=DeserializeConfiguration((kind=="Create"?payload.at("Checkpoint"):Find(catalog.Value,id)).at("Configuration").dump());
+        ValidateDiskBindings(frozen,disks,false);
+        if(kind=="Create"&&disks!=payload.at("CreatedDisks"))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Checkpoint creation records disagree about the new disks.");
+        for(auto const& disk:disks)
+        {
+            VerifyDisk(disk.at("Parent").get<std::string>(),disk.at("ParentInfo"));
+            VerifyDisk(disk.at("Child").get<std::string>(),disk.at("ChildInfo"));
+        }
+    }
     if(catalog.Value.value("LastOperationId",std::string())==operation.Value.at("Id").get<std::string>())
     {CheckpointArtifactStore::Guard publication;Store.CompleteOperation(operation);CompleteCheckpointArtifactPublication(ConfigurationPath,operation);return {id,catalog.Value,std::move(current)};}
     auto updated=catalog.Value;
@@ -307,7 +346,9 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
             updated["Checkpoints"].push_back(record);updated["CurrentParentId"]=id;updated["ActiveDisks"]=record.at("Disks");
         }
         else if(kind=="Restore")
-        {updated["CurrentParentId"]=id;updated["ActiveDisks"]=payload.at("ActiveDisks");}
+        {
+            updated["CurrentParentId"]=id;updated["ActiveDisks"]=payload.at("ActiveDisks");
+        }
         else throw winrt::hresult_access_denied(L"Unknown checkpoint recovery operation.");
     }
     else

@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "LocalizedText.h"
 #include "MainWindowControl.h"
 #if __has_include("MainWindowControl.g.cpp")
 #include "MainWindowControl.g.cpp"
@@ -31,7 +32,7 @@ namespace winrt::NanaBox::implementation
 
     void MainWindowControl::SetNetworkAdapters(
         std::vector<::NanaBox::NetworkAdapterConfiguration> const& Adapters,
-        bool Enabled, std::function<void(size_t, bool)> ChangeConnection)
+        bool Enabled, std::function<void(size_t, bool)> ChangeConnection, std::uint32_t ActiveSchemaMinor)
     {
         using namespace winrt::Windows::UI::Xaml::Controls;
         auto Items = this->NetworkFlyout().Items();
@@ -41,8 +42,9 @@ namespace winrt::NanaBox::implementation
         {
             auto const& Adapter = Adapters[Index];
             MenuFlyoutSubItem Device;
+            Device.Icon(SymbolIcon{winrt::Windows::UI::Xaml::Controls::Symbol::World});
             auto Name = Adapter.Name.empty()
-                ? Mile::WinRT::GetLocalizedString(L"MainWindow/NetworkAdapter") + L" " + winrt::to_hstring(Index + 1)
+                ? ::NanaBox::GetAppLocalizedString(L"MainWindow/NetworkAdapter") + L" " + winrt::to_hstring(Index + 1)
                 : winrt::to_hstring(Adapter.Name);
             Device.Text(Name);
             winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(
@@ -50,10 +52,12 @@ namespace winrt::NanaBox::implementation
             for (bool Connected : {true, false})
             {
                 ToggleMenuFlyoutItem Action;
-                Action.Text(Mile::WinRT::GetLocalizedString(Connected
-                    ? L"MainWindow/ConnectAdapter" : L"MainWindow/DisconnectAdapter"));
+                bool CanConnect = !Adapter.PortSettings.Configured || ActiveSchemaMinor >= 4;
+                Action.Text(::NanaBox::GetAppLocalizedString(Connected
+                    ? (!Adapter.Connected && !CanConnect ? L"MainWindow/ConnectRequiresStoppedGuest" : L"MainWindow/ConnectAdapter")
+                    : L"MainWindow/DisconnectAdapter"));
                 Action.IsChecked(Adapter.Connected == Connected);
-                Action.IsEnabled(Enabled && Adapter.Connected != Connected);
+                Action.IsEnabled(Enabled && Adapter.Connected != Connected && (!Connected || CanConnect));
                 winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(
                     Action, (Connected ? L"ConnectAdapter" : L"DisconnectAdapter") + winrt::to_hstring(Index));
                 Action.Click([ChangeConnection, Index, Connected](auto const&, auto const&)

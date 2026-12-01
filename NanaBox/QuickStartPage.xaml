@@ -12,7 +12,7 @@
     <TextBlock x:Name="WelcomeHeading" Text="Your virtual machine library" FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.AutomationId="WorkspaceHeading"/>
     <TextBlock x:Name="WelcomeSubtitle" Text="Pick up where you left off, or organize machines into a workspace." FontSize="13" TextWrapping="Wrap" Opacity="0.7"/>
    </StackPanel>
-   <TextBlock x:Name="WorkspaceSummaryText" Grid.Column="1" FontSize="12" Opacity="0.7" VerticalAlignment="Bottom" TextWrapping="Wrap" MaxWidth="150" AutomationProperties.AutomationId="WorkspaceSummaryText"/>
+   <TextBlock x:Name="WorkspaceSummaryText" Grid.Column="1" FontSize="12" Opacity="0.7" VerticalAlignment="Bottom" TextWrapping="NoWrap" Margin="20,0,0,0" AutomationProperties.AutomationId="WorkspaceSummaryText"/>
   </Grid>
   <Grid Grid.Row="1">
    <Grid.ColumnDefinitions><ColumnDefinition x:Name="WorkspaceSidebarColumn" Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

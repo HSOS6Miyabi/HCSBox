@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "LocalizedText.h"
 #include "ExitConfirmationPage.h"
 #if __has_include("ExitConfirmationPage.g.cpp")
 #include "ExitConfirmationPage.g.cpp"
@@ -15,7 +16,7 @@ namespace winrt::NanaBox::implementation
     {
         ::SetWindowTextW(
             this->m_WindowHandle,
-            Mile::WinRT::GetLocalizedString(
+            ::NanaBox::GetAppLocalizedString(
                 L"ExitConfirmationPage/GridTitleTextBlock/Text").c_str());
     }
 

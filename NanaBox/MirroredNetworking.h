@@ -11,7 +11,7 @@ namespace NanaBox
 {
     std::string CheckMirroredHostSupport();
     std::string QueryGuestTools(winrt::guid const& RuntimeId, std::string const& Resource);
-    nlohmann::json QueryGuestLinuxLifecycle(winrt::guid const& RuntimeId);
+    nlohmann::json QueryGuestLinuxLifecycle(winrt::guid const& RuntimeId, bool ShutdownOnly = false);
     nlohmann::json RequestGuestLinuxShutdown(winrt::guid const& RuntimeId,std::string const& BootId,std::string const& OperationNonce);
     nlohmann::json RequestGuestGpuMaintenance(winrt::guid const& RuntimeId,std::string const& Action,nlohmann::json const& Settings);
     nlohmann::json QueryGuestCheckpointQuiesce(winrt::guid const& RuntimeId);

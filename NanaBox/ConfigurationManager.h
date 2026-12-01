@@ -86,7 +86,12 @@ namespace NanaBox
 
     void ComputeSystemAddNetworkAdapter(
         winrt::com_ptr<ComputeSystem> const& Instance,
-        NetworkAdapterConfiguration const& Configuration);
+        NetworkAdapterConfiguration const& Configuration, bool HoldDisconnected = false);
+
+    // Requires an active HCS 2.4+ document; enable only after port policies.
+    void ComputeSystemSetNetworkAdapterConnection(
+        winrt::com_ptr<ComputeSystem> const& Instance,
+        NetworkAdapterConfiguration const& Configuration, bool Connected);
 
     void ComputeSystemRemoveNetworkAdapter(
         winrt::com_ptr<ComputeSystem> const& Instance,

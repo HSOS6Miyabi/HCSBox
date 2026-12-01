@@ -79,11 +79,13 @@ namespace NanaBox
             std::wstring const& ConfigurationFilePath, bool ConnectExisting = false);
 
         bool m_ConnectedRuntime = false;
+        bool m_RuntimeNetworkIdentitySupported = false;
         nlohmann::json m_ConnectedInstance;
         nlohmann::json ConnectedRequest(std::string const& Command, nlohmann::json Extra = nlohmann::json::object());
         void RefreshConnectedRuntime();
         void SetConsoleState(wchar_t const* Key);
         void RdpClientOnConnectorFailure(HRESULT Error);
+        std::uint64_t RdpConnectionEpoch() const noexcept { return m_RdpConnectionEpoch; }
 
         int OnCreate(
             LPCREATESTRUCT lpCreateStruct);
@@ -152,6 +154,7 @@ namespace NanaBox
         winrt::com_ptr<IRDPENCPlatformContext> m_PlatformContext;
         winrt::com_ptr<IRDPENCNamedPipeDirectConnectorCallbacks> m_RdpNamedPipeCallbacks;
         winrt::com_ptr<IRDPENCNamedPipeDirectConnector> m_RdpNamedPipe;
+        std::uint64_t m_RdpConnectionEpoch = 0;
         const int m_MainWindowControlHeight = 48;
         int m_RecommendedMainWindowControlHeight = m_MainWindowControlHeight;
         winrt::NanaBox::MainWindowControl m_MainWindowControl;
@@ -231,7 +234,7 @@ namespace NanaBox
     public:
 
         RdpNamedPipeCallbacks(
-            _In_ MainWindow* Instance);
+            _In_ MainWindow* Instance, std::uint64_t Epoch);
 
         void STDMETHODCALLTYPE OnConnectionCompleted(
             _In_ IUnknown* pNetStream);
@@ -242,5 +245,6 @@ namespace NanaBox
     private:
 
         MainWindow* m_Instance;
+        std::uint64_t m_Epoch;
     };
 }

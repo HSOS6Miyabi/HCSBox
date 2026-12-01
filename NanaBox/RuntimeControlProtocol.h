@@ -153,7 +153,7 @@ namespace NanaBox::RuntimeControlDetail
             throw winrt::hresult_invalid_argument(L"Unknown runtime operation.");
         for (auto It = Request.begin(); It != Request.end(); ++It)
             if (It.key() != "Version" && It.key() != "Command" && It.key() != "ExpectedInstance" &&
-                !(Network && (It.key() == "Index" || It.key() == "Connected")) && !((Checkpoint||Process) && It.key() == "Request"))
+                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process) && It.key() == "Request"))
                 throw winrt::hresult_invalid_argument(L"Unexpected runtime control argument.");
         if (Request.contains("ExpectedInstance")) ValidateInstance(Request.at("ExpectedInstance"));
         if(Process)
@@ -171,6 +171,16 @@ namespace NanaBox::RuntimeControlDetail
             Request.at("Index").get<std::int64_t>() < 0 || Request.at("Index").get<std::uint64_t>() > 1023 ||
             !Request.contains("Connected") || !Request.at("Connected").is_boolean()))
             throw winrt::hresult_invalid_argument(L"Invalid network connection request.");
+        if (Network && Request.contains("ExpectedEndpointId"))
+        {
+            auto const& endpoint=Request.at("ExpectedEndpointId");
+            if(!endpoint.is_string())throw winrt::hresult_invalid_argument(L"Invalid network endpoint identity.");
+            auto text=endpoint.get<std::string>();
+            if(text.size()!=36)throw winrt::hresult_invalid_argument(L"Invalid network endpoint identity.");
+            GUID parsed{};
+            if(FAILED(::CLSIDFromString(winrt::to_hstring("{"+text+"}").c_str(),&parsed))||::IsEqualGUID(parsed,GUID{}))
+                throw winrt::hresult_invalid_argument(L"Invalid network endpoint identity.");
+        }
         return Command;
     }
 

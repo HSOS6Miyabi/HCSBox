@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "LocalizedText.h"
 #include "AboutPage.h"
 #if __has_include("AboutPage.g.cpp")
 #include "AboutPage.g.cpp"
@@ -21,7 +22,7 @@ namespace winrt::NanaBox::implementation
     {
         ::SetWindowTextW(
             this->m_WindowHandle,
-            Mile::WinRT::GetLocalizedString(
+            ::NanaBox::GetAppLocalizedString(
                 L"AboutPage/GridTitleTextBlock/Text").c_str());
     }
 

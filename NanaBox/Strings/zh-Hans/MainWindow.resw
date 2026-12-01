@@ -258,4 +258,5 @@
   <data name="ConsoleConnecting" xml:space="preserve"><value>正在连接控制台</value></data>
   <data name="ConsoleConnected" xml:space="preserve"><value>控制台已连接</value></data>
   <data name="ConsoleDisconnected" xml:space="preserve"><value>控制台已断开</value></data>
+  <data name="ConnectRequiresStoppedGuest" xml:space="preserve"><value>连接（需停机应用）</value></data>
 </root>

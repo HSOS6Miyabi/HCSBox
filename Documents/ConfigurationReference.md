@@ -1299,7 +1299,11 @@ continuation and failed-capture execution-state recovery explicitly skip this
 automatic action, including while a production freeze lease is active. A failed
 automatic transaction prevents startup until its protected journal is recovered.
 
-An empty location keeps bulk files under the protected checkpoint store. A
+An empty location normally keeps bulk files under the protected checkpoint store.
+If that location has untrusted ancestors, new bulk outputs instead use the
+protected Program Files known folder's `NanaBox.Checkpoints` subdirectory.
+Catalogs, journals and existing checkpoint paths stay in place; this fallback
+does not migrate data or repair any parent permissions. A
 custom location selects an existing folder on a local fixed volume. Its owner
 and ancestor access rules must permit protected storage; links and unsafe
 ancestor mutation are rejected. NanaBox creates a protected per-configuration

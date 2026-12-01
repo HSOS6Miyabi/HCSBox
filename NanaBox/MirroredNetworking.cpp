@@ -186,18 +186,30 @@ namespace
     {
         auto Body = Request.dump();
         if (Body.empty() || Body.size() > MaxMessage) throw winrt::hresult_invalid_argument();
+        auto atStage=[](wchar_t const* stage,auto&& action)
+        {
+            try{action();}
+            catch(winrt::hresult_error const& error)
+            {
+                // Fixed phase labels only: never put request settings, file
+                // contents or the guest's reply payload into transport logs.
+                throw winrt::hresult_error(error.code(),std::wstring(L"Guest channel ")+stage+L": "+error.message().c_str());
+            }
+        };
         Socket Connection;
-        ConnectGuest(Connection, RuntimeId, ServiceId, Stop);
+        atStage(L"connecting",[&](){ConnectGuest(Connection, RuntimeId, ServiceId, Stop);});
         auto End = std::chrono::steady_clock::now() + std::chrono::seconds(TimeoutSeconds);
         auto Length = ::htonl(static_cast<u_long>(Body.size()));
-        Transfer(Connection.Value, reinterpret_cast<char*>(&Length), sizeof(Length), true, End, Stop);
-        Transfer(Connection.Value, Body.data(), Body.size(), true, End, Stop);
-        Transfer(Connection.Value, reinterpret_cast<char*>(&Length), sizeof(Length), false, End, Stop);
+        atStage(L"sending request header",[&](){Transfer(Connection.Value, reinterpret_cast<char*>(&Length), sizeof(Length), true, End, Stop);});
+        atStage(L"sending request body",[&](){Transfer(Connection.Value, Body.data(), Body.size(), true, End, Stop);});
+        atStage(L"receiving reply header",[&](){Transfer(Connection.Value, reinterpret_cast<char*>(&Length), sizeof(Length), false, End, Stop);});
         Length = ::ntohl(Length);
-        if (!Length || Length > MaxMessage) throw winrt::hresult_error(E_UNEXPECTED);
+        if (!Length || Length > MaxMessage) throw winrt::hresult_error(E_UNEXPECTED,L"Guest channel received an invalid reply length.");
         std::string Response(Length, '\0');
-        Transfer(Connection.Value, Response.data(), Response.size(), false, End, Stop);
-        auto Reply = Json::parse(Response);
+        atStage(L"receiving reply body",[&](){Transfer(Connection.Value, Response.data(), Response.size(), false, End, Stop);});
+        Json Reply;
+        try{Reply=Json::parse(Response);}
+        catch(Json::exception const&){throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Guest channel received invalid reply JSON.");}
         if (Reply.value("Version", 0) != 1 || !Reply.value("Success", false))
             throw winrt::hresult_error(E_FAIL, winrt::to_hstring(Reply.value("Error", std::string("Guest network request failed"))));
         return Reply.value("Data", Json::object());
@@ -1953,12 +1965,22 @@ std::string NanaBox::QueryGuestTools(winrt::guid const& RuntimeId, std::string c
     return RunGuestToolsAction(RuntimeId, Resource, L"", "", false);
 }
 
-nlohmann::json NanaBox::QueryGuestLinuxLifecycle(winrt::guid const& runtime)
+nlohmann::json NanaBox::QueryGuestLinuxLifecycle(winrt::guid const& runtime, bool shutdownOnly)
 {
     if(runtime==winrt::guid{})throw winrt::hresult_invalid_argument();RegisterGuestSocket(false,false,false,true);
     WSADATA data{};auto error=::WSAStartup(MAKEWORD(2,2),&data);if(error)winrt::throw_hresult(HRESULT_FROM_WIN32(error));
     auto cleanup=Mile::ScopeExitTaskHandler([](){::WSACleanup();});std::atomic<bool> stop{false};
-    return GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestLifecycle"},{"RequestType","Query"},{"Settings",Json::object()}},stop,8,GuestToolServiceId);
+    auto query=[&](char const* action)
+    {return GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestLifecycle"},{"RequestType",action},{"Settings",Json::object()}},stop,8,GuestToolServiceId);};
+    if(!shutdownOnly)return query("Query");
+    try{return query("QueryShutdown");}
+    catch(winrt::hresult_error const& error)
+    {
+        // Old agents explicitly reject this read-only action. Only that reply
+        // permits one legacy query; a timeout or uncertain transport never does.
+        if(error.code()!=E_FAIL||error.message()!=L"Unsupported guest lifecycle operation")throw;
+        return query("Query");
+    }
 }
 nlohmann::json NanaBox::RequestGuestLinuxShutdown(winrt::guid const& runtime,std::string const& boot,std::string const& nonce)
 {

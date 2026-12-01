@@ -4,6 +4,7 @@
 #include "RuntimeControl.h"
 #include "Utils.h"
 #include <sddl.h>
+#include <ShlObj.h>
 #include <vector>
 
 namespace NanaBox
@@ -72,9 +73,32 @@ namespace NanaBox
         std::wstring Path;
         CheckpointStorageLocation(std::wstring const& configuration,std::string const& selected,std::wstring const& defaultDirectory)
         {
+            std::wstring location;
             if(selected.empty())
-            {Path=defaultDirectory;PinAncestors(std::filesystem::path(Path));Guards.emplace_back(RuntimeStorage::RequireProtectedStorage(Path));return;}
-            auto location=std::wstring(winrt::to_hstring(selected));
+            {
+                bool safe = true;
+                try { PinAncestors(std::filesystem::path(defaultDirectory)); }
+                catch (winrt::hresult_error const& error)
+                {
+                    if (error.code() != E_ACCESSDENIED) throw;
+                    safe = false;
+                    Guards.clear();
+                }
+                if (safe)
+                {
+                    Path=defaultDirectory;
+                    Guards.emplace_back(RuntimeStorage::RequireProtectedStorage(Path));
+                    return;
+                }
+                // Select a safe destination for NEW bulk outputs only. Catalogs,
+                // journals and old checkpoint paths are never migrated, reset
+                // or discarded when ProgramData's parents are untrusted.
+                PWSTR folder = nullptr;
+                winrt::check_hresult(::SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &folder));
+                struct Free { PWSTR Value; ~Free() { ::CoTaskMemFree(Value); } } free{folder};
+                location = folder;
+            }
+            else location=std::wstring(winrt::to_hstring(selected));
             if(location.size()<3||location.size()>32767||location.find(L'\0')!=std::wstring::npos||
                 !((location[0]>=L'A'&&location[0]<=L'Z')||(location[0]>=L'a'&&location[0]<=L'z'))||
                 location[1]!=L':'||(location[2]!=L'\\'&&location[2]!=L'/')||location.find(L':',2)!=std::wstring::npos)

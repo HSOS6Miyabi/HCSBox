@@ -11,6 +11,7 @@
 #include "CheckpointArtifactNative.h"
 #include "HcsNamespaceApi.h"
 #include "DisconnectedNetworkStore.h"
+#include "NetworkDeviceAdmission.h"
 #include <map>
 #include <Mile.Helpers.h>
 #include <Shlwapi.h>
@@ -205,6 +206,15 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     Report("Building compute configuration");
     auto HcsConfiguration = NanaBox::MakeHcsConfiguration(this->m_Configuration);
     auto HcsDocument = nlohmann::json::parse(HcsConfiguration);
+    this->m_ActiveHcsSchemaMinor = HcsDocument.at("SchemaVersion").at("Minor").get<std::uint32_t>();
+    this->m_NetworkAdmissionSchemaMinor=0;
+    try
+    {
+        auto basic=NanaBox::HcsGetServiceProperties(L"{\"PropertyTypes\":[\"Basic\"]}");
+        this->m_NetworkAdmissionSchemaMinor=NanaBox::NetworkAdmissionSchemaMinor(this->m_ActiveHcsSchemaMinor,
+            nlohmann::json::parse(winrt::to_string(basic)));
+    }
+    catch(...){} // Optional capability discovery cannot grant live admission.
     auto const& Devices = HcsDocument.at("VirtualMachine").at("Devices");
     if (Devices.contains("Plan9"))
     {
@@ -513,7 +523,7 @@ void NanaBox::VirtualMachineRuntime::RequestShutdown()
         // A successful native request need not mean that the guest has a
         // shutdown integration device. Select the explicitly enabled provider
         // before submitting any power operation when that channel is absent.
-        try { Capabilities = NanaBox::QueryGuestLinuxLifecycle(Runtime); }
+        try { Capabilities = NanaBox::QueryGuestLinuxLifecycle(Runtime, true); }
         catch (...)
         {
             auto Error = Mile::WinRT::ToHResultError();
@@ -600,16 +610,20 @@ bool NanaBox::VirtualMachineRuntime::AcceptExit(UINT_PTR Generation)
 
 void NanaBox::VirtualMachineRuntime::AttachNetworkAdapter(NetworkAdapterConfiguration& Adapter)
 {
+    NanaBox::RequireRunningNetworkDeviceChange(this->m_VirtualMachinePaused);
     bool logicalConnection = Adapter.Connected;
+    bool guarded = NanaBox::RequireSafeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor,
+        logicalConnection, Adapter.PortSettings.Configured);
     Adapter.Connected = false;
     auto AttachedConfiguration = Adapter;
     AttachedConfiguration.Connected = true;
-    NanaBox::ComputeSystemAddNetworkAdapter(this->m_VirtualMachine, AttachedConfiguration);
+    NanaBox::ComputeSystemAddNetworkAdapter(this->m_VirtualMachine, AttachedConfiguration, guarded);
     this->m_NetworkDeviceIds.insert(Adapter.EndpointId);
     Adapter.Connected = logicalConnection;
     try
     {
         NanaBox::ComputeNetworkApplyPortSettings(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
+        if (guarded) NanaBox::ComputeSystemSetNetworkAdapterConnection(this->m_VirtualMachine, AttachedConfiguration, true);
         this->m_UnverifiedNetworkAdapters.erase(Adapter.EndpointId);
     }
     catch (...)
@@ -636,6 +650,9 @@ void NanaBox::VirtualMachineRuntime::SetRetainedNetworkConnected(size_t Index, b
 {
     auto original = this->m_Configuration.NetworkAdapters.at(Index);
     auto desired = original; desired.Connected = Connected;
+    NanaBox::RequireRunningNetworkDeviceChange(this->m_VirtualMachinePaused);
+    (void)NanaBox::RequireSafeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor,
+        desired.Connected, desired.PortSettings.Configured);
     auto expected = ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
     if (expected != this->m_PersistedConfigurationContent)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), L"Reload pending configuration changes first.");
@@ -647,10 +664,6 @@ void NanaBox::VirtualMachineRuntime::SetRetainedNetworkConnected(size_t Index, b
         DisconnectedNetworkStore store(desired.EndpointId, true);
         (void)store.Ensure(owner);
     }
-    bool ownPause = Connected && desired.PortSettings.Configured && !this->m_VirtualMachinePaused;
-    if (ownPause) this->SetPaused(true);
-    auto resume = Mile::ScopeExitTaskHandler([&]()
-    { if (ownPause && this->m_UnverifiedNetworkAdapters.empty()) try { this->SetPaused(false); } catch (...) {} });
     bool oldPresent = this->m_NetworkDeviceIds.count(original.EndpointId) != 0;
     bool removed = !oldPresent, created = false;
     try
@@ -673,6 +686,16 @@ void NanaBox::VirtualMachineRuntime::SetRetainedNetworkConnected(size_t Index, b
     {
         auto failure = Mile::WinRT::ToHResultError();
         if (!removed) throw;
+        if (created && !desired.Connected && this->m_NetworkDeviceIds.count(desired.EndpointId) &&
+            original.Connected && original.PortSettings.Configured &&
+            !NanaBox::SupportsNativeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor))
+        {
+            // A persistence race must not undo isolation by reconnecting an
+            // unconfigured live port on an older schema. Preserve actual state.
+            this->m_Configuration.NetworkAdapters.at(Index) = desired;
+            throw winrt::hresult_error(failure.code(), failure.message() +
+                L"\nThe adapter remains isolated; restoring its port policies requires applying settings while stopped.");
+        }
         try
         {
             if (created && this->m_NetworkDeviceIds.count(desired.EndpointId))
@@ -683,8 +706,6 @@ void NanaBox::VirtualMachineRuntime::SetRetainedNetworkConnected(size_t Index, b
             if (created) ComputeNetworkDeleteEndpoint(owner, desired);
             if (oldPresent)
             {
-                if (original.Connected && original.PortSettings.Configured && !this->m_VirtualMachinePaused)
-                { this->SetPaused(true); ownPause = true; }
                 ComputeNetworkCreateEndpoint(owner, original, true);
                 this->AttachNetworkAdapter(original);
             }
@@ -706,19 +727,14 @@ void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bo
         throw winrt::hresult_illegal_method_call();
     auto& Current = this->m_Configuration.NetworkAdapters.at(Index);
     if (Current.Connected == Connected) return;
+    NanaBox::RequireRunningNetworkDeviceChange(this->m_VirtualMachinePaused);
+    (void)NanaBox::RequireSafeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor,
+        Connected, Current.PortSettings.Configured);
     if (Current.RetainDisconnectedDevice) { this->SetRetainedNetworkConnected(Index, Connected); return; }
     auto Expected = ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
     if (Expected != this->m_PersistedConfigurationContent)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
             L"Reload pending configuration changes before changing the network connection.");
-    // Removing an adapter cannot expose an unconfigured port. HCS rejects
-    // device modification while paused on some hosts, so do not pause merely
-    // to disconnect an already configured adapter.
-    bool OwnPause = Connected && Current.PortSettings.Configured && !this->m_VirtualMachinePaused;
-    if (OwnPause) this->SetPaused(true);
-    bool Finished = false;
-    auto Resume = [&]() { if (OwnPause && this->m_UnverifiedNetworkAdapters.empty()) this->SetPaused(false); };
-    auto Guard = Mile::ScopeExitTaskHandler([&]() { if (!Finished) try { Resume(); } catch (...) {} });
     auto Desired = Current;
     Desired.Connected = Connected;
     bool CreatedEndpoint = false;
@@ -770,10 +786,10 @@ void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bo
             }
             else
             {
-                if (Current.PortSettings.Configured && !this->m_VirtualMachinePaused)
+                if (Current.PortSettings.Configured && !NanaBox::SupportsNativeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor))
                 {
                     // Persistence failed after a successful disconnect. A live
-                    // rollback would expose the port before policies are applied.
+                    // rollback lacks native disabled-device admission here.
                     // Keep the safe observed state and report the original error.
                     Current.Connected = false;
                     throw winrt::hresult_error(E_FAIL,
@@ -795,7 +811,6 @@ void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bo
             catch (...) { throw winrt::hresult_error(Failure.code(), Failure.message() + L"\nEndpoint cleanup: " + Mile::WinRT::ToHResultError().message()); }
         throw Failure;
     }
-    Resume(); Finished = true;
 }
 
 void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConfiguration& Configuration, std::wstring& Errors)
@@ -927,24 +942,24 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
         {
             Report(winrt::to_hstring(std::string(Operation) + " network adapter " + Adapter.EndpointId).c_str());
         };
-        bool HasPortPolicies = std::any_of(Configuration.NetworkAdapters.begin(), Configuration.NetworkAdapters.end(),
-            [](auto const& Adapter) { return Adapter.PortSettings.Configured; }) ||
-            std::any_of(this->m_Configuration.NetworkAdapters.begin(), this->m_Configuration.NetworkAdapters.end(),
-                [](auto const& Adapter) { return Adapter.PortSettings.Configured; });
         bool NetworkChanged = Configuration.NetworkAdapters.size() != this->m_Configuration.NetworkAdapters.size();
         for (auto const& Adapter : Configuration.NetworkAdapters)
         {
             auto Previous = std::find_if(this->m_Configuration.NetworkAdapters.begin(), this->m_Configuration.NetworkAdapters.end(),
                 [&](auto const& Entry) { return Entry.EndpointId == Adapter.EndpointId; });
-            if (Previous == this->m_Configuration.NetworkAdapters.end() || !NanaBox::SameNetworkAdapter(*Previous, Adapter)) NetworkChanged = true;
+            bool changed = Previous == this->m_Configuration.NetworkAdapters.end() ||
+                !NanaBox::SameNetworkAdapter(*Previous, Adapter) ||
+                (this->m_NetworkDeviceIds.count(Adapter.EndpointId) != 0) != (Adapter.Connected || Adapter.RetainDisconnectedDevice) ||
+                this->m_UnverifiedNetworkAdapters.count(Adapter.EndpointId);
+            if (changed)
+            {
+                NetworkChanged = true;
+                // Preflight every addition before removing any existing NIC.
+                (void)NanaBox::RequireSafeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor,
+                    Adapter.Connected, Adapter.PortSettings.Configured);
+            }
         }
-        bool OwnPause = HasPortPolicies && NetworkChanged && !this->m_VirtualMachinePaused;
-        if (OwnPause) this->SetPaused(true);
-        auto Resume = Mile::ScopeExitTaskHandler([&]()
-        {
-            if (OwnPause && this->m_UnverifiedNetworkAdapters.empty())
-                try { this->SetPaused(false); } catch (...) { Report(L"Resume after network configuration"); }
-        });
+        if (NetworkChanged) NanaBox::RequireRunningNetworkDeviceChange(this->m_VirtualMachinePaused);
         this->m_Configuration.NetworkAdapters = NanaBox::ReconcileNetworkAdapters(
             this->m_Configuration.NetworkAdapters, Configuration.NetworkAdapters,
             [&](NanaBox::NetworkAdapterConfiguration& Adapter)

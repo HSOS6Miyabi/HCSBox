@@ -1,4 +1,4 @@
-﻿# Native runtime control
+# Native runtime control
 
 NanaBox includes a native worker entry point that owns one VM independently of a connection window. Run it with an elevated token:
 
@@ -19,7 +19,7 @@ NanaBox.exe --runtime-control "C:\Virtual Machines\Example\Example.7b" Shutdown
 
 Supported operations are `Status`, `Pause`, `Resume`, `Shutdown`, `Restart`, `ForcePowerOff`, `ForceRestart`, `Save` and `Reload`. `Shutdown` and `Restart` request guest shutdown; they do not automatically force a guest that does not respond. Forced operations are separate explicit commands. `Save` uses the runtime's existing transactional save-and-stop implementation.
 
-`Reload` reads the worker's fixed configuration file and applies supported live device changes through the same runtime code used by the connection window. It persists the actual resulting configuration, including partial-operation failures. Presentation properties are stored for connection frontends; the worker does not create an RDP client. `Status` includes the current runtime ID and SCSI controller identities and display names. It also returns a `NetworkAdapters` array with each adapter's index, endpoint ID, display name, network ID, last observed attachment state (`Connected`), assigned MAC address, effective MAC mode and `ExplicitMacAddressMode` flag. These are the runtime's observed device states, rather than a fresh physical-link probe. After a disconnect succeeds but saving the configuration fails, `Status` reports the detached state even though the unchanged configuration file may still request a connection. Use the adapter index from the same runtime inventory for `SetNetworkConnection`.
+`Reload` reads the worker's fixed configuration file and applies supported live device changes through the same runtime code used by the connection window. It persists the actual resulting configuration, including partial-operation failures. Presentation properties are stored for connection frontends; the worker does not create an RDP client. `Status` includes the current runtime ID and SCSI controller identities and display names. It also returns a `NetworkAdapters` array with each adapter's index, endpoint ID, display name, network ID, last observed attachment state (`Connected`), assigned MAC address, effective MAC mode and `ExplicitMacAddressMode` flag. These are the runtime's observed device states, rather than a fresh physical-link probe. After a disconnect succeeds but saving the configuration fails, `Status` reports the detached state even though the unchanged configuration file may still request a connection. Use the adapter index from the same runtime inventory for `SetNetworkConnection`, together with optional `ExpectedEndpointId` to reject a stale index after device reordering. New connection frontends require the advertised `SupportsNetworkEndpointIdentity` capability before offering live network operations; an older worker remains viewable.
 
 An optional fourth argument after the executable writes the structured response to a UTF-8 file:
 
@@ -46,6 +46,23 @@ Install uses this request:
 ```json
 {"Action":"Install"}
 ```
+
+`Install` requires an existing owned service to be stopped. It refuses an active
+registration before copying a replacement bundle or changing its executable
+path. To explicitly upgrade an active owned service, use:
+
+```json
+{"Action":"Upgrade","Confirmed":true}
+```
+
+Upgrade applies the registered VMs' configured stop policies, waits for the
+service to report stopped, and then installs and starts the replacement. Its
+normal startup policies apply when the new service starts. The installer never adds a forced stop beyond the registered policies and never
+deletes the service registration, catalog, approvals or virtual disks. A failed stop leaves the existing registration untouched. A
+failure after staging retains both host bundles and reports failure for explicit
+recovery. Installation reports success only after SCM reports running and the
+live service process image matches the newly staged executable; changing SCM's
+binary path alone is insufficient.
 
 The production service is `NanaBox.Runtime`. Its executable, approved configuration snapshots, catalog and worker logs are stored under the protected `%ProgramData%\NanaBox\Runtime` directory. The service runs as SYSTEM and starts automatically with Windows. Installation registers and starts the service. A later `Start` request also starts a stopped service when needed. Only administrators should register trusted VM configurations and storage. Registering a VM authorizes its configured host resources for use by the service.
 
@@ -164,3 +181,5 @@ for the physical dependency and storage-reclamation limits. The legacy
 Compilation and metadata-only checks do not establish disk-copy correctness,
 RAM continuation, guest production consistency or crash recovery. These remain
 separate isolated integration gates.
+
+SCM references: [ChangeServiceConfigW](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-changeserviceconfigw), [QueryServiceStatusEx](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryservicestatusex).

@@ -23,7 +23,7 @@ struct Request
     bool Confirmed = false;
     Json ExpectedAclFingerprint;
 };
-inline void Invalid(char const* reason) { throw std::invalid_argument(reason); }
+[[noreturn]] inline void Invalid(char const* reason) { throw std::invalid_argument(reason); }
 inline std::uint64_t Number(Json const& value)
 {
     if (!value.is_number_unsigned() && !(value.is_number_integer() && value.get<std::int64_t>() >= 0))

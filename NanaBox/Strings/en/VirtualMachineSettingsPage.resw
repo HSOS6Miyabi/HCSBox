@@ -1247,4 +1247,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="CloneNativeActions" xml:space="preserve"><value>Manage native virtual machine</value></data>
   <data name="CloneAdvancedHostManagement" xml:space="preserve"><value>Advanced host management</value></data>
   <data name="CloneVmGroupFileAccess" xml:space="preserve"><value>VM group file permissions…</value></data>
+  <data name="DiagnosticsAdvancedMenu" xml:space="preserve"><value>Advanced diagnostics</value></data>
+  <data name="DiagnosticsGuestCrashMenu" xml:space="preserve"><value>Guest crash diagnosis (NMI)…</value></data>
+  <data name="DiagnosticsWerReportMenu" xml:space="preserve"><value>Retained crash report (WER)…</value></data>
 </root>

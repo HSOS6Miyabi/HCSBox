@@ -1247,4 +1247,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="CloneNativeActions" xml:space="preserve"><value>管理原生虚拟机</value></data>
   <data name="CloneAdvancedHostManagement" xml:space="preserve"><value>高级宿主管理</value></data>
   <data name="CloneVmGroupFileAccess" xml:space="preserve"><value>虚拟机组文件权限…</value></data>
+  <data name="DiagnosticsAdvancedMenu" xml:space="preserve"><value>高级诊断</value></data>
+  <data name="DiagnosticsGuestCrashMenu" xml:space="preserve"><value>客体崩溃诊断（NMI）…</value></data>
+  <data name="DiagnosticsWerReportMenu" xml:space="preserve"><value>保留的崩溃报告（WER）…</value></data>
 </root>

@@ -3,6 +3,7 @@
 #include "MainWindowControl.g.h"
 
 #include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 
 #include <Windows.h>
 
@@ -133,12 +134,16 @@ namespace winrt::NanaBox::implementation
             bool Enabled, std::function<void(size_t, bool)> ChangeConnection, std::uint32_t ActiveSchemaMinor = 1);
 
         void SetToggleState(winrt::Windows::UI::Xaml::Controls::AppBarToggleButton const& Button, bool Checked);
+        void SetDisplayZoom(unsigned Percentage, unsigned Maximum, winrt::hstring const& Status = {});
+        void DisplayZoomChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
+        void DisplayZoomResetClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
 
     private:
 
         HWND m_WindowHandle;
         bool m_TogglesReady = false;
         bool m_SynchronizingToggle = false;
+        bool m_SynchronizingZoom = false;
 
     };
 }

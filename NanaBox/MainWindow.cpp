@@ -32,6 +32,8 @@
 
 #include <map>
 #include <optional>
+#include <commctrl.h>
+#pragma comment(lib, "Comctl32.lib")
 
 #include "NanaBoxResources.h"
 
@@ -48,6 +50,62 @@ namespace winrt
 
 namespace
 {
+    std::wstring DisplayZoomPreferencesPath()
+    {
+        return ::GetLocalStateFolderPath() + L"\\ConsoleDisplayPreferences.json";
+    }
+
+    nlohmann::json ReadDisplayZoomPreferences()
+    {
+        auto Path = DisplayZoomPreferencesPath();
+        if (::GetFileAttributesW(Path.c_str()) == INVALID_FILE_ATTRIBUTES)
+        {
+            auto Error = ::GetLastError();
+            if (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND)
+                return nlohmann::json::object();
+            winrt::throw_hresult(HRESULT_FROM_WIN32(Error));
+        }
+        auto Result = nlohmann::json::parse(::ReadAllTextFromUtf8TextFile(Path));
+        if (!Result.is_object()) throw winrt::hresult_invalid_argument();
+        return Result;
+    }
+
+    std::optional<unsigned> ReadDisplayZoom(std::wstring const& Configuration)
+    {
+        auto Data = ReadDisplayZoomPreferences();
+        for (auto Entry = Data.begin(); Entry != Data.end(); ++Entry)
+        {
+            if (!NanaBox::WorkspaceHistory::SamePath(Mile::ToWideString(CP_UTF8, Entry.key()), Configuration)) continue;
+            if (!Entry.value().is_number_integer()) throw winrt::hresult_invalid_argument();
+            auto Percentage = Entry.value().get<int>();
+            if (Percentage < 25 || Percentage > 400) throw winrt::hresult_invalid_argument();
+            return static_cast<unsigned>(Percentage);
+        }
+        return {};
+    }
+
+    void WriteDisplayZoom(std::wstring const& Configuration, unsigned Percentage)
+    {
+        winrt::handle Mutex(::CreateMutexW(nullptr, FALSE, L"Local\\NanaBox.ConsoleDisplayPreferences"));
+        winrt::check_pointer(Mutex.get());
+        auto Wait = ::WaitForSingleObject(Mutex.get(), 2000);
+        if (Wait != WAIT_OBJECT_0 && Wait != WAIT_ABANDONED)
+            winrt::throw_hresult(HRESULT_FROM_WIN32(Wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ::GetLastError()));
+        auto Unlock = Mile::ScopeExitTaskHandler([&]() { ::ReleaseMutex(Mutex.get()); });
+        // Read while holding the preference lock and replace atomically through
+        // the existing writer, preserving preferences for every other VM.
+        auto Data = ReadDisplayZoomPreferences();
+        auto Key = Mile::ToString(CP_UTF8, Configuration);
+        for (auto Entry = Data.begin(); Entry != Data.end(); ++Entry)
+            if (NanaBox::WorkspaceHistory::SamePath(Mile::ToWideString(CP_UTF8, Entry.key()), Configuration))
+            {
+                Key = Entry.key();
+                break;
+            }
+        Data[Key] = Percentage;
+        ::WriteAllTextToUtf8TextFile(DisplayZoomPreferencesPath(), Data.dump(2));
+    }
+
     void RecordConsoleEvent(WORD type, std::wstring const& text) noexcept
     {
         if (HANDLE source = ::RegisterEventSourceW(nullptr, L"NanaBox"))
@@ -134,6 +192,7 @@ int NanaBox::MainWindow::OnCreate(
                 L"ExitConfirmationPage/GridTitleTextBlock/Text").c_str());
 
         this->InitializeVirtualMachine();
+        this->InitializeDisplayZoom();
         this->m_RedirectKeyboardNavigation =
             this->m_Configuration.Keyboard.RedirectKeyCombinations;
 
@@ -633,6 +692,12 @@ void NanaBox::MainWindow::RequestNetworkDiagnostics(bool Retry, std::function<vo
 void NanaBox::MainWindow::OnTimer(
     UINT_PTR nIDEvent)
 {
+    if (nIDEvent == NanaBox::MainWindowTimerEvents::SaveDisplayZoom)
+    {
+        this->KillTimer(NanaBox::MainWindowTimerEvents::SaveDisplayZoom);
+        this->SaveDisplayZoomPreference();
+        return;
+    }
     if (nIDEvent == 4 && this->m_ConnectedRuntime)
     {
         try { this->RefreshConnectedRuntime(); }
@@ -672,7 +737,7 @@ void NanaBox::MainWindow::OnTimer(
     }
     if (nIDEvent == NanaBox::MainWindowTimerEvents::SyncDisplaySettings)
     {
-        if (!this->m_RdpClient || !this->m_Configuration.VideoMonitor.EnableContentResizing ||
+        if (!this->m_RdpClient || this->m_ManualDisplayZoom || !this->m_Configuration.VideoMonitor.EnableContentResizing ||
             this->IsIconic() || !this->m_RdpClient->Connected() ||
             this->m_RdpClientMode != RdpClientMode::EnhancedVideoSyncedSession)
         {
@@ -720,6 +785,169 @@ void NanaBox::MainWindow::OnTimer(
     }
 }
 
+void NanaBox::MainWindow::InitializeDisplayZoom()
+{
+    // Basic consoles always use physical pixel magnification. Enhanced
+    // sessions retain automatic resolution until the user chooses a scale.
+    this->m_ManualDisplayZoom = false;
+    try
+    {
+        if (auto Saved = ReadDisplayZoom(::GetAbsolutePath(this->m_ConfigurationFilePath)))
+        {
+            this->m_DisplayZoom = *Saved;
+            this->m_ManualDisplayZoom = true;
+        }
+    }
+    catch (...)
+    {
+        this->m_DisplayZoom = 100;
+        this->m_DisplayZoomPreferenceStatus = ::NanaBox::GetAppLocalizedString(L"MainWindow/DisplayZoomReadFailed");
+    }
+    this->UpdateDisplayZoomControl();
+}
+
+void NanaBox::MainWindow::UpdateDisplayZoomControl()
+{
+    auto Status = this->m_DisplayZoomPreferenceStatus;
+    if (!this->m_DisplayZoomCanEnlarge && this->m_RdpClient)
+    {
+        auto Limited = ::NanaBox::GetAppLocalizedString(L"MainWindow/DisplayZoomLimited");
+        Status = Status.empty() ? Limited : Status + L"\n" + Limited;
+    }
+    winrt::get_self<winrt::NanaBox::implementation::MainWindowControl>(this->m_MainWindowControl)
+        ->SetDisplayZoom(this->m_DisplayZoom, this->m_DisplayZoomCanEnlarge || !this->m_RdpClient ? 400 : 100, Status);
+}
+
+void NanaBox::MainWindow::SaveDisplayZoomPreference() noexcept
+{
+    if (!this->m_DisplayZoomSavePending) return;
+    this->m_DisplayZoomSavePending = false;
+    try
+    {
+        WriteDisplayZoom(::GetAbsolutePath(this->m_ConfigurationFilePath), this->m_DisplayZoom);
+        this->m_DisplayZoomPreferenceStatus = winrt::hstring{};
+    }
+    catch (...)
+    {
+        this->m_DisplayZoomPreferenceStatus = ::NanaBox::GetAppLocalizedString(L"MainWindow/DisplayZoomSaveFailed");
+    }
+    try { this->UpdateDisplayZoomControl(); } catch (...) {}
+}
+
+LRESULT NanaBox::MainWindow::OnDisplayZoomChanged(UINT, WPARAM Percentage, LPARAM, BOOL&)
+{
+    if (Percentage < 25 || Percentage > 400) return 0;
+    if (!this->m_DisplayZoomCanEnlarge && this->m_RdpClient && Percentage > 100) Percentage = 100;
+    try
+    {
+        // SmartSizing uses the control's own mouse-coordinate mapping. Never
+        // change ZoomLevel or request a different guest desktop resolution.
+        if (this->m_RdpClient && !this->m_ManualDisplayZoom && this->m_RdpClientMode != RdpClientMode::BasicSession)
+        {
+            this->m_RdpClient->SmartSizing(true);
+            const auto Width = this->m_RdpClient->DesktopWidth();
+            const auto Height = this->m_RdpClient->DesktopHeight();
+            if (Width > 0 && Height > 0) this->m_DisplayResolution = CSize(Width, Height);
+        }
+        RECT View{};
+        this->m_DisplayViewport.GetClientRect(&View);
+        auto Recenter = [&](int Scroll, int Extent, int Remote)
+        {
+            const int OldSize = ::MulDiv(Remote, static_cast<int>(this->m_DisplayZoom), 100);
+            const int OldOrigin = (std::max)(0, (Extent - OldSize) / 2) - Scroll;
+            return ::MulDiv(Extent / 2 - OldOrigin, static_cast<int>(Percentage),
+                static_cast<int>(this->m_DisplayZoom)) - Extent / 2;
+        };
+        this->m_DisplayScrollX = Recenter(this->m_DisplayScrollX, View.right, this->m_DisplayResolution.cx);
+        this->m_DisplayScrollY = Recenter(this->m_DisplayScrollY, View.bottom, this->m_DisplayResolution.cy);
+        this->m_DisplayZoom = static_cast<unsigned>(Percentage);
+        this->m_ManualDisplayZoom = true;
+        this->LayoutDisplayViewport();
+        this->UpdateDisplayZoomControl();
+        this->m_DisplayZoomSavePending = true;
+        this->SetTimer(NanaBox::MainWindowTimerEvents::SaveDisplayZoom, 350);
+    }
+    catch (...)
+    {
+        this->m_DisplayZoomPreferenceStatus = ::NanaBox::GetAppLocalizedString(L"MainWindow/DisplayZoomApplyFailed");
+        this->UpdateDisplayZoomControl();
+    }
+    return 0;
+}
+
+void NanaBox::MainWindow::LayoutDisplayViewport()
+{
+    if (this->m_LayingOutDisplayViewport || !this->m_DisplayViewport.IsWindow() || !this->m_RdpClientWindow.IsWindow()) return;
+    this->m_LayingOutDisplayViewport = true;
+    auto Done = Mile::ScopeExitTaskHandler([&]() { this->m_LayingOutDisplayViewport = false; });
+    const bool Manual = this->m_ManualDisplayZoom || this->m_RdpClientMode == RdpClientMode::BasicSession;
+    const int Width = (std::max)(1, ::MulDiv(this->m_DisplayResolution.cx, static_cast<int>(this->m_DisplayZoom), 100));
+    const int Height = (std::max)(1, ::MulDiv(this->m_DisplayResolution.cy, static_cast<int>(this->m_DisplayZoom), 100));
+    RECT View{};
+    // A scrollbar can make the other axis overflow. Set both ranges twice so
+    // the final client dimensions include the actual non-client scrollbar area.
+    for (int Pass = 0; Pass != 2; ++Pass)
+    {
+        this->m_DisplayViewport.GetClientRect(&View);
+        SCROLLINFO Horizontal{sizeof(SCROLLINFO), SIF_RANGE | SIF_PAGE | SIF_POS};
+        Horizontal.nMax = Manual ? Width - 1 : 0;
+        Horizontal.nPage = static_cast<UINT>((std::max)(0L, View.right));
+        Horizontal.nPos = this->m_DisplayScrollX;
+        ::SetScrollInfo(this->m_DisplayViewport, SB_HORZ, &Horizontal, TRUE);
+        SCROLLINFO Vertical{sizeof(SCROLLINFO), SIF_RANGE | SIF_PAGE | SIF_POS};
+        Vertical.nMax = Manual ? Height - 1 : 0;
+        Vertical.nPage = static_cast<UINT>((std::max)(0L, View.bottom));
+        Vertical.nPos = this->m_DisplayScrollY;
+        ::SetScrollInfo(this->m_DisplayViewport, SB_VERT, &Vertical, TRUE);
+    }
+    this->m_DisplayViewport.GetClientRect(&View);
+    this->m_DisplayScrollX = Manual ? (std::clamp)(this->m_DisplayScrollX, 0, (std::max)(0, Width - static_cast<int>(View.right))) : 0;
+    this->m_DisplayScrollY = Manual ? (std::clamp)(this->m_DisplayScrollY, 0, (std::max)(0, Height - static_cast<int>(View.bottom))) : 0;
+    const int Left = Manual ? (std::max)(0, (static_cast<int>(View.right) - Width) / 2) - this->m_DisplayScrollX : 0;
+    const int Top = Manual ? (std::max)(0, (static_cast<int>(View.bottom) - Height) / 2) - this->m_DisplayScrollY : 0;
+    this->m_RdpClientWindow.SetWindowPos(nullptr, Left, Top,
+        Manual ? Width : View.right, Manual ? Height : View.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+LRESULT CALLBACK NanaBox::MainWindow::DisplayViewportSubclass(HWND Window, UINT Message, WPARAM WParam,
+    LPARAM LParam, UINT_PTR Id, DWORD_PTR Data)
+{
+    auto Self = reinterpret_cast<NanaBox::MainWindow*>(Data);
+    if (Message == WM_ERASEBKGND)
+    {
+        RECT Rect{};
+        ::GetClientRect(Window, &Rect);
+        ::FillRect(reinterpret_cast<HDC>(WParam), &Rect, reinterpret_cast<HBRUSH>(::GetStockObject(BLACK_BRUSH)));
+        return TRUE;
+    }
+    if (Message == WM_HSCROLL || Message == WM_VSCROLL)
+    {
+        const bool Horizontal = Message == WM_HSCROLL;
+        const int Bar = Horizontal ? SB_HORZ : SB_VERT;
+        SCROLLINFO Info{sizeof(SCROLLINFO), SIF_ALL};
+        ::GetScrollInfo(Window, Bar, &Info);
+        int Position = Info.nPos;
+        switch (LOWORD(WParam))
+        {
+        case SB_LINEUP: Position -= 40; break;
+        case SB_LINEDOWN: Position += 40; break;
+        case SB_PAGEUP: Position -= static_cast<int>(Info.nPage); break;
+        case SB_PAGEDOWN: Position += static_cast<int>(Info.nPage); break;
+        case SB_THUMBTRACK: case SB_THUMBPOSITION: Position = Info.nTrackPos; break;
+        case SB_TOP: Position = Info.nMin; break;
+        case SB_BOTTOM: Position = Info.nMax; break;
+        default: return 0;
+        }
+        if (Horizontal) Self->m_DisplayScrollX = Position;
+        else Self->m_DisplayScrollY = Position;
+        Self->LayoutDisplayViewport();
+        return 0;
+    }
+    if (Message == WM_SIZE) Self->LayoutDisplayViewport();
+    if (Message == WM_NCDESTROY) ::RemoveWindowSubclass(Window, DisplayViewportSubclass, Id);
+    return ::DefSubclassProc(Window, Message, WParam, LParam);
+}
+
 void NanaBox::MainWindow::OnSize(
     UINT nType,
     CSize size)
@@ -764,12 +992,13 @@ void NanaBox::MainWindow::OnSize(
     RdpClientRect.top += MainWindowControlScaledHeight;
 
     RdpClientRect.top = (std::min)(RdpClientRect.top, RdpClientRect.bottom);
-    if (this->m_RdpClientWindow.IsWindow())
+    if (this->m_DisplayViewport.IsWindow())
     {
-        this->m_RdpClientWindow.SetWindowPos(
+        this->m_DisplayViewport.SetWindowPos(
             nullptr,
             &RdpClientRect,
             SWP_NOZORDER | SWP_NOACTIVATE);
+        this->LayoutDisplayViewport();
     }
 
     winrt::com_ptr<IDesktopWindowXamlSourceNative> XamlSourceNative =
@@ -1005,6 +1234,8 @@ void NanaBox::MainWindow::SaveAndCloseVirtualMachine()
 
 void NanaBox::MainWindow::OnDestroy()
 {
+    this->KillTimer(NanaBox::MainWindowTimerEvents::SaveDisplayZoom);
+    this->SaveDisplayZoomPreference();
     ++this->m_RdpConnectionEpoch;
     if(this->m_ProcessQueue)this->m_ProcessQueue->Close();
     if(this->m_CheckpointQueue)this->m_CheckpointQueue->Close();
@@ -1305,48 +1536,11 @@ void NanaBox::MainWindow::RdpClientOnRemoteDesktopSizeChange(
     _In_ LONG Width,
     _In_ LONG Height)
 {
-    if (this->m_RdpClientMode == RdpClientMode::BasicSession)
-    {
-        this->m_DisplayResolution = CSize(Width, Height);
-
-        if (this->IsZoomed())
-        {
-            return;
-        }
-
-        UINT DpiValue = ::GetDpiForWindow(this->m_hWnd);
-
-        RECT WindowRect;
-        winrt::check_bool(this->GetWindowRect(&WindowRect));
-        {
-            RECT ClientRect;
-            winrt::check_bool(this->GetClientRect(&ClientRect));
-
-            // Reserve space for the non-client area.
-
-            WindowRect.right -= ClientRect.right;
-            WindowRect.bottom -= ClientRect.bottom;
-
-            // Reserve space for the XAML toolbar window.
-
-            WindowRect.bottom += ::MulDiv(
-                this->m_RecommendedMainWindowControlHeight,
-                DpiValue,
-                USER_DEFAULT_SCREEN_DPI);
-
-            // Reserve space for the RDP client window.
-
-            auto Scale = NanaBox::EffectiveDisplayScale(this->m_Configuration.VideoMonitor,
-                static_cast<std::uint32_t>(::MulDiv(100, DpiValue, USER_DEFAULT_SCREEN_DPI)), true);
-            WindowRect.right += ::MulDiv(this->m_DisplayResolution.cx, static_cast<int>(Scale), 100);
-            WindowRect.bottom += ::MulDiv(this->m_DisplayResolution.cy, static_cast<int>(Scale), 100);
-        }
-
-        this->SetWindowPos(
-            nullptr,
-            &WindowRect,
-            SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    if (Width <= 0 || Height <= 0 || Width > 32768 || Height > 32768) return;
+    // Guest pixel dimensions are independent of the local viewport. Do not
+    // resize the outer window in response to client-side magnification.
+    this->m_DisplayResolution = CSize(Width, Height);
+    this->LayoutDisplayViewport();
 }
 
 void NanaBox::MainWindow::SetConsoleState(wchar_t const* Key)
@@ -1378,7 +1572,7 @@ void NanaBox::MainWindow::RdpClientOnLoginComplete()
     if (this->m_RdpClientMode == RdpClientMode::EnhancedSession)
     {
         this->m_RdpClientMode = RdpClientMode::EnhancedVideoSyncedSession;
-        this->m_DisplayResolution = CSize();
+        if (!this->m_ManualDisplayZoom) this->m_DisplayResolution = CSize();
     }
 
     using MainWindowControlImplementation =
@@ -1588,9 +1782,17 @@ void NanaBox::MainWindow::RdpClientInitialize()
 
     this->m_RdpClient->EnableEventsDispatcher();
 
+    if (!this->m_DisplayViewport.IsWindow())
+    {
+        winrt::check_pointer(this->m_DisplayViewport.Create(L"Static", this->m_hWnd,
+            this->m_DisplayViewport.rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_HSCROLL | WS_VSCROLL));
+        winrt::check_bool(::SetWindowSubclass(this->m_DisplayViewport, DisplayViewportSubclass, 1,
+            reinterpret_cast<DWORD_PTR>(this)));
+    }
+
     winrt::check_pointer(this->m_RdpClientWindow.Create(
         _T(SYSTEM_ATL_AX_WINDOW_CLASS_NAME),
-        this->m_hWnd,
+        this->m_DisplayViewport,
         this->m_RdpClientWindow.rcDefault,
         nullptr,
         WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN));
@@ -1611,7 +1813,24 @@ void NanaBox::MainWindow::RdpClientInitialize()
         this->m_RdpClient->SmartSizing(true);
     }
     else if (this->m_RdpClientMode == RdpClientMode::EnhancedSession)
-        this->m_RdpClient->SmartSizing(!this->m_Configuration.VideoMonitor.EnableContentResizing);
+        this->m_RdpClient->SmartSizing(this->m_ManualDisplayZoom || !this->m_Configuration.VideoMonitor.EnableContentResizing);
+
+    this->m_DisplayZoomCanEnlarge = false;
+    try
+    {
+        VARIANT EnableZoom{};
+        EnableZoom.vt = VT_BOOL;
+        EnableZoom.boolVal = VARIANT_TRUE;
+        this->m_RdpClient->Property(L"EnableZoom", EnableZoom);
+        this->m_DisplayZoomCanEnlarge = true;
+    }
+    catch (...)
+    {
+        // Older controls can still shrink. Do not advertise magnification that
+        // the presenter explicitly refused; never fall back to ZoomLevel.
+        this->m_DisplayZoom = (std::min)(100u, this->m_DisplayZoom);
+    }
+    this->UpdateDisplayZoomControl();
 
     this->m_RdpClient->EnableAutoReconnect(false);
     this->m_RdpClient->RelativeMouseMode(true);
@@ -1662,7 +1881,11 @@ void NanaBox::MainWindow::RdpClientInitialize()
     {
         VARIANT Value;
         Value.vt = VT_BOOL;
-        Value.boolVal = VARIANT_TRUE;
+        // The basic console can retain a static firmware frame without a
+        // guest display driver. Avoid negotiating the hardware presenter in
+        // this compatibility path; enhanced sessions keep acceleration.
+        Value.boolVal = this->m_RdpClientMode == RdpClientMode::BasicSession
+            ? VARIANT_FALSE : VARIANT_TRUE;
         this->m_RdpClient->Property(L"EnableHardwareMode", Value);
     }
     catch (...)
@@ -1674,7 +1897,11 @@ void NanaBox::MainWindow::RdpClientInitialize()
     {
         VARIANT Value;
         Value.vt = VT_BOOL;
-        Value.boolVal = VARIANT_TRUE;
+        // Basic console fitting must retain a client-owned image even when
+        // the guest produces no further frames. Avoid the loopback shared
+        // framebuffer path; enhanced sessions retain their existing behavior.
+        Value.boolVal = this->m_RdpClientMode == RdpClientMode::BasicSession
+            ? VARIANT_FALSE : VARIANT_TRUE;
         this->m_RdpClient->Property(L"EnableFrameBufferRedirection", Value);
     }
     catch (...)

@@ -262,4 +262,14 @@
   <data name="StartAction.Text" xml:space="preserve">
     <value>Start</value>
   </data>
+  <data name="DisplayZoomButton.AutomationProperties.Name" xml:space="preserve"><value>Display zoom</value></data>
+  <data name="DisplayZoomButton.ToolTipService.ToolTip" xml:space="preserve"><value>Display zoom</value></data>
+  <data name="DisplayZoomTitle.Text" xml:space="preserve"><value>Display zoom</value></data>
+  <data name="DisplayZoomSlider.AutomationProperties.Name" xml:space="preserve"><value>Display zoom percentage</value></data>
+  <data name="DisplayZoomExplanation.Text" xml:space="preserve"><value>100% shows one guest pixel per screen pixel. Scroll to pan when enlarged.</value></data>
+  <data name="DisplayZoomReset.Content" xml:space="preserve"><value>Reset to 100%</value></data>
+  <data name="DisplayZoomReadFailed" xml:space="preserve"><value>Could not read saved zoom. Using 100%.</value></data>
+  <data name="DisplayZoomSaveFailed" xml:space="preserve"><value>Zoom applies to this window, but could not be saved.</value></data>
+  <data name="DisplayZoomApplyFailed" xml:space="preserve"><value>Could not apply display zoom.</value></data>
+  <data name="DisplayZoomLimited" xml:space="preserve"><value>This Remote Desktop control does not support magnification above 100%.</value></data>
 </root>

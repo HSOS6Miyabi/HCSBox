@@ -78,6 +78,33 @@ namespace winrt::NanaBox::implementation
         Button.IsChecked(Checked);
     }
 
+    void MainWindowControl::SetDisplayZoom(unsigned Percentage, unsigned Maximum, winrt::hstring const& Status)
+    {
+        this->m_SynchronizingZoom = true;
+        auto Restore = Mile::ScopeExitTaskHandler([&]() { this->m_SynchronizingZoom = false; });
+        this->DisplayZoomSlider().Maximum(Maximum);
+        this->DisplayZoomSlider().Value(Percentage);
+        this->DisplayZoomPercentage().Text(winrt::to_hstring(Percentage) + L"%");
+        this->DisplayZoomStatus().Text(Status);
+        this->DisplayZoomStatus().Visibility(Status.empty()
+            ? winrt::Windows::UI::Xaml::Visibility::Collapsed : winrt::Windows::UI::Xaml::Visibility::Visible);
+    }
+
+    void MainWindowControl::DisplayZoomChanged(winrt::IInspectable const&,
+        winrt::Windows::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const& Args)
+    {
+        if (!this->m_TogglesReady || this->m_SynchronizingZoom) return;
+        auto Percentage = static_cast<unsigned>(Args.NewValue() + 0.5);
+        this->DisplayZoomPercentage().Text(winrt::to_hstring(Percentage) + L"%");
+        ::PostMessageW(this->m_WindowHandle, WM_APP + 0x43, Percentage, 0);
+    }
+
+    void MainWindowControl::DisplayZoomResetClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
+    {
+        this->SetDisplayZoom(100, static_cast<unsigned>(this->DisplayZoomSlider().Maximum()));
+        ::PostMessageW(this->m_WindowHandle, WM_APP + 0x43, 100, 0);
+    }
+
     void MainWindowControl::EnhancedSessionButtonChanged(
         winrt::IInspectable const& sender,
         winrt::RoutedEventArgs const& e)

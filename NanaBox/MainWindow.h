@@ -32,6 +32,7 @@ namespace NanaBox
             SyncDisplaySettings = 1,
             MirroredNetworkStatus = 2,
             ClipboardInput = 3,
+            SaveDisplayZoom = 5,
         };
     }
 
@@ -71,6 +72,7 @@ namespace NanaBox
             MSG_WM_DESTROY(OnDestroy)
             MSG_WM_QUERYENDSESSION(OnQueryEndSession)
             MESSAGE_HANDLER(WM_APP + 0x42, OnVirtualMachineExited)
+            MESSAGE_HANDLER(WM_APP + 0x43, OnDisplayZoomChanged)
             MESSAGE_HANDLER(NativeCheckpointOwnerQueue::Message, OnCheckpointWork)
             MESSAGE_HANDLER(HcsProcessOwnerQueue::Message, OnProcessWork)
         END_MSG_MAP()
@@ -154,6 +156,22 @@ namespace NanaBox
             _In_ LONG DisconnectReason);
 
     private:
+
+        ATL::CWindow m_DisplayViewport;
+        unsigned m_DisplayZoom = 100;
+        bool m_ManualDisplayZoom = false;
+        bool m_DisplayZoomCanEnlarge = false;
+        bool m_DisplayZoomSavePending = false;
+        bool m_LayingOutDisplayViewport = false;
+        int m_DisplayScrollX = 0;
+        int m_DisplayScrollY = 0;
+        winrt::hstring m_DisplayZoomPreferenceStatus;
+        void InitializeDisplayZoom();
+        void LayoutDisplayViewport();
+        void UpdateDisplayZoomControl();
+        void SaveDisplayZoomPreference() noexcept;
+        LRESULT OnDisplayZoomChanged(UINT, WPARAM, LPARAM, BOOL&);
+        static LRESULT CALLBACK DisplayViewportSubclass(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 
         WTL::CIcon m_ApplicationIcon;
         winrt::com_ptr<IRDPENCPlatformContext> m_PlatformContext;

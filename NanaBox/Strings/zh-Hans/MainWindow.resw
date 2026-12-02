@@ -262,4 +262,14 @@
   <data name="StartAction.Text" xml:space="preserve">
     <value>启动</value>
   </data>
+  <data name="DisplayZoomButton.AutomationProperties.Name" xml:space="preserve"><value>显示缩放</value></data>
+  <data name="DisplayZoomButton.ToolTipService.ToolTip" xml:space="preserve"><value>显示缩放</value></data>
+  <data name="DisplayZoomTitle.Text" xml:space="preserve"><value>显示缩放</value></data>
+  <data name="DisplayZoomSlider.AutomationProperties.Name" xml:space="preserve"><value>显示缩放百分比</value></data>
+  <data name="DisplayZoomExplanation.Text" xml:space="preserve"><value>100% 表示一个客户机像素对应一个屏幕物理像素。放大后可使用滚动条平移。</value></data>
+  <data name="DisplayZoomReset.Content" xml:space="preserve"><value>重置为 100%</value></data>
+  <data name="DisplayZoomReadFailed" xml:space="preserve"><value>无法读取已保存的缩放比例，已使用 100%。</value></data>
+  <data name="DisplayZoomSaveFailed" xml:space="preserve"><value>缩放已应用于当前窗口，但无法保存。</value></data>
+  <data name="DisplayZoomApplyFailed" xml:space="preserve"><value>无法应用显示缩放。</value></data>
+  <data name="DisplayZoomLimited" xml:space="preserve"><value>此远程桌面控件不支持超过 100% 的放大。</value></data>
 </root>

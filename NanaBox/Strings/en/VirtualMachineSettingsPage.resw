@@ -1262,4 +1262,20 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="VmmsDiskPolicyUnsupported" xml:space="preserve"><value>Storage QoS policy assignment is unsupported on this host. Manual IOPS limits remain available.</value></data>
   <data name="VmmsDiskPolicyEmpty" xml:space="preserve"><value>No policies were returned by the local policy manager. Policy selection requires manual IOPS limits of zero.</value></data>
   <data name="VmmsDiskPolicyHelp" xml:space="preserve"><value>Select a policy with both manual IOPS limits set to zero, or explicitly remove the policy to use manual limits.</value></data>
+  <data name="VmmsProcessorCompatibility.Content" xml:space="preserve"><value>Set processor compatibility</value></data>
+  <data name="VmmsSmartPagingPath.Content" xml:space="preserve"><value>Set Smart Paging folder</value></data>
+  <data name="VmmsHwThreads.Header" xml:space="preserve"><value>Hardware threads per core</value></data>
+  <data name="VmmsHwThreadsInherit.Content" xml:space="preserve"><value>0 — Inherit host setting</value></data>
+  <data name="VmmsHwThreadsOne.Content" xml:space="preserve"><value>1 — One thread per core</value></data>
+  <data name="VmmsHwThreadsTwo.Content" xml:space="preserve"><value>2 — Two threads per core</value></data>
+  <data name="VmmsMigrationCompatibility.Content" xml:space="preserve"><value>Migrate to a computer with a different processor version</value></data>
+  <data name="VmmsOlderOsCompatibility.Content" xml:space="preserve"><value>Run an older operating system</value></data>
+  <data name="VmmsSmartPagingPath.Header" xml:space="preserve"><value>Smart Paging folder</value></data>
+  <data name="VmmsSmartPagingBrowse.Content" xml:space="preserve"><value>Browse…</value></data>
+  <data name="VmmsFeatureInspect" xml:space="preserve"><value>Inspect the selected VM to read its current settings and host support.</value></data>
+  <data name="VmmsFeatureUnavailable" xml:space="preserve"><value>This setting could not be read or is unavailable on this host. No value will be submitted.</value></data>
+  <data name="VmmsHwThreadsHelp" xml:space="preserve"><value>Shut down the VM before changing core topology. 0 inherits the host setting; 1 or 2 explicitly sets threads per virtual core.</value></data>
+  <data name="VmmsCompatibilityHelp" xml:space="preserve"><value>Shut down the VM before changing compatibility. Migration compatibility limits exposed processor features; older OS compatibility supports legacy guests.</value></data>
+  <data name="VmmsCompatibilityPartial" xml:space="preserve"><value>Shut down the VM before changing compatibility. Disabled options are unavailable on this host or could not be read; their values are preserved.</value></data>
+  <data name="VmmsSmartPagingHelp" xml:space="preserve"><value>Choose an existing local folder. Hyper-V uses Smart Paging temporarily when restarting a VM with Dynamic Memory and insufficient physical memory.</value></data>
 </root>

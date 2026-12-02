@@ -1262,4 +1262,20 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="VmmsDiskPolicyUnsupported" xml:space="preserve"><value>此主机不支持存储 QoS 策略分配。可使用手动 IOPS 限制。</value></data>
   <data name="VmmsDiskPolicyEmpty" xml:space="preserve"><value>本机策略管理器未返回策略。选择策略时手动 IOPS 限制必须为零。</value></data>
   <data name="VmmsDiskPolicyHelp" xml:space="preserve"><value>选择策略时请将两个手动 IOPS 限制设为零；使用手动限制前请显式移除策略。</value></data>
+  <data name="VmmsProcessorCompatibility.Content" xml:space="preserve"><value>设置处理器兼容性</value></data>
+  <data name="VmmsSmartPagingPath.Content" xml:space="preserve"><value>设置智能分页文件夹</value></data>
+  <data name="VmmsHwThreads.Header" xml:space="preserve"><value>每个核心的硬件线程数</value></data>
+  <data name="VmmsHwThreadsInherit.Content" xml:space="preserve"><value>0 — 继承主机设置</value></data>
+  <data name="VmmsHwThreadsOne.Content" xml:space="preserve"><value>1 — 每个核心一个线程</value></data>
+  <data name="VmmsHwThreadsTwo.Content" xml:space="preserve"><value>2 — 每个核心两个线程</value></data>
+  <data name="VmmsMigrationCompatibility.Content" xml:space="preserve"><value>迁移到处理器版本不同的计算机</value></data>
+  <data name="VmmsOlderOsCompatibility.Content" xml:space="preserve"><value>运行较旧的操作系统</value></data>
+  <data name="VmmsSmartPagingPath.Header" xml:space="preserve"><value>智能分页文件夹</value></data>
+  <data name="VmmsSmartPagingBrowse.Content" xml:space="preserve"><value>浏览…</value></data>
+  <data name="VmmsFeatureInspect" xml:space="preserve"><value>请检查所选虚拟机以读取当前设置和主机支持情况。</value></data>
+  <data name="VmmsFeatureUnavailable" xml:space="preserve"><value>无法读取此设置或主机不支持此设置，不会提交任何值。</value></data>
+  <data name="VmmsHwThreadsHelp" xml:space="preserve"><value>更改核心拓扑前请关闭虚拟机。0 继承主机设置，1 或 2 指定每个虚拟核心的线程数。</value></data>
+  <data name="VmmsCompatibilityHelp" xml:space="preserve"><value>更改兼容性前请关闭虚拟机。迁移兼容性限制呈现的处理器功能；旧系统兼容性用于支持旧版客户机。</value></data>
+  <data name="VmmsCompatibilityPartial" xml:space="preserve"><value>更改兼容性前请关闭虚拟机。禁用的选项表示主机不支持或无法读取，其值将保持不变。</value></data>
+  <data name="VmmsSmartPagingHelp" xml:space="preserve"><value>请选择现有的本地文件夹。使用动态内存的虚拟机重启且物理内存不足时，Hyper-V 临时使用智能分页。</value></data>
 </root>

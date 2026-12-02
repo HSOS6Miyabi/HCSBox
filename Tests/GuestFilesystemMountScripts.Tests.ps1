@@ -6,12 +6,14 @@ $scripts=@(
     (Join-Path $PSScriptRoot '..\GuestTool\RegisterGuestFilesystemMount.ps1'),
     (Join-Path $PSScriptRoot '..\GuestTool\RegisterGuestFilesystemNamespace.ps1')
 )
-$parsed=@{}
+$parsed=@{};$parsedAsts=@{}
 foreach($path in $scripts){
     $tokens=$null;$errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
     if($errors.Count){throw "PowerShell parse failed: $($errors[0].Message)"}
-    $parsed[[IO.Path]::GetFileName($path)]=[IO.File]::ReadAllText($path)
+    $name=[IO.Path]::GetFileName($path)
+    $parsed[$name]=[IO.File]::ReadAllText($path)
+    $parsedAsts[$name]=$ast
 }
 $Checks=0;$Failures=0
 function Check([object[]]$Arguments){
@@ -45,8 +47,66 @@ Check((Contains $namespace 'if \(-not \$lockHeld\) \{ throw .*?no changes were m
 Check((Before $namespace 'if ([guid]$existing.Profile -ne $ProfileId)' 'Remove-Item -LiteralPath $key'),'retire compares the existing profile identity before removing its mapping')
 Check((Contains $namespace 'Require-Owned \$mapping.*?Require-Owned \$key.*?\$existing = Get-ItemProperty -LiteralPath \$key.*?\[guid\]\$existing\.Profile -ne \$ProfileId'),'retire confirms mapping ownership and exact profile identity')
 Check((Contains $namespace 'if \(\$old\.Profile -cne \$profileText -or \$old\.RuntimeService -cne \$RuntimeService\).*?Retire the previous namespace mapping'),'publish refuses to overwrite a mapping owned by another profile or runtime service')
-Check((Contains $namespace 'NanaBox\.GuestFiles\.Bootstrap.*?RunAs -cne'),'namespace publication binds to an owned ordinary-user bootstrap record')
-Check((Contains $namespace 'New-ItemProperty -LiteralPath \$key -Name Instance.*?New-ItemProperty -LiteralPath \$key -Name Profile'),'mapping publishes instance identity before profile identity')
+$namespaceAst=$parsedAsts['RegisterGuestFilesystemNamespace.ps1']
+foreach($name in @('Assert-HostedProfile','Write-ProfileValues')){
+    $definition=$namespaceAst.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
+    if(-not $definition){throw "Missing production namespace function $name."}
+    Invoke-Expression $definition.Extent.Text
+}
+function Assert-TrustedAcl {param([string]$Path,[switch]$Registry)}
+function Assert-ProtectedExecutable {param([string]$Path,[string]$Name);$script:ProtectedExecutableCalls.Add($Name)}
+function Get-ItemProperty {
+    param([string]$LiteralPath)
+    if($LiteralPath -like '*Bootstrap.*'){return $script:MockBootstrap}
+    if($LiteralPath -like '*Host.*'){return $script:MockHost}
+    throw "Unexpected mocked catalog path: $LiteralPath"
+}
+if(-not ('NanaBoxProfileWriteRecordingKey' -as [type])){
+    Add-Type -TypeDefinition @'
+using System.Collections.Generic;
+using Microsoft.Win32;
+public sealed class NanaBoxProfileWriteRecordingKey {
+    public List<string> Names { get; } = new List<string>();
+    public List<object> Values { get; } = new List<object>();
+    public List<RegistryValueKind> Kinds { get; } = new List<RegistryValueKind>();
+    public void SetValue(string name,object value,RegistryValueKind kind) { Names.Add(name);Values.Add(value);Kinds.Add(kind); }
+}
+'@
+}
+$RuntimeService='NanaBox.Runtime.Test-Fixture'
+$owner='NanaBox.GuestFilesystem.Namespace.v1'
+$UserSid='S-1-5-21-111111111-222222222-333333333-1001'
+$ProfileText=[guid]::NewGuid().ToString('D')
+$ManagedText=[guid]::NewGuid().ToString('D')
+$runtimeRoot='C:\Fixture\Runtime'
+$bootstrapCommand="--guest-bootstrap $ProfileText $ManagedText --runtime-root `"$runtimeRoot`" --runtime-service `"$RuntimeService`" --owner-sid $UserSid --mount %1 --instance %2"
+$hostCommand='--guest-broker-host '+$bootstrapCommand.Substring('--guest-bootstrap '.Length,$bootstrapCommand.Length-'--guest-bootstrap '.Length-' --mount %1 --instance %2'.Length)+' --bootstrap %1 --mount %2 --instance %3'
+$script:MockBootstrap=[pscustomobject]@{NanaBoxOwner='NanaBox.GuestFilesystem.v1';RunAs='.';CommandLine=$bootstrapCommand;Executable='C:\Fixture\nanabox-plan9-winfsp.exe'}
+$script:MockHost=[pscustomobject]@{NanaBoxOwner='NanaBox.GuestFilesystem.v1';RunAs='LocalSystem';CommandLine=$hostCommand;Executable='C:\Fixture\NanaBox.exe'}
+$script:ProtectedExecutableCalls=[Collections.Generic.List[string]]::new()
+Assert-HostedProfile $ProfileText $ManagedText
+Check (($script:ProtectedExecutableCalls -join ',') -ceq 'nanabox-plan9-winfsp.exe,NanaBox.exe') 'production hosted-profile validator accepts exact owned Bootstrap/Host identity binding and checks both executable roles'
+$savedBootstrapCommand=$script:MockBootstrap.CommandLine
+$script:MockBootstrap.CommandLine=$savedBootstrapCommand.Replace($ManagedText,[guid]::NewGuid().ToString('D'))
+$rejected=$false;try{Assert-HostedProfile $ProfileText $ManagedText}catch{$rejected=$true}
+Check $rejected 'production hosted-profile validator rejects a Bootstrap command for another managed identity'
+$script:MockBootstrap.CommandLine=$savedBootstrapCommand
+$savedHostCommand=$script:MockHost.CommandLine
+$script:MockHost.CommandLine='--guest-broker-host mismatched-binding --bootstrap %1 --mount %2 --instance %3'
+$rejected=$false;try{Assert-HostedProfile $ProfileText $ManagedText}catch{$rejected=$true}
+Check $rejected 'production hosted-profile validator rejects a Host/Bootstrap command mismatch'
+$script:MockHost.CommandLine=$savedHostCommand
+$script:MockBootstrap.RunAs='LocalSystem'
+$rejected=$false;try{Assert-HostedProfile $ProfileText $ManagedText}catch{$rejected=$true}
+Check $rejected 'production hosted-profile validator rejects a Bootstrap account other than the ordinary user'
+$script:MockBootstrap.RunAs='.'
+$recordingKey=[NanaBoxProfileWriteRecordingKey]::new()
+Write-ProfileValues $recordingKey $ProfileText
+Check (($recordingKey.Names -join ',') -ceq 'NanaBoxOwner,RuntimeService,Instance,Profile') 'production profile writer writes owner/service/instance before final Profile commit marker'
+$exactWriterValues=($recordingKey.Values[0] -ceq $owner) -and ($recordingKey.Values[1] -ceq $RuntimeService) -and ($recordingKey.Values[3] -ceq $ProfileText)
+Check($exactWriterValues,'production profile writer stores exact owner, runtime service, and profile values')
+$allStringKinds=($recordingKey.Kinds.Count -eq 4) -and (@($recordingKey.Kinds|Where-Object{$_ -ne [Microsoft.Win32.RegistryValueKind]::String}).Count -eq 0)
+Check($allStringKinds,'production profile writer uses REG_SZ for all four values')
 Check((Contains $namespace 'finally\s*\{\s*if \(\$lockHeld\) \{ \$namespaceLock\.ReleaseMutex\(\) \}\s*\$namespaceLock\.Dispose\(\)'),'mutex is released and disposed in finally')
 Check(-not(Contains $namespace 'New-ItemProperty -LiteralPath \$key -Name (?:Root|ServiceName|Command|Executable)'),'per-profile namespace mapping does not store caller-selected paths or commands')
 

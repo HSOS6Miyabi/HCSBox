@@ -132,7 +132,7 @@ namespace
             {L"VmmsDdaAttach", {L"VmmsAssignableDevicesComboBox", L"VmmsPassthroughNote"}},
             {L"VmmsDdaRemove", {L"VmmsDevicesComboBox", L"VmmsPassthroughNote"}},
             {L"VmmsDiskDetach", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox"}},
-            {L"VmmsDiskQoS", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsDiskMinIopsTextBox", L"VmmsDiskMaxIopsTextBox"}},
+            {L"VmmsDiskQoS", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsDiskMinIopsTextBox", L"VmmsDiskMaxIopsTextBox", L"VmmsDiskPolicyComboBox", L"VmmsDiskPolicyStatusTextBlock"}},
             {L"VmmsDvdAdd", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicePathTextBox", L"VmmsControllerTypeComboBox", L"VmmsControllerNumberRangePanel", L"VmmsControllerLocationRangePanel"}},
             {L"VmmsDvdMount", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsDevicePathTextBox"}},
             {L"VmmsDvdRemove", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox"}},
@@ -143,6 +143,7 @@ namespace
             {L"VmmsNicDisconnect", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox"}},
             {L"VmmsNicMac", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicMacTextBox"}},
             {L"VmmsNicVlan", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicVlanRangePanel"}},
+            {L"VmmsNicFeatures", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicProtectedCheckBox", L"VmmsNicGuestNamingCheckBox", L"VmmsNicFeaturesNote"}},
             {L"VmmsNicGuard", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicDhcpGuardCheckBox", L"VmmsNicRouterGuardCheckBox", L"VmmsNicSpoofCheckBox"}},
             {L"VmmsIntegration", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsIntegrationEnabledCheckBox"}},
             {L"VmmsSecureBoot", {L"VmmsSecureBootCheckBox", L"VmmsSecureBootTemplateComboBox"}},
@@ -2684,6 +2685,8 @@ namespace winrt::NanaBox::implementation
                     catch (...) { ::InvalidSetting(::GetSettingsString(L"NetworkMacInvalid")); }
                 }
                 auto& Port = Configuration.PortSettings;
+                Port.ProtectedNetwork = Row.ProtectedNetwork;
+                Port.GuestDeviceNaming = Row.GuestDeviceNaming;
                 Port.AllowMacSpoofing = Row.AllowMacSpoofing.IsChecked().Value();
                 Port.AllowDhcpServer = Row.AllowDhcpServer.IsChecked().Value();
                 Port.RouterGuard = Row.RouterGuard.IsChecked().Value();
@@ -3176,7 +3179,7 @@ namespace winrt::NanaBox::implementation
                     }
                 }
 
-                if(this->m_ConfigurationFilePath.empty()&&Configuration.HcsIdentity.Scoped())
+                if(this->m_ConfigurationFilePath.empty()&&Configuration.HcsIdentity.HasKernelId())
                 {
                     // Publishing a new configuration creates a new VM identity;
                     // a scope picked in the editor is not a reusable kernel ID.
@@ -3923,10 +3926,10 @@ namespace winrt::NanaBox::implementation
                     auto next=previous;
                     if(scope)
                     {
-                        if(previous.Scoped())next.NamespaceId=::NanaBox::CanonicalNativeCheckpointId(*scope);
+                        if(previous.HasKernelId())next.NamespaceId=::NanaBox::CanonicalNativeCheckpointId(*scope);
                         else next=::NanaBox::HcsNamespaceIdentity::Create(*scope);
                     }
-                    else next={};
+                    else next.NamespaceId.clear();
                     if(::NanaBox::SameHcsNamespaceIdentity(previous,next))return;
                     std::unique_ptr<::NanaBox::HcsStoppedOwnership> owner;
                     if(!page->m_ConfigurationFilePath.empty())
@@ -3940,7 +3943,7 @@ namespace winrt::NanaBox::implementation
                             throw winrt::hresult_illegal_method_call(L"Resolve the existing checkpoint tree before changing HCS identity.");
                     }
                     configuration.HcsIdentity=next;
-                    configuration.Version=next.Scoped()?6u:(std::min)(configuration.Version,5u);
+                    configuration.Version=next.HasKernelId()?(std::max)(configuration.Version,6u):(std::min)(configuration.Version,5u);
                     for(auto& adapter:configuration.NetworkAdapters)adapter.EndpointId.clear();
                     for(auto& row:page->m_NetworkAdapterSettings)row.EndpointId.clear();
                 }
@@ -5079,6 +5082,7 @@ namespace winrt::NanaBox::implementation
             Box.Items().Clear();
             ::NanaBox::UpdateVmmsCheckpointTree(Box, nlohmann::json::array());
         }
+        if (auto Box = this->VmmsDiskPolicyComboBox()) Box.Items().Clear();
         if (auto Box = this->VmmsDevicesComboBox()) Box.Items().Clear();
         if (auto Box = this->VmmsDeviceSwitchComboBox()) Box.Items().Clear();
         if (auto Box = this->VmmsGpuSourceComboBox()) Box.Items().Clear();
@@ -5309,7 +5313,7 @@ namespace winrt::NanaBox::implementation
                         Action == L"VmmsDvdMount" || Action == L"VmmsDvdRemove" ||
                         Action == L"VmmsNicRemove" || Action == L"VmmsNicRename" || Action == L"VmmsNicConnect" ||
                         Action == L"VmmsNicDisconnect" || Action == L"VmmsNicMac" ||
-                        Action == L"VmmsNicVlan" || Action == L"VmmsNicGuard" || Action == L"VmmsIntegration")
+                        Action == L"VmmsNicVlan" || Action == L"VmmsNicGuard" || Action == L"VmmsNicFeatures" || Action == L"VmmsIntegration")
                     {
                         Data["DeviceId"] = Selected(this->VmmsDevicesComboBox());
                         if (Action == L"VmmsNicRename")
@@ -5322,6 +5326,11 @@ namespace winrt::NanaBox::implementation
                         {
                             Data["MinimumIOPS"] = Number(this->VmmsDiskMinIopsTextBox(), 0, UINT64_MAX);
                             Data["MaximumIOPS"] = Number(this->VmmsDiskMaxIopsTextBox(), 0, UINT64_MAX);
+                            auto Policy = Selected(this->VmmsDiskPolicyComboBox());
+                            Data["PolicyMode"] = Policy == "keep" ? "Keep" : Policy == "clear" ? "Clear" : "Select";
+                            if (Policy != "keep" && Policy != "clear") Data["QoSPolicyID"] = Policy;
+                            if (Data["PolicyMode"] == "Select" && (Data["MinimumIOPS"] != 0 || Data["MaximumIOPS"] != 0))
+                                throw winrt::hresult_invalid_argument(L"Set manual IOPS limits to zero when selecting a Storage QoS policy.");
                         }
                         else if (Action == L"VmmsDvdMount")
                             Data["Path"] = winrt::to_string(this->VmmsDevicePathTextBox().Text());
@@ -5331,6 +5340,11 @@ namespace winrt::NanaBox::implementation
                             Data["Mac"] = winrt::to_string(this->VmmsNicMacTextBox().Text());
                         else if (Action == L"VmmsNicVlan")
                             Data["Vlan"] = Number(this->VmmsNicVlanTextBox(), 0, 4094);
+                        else if (Action == L"VmmsNicFeatures")
+                        {
+                            Data["ProtectedNetwork"] = this->VmmsNicProtectedCheckBox().IsChecked().Value();
+                            Data["GuestDeviceNaming"] = this->VmmsNicGuestNamingCheckBox().IsChecked().Value();
+                        }
                         else if (Action == L"VmmsNicGuard")
                         {
                             Data["DhcpGuard"] = this->VmmsNicDhcpGuardCheckBox().IsChecked().Value();
@@ -5455,6 +5469,25 @@ namespace winrt::NanaBox::implementation
                     ::NanaBox::UpdateVmmsCheckpointTree(this->VmmsCheckpointsComboBox(), Details.at("Checkpoints"));
                     auto Devices = Details.value("Devices", Json::array());
                     Fill(this->VmmsDevicesComboBox(), Devices, "");
+                    Json Policies = Json::array({{{"Id", "keep"}, {"Name", winrt::to_string(::GetSettingsString(L"VmmsDiskPolicyKeep"))}}});
+                    bool PolicySupported = Details.value("StorageQosPolicyAssignmentSupported", false);
+                    if (PolicySupported)
+                    {
+                        Policies.push_back({{"Id", "clear"}, {"Name", winrt::to_string(::GetSettingsString(L"VmmsDiskPolicyClear"))}});
+                        for (auto Policy : Details.value("StorageQosPolicies", Json::array()))
+                        {
+                            Policy["Name"] = Policy.value("Name", std::string()) + " - " + Policy.value("Description", std::string()) +
+                                " [" + Policy.value("PolicyType", std::string()) + "; IOPS " + Policy.value("MinimumIOPS", std::string()) +
+                                " / " + Policy.value("MaximumIOPS", std::string()) + "]";
+                            Policies.push_back(std::move(Policy));
+                        }
+                    }
+                    Fill(this->VmmsDiskPolicyComboBox(), Policies, "keep");
+                    auto PolicyError = Details.value("StorageQosPolicyInventoryError", std::string());
+                    this->VmmsDiskPolicyStatusTextBlock().Text(!PolicySupported
+                        ? ::GetSettingsString(L"VmmsDiskPolicyUnsupported")
+                        : !PolicyError.empty() ? winrt::to_hstring(PolicyError)
+                        : ::GetSettingsString(Policies.size() > 2 ? L"VmmsDiskPolicyHelp" : L"VmmsDiskPolicyEmpty"));
                     Fill(this->VmmsDeviceSwitchComboBox(), Details.value("Switches", Json::array()), "");
                     auto Sources = Details.value("PartitionableGpus", Json::array());
                     for (auto& Source : Sources)
@@ -5677,6 +5710,8 @@ namespace winrt::NanaBox::implementation
             ::FillNetworkPicker(Row.NetworkPicker, this->m_HostNetworks, true, Row.NetworkId.Text());
         }
         auto const& Port = Configuration.PortSettings;
+        Row.ProtectedNetwork = Port.ProtectedNetwork;
+        Row.GuestDeviceNaming = Port.GuestDeviceNaming;
         Row.PortConfigured = Port.Configured;
         auto Heading = [&](wchar_t const* Key)
         {

@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = 'Stop'
+[CmdletBinding()]
+param([switch]$QoSPolicyOnly)
+$ErrorActionPreference = 'Stop'
 # Match the Windows PowerShell host used by the production VMMS bridge,
 # regardless of which PowerShell edition launches this test.
 $windowsPowerShell = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
@@ -51,7 +53,17 @@ function Get-VM { param([guid]$Id)
 function Get-VMProcessor { param($VM) @{Count=2;Maximum=100;Reserve=0;RelativeWeight=100;ExposeVirtualizationExtensions=$false} }
 function Get-VMMemory { param($VM) @{Startup=1GB;Minimum=512MB;Maximum=2GB;DynamicMemoryEnabled=$true;Buffer=20;Priority=50} }
 function Get-VMSnapshot { param($VM) $script:checkpoint }
-function Get-VMHardDiskDrive { param($VM,$VMSnapshot) [pscustomobject]@{Id='disk1';ControllerType='SCSI';ControllerNumber=0;ControllerLocation=0;Path='C:\test.vhdx';MinimumIOPS=0;MaximumIOPS=0} }
+function Get-VMHardDiskDrive { param($VM,$VMSnapshot) [pscustomobject]@{Id='disk1';ControllerType='SCSI';ControllerNumber=0;ControllerLocation=0;Path='C:\test.vhdx';MinimumIOPS=0;MaximumIOPS=0;QoSPolicyID=$(if ($a.MockDiskPolicy) {$a.MockDiskPolicy} else {$null})} }
+function Get-StorageQosPolicy {
+    [CmdletBinding()] param([guid]$PolicyId)
+    if ($a.MockQosDiscoveryFailure) { throw 'Injected Storage QoS discovery failure.' }
+    $policy = [pscustomobject]@{PolicyId=[guid]'1f0bfe42-a21c-48aa-b98a-2a970c554c51';Name='Test storage policy';Description='Synthetic policy';PolicyType='Dedicated';MinimumIops=250;MaximumIops=2000}
+    if ($PSBoundParameters.ContainsKey('PolicyId')) {
+        if ($a.MockPolicyMissing -or $PolicyId -ne $policy.PolicyId) { return }
+        return $policy
+    }
+    return $policy
+}
 function Get-VMDvdDrive { param($VM) [pscustomobject]@{Id='dvd1';ControllerType='SCSI';ControllerNumber=0;ControllerLocation=1;Path='C:\test.iso'} }
 function Get-VMNetworkAdapter { param($VM) [pscustomobject]@{Id='nic1';Name='NIC';SwitchName='Test switch';MacAddress='00155D123456'} }
 function Get-VMHostPartitionableGpu { if (!$a.MockNoGpu) { [pscustomobject]@{Name='mock-gpu-path';PartitionCount=4;ValidPartitionCounts=@(1,2,4)} } }
@@ -63,7 +75,7 @@ function Get-VMIntegrationService { param($VM) [pscustomobject]@{Name='Heartbeat
 function Get-VMSwitch { param([guid]$Id) $switch=[pscustomobject]@{Id=[guid]'8ef4654f-3c3e-46a3-a05d-002c3e702d72';Name='Test switch';SwitchType='Private'}; if (!$PSBoundParameters.ContainsKey('Id') -or $Id -eq $switch.Id) {$switch} }
 function Add-VMHardDiskDrive { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$ControllerType,[int]$ControllerNumber,[int]$ControllerLocation,[string]$Path) Record-Call 'Add-VMHardDiskDrive' $PSBoundParameters }
 function Remove-VMHardDiskDrive { [CmdletBinding(SupportsShouldProcess)] param($VMHardDiskDrive) Record-Call 'Remove-VMHardDiskDrive' $PSBoundParameters }
-function Set-VMHardDiskDrive { [CmdletBinding(SupportsShouldProcess)] param($VMHardDiskDrive,[uint64]$MinimumIOPS,[uint64]$MaximumIOPS) Record-Call 'Set-VMHardDiskDrive' $PSBoundParameters }
+function Set-VMHardDiskDrive { [CmdletBinding(SupportsShouldProcess)] param($VMHardDiskDrive,[uint64]$MinimumIOPS,[uint64]$MaximumIOPS,[AllowNull()][object]$QoSPolicyID) Record-Call 'Set-VMHardDiskDrive' $PSBoundParameters }
 function Add-VMDvdDrive { [CmdletBinding(SupportsShouldProcess)] param($VM,[int]$ControllerNumber,[int]$ControllerLocation,[string]$Path) Record-Call 'Add-VMDvdDrive' $PSBoundParameters }
 function Set-VMDvdDrive { [CmdletBinding(SupportsShouldProcess)] param($VMDvdDrive,[AllowNull()][string]$Path) Record-Call 'Set-VMDvdDrive' $PSBoundParameters }
 function Remove-VMDvdDrive { [CmdletBinding(SupportsShouldProcess)] param($VMDvdDrive) Record-Call 'Remove-VMDvdDrive' $PSBoundParameters }
@@ -151,6 +163,7 @@ try {
     [IO.File]::WriteAllText($configuration,'test')
     $script:count = 0
     function Test-Command([string]$Action,[hashtable]$Arguments,[string]$Command,[hashtable]$Expected,[bool]$Fails=$false,[bool]$CalledOnFailure=$false) {
+        if ($QoSPolicyOnly -and $Action -notin @('VmmsInspect','VmmsDiskQoS')) { return }
         $script:count++
         $inputFile = Join-Path $temp "input-$script:count.json"
         $callFile = Join-Path $temp "calls-$script:count.jsonl"
@@ -179,6 +192,12 @@ try {
             if ($Action -in @('VmmsRemove','VmmsMigrate') -and ($result.SelectedId -or @($result.Items).Count)) { throw "$Action retained the removed VM." }
             if ($Action -eq 'VmmsMigrate' -and ($result.MigratedTo -ne $Arguments.Host -or $result.MigratedId -ne $vm)) { throw 'Migration result is incorrect.' }
             if ($Action -eq 'VmmsInspect' -and ($result.Details.VM.Id -ne $vm -or $result.Details.Checkpoints[0].Id -ne $checkpoint)) { throw 'Inspection did not return the requested VM and checkpoint.' }
+            if ($Action -eq 'VmmsInspect' -and ($result.Details.StorageQosPolicyAssignmentSupported -ne $true -or
+                $result.Details.StorageQosPolicyDiscoverySupported -ne $true -or
+                $result.Details.StorageQosPolicies.Count -ne 1 -or
+                $result.Details.StorageQosPolicies[0].Id -ne '1f0bfe42-a21c-48aa-b98a-2a970c554c51')) {
+                throw 'Inspection did not return typed Storage QoS policy capabilities and inventory.'
+            }
         }
         Write-Host "VMMS $Action passed (expected failure: $Fails)"
     }
@@ -241,6 +260,14 @@ try {
     Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=100;MaximumIOPS=1000} 'Set-VMHardDiskDrive' @{VMHardDiskDrive='disk1';MinimumIOPS=100;MaximumIOPS=1000}
     Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=100;MaximumIOPS=0} 'Set-VMHardDiskDrive' @{VMHardDiskDrive='disk1';MinimumIOPS=100;MaximumIOPS=0}
     Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=1001;MaximumIOPS=1000} '' @{} $true
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=100;MaximumIOPS=500;MockDiskPolicy='1f0bfe42-a21c-48aa-b98a-2a970c554c51'} '' @{} $true
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=100;MaximumIOPS=500;PolicyMode='Keep';MockDiskPolicy='1f0bfe42-a21c-48aa-b98a-2a970c554c51'} '' @{} $true
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=100;MaximumIOPS=500;PolicyMode='Clear'} 'Set-VMHardDiskDrive' @{VMHardDiskDrive='disk1';MinimumIOPS=100;MaximumIOPS=500;QoSPolicyID=$null}
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=0;MaximumIOPS=0;PolicyMode='Select';QoSPolicyID='1f0bfe42-a21c-48aa-b98a-2a970c554c51'} 'Set-VMHardDiskDrive' @{VMHardDiskDrive='disk1';QoSPolicyID='1f0bfe42-a21c-48aa-b98a-2a970c554c51'}
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=0;MaximumIOPS=0;PolicyMode='Select';QoSPolicyID='1f0bfe42-a21c-48aa-b98a-2a970c554c51';MockPolicyMissing=$true} '' @{} $true
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=0;MaximumIOPS=0;PolicyMode='Select';QoSPolicyID='not-a-guid'} '' @{} $true
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=1;MaximumIOPS=0;PolicyMode='Select';QoSPolicyID='1f0bfe42-a21c-48aa-b98a-2a970c554c51'} '' @{} $true
+    Test-Command 'VmmsDiskQoS' @{DeviceId='Disk:disk1';MinimumIOPS=0;MaximumIOPS=0;PolicyMode='Keep';QoSPolicyID='1f0bfe42-a21c-48aa-b98a-2a970c554c51'} '' @{} $true
     Test-Command 'VmmsDvdAdd' @{ControllerNumber=0;ControllerLocation=2;Path=$iso} 'Add-VMDvdDrive' @{VM=$vm;ControllerNumber=0;ControllerLocation=2;Path=$iso}
     Test-Command 'VmmsDvdMount' @{DeviceId='Dvd:dvd1';Path=$iso} 'Set-VMDvdDrive' @{VMDvdDrive='dvd1';Path=$iso}
     Test-Command 'VmmsDvdMount' @{DeviceId='Dvd:dvd1';Path=''} 'Set-VMDvdDrive' @{VMDvdDrive='dvd1';Path=''}

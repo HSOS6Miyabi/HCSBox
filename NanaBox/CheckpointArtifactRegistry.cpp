@@ -76,7 +76,7 @@ namespace
     void Enroll(Json& ledger,std::wstring const& path)
     {
         auto configuration=NanaBox::DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(Full(path)));
-        if(configuration.HcsIdentity.Scoped()&&ledger.at("ArtifactLedgerSchema").get<std::uint64_t>()<2)ledger["ArtifactLedgerSchema"]=2;
+        if(configuration.HcsIdentity.HasKernelId()&&ledger.at("ArtifactLedgerSchema").get<std::uint64_t>()<2)ledger["ArtifactLedgerSchema"]=2;
         for(auto const& entry:ledger.at("Configurations"))if(Same(entry.at("Path").get<std::string>(),path))return;
         if(ledger.at("Configurations").size()>=4096)throw winrt::hresult_invalid_argument();
         ledger["Configurations"].push_back({{"Path",winrt::to_string(Full(path))},{"ReferenceProtocol",1}});
@@ -180,7 +180,7 @@ void NanaBox::CheckpointArtifactRegistry::TransferCreationOperationOwner(std::st
     if(sourcePin.get()==INVALID_HANDLE_VALUE||targetPin.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
     auto from=DeserializeConfiguration(RuntimeStorage::ReadProtectedText(source,16*1024*1024));
     auto to=DeserializeConfiguration(RuntimeStorage::ReadProtectedText(target,16*1024*1024));
-    if(!to.HcsIdentity.Scoped()||to.HcsIdentity.NamespaceId==from.HcsIdentity.NamespaceId||
+    if(!to.HcsIdentity.HasKernelId()||(to.HcsIdentity.Scoped()&&to.HcsIdentity.NamespaceId==from.HcsIdentity.NamespaceId)||
         to.HcsIdentity.KernelId==from.HcsIdentity.KernelName(from.Name)||!to.SaveStateFile.empty()||!to.AdditionalHcsSettings.empty())
         throw winrt::hresult_access_denied(L"A clone owner requires a fresh protected cold-boot HCS identity.");
     for(auto const& device:to.ScsiDevices)if(device.Type!=ScsiDeviceType::VirtualDisk&&device.Type!=ScsiDeviceType::VirtualImage)
@@ -317,8 +317,8 @@ std::string NanaBox::CheckpointArtifactRegistry::AcquireReferences(std::wstring 
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     Json lease={{"Id",id},{"Configuration",winrt::to_string(Full(configuration))},{"Role",role},{"KernelId",kernelId},
         {"RuntimeId",runtimeId?Json(*runtimeId):Json(nullptr)},{"References",references},{"ProcessId",::GetCurrentProcessId()},{"ProcessCreationTime",ProcessCreation()},{"ReferenceProtocol",1}};
-    HcsNamespaceReferenceTarget{persisted.HcsIdentity.Scoped()?persisted.HcsIdentity.NamespaceId:namespaceId,
-        persisted.HcsIdentity.Scoped()?actualKernel:kernelId}.Publish(next,lease);
+    HcsNamespaceReferenceTarget{persisted.HcsIdentity.HasKernelId()?persisted.HcsIdentity.NamespaceId:namespaceId,
+        persisted.HcsIdentity.HasKernelId()?actualKernel:kernelId,persisted.HcsIdentity.HasKernelId()}.Publish(next,lease);
     lease["MaintenanceProtocol"]=1;
     next["ReferenceLeases"].push_back(std::move(lease));
     (void)Store.Commit(guard,snapshot,std::move(next));return id;

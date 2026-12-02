@@ -80,17 +80,21 @@ namespace NanaBox
             A.RouterGuard == B.RouterGuard && A.VlanId == B.VlanId &&
             A.MinimumBandwidth == B.MinimumBandwidth && A.MaximumBandwidth == B.MaximumBandwidth &&
             A.PortMirroring == B.PortMirroring && A.AllowTeaming == B.AllowTeaming &&
+            A.ProtectedNetwork == B.ProtectedNetwork && A.GuestDeviceNaming == B.GuestDeviceNaming &&
             A.VmqEnabled == B.VmqEnabled && A.IpsecOffloadMaximumSecurityAssociation == B.IpsecOffloadMaximumSecurityAssociation;
     }
 
     inline nlohmann::json FromNetworkPortSettings(NetworkPortConfiguration const& Value)
     {
         ValidateNetworkPortSettings(Value);
-        return {{"AllowMacSpoofing", Value.AllowMacSpoofing}, {"AllowDhcpServer", Value.AllowDhcpServer},
+        nlohmann::json Result = {{"AllowMacSpoofing", Value.AllowMacSpoofing}, {"AllowDhcpServer", Value.AllowDhcpServer},
             {"RouterGuard", Value.RouterGuard}, {"VlanId", Value.VlanId},
             {"MinimumBandwidth", Value.MinimumBandwidth}, {"MaximumBandwidth", Value.MaximumBandwidth},
             {"PortMirroring", Value.PortMirroring}, {"AllowTeaming", Value.AllowTeaming},
             {"VmqEnabled", Value.VmqEnabled}, {"IpsecOffloadMaximumSecurityAssociation", Value.IpsecOffloadMaximumSecurityAssociation}};
+        if (Value.ProtectedNetwork) Result["ProtectedNetwork"] = *Value.ProtectedNetwork;
+        if (Value.GuestDeviceNaming) Result["GuestDeviceNaming"] = *Value.GuestDeviceNaming;
+        return Result;
     }
 
     inline NetworkPortConfiguration ToNetworkPortSettings(nlohmann::json const& Json)
@@ -98,6 +102,8 @@ namespace NanaBox
         if (!Json.is_object()) throw std::invalid_argument("Network PortSettings must be an object");
         NetworkPortConfiguration Result; Result.Configured = true;
         auto Known = FromNetworkPortSettings(Result);
+        Known["ProtectedNetwork"] = true;
+        Known["GuestDeviceNaming"] = false;
         for (auto const& [Key, Value] : Json.items())
         {
             if (!Known.contains(Key)) throw std::invalid_argument("Unknown network PortSettings property: " + Key);
@@ -120,6 +126,8 @@ namespace NanaBox
         Result.MinimumBandwidth = Number("MinimumBandwidth", 0, INT64_MAX);
         Result.MaximumBandwidth = Number("MaximumBandwidth", 0, INT64_MAX);
         Result.PortMirroring = Json.value("PortMirroring", "None");
+        if (Json.contains("ProtectedNetwork")) Result.ProtectedNetwork = Json.at("ProtectedNetwork").get<bool>();
+        if (Json.contains("GuestDeviceNaming")) Result.GuestDeviceNaming = Json.at("GuestDeviceNaming").get<bool>();
         Result.AllowTeaming = Json.value("AllowTeaming", false);
         Result.VmqEnabled = Json.value("VmqEnabled", true);
         Result.IpsecOffloadMaximumSecurityAssociation = static_cast<std::uint32_t>(Number("IpsecOffloadMaximumSecurityAssociation", 512, 4096));

@@ -16,6 +16,21 @@ namespace NanaBox::CheckpointConsolidation
         GET_VIRTUAL_DISK_INFO value{};value.Version=version;ULONG size=sizeof(value);
         winrt::check_hresult(HRESULT_FROM_WIN32(::GetVirtualDiskInformation(disk,&size,&value,nullptr)));return value;
     }
+    inline winrt::guid LogicalIdentity(HANDLE disk,std::uint32_t storageType)
+    {
+        // VHDX API 2 participates in DataWriteGuid parent linkage. Its API 14
+        // VirtualDiskId is a separate logical identity, even if initially equal.
+        // Legacy VHD keeps its existing API 2 footer-identity semantics.
+        winrt::guid value;
+        if(storageType==VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)
+            value=winrt::guid(Information(disk,GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID).VirtualDiskId);
+        else if(storageType==VIRTUAL_STORAGE_TYPE_DEVICE_VHD)
+            value=winrt::guid(Information(disk,GET_VIRTUAL_DISK_INFO_IDENTIFIER).Identifier);
+        else throw winrt::hresult_invalid_argument();
+        if(value==winrt::guid{})
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"The virtual disk has no logical disk identity.");
+        return value;
+    }
     inline winrt::handle Open(std::wstring const& path)
     {
         VIRTUAL_STORAGE_TYPE type{VIRTUAL_STORAGE_TYPE_DEVICE_UNKNOWN,VIRTUAL_STORAGE_TYPE_VENDOR_UNKNOWN};
@@ -88,6 +103,8 @@ namespace NanaBox::CheckpointConsolidation
     {
         auto source=::GetAbsolutePath(sourcePath),target=::GetAbsolutePath(targetPath);
         if(!::_wcsicmp(source.c_str(),target.c_str()))throw winrt::hresult_invalid_argument();
+        if(newLogicalIdentity&&expected.StorageType!=VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"Independent logical disk identities require a VHDX target.");
         std::vector<Source> chain;std::set<std::string> identities;winrt::guid requiredParent{};
         for(auto path=source;;)
         {
@@ -106,12 +123,17 @@ namespace NanaBox::CheckpointConsolidation
             path=std::move(parent);
         }
         if(!Same(chain.front().Identity,expected))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        auto sourceDisk=Open(source);
+        auto sourceLogicalId=LogicalIdentity(sourceDisk.get(),expected.StorageType);
         VIRTUAL_STORAGE_TYPE type{expected.StorageType,VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT};
         CREATE_VIRTUAL_DISK_PARAMETERS parameters{};parameters.Version=CREATE_VIRTUAL_DISK_VERSION_2;
-        parameters.Version2.UniqueId=expected.Identifier;
+        parameters.Version2.UniqueId=sourceLogicalId;
         // Checkpoint consolidation preserves the guest-visible disk identity;
         // independent stopped clones explicitly request a fresh VHDX identity.
         if(newLogicalIdentity)winrt::check_hresult(::CoCreateGuid(&parameters.Version2.UniqueId));
+        if(winrt::guid(parameters.Version2.UniqueId)==winrt::guid{}||
+            (newLogicalIdentity&&winrt::guid(parameters.Version2.UniqueId)==sourceLogicalId))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"An independent clone requires a new nonzero logical disk identity.");
         parameters.Version2.SourcePath=source.c_str();
         parameters.Version2.SourceVirtualStorageType=type;parameters.Version2.SectorSizeInBytes=expected.SectorSize;
         CheckpointArtifacts::CreationSecurity security;
@@ -121,16 +143,45 @@ namespace NanaBox::CheckpointConsolidation
         if(Information(created.get(),GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE).ProviderSubtype!=3)
             throw winrt::hresult_error(E_FAIL,L"The consolidation output is not a standalone dynamic disk.");
         created.close();
+        // Pin only this successful creation's new backing file. Keep it against
+        // replacement while the path-based metadata API opens the same target.
+        winrt::file_handle targetPin(::CreateFileW(target.c_str(),READ_CONTROL|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        if(!targetPin)winrt::throw_last_error();
+        CheckpointArtifacts::PrivateAcl(targetPin.get());auto targetIdentity=CheckpointArtifacts::Inspect(targetPin.get()).Identity;
+        if(identities.count(targetIdentity))throw winrt::hresult_access_denied(L"A consolidation target cannot reuse a source backing file.");
+        if(newLogicalIdentity)
+        {
+            // SourcePath copies can retain the source logical ID despite the
+            // CREATE UniqueId request. Set API 5 explicitly on this NEW,
+            // unacknowledged, detached standalone VHDX only. Never set API 2,
+            // a source/parent, or a retained partial target from an earlier call.
+            OPEN_VIRTUAL_DISK_PARAMETERS open{};open.Version=OPEN_VIRTUAL_DISK_VERSION_1;open.Version1.RWDepth=1;
+            HANDLE metadataRaw=nullptr;
+            auto access=static_cast<VIRTUAL_DISK_ACCESS_MASK>(VIRTUAL_DISK_ACCESS_METAOPS|VIRTUAL_DISK_ACCESS_GET_INFO);
+            winrt::check_hresult(HRESULT_FROM_WIN32(::OpenVirtualDisk(&type,target.c_str(),access,
+                OPEN_VIRTUAL_DISK_FLAG_NONE,&open,&metadataRaw)));winrt::handle metadata(metadataRaw);
+            if(Information(metadata.get(),GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE).ProviderSubtype!=3||
+                Information(metadata.get(),GET_VIRTUAL_DISK_INFO_IS_LOADED).IsLoaded)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE),L"A new clone identity requires a detached standalone VHDX.");
+            SET_VIRTUAL_DISK_INFO set{};set.Version=SET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID;
+            set.VirtualDiskId=parameters.Version2.UniqueId;
+            winrt::check_hresult(HRESULT_FROM_WIN32(::SetVirtualDiskInformation(metadata.get(),&set)));
+        } // Close the metadata handle before the durability boundary/readback.
         // Do not durably acknowledge TargetInfo before the copied backing data
         // has reached the filesystem's flush boundary.
         winrt::file_handle durable(::CreateFileW(target.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,
             nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         if(!durable)winrt::throw_last_error();winrt::check_bool(::FlushFileBuffers(durable.get()));
         auto result=QueryCheckpointDisk(target);
-        if(identities.count(result.BackingIdentity)||(newLogicalIdentity&&
-            (result.Identifier==expected.Identifier||result.Identifier!=winrt::guid(parameters.Version2.UniqueId)))||result.VirtualSize!=expected.VirtualSize||
+        auto outputDisk=Open(target);auto outputLogicalId=LogicalIdentity(outputDisk.get(),expected.StorageType);
+        if(result.BackingIdentity!=targetIdentity||identities.count(result.BackingIdentity)||
+            outputLogicalId!=winrt::guid(parameters.Version2.UniqueId)||
+            (newLogicalIdentity&&outputLogicalId==sourceLogicalId)||result.VirtualSize!=expected.VirtualSize||
             result.StorageType!=expected.StorageType||result.SectorSize!=expected.SectorSize)
             throw winrt::hresult_error(E_FAIL,L"The consolidation output identity could not be verified.");
+        if(LogicalIdentity(sourceDisk.get(),expected.StorageType)!=sourceLogicalId)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The source logical disk identity changed during consolidation.");
         for(auto const& item:chain)if(!Same(QueryCheckpointDisk(item.Path),item.Identity))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"A source disk changed during consolidation.");
         return result;

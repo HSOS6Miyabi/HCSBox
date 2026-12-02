@@ -599,9 +599,9 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="SerialNumberTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>虚拟机的序列号。</value></data>
   <data name="SerialNumberTextBox.AutomationProperties.Name" xml:space="preserve"><value>序列号</value></data>
   <data name="SerialNumberTextBox.ToolTipService.ToolTip" xml:space="preserve"><value>虚拟机的序列号。</value></data>
-  <data name="SerialPipeReady" xml:space="preserve"><value>管道可用。</value></data>
+  <data name="SerialPipeReady" xml:space="preserve"><value>有空闲管道实例可供连接。</value></data>
   <data name="SerialPipeStatus.Header" xml:space="preserve"><value>管道状态</value></data>
-  <data name="SerialPipeUnavailable" xml:space="preserve"><value>管道不可用。</value></data>
+  <data name="SerialPipeUnavailable" xml:space="preserve"><value>未找到管道，请检查运行中虚拟机的串口配置。</value></data>
   <data name="SettingsContentText" xml:space="preserve"><value>点击确定后会弹出打开方式对话框，你可以选择你喜爱的编辑器去按照配置文件参考文档编辑你的虚拟机配置文件。</value></data>
   <data name="SettingsInstructionText" xml:space="preserve"><value>虚拟机设置提示</value></data>
   <data name="SettingsNavigationTitle.Text" xml:space="preserve"><value>设置</value></data>
@@ -1250,4 +1250,16 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="DiagnosticsAdvancedMenu" xml:space="preserve"><value>高级诊断</value></data>
   <data name="DiagnosticsGuestCrashMenu" xml:space="preserve"><value>客体崩溃诊断（NMI）…</value></data>
   <data name="DiagnosticsWerReportMenu" xml:space="preserve"><value>保留的崩溃报告（WER）…</value></data>
+  <data name="VmmsNicFeatures.Content" xml:space="preserve"><value>设置受保护网络与来宾设备命名</value></data>
+  <data name="VmmsNicProtected.Content" xml:space="preserve"><value>受保护网络（群集监视）</value></data>
+  <data name="VmmsNicGuestNaming.Content" xml:space="preserve"><value>启用来宾设备命名</value></data>
+  <data name="VmmsNicFeatures.Note" xml:space="preserve"><value>应用于所选 VMMS 适配器。受保护网络启用群集监视；来宾设备命名向支持的来宾公开适配器名称，与主机端重命名独立。不支持的主机将在应用前报错。</value></data>
+  <data name="SerialPipeBusy" xml:space="preserve"><value>当前没有空闲管道实例，可能已有串口客户端连接。</value></data>
+  <data name="SerialPipeCheckFailed" xml:space="preserve"><value>无法确定管道是否可用。</value></data>
+  <data name="VmmsDiskPolicyComboBox.Header" xml:space="preserve"><value>存储 QoS 策略（本机策略管理器）</value></data>
+  <data name="VmmsDiskPolicyKeep" xml:space="preserve"><value>应用手动 IOPS 限制；保留策略（要求当前无策略）</value></data>
+  <data name="VmmsDiskPolicyClear" xml:space="preserve"><value>移除策略并应用手动 IOPS 限制</value></data>
+  <data name="VmmsDiskPolicyUnsupported" xml:space="preserve"><value>此主机不支持存储 QoS 策略分配。可使用手动 IOPS 限制。</value></data>
+  <data name="VmmsDiskPolicyEmpty" xml:space="preserve"><value>本机策略管理器未返回策略。选择策略时手动 IOPS 限制必须为零。</value></data>
+  <data name="VmmsDiskPolicyHelp" xml:space="preserve"><value>选择策略时请将两个手动 IOPS 限制设为零；使用手动限制前请显式移除策略。</value></data>
 </root>

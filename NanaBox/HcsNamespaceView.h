@@ -69,7 +69,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsNamespaceManager(
             Catalog = std::move(catalog);
             Profiles.Items().Clear();
             Controls::ComboBoxItem global;
-            global.Content(winrt::box_value(Text(L"Global (default)", L"全局（默认）")));
+            global.Content(winrt::box_value(Text(L"Global (default; retain kernel identity)", L"全局（默认；保留内核身份）")));
             Profiles.Items().Append(global);
             int index = 1, selection = 0;
             for (auto const &profile : Catalog.at("Profiles"))

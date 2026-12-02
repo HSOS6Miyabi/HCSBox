@@ -599,9 +599,9 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="SerialNumberTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>The serial number of virtual machine.</value></data>
   <data name="SerialNumberTextBox.AutomationProperties.Name" xml:space="preserve"><value>Serial Number</value></data>
   <data name="SerialNumberTextBox.ToolTipService.ToolTip" xml:space="preserve"><value>The serial number of virtual machine.</value></data>
-  <data name="SerialPipeReady" xml:space="preserve"><value>Pipe is available.</value></data>
+  <data name="SerialPipeReady" xml:space="preserve"><value>A pipe instance is available for connection.</value></data>
   <data name="SerialPipeStatus.Header" xml:space="preserve"><value>Pipe status</value></data>
-  <data name="SerialPipeUnavailable" xml:space="preserve"><value>Pipe is unavailable.</value></data>
+  <data name="SerialPipeUnavailable" xml:space="preserve"><value>Pipe was not found. Verify the running VM&apos;s serial configuration.</value></data>
   <data name="SettingsContentText" xml:space="preserve"><value>The "Open With" dialog will pop up after you clicking "Confirm", you can choose your favorite editor to follow the "Configuration File Reference Documentation" to edit your virtual machine configuration file.</value></data>
   <data name="SettingsInstructionText" xml:space="preserve"><value>Virtual Machine Settings Notice</value></data>
   <data name="SettingsNavigationTitle.Text" xml:space="preserve"><value>Settings</value></data>
@@ -1250,4 +1250,16 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="DiagnosticsAdvancedMenu" xml:space="preserve"><value>Advanced diagnostics</value></data>
   <data name="DiagnosticsGuestCrashMenu" xml:space="preserve"><value>Guest crash diagnosis (NMI)…</value></data>
   <data name="DiagnosticsWerReportMenu" xml:space="preserve"><value>Retained crash report (WER)…</value></data>
+  <data name="VmmsNicFeatures.Content" xml:space="preserve"><value>Set protected network and guest device naming</value></data>
+  <data name="VmmsNicProtected.Content" xml:space="preserve"><value>Protected network (cluster monitoring)</value></data>
+  <data name="VmmsNicGuestNaming.Content" xml:space="preserve"><value>Enable guest device naming</value></data>
+  <data name="VmmsNicFeatures.Note" xml:space="preserve"><value>Applies to the selected VMMS adapter. Protected network enables cluster monitoring. Guest device naming exposes the adapter name to supported guests; host-side rename is separate. Unsupported hosts fail before applying.</value></data>
+  <data name="SerialPipeBusy" xml:space="preserve"><value>No pipe instance is currently available. A serial client may already be connected.</value></data>
+  <data name="SerialPipeCheckFailed" xml:space="preserve"><value>Unable to determine pipe availability.</value></data>
+  <data name="VmmsDiskPolicyComboBox.Header" xml:space="preserve"><value>Storage QoS policy (local policy manager)</value></data>
+  <data name="VmmsDiskPolicyKeep" xml:space="preserve"><value>Apply manual IOPS limits; keep policy unchanged (requires no policy)</value></data>
+  <data name="VmmsDiskPolicyClear" xml:space="preserve"><value>Remove policy and apply manual IOPS limits</value></data>
+  <data name="VmmsDiskPolicyUnsupported" xml:space="preserve"><value>Storage QoS policy assignment is unsupported on this host. Manual IOPS limits remain available.</value></data>
+  <data name="VmmsDiskPolicyEmpty" xml:space="preserve"><value>No policies were returned by the local policy manager. Policy selection requires manual IOPS limits of zero.</value></data>
+  <data name="VmmsDiskPolicyHelp" xml:space="preserve"><value>Select a policy with both manual IOPS limits set to zero, or explicitly remove the policy to use manual limits.</value></data>
 </root>

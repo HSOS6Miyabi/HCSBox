@@ -64,15 +64,15 @@
         },
         "Name": {
           "type": "string",
-          "description": "The VM's friendly name. In the global namespace this is also its HCS identity; a scoped VM uses the persistent KernelId instead.",
+          "description": "The VM's friendly name. Legacy configurations also use this as their HCS identity; an explicit HcsIdentity uses its persistent KernelId in either naming scope.",
           "examples": ["TestVM"]
         },
         "HcsIdentity": {
           "type": ["object", "null"], "additionalProperties": false,
-          "description": "Explicit HCS naming scope and globally unique persistent kernel identity, or null for global identity starting with version 7. A namespace is not an authorization boundary. Rename retains KernelId; explicit clone/import-as-new must regenerate it.",
+          "description": "Explicit HCS naming scope and globally unique persistent kernel identity, or null for legacy name-based global identity starting with version 7. An empty NamespaceId selects the default namespace while retaining the persistent KernelId. A namespace is not an authorization boundary. Rename retains KernelId; explicit clone/import-as-new must regenerate it.",
           "required": ["NamespaceId", "KernelId"],
           "properties": {
-            "NamespaceId": {"type": "string", "pattern": "^(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+            "NamespaceId": {"type": "string", "pattern": "^(?:$|(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"},
             "KernelId": {"type": "string", "pattern": "^(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
           }
         },
@@ -325,6 +325,8 @@
                     ],
                     "default": "None"
                   },
+                  "ProtectedNetwork": { "type": "boolean", "description": "VMMS only; inverse of NotMonitoredInCluster. Omit to preserve host behavior." },
+                  "GuestDeviceNaming": { "type": "boolean", "description": "VMMS only; guest-visible DeviceNaming, independent of host adapter rename. Omit to preserve host behavior." },
                   "AllowTeaming": {
                     "type": "boolean",
                     "default": false

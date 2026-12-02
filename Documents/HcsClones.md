@@ -1,6 +1,8 @@
-# HCS clone and template management
+﻿# HCS clone and template management
 
 Use `NanaBox.exe --manage-hcs-clone <request.json> <new-report.json>` from an existing administrative session. Both paths must be absolute local files; the report must be a new separate JSON file. This command does not elevate or start an unselected source.
+
+The stopped-source actions are `CloneStoppedPlan` and the separately confirmed `CloneStopped`. Independent virtual-disk clones currently support **VHDX**. The plan reads each attached virtual disk's actual storage type and rejects legacy VHD with `ERROR_NOT_SUPPORTED` before reserving clone metadata or creating any output. Execution applies the same gate before any disk-creation intent. This restriction does not remove checkpoint consolidation's existing VHD1 support. Read-only optical images use the separate file-copy path.
 
 The live source path is selected through the protected runtime service registration: top-level `Action` is `HcsCloneStatus` or `HcsClone`, and `Id` is the selected registered machine ID. Optional `Root` and `ServiceName` select the installed runtime service. Arbitrary native handles, source configuration paths, guest configuration documents, and target disk paths are rejected.
 

@@ -194,6 +194,7 @@ namespace winrt::NanaBox::implementation
             winrt::CheckBox RetainDisconnectedDevice = nullptr;
             bool PortConfigured = false;
             winrt::CheckBox AllowMacSpoofing = nullptr, AllowDhcpServer = nullptr, RouterGuard = nullptr;
+            std::optional<bool> ProtectedNetwork, GuestDeviceNaming;
             winrt::CheckBox VlanEnabled = nullptr, BandwidthEnabled = nullptr, AllowTeaming = nullptr;
             winrt::CheckBox VmqEnabled = nullptr, IpsecEnabled = nullptr;
             winrt::TextBox VlanId = nullptr, MinimumBandwidth = nullptr, MaximumBandwidth = nullptr, IpsecSaLimit = nullptr;

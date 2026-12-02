@@ -10,6 +10,7 @@ namespace NanaBox
 struct HcsNamespaceReferenceTarget
 {
     std::string NamespaceId, KernelId;
+    bool PersistentIdentity = false;
     static HcsNamespaceReferenceTarget Parse(nlohmann::json const &lease)
     {
         if (!lease.is_object() || !lease.contains("ReferenceProtocol") ||
@@ -31,9 +32,9 @@ struct HcsNamespaceReferenceTarget
             throw winrt::hresult_access_denied(L"The artifact reference protocol is unsupported.");
         HcsNamespaceIdentity identity{lease.at("NamespaceId").get<std::string>(), kernelId};
         identity.Validate();
-        if (!identity.Scoped())
-            throw winrt::hresult_access_denied(L"A scoped reference requires an explicit persistent identity.");
-        return {identity.NamespaceId, identity.KernelId};
+        if (!identity.HasKernelId())
+            throw winrt::hresult_access_denied(L"An explicit reference requires a persistent kernel identity.");
+        return {identity.NamespaceId, identity.KernelId, true};
     }
     void Publish(nlohmann::json &ledger, nlohmann::json &lease) const
     {
@@ -43,7 +44,7 @@ struct HcsNamespaceReferenceTarget
         if (schema != 1 && schema != 2 && schema != 3)
             throw winrt::hresult_access_denied();
         lease["KernelId"] = KernelId;
-        if (NamespaceId.empty())
+        if (NamespaceId.empty() && !PersistentIdentity)
         {
             if (KernelId.size() > 4096 || KernelId.find('\0') != KernelId.npos ||
                 (lease.at("Role") == "Runtime" && KernelId.empty()))
@@ -55,6 +56,8 @@ struct HcsNamespaceReferenceTarget
         {
             HcsNamespaceIdentity identity{NamespaceId, KernelId};
             identity.Validate();
+            if (!identity.HasKernelId())
+                throw winrt::hresult_invalid_argument(L"An explicit reference requires a persistent kernel identity.");
             if(schema<2)ledger["ArtifactLedgerSchema"] = 2;
             lease["ReferenceProtocol"] = 2;
             lease["NamespaceId"] = NamespaceId;

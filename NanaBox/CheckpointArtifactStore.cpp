@@ -139,8 +139,8 @@ void NanaBox::CheckpointArtifactStore::Validate(Json const& ledger)
     for(auto const& lease:ledger.at("ReferenceLeases"))
     {
         auto target=HcsNamespaceReferenceTarget::Parse(lease);
-        if(!target.NamespaceId.empty()&&ledger.at("ArtifactLedgerSchema")!=2&&ledger.at("ArtifactLedgerSchema")!=3)
-            throw winrt::hresult_access_denied(L"A scoped reference requires the scoped artifact-store schema.");
+        if(target.PersistentIdentity&&ledger.at("ArtifactLedgerSchema")!=2&&ledger.at("ArtifactLedgerSchema")!=3)
+            throw winrt::hresult_access_denied(L"An explicit identity reference requires artifact-store schema 2 or later.");
     }
     CheckpointMaintenance::Validate(ledger);
 }

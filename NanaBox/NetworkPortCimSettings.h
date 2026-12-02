@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "NetworkPortSettings.h"
 #include <optional>
@@ -27,6 +27,8 @@ namespace NanaBox
     inline std::vector<NetworkPortCimFeature> ToNetworkPortCimSettings(NetworkPortConfiguration const& Value)
     {
         ValidateNetworkPortSettings(Value);
+        if (Value.ProtectedNetwork.has_value() || Value.GuestDeviceNaming.has_value())
+            throw std::invalid_argument("ProtectedNetwork and GuestDeviceNaming require a VMMS-managed Hyper-V adapter; the owned HCN endpoint backend does not expose these operations");
         std::uint8_t Mirror = Value.PortMirroring == "Source" ? 2 : Value.PortMirroring == "Destination" ? 1 : 0;
         std::vector<NetworkPortCimFeature> Result;
         Result.push_back({"Msvm_EthernetSwitchPortSecuritySettingData", std::vector<NetworkPortCimProperty>{

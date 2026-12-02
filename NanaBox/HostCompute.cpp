@@ -1733,7 +1733,7 @@ function Describe-Devices($vm) {
         }
     }
     foreach ($disk in @(Get-VMHardDiskDrive -VM $vm)) {
-        [pscustomobject]@{Id=('Disk:'+[string]$disk.Id);Name=($disk.ControllerType.ToString()+':'+$disk.ControllerNumber+':'+$disk.ControllerLocation+' '+$disk.Path);Kind='Disk';Path=$disk.Path;ControllerType=[string]$disk.ControllerType;ControllerNumber=$disk.ControllerNumber;ControllerLocation=$disk.ControllerLocation;MinimumIOPS=$disk.MinimumIOPS;MaximumIOPS=$disk.MaximumIOPS}
+        [pscustomobject]@{Id=('Disk:'+[string]$disk.Id);Name=($disk.ControllerType.ToString()+':'+$disk.ControllerNumber+':'+$disk.ControllerLocation+' '+$disk.Path);Kind='Disk';Path=$disk.Path;ControllerType=[string]$disk.ControllerType;ControllerNumber=$disk.ControllerNumber;ControllerLocation=$disk.ControllerLocation;MinimumIOPS=$disk.MinimumIOPS;MaximumIOPS=$disk.MaximumIOPS;QoSPolicyID=[string]$disk.QoSPolicyID}
     }
     foreach ($dvd in @(Get-VMDvdDrive -VM $vm)) {
         [pscustomobject]@{Id=('Dvd:'+[string]$dvd.Id);Name=('DVD '+$dvd.ControllerNumber+':'+$dvd.ControllerLocation+' '+$dvd.Path);Kind='Dvd';Path=$dvd.Path;ControllerType=[string]$dvd.ControllerType;ControllerNumber=$dvd.ControllerNumber;ControllerLocation=$dvd.ControllerLocation}
@@ -1745,7 +1745,8 @@ function Describe-Devices($vm) {
         [pscustomobject]@{Id=('Service:'+$service.Name);Name=$service.Name;Kind='Service';Enabled=$service.Enabled;Status=$service.PrimaryStatusDescription}
     }
 }
-function VmDetails($vm) {
+)PS"
+        LR"PS(function VmDetails($vm) {
     $cpu = Get-VMProcessor -VM $vm
     $memory = Get-VMMemory -VM $vm
     $security = $null
@@ -1783,7 +1784,22 @@ function VmDetails($vm) {
             })
         } catch { $passthroughErrors += $_.Exception.Message }
     } else { $passthroughErrors += 'Discrete Device Assignment is unavailable on this Hyper-V version.' }
+    # Policy discovery is local to the policy manager; absence/failure is not an empty catalog.
+    $qosPolicies = @(); $qosError = ''; $qosDiscoverySupported = $false
+    $qosAssignmentSupported = (Get-Command Set-VMHardDiskDrive).Parameters.ContainsKey('QoSPolicyID')
+    if (Get-Command Get-StorageQosPolicy -ErrorAction SilentlyContinue) {
+        try {
+            $qosPolicies = @(Get-StorageQosPolicy -ErrorAction Stop | ForEach-Object {
+                [pscustomobject]@{Id=[string]$_.PolicyId;Name=[string]$_.Name;Description=[string]$_.Description;PolicyType=[string]$_.PolicyType;MinimumIOPS=[string]$_.MinimumIops;MaximumIOPS=[string]$_.MaximumIops}
+            })
+            $qosDiscoverySupported = $true
+        } catch { $qosError = $_.Exception.Message }
+    } else { $qosError = 'Storage QoS policy discovery is unavailable on this host.' }
     @{
+        StorageQosPolicies=$qosPolicies
+        StorageQosPolicyAssignmentSupported=$qosAssignmentSupported
+        StorageQosPolicyDiscoverySupported=$qosDiscoverySupported
+        StorageQosPolicyInventoryError=$qosError
         PhysicalDisks=$physicalDisks
         AssignableDevices=$assignableDevices
         PassthroughInventoryErrors=$passthroughErrors
@@ -1797,7 +1813,7 @@ function VmDetails($vm) {
         Memory=@{Startup=$memory.Startup; Minimum=$memory.Minimum; Maximum=$memory.Maximum; DynamicMemoryEnabled=$memory.DynamicMemoryEnabled; Buffer=$memory.Buffer; Priority=$memory.Priority}
         Checkpoints=@(Get-VMSnapshot -VM $vm | ForEach-Object { [pscustomobject]@{Id=[string]$_.Id; Name=$_.Name; CreationTime=[string]$_.CreationTime; ParentId=[string]$_.ParentSnapshotId; Type=[string]$_.SnapshotType} })
         Disks=@(Get-VMHardDiskDrive -VM $vm | Select-Object ControllerType,ControllerNumber,ControllerLocation,Path,DiskNumber)
-        NetworkAdapters=@(Get-VMNetworkAdapter -VM $vm | Select-Object Name,SwitchName,MacAddress,IPAddresses,Status)
+        NetworkAdapters=@(Get-VMNetworkAdapter -VM $vm | Select-Object Name,SwitchName,MacAddress,IPAddresses,Status,ClusterMonitored,DeviceNaming)
         IntegrationServices=@(Get-VMIntegrationService -VM $vm | Select-Object Name,Enabled,PrimaryStatusDescription,SecondaryStatusDescription)
         Replication=@(Get-VMReplication -VM $vm -ErrorAction SilentlyContinue | Select-Object ReplicationMode,ReplicationState,ReplicationHealth,PrimaryServer,ReplicaServer,ReplicaPort,AuthenticationType,FrequencySec,LastReplicationTime)
     }
@@ -2041,7 +2057,28 @@ try {
             'VmmsDiskQoS' {
                 $minimum = [uint64]$a.MinimumIOPS; $maximum = [uint64]$a.MaximumIOPS
                 if ($maximum -ne 0 -and $minimum -gt $maximum) { throw 'Minimum IOPS exceeds maximum IOPS.' }
-                Set-VMHardDiskDrive -VMHardDiskDrive (Select-Device @(Get-VMHardDiskDrive -VM $vm) $a.DeviceId Disk) -MinimumIOPS $minimum -MaximumIOPS $maximum -Confirm:$false | Out-Null
+                $disk = Select-Device @(Get-VMHardDiskDrive -VM $vm) $a.DeviceId Disk
+                $mode = if ($null -eq $a.PolicyMode) { 'Keep' } else { [string]$a.PolicyMode }
+                if ($mode -notin @('Keep','Clear','Select')) { throw 'Invalid Storage QoS policy mode.' }
+                if ($mode -ne 'Select' -and $null -ne $a.PSObject.Properties['QoSPolicyID']) { throw 'A policy ID requires Select mode.' }
+                $parameters = @{VMHardDiskDrive=$disk;Confirm=$false}
+                if ($mode -ne 'Keep') {
+                    if (!(Get-Command Set-VMHardDiskDrive).Parameters.ContainsKey('QoSPolicyID')) { throw 'Storage QoS policy assignment is unsupported on this Hyper-V host.' }
+                    $parameters.QoSPolicyID = $null
+                }
+                if ($mode -eq 'Select') {
+                    if ($minimum -ne 0 -or $maximum -ne 0) { throw 'Choose either a Storage QoS policy or per-disk IOPS limits; set both manual limits to zero for a policy.' }
+                    $policyId = [guid]::Empty
+                    if ($a.QoSPolicyID -isnot [string] -or ![guid]::TryParse($a.QoSPolicyID, [ref]$policyId) -or $policyId -eq [guid]::Empty) { throw 'Select a valid Storage QoS policy.' }
+                    if (!(Get-Command Get-StorageQosPolicy -ErrorAction SilentlyContinue)) { throw 'Storage QoS policy discovery is unavailable on this host.' }
+                    $policy = @(Get-StorageQosPolicy -PolicyId $policyId -ErrorAction Stop)
+                    if ($policy.Count -ne 1) { throw 'The selected Storage QoS policy is no longer available from the local policy manager.' }
+                    $parameters.QoSPolicyID = [string]$policyId
+                } elseif ($mode -eq 'Keep' -and $disk.QoSPolicyID -and [string]$disk.QoSPolicyID -ne [string][guid]::Empty) {
+                    throw 'This disk has a Storage QoS policy. Explicitly clear it before applying per-disk IOPS limits, or select a policy.'
+                }
+                if ($mode -ne 'Select') { $parameters.MinimumIOPS = $minimum; $parameters.MaximumIOPS = $maximum }
+                Set-VMHardDiskDrive @parameters | Out-Null
             }
             'VmmsDvdAdd' {
                 $type = if ($vm.Generation -eq 1) {'IDE'} else {'SCSI'}
@@ -2089,6 +2126,20 @@ try {
                 if ($vlan -lt 0 -or $vlan -gt 4094) { throw 'Invalid VLAN ID.' }
                 if ($vlan -eq 0) { Set-VMNetworkAdapterVlan -VMNetworkAdapter $nic -Untagged -Confirm:$false | Out-Null }
                 else { Set-VMNetworkAdapterVlan -VMNetworkAdapter $nic -Access -VlanId $vlan -Confirm:$false | Out-Null }
+            }
+            'VmmsNicFeatures' {
+                $nic = Select-Device @(Get-VMNetworkAdapter -VM $vm) $a.DeviceId Nic
+                $command = Get-Command Set-VMNetworkAdapter -ErrorAction Stop
+                foreach ($parameter in @('NotMonitoredInCluster','DeviceNaming')) {
+                    if (-not $command.Parameters.ContainsKey($parameter)) { throw "Unsupported host: Set-VMNetworkAdapter does not expose $parameter." }
+                }
+                if ($a.ProtectedNetwork -isnot [bool] -or $a.GuestDeviceNaming -isnot [bool]) { throw 'Network feature settings must be Boolean.' }
+                if ($null -eq $nic.ClusterMonitored -or $null -eq $nic.DeviceNaming) { throw 'Unsupported host: adapter does not expose cluster monitoring or guest device naming readback.' }
+                $naming = if ($a.GuestDeviceNaming) {'On'} else {'Off'}
+                Set-VMNetworkAdapter -VMNetworkAdapter $nic -NotMonitoredInCluster (-not $a.ProtectedNetwork) -DeviceNaming $naming -Confirm:$false -ErrorAction Stop | Out-Null
+                $updated = Select-Device @(Get-VMNetworkAdapter -VM $vm) $a.DeviceId Nic
+                if ($null -eq $updated.ClusterMonitored -or $null -eq $updated.DeviceNaming) { throw 'Host cannot read back cluster monitoring or guest device naming; refresh adapter state before retrying.' }
+                if ([bool]$updated.ClusterMonitored -ne $a.ProtectedNetwork -or [string]$updated.DeviceNaming -ne $naming) { throw 'Hyper-V network feature readback differs from the requested values.' }
             }
             'VmmsNicGuard' {
                 $nic = Select-Device @(Get-VMNetworkAdapter -VM $vm) $a.DeviceId Nic
@@ -2812,6 +2863,33 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
         return winrt::to_hstring(ExecuteHcnDiagnosticManagement(Data).dump());
     if(lower.starts_with(L"vmms")&&lower!=L"vmmslist"&&lower!=L"vmmsinspect"&&lower!=L"vmmsreferenceinventory")
         RequireCheckpointVmmsMutationAllowed();
+    if (Action == L"VmmsDiskQoS")
+    {
+        VmmsDiskQosSettings settings;
+        auto readIops = [&](char const* key) -> std::uint64_t {
+            auto const& value = Data.at(key);
+            if (!value.is_number_integer() || (!value.is_number_unsigned() && value.get<std::int64_t>() < 0))
+                throw winrt::hresult_invalid_argument(L"IOPS limits must be unsigned integers.");
+            return value.get<std::uint64_t>();
+        };
+        settings.MinimumIops = readIops("MinimumIOPS");
+        settings.MaximumIops = readIops("MaximumIOPS");
+        auto mode = Data.value("PolicyMode", std::string("Keep"));
+        if (mode == "Clear") settings.PolicyMode = VmmsDiskQosPolicyMode::Clear;
+        else if (mode == "Select") settings.PolicyMode = VmmsDiskQosPolicyMode::Select;
+        else if (mode != "Keep") throw winrt::hresult_invalid_argument(L"Invalid Storage QoS policy mode.");
+        if (settings.MaximumIops && settings.MinimumIops > settings.MaximumIops)
+            throw winrt::hresult_invalid_argument(L"Minimum IOPS exceeds maximum IOPS.");
+        if (settings.PolicyMode == VmmsDiskQosPolicyMode::Select)
+        {
+            settings.PolicyId = winrt::guid(winrt::to_hstring(Data.at("QoSPolicyID").get<std::string>()));
+            if (*settings.PolicyId == winrt::guid{} || settings.MinimumIops || settings.MaximumIops)
+                throw winrt::hresult_invalid_argument(L"Select a nonempty policy with both manual IOPS limits set to zero.");
+            Data["QoSPolicyID"] = winrt::to_string(winrt::to_hstring(*settings.PolicyId));
+        }
+        else if (Data.contains("QoSPolicyID"))
+            throw winrt::hresult_invalid_argument(L"A policy ID requires Select mode.");
+    }
     if(Action==L"VmmsDiskAttach")
     {
         auto path=Data.at("Path").get<std::string>();if(path.empty()||path.size()>131072||path.find('\0')!=path.npos)throw winrt::hresult_invalid_argument();

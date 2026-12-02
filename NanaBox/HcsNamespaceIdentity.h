@@ -11,6 +11,7 @@ namespace NanaBox
 struct HcsNamespaceIdentity
 {
     std::string NamespaceId, KernelId;
+    bool HasKernelId() const noexcept { return !KernelId.empty(); }
     bool Scoped() const noexcept
     {
         return !NamespaceId.empty();
@@ -19,23 +20,24 @@ struct HcsNamespaceIdentity
     {
         if (!value.is_object() || value.size() != 2 || !value.contains("NamespaceId") || !value.contains("KernelId"))
             throw winrt::hresult_invalid_argument(
-                L"A scoped HCS identity requires its namespace and persistent kernel identity.");
-        return {CanonicalNativeCheckpointId(value.at("NamespaceId").get<std::string>()),
+                L"An explicit HCS identity requires its naming scope and persistent kernel identity.");
+        auto scope = value.at("NamespaceId").get<std::string>();
+        return {scope.empty() ? std::string{} : CanonicalNativeCheckpointId(scope),
                 CanonicalNativeCheckpointId(value.at("KernelId").get<std::string>())};
     }
     void Validate() const
     {
         if (NamespaceId.empty() && KernelId.empty())
             return;
-        if (CanonicalNativeCheckpointId(NamespaceId) != NamespaceId ||
+        if ((!NamespaceId.empty() && CanonicalNativeCheckpointId(NamespaceId) != NamespaceId) ||
             CanonicalNativeCheckpointId(KernelId) != KernelId)
             throw winrt::hresult_invalid_argument(
-                L"HCS namespace identities must be complete canonical nonzero GUIDs.");
+                L"HCS identities require a canonical nonzero kernel GUID and an empty or canonical nonzero namespace GUID.");
     }
     nlohmann::json Describe() const
     {
         Validate();
-        if (!Scoped())
+        if (!HasKernelId())
             return nullptr;
         return {{"NamespaceId", NamespaceId}, {"KernelId", KernelId}};
     }
@@ -51,16 +53,17 @@ struct HcsNamespaceIdentity
     {
         return {CanonicalNativeCheckpointId(namespaceId), NewKernelId()};
     }
+    static HcsNamespaceIdentity CreateGlobal() { return {{}, NewKernelId()}; }
     void RegenerateForClone()
     {
         Validate();
-        if (Scoped())
+        if (HasKernelId())
             KernelId = NewKernelId();
     }
     std::string KernelName(std::string const &legacyName) const
     {
         Validate();
-        if (Scoped())
+        if (HasKernelId())
             return KernelId;
         if (legacyName.empty() || legacyName.size() > 4096 || legacyName.find('\0') != legacyName.npos)
             throw winrt::hresult_invalid_argument();

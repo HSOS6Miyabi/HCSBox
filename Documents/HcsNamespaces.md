@@ -6,9 +6,11 @@ Labels are stored in a protected machine-wide registry. Creating or forgetting a
 label does not create, delete, or stop an HCS VM. Namespace identifiers are HCS
 naming scopes, not Windows authorization boundaries.
 
-A scoped configuration uses NanaBox configuration version 6 and an explicit
-`HcsIdentity` containing `NamespaceId` and `KernelId`. Both identifiers are
-canonical nonzero GUIDs. The kernel ID is generated for the VM and remains
+An explicit persistent identity uses NanaBox configuration version 6 and an explicit
+`HcsIdentity` containing `NamespaceId` and `KernelId`. The kernel identifier is a
+canonical nonzero GUID; the namespace is either a canonical nonzero GUID or
+an empty string selecting the default namespace. The kernel ID is generated
+for the VM and remains
 unchanged when its friendly name changes. Publishing a new configuration from
 the settings editor regenerates its kernel identity; it does not reuse an
 editor's provisional identity. Configuration copying alone is not cloning:
@@ -52,3 +54,10 @@ it does not create an HCS instance. Real namespace creation, duplicate friendly
 names, rename/continuation, stopped-owner recovery, and reclamation remain host
 integration gates. They must be exercised only in isolated fixtures supported
 by the host, not by substituting a global fixture on an unsupported OS.
+
+Cold clones use a fresh namespace and kernel identity when a read-only scoped
+open probe proves not-found support. Missing exports, E_NOTIMPL, and
+ERROR_NOT_SUPPORTED select an explicit default-namespace identity with a new
+persistent kernel GUID before publication. Other probe errors fail the clone.
+An existing scoped identity is never rewritten or retried globally; stopped
+ownership still requires HCS_E_SYSTEM_NOT_FOUND in its persisted scope.

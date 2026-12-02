@@ -1,4 +1,4 @@
-// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 
 namespace
@@ -122,9 +122,13 @@ namespace
             if(plan)
             {
                 Json disks=Json::array();for(std::size_t index=0;index<configuration.ScsiDevices.size();++index)
-                {auto const& device=configuration.ScsiDevices[index];if(!device.Path.empty())disks.push_back({{"DeviceIndex",index},
-                    {"Source",winrt::to_string(ResolveCheckpointArtifactPath(device.Path,winrt::to_hstring(profile.at("WorkingDirectory").get<std::string>()).c_str()))},
-                    {"Kind",device.Type==ScsiDeviceType::VirtualDisk?"VirtualDisk":"OpticalImage"}});}
+                {
+                    auto const& device=configuration.ScsiDevices[index];if(device.Path.empty())continue;
+                    auto sourceDisk=ResolveCheckpointArtifactPath(device.Path,winrt::to_hstring(profile.at("WorkingDirectory").get<std::string>()).c_str());
+                    if(device.Type==ScsiDeviceType::VirtualDisk)HcsClone::RequireIndependentCloneDisk(QueryCheckpointDisk(sourceDisk));
+                    disks.push_back({{"DeviceIndex",index},{"Source",winrt::to_string(sourceDisk)},
+                        {"Kind",device.Type==ScsiDeviceType::VirtualDisk?"VirtualDisk":"OpticalImage"}});
+                }
                 CreateProtectedDirectory(operationRoot);
                 // Reopening the dialog must rediscover a pending operation,
                 // including one whose execution response was lost entirely.

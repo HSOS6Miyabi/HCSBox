@@ -55,6 +55,32 @@ class HcsNamespaceApi
     }
 
   public:
+    enum class ScopedOpenSupport { Available, Unsupported };
+    ScopedOpenSupport ProbeScopedOpenSupport() const
+    {
+        if (!ScopedCreate || !ScopedOpen || !ScopedEnumerate)
+            return ScopedOpenSupport::Unsupported;
+        // Exported entry points can be E_NOTIMPL stubs. Opening a fresh random
+        // identity is read-only; only an exact not-found result proves support.
+        HCS_SYSTEM system = nullptr;
+        auto scope = winrt::to_hstring(HcsNamespaceIdentity::NewKernelId());
+        auto kernel = winrt::to_hstring(HcsNamespaceIdentity::NewKernelId());
+        auto status = ScopedOpen(scope.c_str(), kernel.c_str(), GENERIC_ALL, &system);
+        if (system) ::HcsCloseComputeSystem(system);
+        if (status == E_NOTIMPL || status == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+            return ScopedOpenSupport::Unsupported;
+        if (status == HCS_E_SYSTEM_NOT_FOUND)
+            return ScopedOpenSupport::Available;
+        if (FAILED(status)) winrt::check_hresult(status);
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS),
+                                   L"The HCS namespace capability probe did not prove an absent identity.");
+    }
+    HcsNamespaceIdentity CreateCloneIdentity() const
+    {
+        if (ProbeScopedOpenSupport() == ScopedOpenSupport::Unsupported)
+            return HcsNamespaceIdentity::CreateGlobal();
+        return HcsNamespaceIdentity::Create(HcsNamespaceIdentity::NewKernelId());
+    }
     static HcsNamespaceApi &Instance()
     {
         // The fixed OS module stays pinned for system/operation lifetimes.

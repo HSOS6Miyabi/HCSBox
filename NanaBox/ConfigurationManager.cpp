@@ -1692,7 +1692,7 @@ std::string NanaBox::SerializeConfiguration(
 
     auto Normalized = Configuration;
     Normalized.HcsIdentity.Validate();
-    if (Normalized.HcsIdentity.Scoped()) Normalized.Version = 6;
+    if (Normalized.HcsIdentity.HasKernelId()) Normalized.Version = 6;
     if(Normalized.HasCheckpointSettings)
     {(void)NanaBox::SerializeCheckpointPolicy(Normalized.CheckpointSettings);Normalized.Version=(std::max)(Normalized.Version,5u);}
     (void)NanaBox::RequiredHcsOptionsSchemaMinor(Normalized);

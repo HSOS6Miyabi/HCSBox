@@ -35,7 +35,7 @@ inline void WriteHcsNamespaceConfiguration(nlohmann::json &configuration, HcsNam
     identity.Validate();
     if (!configuration.is_object())
         throw winrt::hresult_invalid_argument();
-    if (identity.Scoped())
+    if (identity.HasKernelId())
     {
         configuration["Version"] = (std::max)(configuration.value("Version", 1u), 6u);
         configuration["HcsIdentity"] = identity.Describe();
@@ -79,7 +79,7 @@ struct PersistedHcsTarget
 inline void RegenerateClonedHcsNamespaceConfiguration(nlohmann::json &configuration)
 {
     auto identity = ParseHcsNamespaceConfiguration(configuration);
-    if (identity.Scoped())
+    if (identity.HasKernelId())
     {
         identity.RegenerateForClone();
         WriteHcsNamespaceConfiguration(configuration, identity);
@@ -103,7 +103,7 @@ inline void RequireRuntimeHcsIdentity(Configuration const &configuration, nlohma
     if (status.contains("HcsIdentity") && !status.at("HcsIdentity").is_null())
         actual = HcsNamespaceIdentity::Parse(status.at("HcsIdentity"));
     if (!SameHcsNamespaceIdentity(configuration.HcsIdentity, actual) ||
-        (configuration.HcsIdentity.Scoped() && !status.contains("KernelId")) ||
+        (configuration.HcsIdentity.HasKernelId() && !status.contains("KernelId")) ||
         (status.contains("KernelId") &&
          status.at("KernelId") != configuration.HcsIdentity.KernelName(configuration.Name)))
         throw winrt::hresult_access_denied(

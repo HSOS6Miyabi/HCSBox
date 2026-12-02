@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <optional>
 
 #include <winrt/Windows.Foundation.h>
 
@@ -210,6 +211,15 @@ namespace NanaBox
         winrt::hstring Type;
         std::uint32_t Flags = 0;
         winrt::hstring Properties;
+    };
+
+    enum class VmmsDiskQosPolicyMode { Keep, Clear, Select };
+    struct VmmsDiskQosSettings
+    {
+        std::uint64_t MinimumIops = 0;
+        std::uint64_t MaximumIops = 0;
+        VmmsDiskQosPolicyMode PolicyMode = VmmsDiskQosPolicyMode::Keep;
+        std::optional<winrt::guid> PolicyId;
     };
 
     struct HostGpuInfo

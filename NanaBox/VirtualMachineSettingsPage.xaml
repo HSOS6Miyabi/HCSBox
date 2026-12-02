@@ -1621,6 +1621,7 @@
                 <ComboBoxItem x:Name="SettingsLabel191" x:Uid="/VirtualMachineSettingsPage/VmmsNicDisconnect" Tag="VmmsNicDisconnect" Content="Disconnect selected adapter" AutomationProperties.AutomationId="VmmsNicDisconnect" />
                 <ComboBoxItem x:Name="SettingsLabel192" x:Uid="/VirtualMachineSettingsPage/VmmsNicMac" Tag="VmmsNicMac" Content="Set selected adapter MAC address" AutomationProperties.AutomationId="VmmsNicMac" />
                 <ComboBoxItem x:Name="SettingsLabel193" x:Uid="/VirtualMachineSettingsPage/VmmsNicVlan" Tag="VmmsNicVlan" Content="Set selected adapter access VLAN" AutomationProperties.AutomationId="VmmsNicVlan" />
+                <ComboBoxItem x:Name="VmmsNicFeaturesAction" Tag="VmmsNicFeatures" Content="Set protected network and guest device naming" AutomationProperties.AutomationId="VmmsNicFeatures" />
                 <ComboBoxItem x:Name="SettingsLabel194" x:Uid="/VirtualMachineSettingsPage/VmmsNicGuard" Tag="VmmsNicGuard" Content="Set selected adapter network protection" AutomationProperties.AutomationId="VmmsNicGuard" />
                 <ComboBoxItem x:Name="SettingsLabel195" x:Uid="/VirtualMachineSettingsPage/VmmsIntegration" Tag="VmmsIntegration" Content="Set selected integration service" AutomationProperties.AutomationId="VmmsIntegration" />
                 <ComboBoxItem x:Name="SettingsLabel196" x:Uid="/VirtualMachineSettingsPage/VmmsSecureBoot" Tag="VmmsSecureBoot" Content="Set Secure Boot (Generation 2)" AutomationProperties.AutomationId="VmmsSecureBoot" />
@@ -1809,6 +1810,8 @@
                   <TextBox x:Name="VmmsControllerLocationTextBox" Text="0" InputScope="Number" AutomationProperties.AutomationId="VmmsControllerLocationTextBox"  Grid.Column="1" Width="100" VerticalAlignment="Center" />
                 </Grid>
               </StackPanel>
+                <ComboBox x:Name="VmmsDiskPolicyComboBox" Header="Storage QoS policy (local policy manager)" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="VmmsDiskPolicyComboBox" />
+                <TextBlock x:Name="VmmsDiskPolicyStatusTextBlock" TextWrapping="Wrap" AutomationProperties.AutomationId="VmmsDiskPolicyStatusTextBlock" />
                 <TextBox x:Name="VmmsDiskMinIopsTextBox" x:Uid="/VirtualMachineSettingsPage/VmmsDiskMinIopsTextBox" Header="Minimum IOPS" Text="0" InputScope="Number" AutomationProperties.AutomationId="VmmsDiskMinIopsTextBox" />
                 <TextBox x:Name="VmmsDiskMaxIopsTextBox" x:Uid="/VirtualMachineSettingsPage/VmmsDiskMaxIopsTextBox" Header="Maximum IOPS (0 = unlimited)" Text="0" InputScope="Number" AutomationProperties.AutomationId="VmmsDiskMaxIopsTextBox" />
                 <TextBox x:Name="VmmsNicMacTextBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicMacTextBox" Header="Static MAC address (empty = dynamic)" AutomationProperties.AutomationId="VmmsNicMacTextBox" />
@@ -1822,6 +1825,9 @@
               </StackPanel>
                 <CheckBox x:Name="VmmsNicDhcpGuardCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicDhcpGuardCheckBox" Content="DHCP guard" AutomationProperties.AutomationId="VmmsNicDhcpGuardCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
                 <CheckBox x:Name="VmmsNicRouterGuardCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicRouterGuardCheckBox" Content="Router guard" AutomationProperties.AutomationId="VmmsNicRouterGuardCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+                <CheckBox x:Name="VmmsNicProtectedCheckBox" Content="Protected network (cluster monitoring)" IsChecked="True" AutomationProperties.AutomationId="VmmsNicProtectedCheckBox" />
+                <CheckBox x:Name="VmmsNicGuestNamingCheckBox" Content="Enable guest device naming" AutomationProperties.AutomationId="VmmsNicGuestNamingCheckBox" />
+                <TextBlock x:Name="VmmsNicFeaturesNote" Text="Applies to the selected VMMS adapter. Protected network enables cluster monitoring. Guest device naming exposes the adapter name to supported guests; host-side rename is a separate operation. Older hosts without these parameters report unsupported before applying." TextWrapping="Wrap" />
                 <CheckBox x:Name="VmmsNicSpoofCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicSpoofCheckBox" Content="Allow MAC address spoofing" AutomationProperties.AutomationId="VmmsNicSpoofCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
                 <CheckBox x:Name="VmmsIntegrationEnabledCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsIntegrationEnabledCheckBox" Content="Enable selected integration service" AutomationProperties.AutomationId="VmmsIntegrationEnabledCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
                 <CheckBox x:Name="VmmsSecureBootCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsSecureBootCheckBox" Content="Enable Secure Boot" AutomationProperties.AutomationId="VmmsSecureBootCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />

@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 #include "GuestFilesystemAccess.h"
@@ -87,6 +88,9 @@ namespace NanaBox
         std::uint64_t MinimumBandwidth = 0; // Bits per second; zero means no reservation.
         std::uint64_t MaximumBandwidth = 0; // Bits per second; zero means unlimited.
         std::string PortMirroring = "None";
+        // VMMS-only overrides. Absence preserves existing host behavior.
+        std::optional<bool> ProtectedNetwork; // Inverse of NotMonitoredInCluster.
+        std::optional<bool> GuestDeviceNaming; // Set-VMNetworkAdapter DeviceNaming.
         bool AllowTeaming = false;
         bool VmqEnabled = true;
         std::uint32_t IpsecOffloadMaximumSecurityAssociation = 512; // Zero disables offload.

@@ -27,6 +27,15 @@ struct StorageResult
     bool Ready = false;
 };
 
+// Shared by the broker's read-only plan and the execution blueprint before
+// any creation intent/output. VHD1 consolidation has a separate identity model.
+inline void RequireIndependentCloneDisk(CheckpointDiskInformation const& information)
+{
+    if(information.StorageType!=VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+            L"Independent disk clones currently require VHDX. Legacy VHD remains supported by checkpoint consolidation.");
+}
+
 inline Json DescribeDisk(CheckpointDiskInformation const& value)
 {
     return {{"Identifier",winrt::to_string(::FromGuid(value.Identifier))},{"BackingIdentity",value.BackingIdentity},
@@ -196,7 +205,12 @@ inline StorageResult ExecuteStoppedCloneStorage(StorageRequest const& request,
             if(device.Type==ScsiDeviceType::VirtualDisk)
             {
                 auto info=QueryCheckpointDisk(path);
-                if(info.StorageType!=VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)reject("Only native VHDX virtual disks are supported for independent clone");
+                if(info.StorageType!=VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)
+                {
+                    journal["UnsupportedResource"]="Independent disk clones currently require VHDX";
+                    persist("RejectedUnsupportedResource");
+                }
+                RequireIndependentCloneDisk(info);
                 item["SourceInfo"]=DescribeDisk(info);
                 std::set<std::string> chain;winrt::guid expectedParent{};
                 for(auto current=path;;)
@@ -242,8 +256,8 @@ inline StorageResult ExecuteStoppedCloneStorage(StorageRequest const& request,
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"A source disk chain or guest state changed after clone interruption.");
             result.Configuration=DeserializeConfiguration(journal.at("TargetConfiguration").dump());
             auto const& identity=result.Configuration.HcsIdentity;
-            if(result.Configuration.Name!=request.TargetName||!identity.Scoped()||
-                identity.NamespaceId==original.HcsIdentity.NamespaceId||
+            if(result.Configuration.Name!=request.TargetName||!identity.HasKernelId()||
+                (identity.Scoped()&&identity.NamespaceId==original.HcsIdentity.NamespaceId)||
                 identity.KernelId==original.HcsIdentity.KernelName(original.Name)||
                 !result.Configuration.SaveStateFile.empty())
                 throw winrt::hresult_access_denied(L"The recovered clone no longer has an independent HCS identity.");
@@ -252,7 +266,7 @@ inline StorageResult ExecuteStoppedCloneStorage(StorageRequest const& request,
         {
             result.Configuration=original;auto& target=result.Configuration;
             target.Name=request.TargetName;
-            target.HcsIdentity=HcsNamespaceIdentity::Create(HcsNamespaceIdentity::NewKernelId());
+            target.HcsIdentity=HcsNamespaceApi::Instance().CreateCloneIdentity();
             target.ChipsetInformation.UUID=HcsNamespaceIdentity::NewKernelId();
             target.ChipsetInformation.SerialNumber=target.HcsIdentity.KernelId;
             auto stateName=std::wstring(winrt::to_hstring(target.HcsIdentity.KernelId).c_str());

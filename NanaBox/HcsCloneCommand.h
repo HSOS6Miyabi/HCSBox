@@ -35,7 +35,13 @@ inline int RunHcsCloneCommand(std::wstring const& requestPath,std::wstring const
         if(action!="HcsClone"&&action!="HcsCloneStatus"&&action!="CloneStopped"&&action!="CloneStoppedPlan")throw winrt::hresult_invalid_argument(L"Select a typed HCS clone service action.");
         result=ExecuteRuntimeServiceAction(request);
         if(!result.value("Success",false))
-        {code=static_cast<int>(result.value("HResult",static_cast<std::uint32_t>(E_FAIL)));if(!code)code=static_cast<int>(E_FAIL);}
+        {
+            // The stopped-source broker retains its native HRESULT in Error;
+            // owner-queue failures use HResult. Preserve either diagnostic.
+            auto status=result.contains("HResult")?result.at("HResult"):result.value("Error",Json(E_FAIL));
+            code=status.is_number_integer()?static_cast<int>(status.get<std::int32_t>()):static_cast<int>(E_FAIL);
+            if(!code)code=static_cast<int>(E_FAIL);
+        }
     }
     catch(winrt::hresult_error const& error)
     {code=static_cast<int>(error.code());result={{"Version",1},{"Success",false},{"HResult",static_cast<std::uint32_t>(error.code())},{"Error",winrt::to_string(error.message())}};}

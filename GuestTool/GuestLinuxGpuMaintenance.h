@@ -9,6 +9,7 @@ namespace NanaBox::GpuDeployment
 {
 class LinuxPackageMaintenance
 {
+    friend struct LinuxPackageMaintenanceTestAccess;
     using Store = LinuxPackageStore;
     using Fd = Store::Fd;
     using Json = nlohmann::json;
@@ -263,6 +264,59 @@ class LinuxPackageMaintenance
         result["ControlRevision"] = Revision(store.Directory.Value);
         result["PackageFilesDeleted"] = false;
         return result;
+    }
+  private:
+    using ReferenceObserver = std::function<GpuReferenceReport(std::set<GpuFileIdentity>, std::set<int>)>;
+    // Descriptor-only fixture seam; public callers always open the protected
+    // owned store and invoke the real /proc census under the shared lock.
+    static Json CensusAt(int packagesDirectory, std::string const &id, std::string const &revision,
+                         unsigned budgetMilliseconds, ReferenceObserver const &observe)
+    {
+        if (!Id(id) || revision.size() != 64 || revision.find_first_not_of("0123456789abcdef") != revision.npos ||
+            !budgetMilliseconds || budgetMilliseconds > 30000 || !observe)
+            throw std::runtime_error("Select a package from the current GPU installation inventory");
+        auto directory = Store::Child(packagesDirectory, id);
+        auto manifest = Store::ReadManifest(directory.Value);
+        if (manifest.Id != id || Digest(manifest.Describe().dump()) != revision)
+            throw std::runtime_error("GPU package metadata changed; refresh before reference observation");
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMilliseconds);
+        std::set<GpuFileIdentity> identities;
+        std::set<int> pins;
+        std::vector<Fd> files;
+        for (auto const &file : manifest.Files)
+        {
+            Store::Transfer(directory.Value, -1, file, false, [deadline]() {
+                if (std::chrono::steady_clock::now() >= deadline)
+                    throw std::runtime_error("GPU package verification exceeded its reference-observation budget");
+            });
+            auto parent = Store::RelativeParent(directory.Value, file.Name, false);
+            auto opened = Store::FileAt(parent.Value, file.Name.substr(file.Name.find_last_of('/') + 1));
+            identities.insert(GpuFileIdentity::From(Store::Protected(opened.Value, false)));
+            pins.insert(opened.Value);
+            files.push_back(std::move(opened));
+        }
+        auto observed = observe(std::move(identities), std::move(pins));
+        if (Digest(Store::ReadManifest(directory.Value).Describe().dump()) != revision)
+            throw std::runtime_error("GPU package metadata changed during reference observation");
+        return {{"Version", 1}, {"Success", true}, {"ReadOnly", true}, {"PackageId", id},
+                {"ManifestRevision", revision}, {"FileHashesVerified", true},
+                {"FilesVerified", manifest.Files.size()}, {"ReferenceObservation", observed.Describe()},
+                {"PackageFilesDeleted", false}, {"ProjectionFilesDeleted", false},
+                {"GuestAbiCompatibilityVerified", false}, {"GpuWorkloadTested", false}};
+    }
+  public:
+    static Json Census(std::string const &id, std::string const &revision, unsigned budgetMilliseconds = 15000)
+    {
+        if (!Id(id) || revision.size() != 64 || revision.find_first_not_of("0123456789abcdef") != revision.npos ||
+            !budgetMilliseconds || budgetMilliseconds > 30000)
+            throw std::runtime_error("Select a package from the current GPU installation inventory");
+        // Shared ownership lock: observation never creates a store or changes
+        // registration, package files, projections or other processes.
+        LinuxPackageMaintenance view;
+        return CensusAt(view.Packages.Value, id, revision, budgetMilliseconds,
+            [](std::set<GpuFileIdentity> identities, std::set<int> pins) {
+                return GpuReferenceCensus(std::move(identities), std::move(pins)).Collect();
+            });
     }
     static Json VerifyActive()
     {

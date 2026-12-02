@@ -777,10 +777,12 @@ namespace
                     else
                     {
                         if(boot.empty()||settings.at("ExpectedBootId")!=boot)GuestFail("The guest boot changed; refresh GPU package status");
-                        if(action=="Verify")
+                        if(action=="Verify"||action=="Census")
                         {
                             Fields(settings,{"ExpectedBootId","PackageId","ManifestRevision"});
-                            result=NanaBox::GpuDeployment::LinuxPackageMaintenance::Verify(settings.at("PackageId").get<std::string>(),settings.at("ManifestRevision").get<std::string>());
+                            auto id=settings.at("PackageId").get<std::string>(),revision=settings.at("ManifestRevision").get<std::string>();
+                            result=action=="Census"?NanaBox::GpuDeployment::LinuxPackageMaintenance::Census(id,revision):
+                                NanaBox::GpuDeployment::LinuxPackageMaintenance::Verify(id,revision);
                         }
                         else if(action=="Recover"||action=="Deactivate"||action=="Rollback"||action=="RetireProjection")
                         {
@@ -1343,6 +1345,11 @@ int main(int argc, char** argv)
             {
                 if(argc!=2||i!=1)GuestFail("GPU package status takes no additional arguments");
                 std::cout<<NanaBox::GpuDeployment::LinuxPackageMaintenance::Query().dump(2)<<'\n';return 0;
+            }
+            if(arg=="--gpu-package-reference-census")
+            {
+                if(argc!=4||i!=1)GuestFail("Use --gpu-package-reference-census PACKAGE_ID MANIFEST_REVISION from current package status");
+                std::cout<<NanaBox::GpuDeployment::LinuxPackageMaintenance::Census(argv[2],argv[3]).dump(2)<<'\n';return 0;
             }
             if(arg=="--verify-active-gpu-package")
             {

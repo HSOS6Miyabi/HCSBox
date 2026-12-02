@@ -117,6 +117,8 @@ func localName(name string) (string, error) {
 }
 
 type node struct {
+	session *atomicRenameSession
+	control *atomicRenameControl
 	templatefs.NoopFile
 	owner    *export
 	name     string           // Relative to owner.root, never a host path.
@@ -132,9 +134,16 @@ type node struct {
 var _ p9.File = (*node)(nil)
 
 func (n *node) clone() *node {
-	return &node{owner: n.owner, name: n.name, children: n.children, qid: n.qid}
+	out := &node{owner: n.owner, name: n.name, children: n.children, qid: n.qid, session: n.session}
+	if n.control != nil {
+		out.control = &atomicRenameControl{session: n.control.session}
+	}
+	return out
 }
 func (n *node) info() (p9.QID, os.FileInfo, error) {
+	if n.control != nil {
+		return n.qid, nil, nil
+	}
 	if n.children != nil {
 		return n.qid, nil, nil
 	}
@@ -161,6 +170,9 @@ func (n *node) Walk(names []string) ([]p9.QID, p9.File, error) {
 	current := n.clone()
 	qids := make([]p9.QID, 0, len(names))
 	for _, name := range names {
+		if current.control != nil {
+			return nil, nil, linux.ENOTDIR
+		}
 		_, fi, err := current.info()
 		if err != nil {
 			return nil, nil, err
@@ -179,7 +191,7 @@ func (n *node) Walk(names []string) ([]p9.QID, p9.File, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			current = &node{owner: current.owner, name: path.Join(current.name, part)}
+			current = &node{owner: current.owner, name: path.Join(current.name, part), session: current.session}
 		}
 		qid, _, err := current.info()
 		if err != nil {
@@ -197,6 +209,9 @@ func (n *node) GetAttr(req p9.AttrMask) (p9.QID, p9.AttrMask, p9.Attr, error) {
 		return q, p9.AttrMask{}, p9.Attr{}, err
 	}
 	valid := p9.AttrMask{Mode: true, NLink: true, Size: true, UID: true, GID: true, MTime: true, CTime: true, ATime: true, Blocks: true, INo: true}
+	if n.control != nil {
+		return q, valid, p9.Attr{Mode: p9.ModeRegular | 0600, NLink: 1, Size: 16, BlockSize: 4096}, nil
+	}
 	if fi == nil {
 		return q, valid, p9.Attr{Mode: p9.ModeDirectory | 0555, NLink: 1, BlockSize: 4096}, nil
 	}
@@ -212,6 +227,9 @@ func (n *node) GetAttr(req p9.AttrMask) (p9.QID, p9.AttrMask, p9.Attr, error) {
 func (n *node) Open(mode p9.OpenFlags) (p9.QID, uint32, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.control != nil {
+		return n.control.open(mode, n.qid)
+	}
 	if n.file != nil {
 		return p9.QID{}, 0, linux.EBUSY
 	}
@@ -271,6 +289,9 @@ func (n *node) Open(mode p9.OpenFlags) (p9.QID, uint32, error) {
 func (n *node) Close() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.control != nil {
+		return n.control.close()
+	}
 	n.entries = nil
 	if n.file != nil {
 		err := n.file.Close()
@@ -282,6 +303,9 @@ func (n *node) Close() error {
 func (n *node) ReadAt(p []byte, offset int64) (int, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.control != nil {
+		return n.control.read(p, offset)
+	}
 	if n.file == nil {
 		return 0, linux.EBADF
 	}
@@ -293,6 +317,9 @@ func (n *node) ReadAt(p []byte, offset int64) (int, error) {
 func (n *node) WriteAt(p []byte, offset int64) (int, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.control != nil {
+		return n.control.writeFrame(p, offset)
+	}
 	if n.owner == nil || !n.owner.writable {
 		return 0, linux.EROFS
 	}
@@ -316,6 +343,9 @@ func (n *node) FSync() error {
 	return n.file.Sync()
 }
 func (n *node) Readdir(offset uint64, count uint32) (p9.Dirents, error) {
+	if n.control != nil {
+		return nil, linux.ENOTDIR
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !n.loaded {
@@ -410,7 +440,7 @@ func (n *node) Create(name string, mode p9.OpenFlags, perm p9.FileMode, _ p9.UID
 	if err != nil {
 		return nil, p9.QID{}, 0, err
 	}
-	out := &node{owner: n.owner, name: child, file: f, writing: access != 0}
+	out := &node{owner: n.owner, name: child, file: f, writing: access != 0, session: n.session}
 	q, _, err := out.info()
 	if err != nil {
 		out.Close()
@@ -429,7 +459,7 @@ func (n *node) Mkdir(name string, perm p9.FileMode, _ p9.UID, _ p9.GID) (p9.QID,
 	if err = n.owner.root.Mkdir(child, fs.FileMode(perm)&0777); err != nil {
 		return p9.QID{}, err
 	}
-	out := &node{owner: n.owner, name: child}
+	out := &node{owner: n.owner, name: child, session: n.session}
 	q, _, err := out.info()
 	return q, err
 }
@@ -457,11 +487,20 @@ func (n *node) UnlinkAt(name string, flags uint32) error {
 	return n.owner.root.Remove(child)
 }
 func (n *node) RenameAt(old string, target p9.File, new string) error {
+	if n.session != nil {
+		defer n.session.discard()
+	}
+	if targetNode, ok := target.(*node); ok && targetNode.session != nil && targetNode.session != n.session {
+		defer targetNode.session.discard()
+	}
 	if err := n.mutable(); err != nil {
 		return err
 	}
 	other, ok := target.(*node)
 	if !ok || other.owner != n.owner {
+		return linux.EXDEV
+	}
+	if n.session != other.session {
 		return linux.EXDEV
 	}
 	a, err := n.childName(old)
@@ -471,6 +510,22 @@ func (n *node) RenameAt(old string, target p9.File, new string) error {
 	b, err := other.childName(new)
 	if err != nil {
 		return err
+	}
+	// Consume even mismatched intents. Never silently downgrade an armed
+	// operation to replacement semantics. Keep p9's normal rename handler.
+	oldLeaf, newLeaf := path.Base(a), path.Base(b)
+	if n.session != nil {
+		atomic, err := n.session.consume(n, oldLeaf, other, newLeaf)
+		if err != nil {
+			return err
+		}
+		if atomic {
+			return atomicRenamePaths(n.owner, n.name, oldLeaf, other.name, newLeaf)
+		}
+	} else if other.session != nil {
+		if _, err := other.session.consume(n, oldLeaf, other, newLeaf); err != nil {
+			return err
+		}
 	}
 	return n.owner.root.Rename(a, b)
 }
@@ -499,29 +554,47 @@ func (n *node) SetAttr(mask p9.SetAttrMask, attr p9.SetAttr) error {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if mask.Size {
-		var f *os.File
+	// Pin one object for the whole request. In particular, never reopen the
+	// old pathname when this FID already owns the replaced/unlinked object.
+	if !mask.Size && !mask.Permissions && !mask.ATime && !mask.MTime {
+		return nil
+	}
+	f := n.file
+	if f != nil && mask.Size && !n.writing {
+		return linux.EBADF
+	}
+	if f == nil {
 		var err error
-		if n.file != nil && n.writing {
-			f = n.file
-		} else {
-			f, err = n.owner.root.OpenFile(n.name, os.O_WRONLY|extraOpenFlags(), 0)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
+		flags := os.O_RDONLY
+		if mask.Size {
+			flags = os.O_WRONLY
 		}
-		if err = f.Truncate(int64(attr.Size)); err != nil {
+		f, err = n.owner.root.OpenFile(n.name, flags|extraOpenFlags(), 0)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+	}
+	if mask.Size {
+		if err := f.Truncate(int64(attr.Size)); err != nil {
 			return err
 		}
 	}
+	if mask.Permissions || mask.ATime || mask.MTime {
+		metadata, closeMetadata, err := metadataHandle(f)
+		if err != nil {
+			return err
+		}
+		defer closeMetadata()
+		f = metadata
+	}
 	if mask.Permissions {
-		if err := n.owner.root.Chmod(n.name, fs.FileMode(attr.Permissions)&0777); err != nil {
+		if err := f.Chmod(fs.FileMode(attr.Permissions) & 0777); err != nil {
 			return err
 		}
 	}
 	if mask.ATime || mask.MTime {
-		fi, err := n.owner.root.Stat(n.name)
+		fi, err := f.Stat()
 		if err != nil {
 			return err
 		}
@@ -539,7 +612,7 @@ func (n *node) SetAttr(mask p9.SetAttrMask, attr p9.SetAttr) error {
 				mt = time.Unix(int64(attr.MTimeSeconds), int64(attr.MTimeNanoSeconds))
 			}
 		}
-		return n.owner.root.Chtimes(n.name, at, mt)
+		return handleChtimes(f, at, mt)
 	}
 	return nil
 }
@@ -552,7 +625,7 @@ func (n *node) StatFS() (p9.FSStat, error) {
 
 type attacher struct{ root *node }
 
-func (a *attacher) Attach() (p9.File, error) { return a.root.clone(), nil }
+func (a *attacher) Attach() (p9.File, error) { return atomicAttachment(a.root.children["root"]), nil }
 
 func (n *node) Remove() error {
 	if err := n.mutable(); err != nil {

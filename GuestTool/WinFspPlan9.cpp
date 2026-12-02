@@ -515,6 +515,8 @@ namespace
     }
     int Unlink(char const* path){return Remove(path,false);}
     int Rmdir(char const* path){return Remove(path,true);}
+    int RenameNoReplace(char const* oldPath,char const* newPath)
+    {return Guard([&]{Ctx().Mutable();Ctx().P9.RenameNoReplace(oldPath,newPath);return 0;});}
     int Rename(char const* oldPath,char const* newPath)
     {return Guard([&]{Ctx().Mutable();auto a=Parent(oldPath);auto b=Parent(newPath);Ctx().P9.Rename(a.first,a.second,b.first,b.second);return 0;});}
     int Truncate(char const* path,fuse_off_t length)
@@ -546,26 +548,33 @@ namespace
             Ctx().P9.Setattr(file.Id,9,mode,0);return 0;
         });
     }
+    int Fchmod(fuse_file_info* fi,fuse_mode_t mode)
+    {return Guard([&]{Ctx().Mutable();Ctx().P9.Setattr(File(fi).Id,1,mode&0777u);return 0;});}
+    void ApplyTimes(Client::Fid const& fid,fuse_timespec const times[2])
+    {
+        if(!times){Ctx().P9.Setattr(fid,0x30);return;}
+        std::uint32_t flags=0;std::uint64_t seconds[2]{},nanos[2]{};
+        for(unsigned i=0;i<2;++i)
+        {
+            auto nsec=times[i].tv_nsec;
+            if(nsec==1073741822)continue;
+            flags|=i?0x20:0x10;
+            if(nsec==1073741823)continue;
+            if(times[i].tv_sec<0||nsec<0||nsec>=1000000000)throw RemoteError(22);
+            flags|=i?0x100:0x80;
+            seconds[i]=static_cast<std::uint64_t>(times[i].tv_sec);nanos[i]=static_cast<std::uint64_t>(nsec);
+        }
+        if(flags)Ctx().P9.Setattr(fid,flags,0,0,seconds[0],nanos[0],seconds[1],nanos[1]);
+    }
+    int Futimens(fuse_file_info* fi,fuse_timespec const times[2])
+    {return Guard([&]{Ctx().Mutable();ApplyTimes(File(fi).Id,times);return 0;});}
     int Chmod(char const* path,fuse_mode_t mode)
     {return Guard([&]{Ctx().Mutable();auto f=Ctx().P9.Walk(Path(path));Ctx().P9.Setattr(f,1,mode&0777u);return 0;});}
     int Utimens(char const* path,fuse_timespec const times[2])
     {
         return Guard([&]{
             Ctx().Mutable();auto f=Ctx().P9.Walk(Path(path));
-            if(!times){Ctx().P9.Setattr(f,0x30);return 0;}
-            std::uint32_t flags=0;std::uint64_t seconds[2]{},nanos[2]{};
-            for(unsigned i=0;i<2;++i)
-            {
-                // POSIX UTIME_OMIT and UTIME_NOW (nanosecond sentinel values).
-                auto nsec=times[i].tv_nsec;
-                if(nsec==1073741822)continue;
-                flags|=i?0x20:0x10;
-                if(nsec==1073741823)continue;
-                if(times[i].tv_sec<0||nsec<0||nsec>=1000000000)throw RemoteError(22);
-                flags|=i?0x100:0x80;
-                seconds[i]=static_cast<std::uint64_t>(times[i].tv_sec);nanos[i]=static_cast<std::uint64_t>(nsec);
-            }
-            if(flags)Ctx().P9.Setattr(f,flags,0,0,seconds[0],nanos[0],seconds[1],nanos[1]);
+            ApplyTimes(f,times);
             return 0;
         });
     }
@@ -862,7 +871,7 @@ int wmain(int argc,wchar_t** argv)
         Context ctx(static_cast<unsigned>(port),loopback,readOnly,stopEvent,busyEvent,guest?&runtime:nullptr,trace,brokerEndpoint,Wide(volumeAlias),readyEvent);
         startupPhase=6;
         ctx.Wire.Stage("attach");
-        ctx.P9.Connect(share);
+        ctx.P9.Connect(share,!ctx.HcsServer);
         startupPhase=7;
         ctx.Wire.Stage("root-metadata");
         {auto root=ctx.P9.Walk("/");auto a=ctx.P9.Getattr(root);if(!Directory(a))throw ProtocolError("9P root is not a directory");ctx.Gid=a.Gid;}

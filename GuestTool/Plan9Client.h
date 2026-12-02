@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <exception>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -170,6 +171,9 @@ namespace NanaBox::P9
     private:
         Exchange Transport;
         std::mutex Lock;
+        std::mutex RenameLock;
+        Fid Root,AtomicControl;
+        bool AtomicRename=false;
         std::uint32_t FrameSize=MaximumFrame;
         std::uint32_t NextFid=2;
         std::uint16_t NextTag=0;
@@ -247,10 +251,10 @@ namespace NanaBox::P9
         }
     public:
         explicit Client(Exchange exchange,bool hcsFlush=false):Transport(std::move(exchange)),HcsFlush(hcsFlush){}
-        ~Client(){if(Attached)Clunk(1);}
+        ~Client(){AtomicControl.Reset();Root.Reset();if(Attached)Clunk(1);}
         Client(Client const&)=delete;
         Client& operator=(Client const&)=delete;
-        void Connect(std::string_view name)
+        void Connect(std::string_view name,bool negotiateAtomicRename=false)
         {
             if(Attached)throw ProtocolError("9P client is already attached");
             auto version=Call(100,Writer().U32(MaximumFrame).String("9P2000.L"));
@@ -258,15 +262,42 @@ namespace NanaBox::P9
             auto protocol=version.String();version.End();
             if(size<256||size>MaximumFrame||protocol!="9P2000.L")throw ProtocolError("9P2000.L negotiation failed");
             FrameSize=size;
-            auto attach=Call(104,Writer().U32(1).U32(NoFid).String("").String(name).U32(NoFid));
-            (void)ReadQid(attach);attach.End();Attached=true;
+            bool extension=false;
+            if(negotiateAtomicRename&&name=="root")
+            {
+                try
+                {
+                    auto attach=Call(104,Writer().U32(1).U32(NoFid).String("").String("nanabox-atomic-v1").U32(NoFid));
+                    (void)ReadQid(attach);attach.End();Attached=true;extension=true;
+                }
+                catch(RemoteError const& error)
+                {
+                    if(error.Number!=2&&error.Number!=95)throw;
+                }
+            }
+            if(!extension)
+            {
+                auto attach=Call(104,Writer().U32(1).U32(NoFid).String("").String(name).U32(NoFid));
+                (void)ReadQid(attach);attach.End();Attached=true;
+            }
+            else
+            {
+                Root=WalkPart(1,std::vector<std::string>{"root"},0,1);
+                AtomicControl=WalkPart(1,std::vector<std::string>{"control"},0,1);
+                Open(AtomicControl,2);
+                std::uint8_t capability[16]{};
+                if(Read(AtomicControl,0,capability,sizeof(capability))!=sizeof(capability)||
+                    std::memcmp(capability,"NBRNAM01\x01\x00\x00\x00\x01\x00\x00\x00",16))
+                    throw ProtocolError("Invalid atomic rename capability");
+                AtomicRename=true;
+            }
         }
         Fid Walk(std::vector<std::string> const& parts)
         {
             if(!Attached)throw ProtocolError("9P client is not attached");
             for(auto const& part:parts)if(!Component(part))throw RemoteError(22);
             Fid current;
-            auto source=std::uint32_t(1);
+            auto source=Root.Owner?Number(Root):std::uint32_t(1);
             for(std::size_t start=0;;)
             {
                 auto count=std::min<std::size_t>(16,parts.size()-start);
@@ -331,8 +362,47 @@ namespace NanaBox::P9
         }
         void Rename(Fid const& oldParent,std::string_view oldName,Fid const& newParent,std::string_view newName)
         {
+            std::lock_guard<std::mutex> sequence(RenameLock);
             if(!Component(oldName)||!Component(newName))throw RemoteError(22);
             Call(74,Writer().U32(Number(oldParent)).String(oldName).U32(Number(newParent)).String(newName)).End();
+        }
+        bool SupportsAtomicRename() const {return AtomicRename;}
+        void RenameNoReplace(std::string_view oldPath,std::string_view newPath)
+        {
+            std::lock_guard<std::mutex> sequence(RenameLock);
+            if(!AtomicRename)throw RemoteError(95);
+            auto oldParts=Components(oldPath),newParts=Components(newPath);
+            if(oldParts.empty()||newParts.empty())throw RemoteError(16);
+            auto oldName=oldParts.back(),newName=newParts.back();oldParts.pop_back();newParts.pop_back();
+            auto oldParent=Walk(oldParts),newParent=Walk(newParts);
+            auto parentPath=[](std::vector<std::string> const& parts)
+            {std::string path;for(auto const& part:parts){path+='/';path+=part;}return path.empty()?std::string("/"):path;};
+            Writer arm;arm.Raw("NBRNAM01",8).U32(1).String(parentPath(oldParts)).String(oldName).String(parentPath(newParts)).String(newName);
+            if(arm.Data.size()>65536||arm.Data.size()>Limit(AtomicControl))throw RemoteError(36);
+            auto control=[&](Writer const& payload)
+            {
+                auto reply=Call(118,Writer().U32(Number(AtomicControl)).U64(0).U32(static_cast<std::uint32_t>(payload.Data.size()))
+                    .Raw(payload.Data.data(),payload.Data.size()));
+                auto count=reply.U32();reply.End();
+                if(count!=payload.Data.size())throw ProtocolError("Partial atomic rename control frame");
+            };
+            auto clear=[&]{control(Writer().Raw("NBRNAM01",8).U32(2));};
+            std::exception_ptr failure;
+            try
+            {
+                control(arm);
+                Call(74,Writer().U32(Number(oldParent)).String(oldName).U32(Number(newParent)).String(newName)).End();
+            }
+            catch(...){failure=std::current_exception();}
+            // The p9 handler may reject before RenameAt or short-circuit a
+            // same-name rename. Always clear before any following operation.
+            try{clear();}
+            catch(...)
+            {
+                std::lock_guard<std::mutex> lock(Lock);Failed=true;
+                throw ProtocolError("Cannot clear atomic rename state; connection is unusable");
+            }
+            if(failure)std::rethrow_exception(failure);
         }
         std::size_t Read(Fid const& f,std::uint64_t offset,void* buffer,std::size_t size)
         {

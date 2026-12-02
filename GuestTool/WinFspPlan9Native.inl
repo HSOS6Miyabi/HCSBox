@@ -9,6 +9,7 @@ class NativePlan9Filesystem
         fuse_file_info Handle{};
         void* DirectoryBuffer=nullptr;
         bool Directory=false;
+        bool Detached=false; // The original open object has lost this namespace entry.
     };
     Context& State;
     FSP_FILE_SYSTEM* Filesystem=nullptr;
@@ -229,13 +230,13 @@ class NativePlan9Filesystem
             {
                 fuse_stat stats{};Require(Fgetattr(nullptr,&stats,&file.Handle));auto mode=stats.st_mode&0777u;
                 if(attributes&FILE_ATTRIBUTE_READONLY)mode&=~0222u;else mode|=0200u;
-                Require(Chmod(file.Name.c_str(),mode));
+                Require(Fchmod(&file.Handle,mode));
             }
             if(accessTime||writeTime)
             {
                 fuse_timespec times[2]{};for(auto& time:times)time.tv_nsec=1073741822;
                 if(accessTime)times[0]=PosixTime(accessTime);if(writeTime)times[1]=PosixTime(writeTime);
-                Require(Utimens(file.Name.c_str(),times));
+                Require(Futimens(&file.Handle,times));
             }
             Describe(file,info);return 0;
         });
@@ -262,7 +263,9 @@ class NativePlan9Filesystem
         (void)Call(fs,[&](auto& owner)->NTSTATUS
         {
             auto& file=File(context);
-            if(flags&FspCleanupDelete)Require(file.Directory?Rmdir(file.Name.c_str()):Unlink(file.Name.c_str()));
+            // A replaced target still owns its old FID/OS handle. Its Name
+            // now belongs to the source, and must never be used for cleanup.
+            if((flags&FspCleanupDelete)&&!file.Detached)Require(file.Directory?Rmdir(file.Name.c_str()):Unlink(file.Name.c_str()));
             else if(!owner.State.ReadOnly)Require(Flush(nullptr,&file.Handle));return 0;
         });
     }
@@ -280,18 +283,18 @@ class NativePlan9Filesystem
         {
             owner.State.Mutable();auto source=Name(from),target=Name(to);if(source==target)return 0;
             if(source=="/"||target=="/")throw RemoteError(16);
-            if(!replace)
-            {
-                fuse_stat existing{};auto status=Getattr(target.c_str(),&existing);
-                if(!status)return FspNtStatusFromWin32(ERROR_ALREADY_EXISTS);if(status!=-ENOENT)Require(status);
-            }
-            // Prepare all names before changing the guest. Host requests are
-            // serialized; standard 9P rename has POSIX replacement semantics.
+            // Prepare all names before changing the guest. No-replace is an
+            // OS-atomic server operation, including concurrent guest creates.
             std::vector<std::pair<FileState*,std::string>> updates;
-            for(auto file:owner.Files)if(file->Name==source||
-                (file->Name.size()>source.size()&&file->Name.compare(0,source.size(),source)==0&&file->Name[source.size()]=='/'))
+            std::vector<FileState*> detached;
+            if(replace)for(auto file:owner.Files)if(!file->Detached&&(file->Name==target||
+                (file->Name.size()>target.size()&&file->Name.compare(0,target.size(),target)==0&&file->Name[target.size()]=='/')))
+                detached.push_back(file);
+            for(auto file:owner.Files)if(!file->Detached&&(file->Name==source||
+                (file->Name.size()>source.size()&&file->Name.compare(0,source.size(),source)==0&&file->Name[source.size()]=='/')))
                 updates.emplace_back(file,target+file->Name.substr(source.size()));
-            Require(Rename(source.c_str(),target.c_str()));
+            Require(replace?Rename(source.c_str(),target.c_str()):RenameNoReplace(source.c_str(),target.c_str()));
+            for(auto file:detached)file->Detached=true;
             for(auto& [file,name]:updates)file->Name.swap(name);return 0;
         });
     }
@@ -330,6 +333,27 @@ class NativePlan9Filesystem
         });
     }
 public:
+#ifdef NANABOX_TEST
+    // Dispatch the real callbacks against a caller-supplied 9P Context without
+    // creating a WinFsp volume, UNC endpoint, mount or dispatcher thread.
+    explicit NativePlan9Filesystem(Context& state):State(state),Exit(CreateEventW(nullptr,TRUE,FALSE,nullptr))
+    {
+        if(!Exit.Value)throw ProtocolError("Cannot allocate callback test event");
+        InitializeCallbacks();
+    }
+    FSP_FILE_SYSTEM_INTERFACE const& CallbackTestInterface()const{return Interface;}
+    static bool CallbackTestDetached(void* context){return File(context).Detached;}
+#endif
+private:
+    void InitializeCallbacks()
+    {
+        Interface.GetVolumeInfo=Volume;Interface.GetSecurityByName=SecurityByName;Interface.Create=CreateFile;Interface.Open=OpenFile;
+        Interface.Overwrite=OverwriteFile;Interface.Cleanup=CleanupFile;Interface.Close=CloseFile;Interface.Read=ReadFile;Interface.Write=WriteFile;
+        Interface.Flush=FlushFile;Interface.GetFileInfo=GetInfo;Interface.SetBasicInfo=Basic;Interface.SetFileSize=Size;
+        Interface.CanDelete=CanRemove;Interface.Rename=RenameFile;Interface.GetSecurity=GetFileSecurity;Interface.SetSecurity=SetFileSecurity;
+        Interface.ReadDirectory=DirectoryEntries;
+    }
+public:
     NativePlan9Filesystem(Context& state,std::string const& alias,std::string const& security):State(state),Exit(CreateEventW(nullptr,TRUE,FALSE,nullptr))
     {
         if(!Exit.Value)throw ProtocolError("Cannot allocate filesystem completion event");
@@ -338,11 +362,7 @@ public:
             throw ProtocolError("Cannot prepare filesystem security descriptor");
         struct Local {PSECURITY_DESCRIPTOR Value;~Local(){LocalFree(Value);}} local{descriptor};
         auto bytes=GetSecurityDescriptorLength(descriptor);Security.assign(static_cast<BYTE*>(descriptor),static_cast<BYTE*>(descriptor)+bytes);
-        Interface.GetVolumeInfo=Volume;Interface.GetSecurityByName=SecurityByName;Interface.Create=CreateFile;Interface.Open=OpenFile;
-        Interface.Overwrite=OverwriteFile;Interface.Cleanup=CleanupFile;Interface.Close=CloseFile;Interface.Read=ReadFile;Interface.Write=WriteFile;
-        Interface.Flush=FlushFile;Interface.GetFileInfo=GetInfo;Interface.SetBasicInfo=Basic;Interface.SetFileSize=Size;
-        Interface.CanDelete=CanRemove;Interface.Rename=RenameFile;Interface.GetSecurity=GetFileSecurity;Interface.SetSecurity=SetFileSecurity;
-        Interface.ReadDirectory=DirectoryEntries;
+        InitializeCallbacks();
         FSP_FSCTL_VOLUME_PARAMS params{};params.Version=sizeof(params);params.SectorSize=512;params.SectorsPerAllocationUnit=1;
         params.MaxComponentLength=255;params.CaseSensitiveSearch=1;params.CasePreservedNames=1;params.UnicodeOnDisk=1;
         params.PersistentAcls=1;params.ReadOnlyVolume=State.ReadOnly;params.UmFileContextIsUserContext2=1;params.FileInfoTimeout=0;

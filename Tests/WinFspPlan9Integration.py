@@ -501,6 +501,84 @@ def describe_broker_token(advapi,token,stage):
     print(diagnostic,file=sys.stderr,flush=True)
     return diagnostic
 
+def prepare_broker_workspace(advapi,token,temp):
+    """Inspect the inherited directory, then atomically create one owned workspace."""
+    import re
+    from ctypes import wintypes as w
+    class Attributes(ctypes.Structure):
+        _fields_=[("length",w.DWORD),("descriptor",w.LPVOID),("inherit",w.BOOL)]
+    class Mapping(ctypes.Structure):
+        _fields_=[("read",w.DWORD),("write",w.DWORD),("execute",w.DWORD),("all",w.DWORD)]
+    advapi.GetNamedSecurityInfoW.argtypes=[w.LPWSTR,ctypes.c_int,w.DWORD,w.LPVOID,w.LPVOID,w.LPVOID,w.LPVOID,ctypes.POINTER(w.LPVOID)]
+    advapi.GetNamedSecurityInfoW.restype=w.DWORD
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes=[w.LPVOID,w.DWORD,w.DWORD,ctypes.POINTER(w.LPWSTR),w.LPVOID]
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype=w.BOOL
+    advapi.AccessCheck.argtypes=[w.LPVOID,w.HANDLE,w.DWORD,ctypes.POINTER(Mapping),w.LPVOID,ctypes.POINTER(w.DWORD),ctypes.POINTER(w.DWORD),ctypes.POINTER(w.BOOL)]
+    advapi.AccessCheck.restype=w.BOOL
+    advapi.DuplicateTokenEx.argtypes=[w.HANDLE,w.DWORD,w.LPVOID,ctypes.c_int,ctypes.c_int,ctypes.POINTER(w.HANDLE)]
+    advapi.DuplicateTokenEx.restype=w.BOOL
+    advapi.ConvertSidToStringSidW.argtypes=[w.LPVOID,ctypes.POINTER(w.LPWSTR)]
+    advapi.ConvertSidToStringSidW.restype=w.BOOL
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes=[w.LPCWSTR,w.DWORD,ctypes.POINTER(w.LPVOID),w.LPVOID]
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype=w.BOOL
+    kernel.CreateDirectoryW.argtypes=[w.LPCWSTR,ctypes.POINTER(Attributes)];kernel.CreateDirectoryW.restype=w.BOOL
+    kernel.LocalFree.argtypes=[w.LPVOID];kernel.LocalFree.restype=w.LPVOID
+    user=broker_token_information(advapi,token,1)
+    user_text=w.LPWSTR();probe=w.HANDLE();descriptor=w.LPVOID()
+    if not advapi.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(user).value,ctypes.byref(user_text)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # This token is used only by AccessCheck, never assigned to a thread.
+        if not advapi.DuplicateTokenEx(token,8,None,1,2,ctypes.byref(probe)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        def inspect(path,stage):
+            security=w.LPVOID();text=w.LPWSTR()
+            error=advapi.GetNamedSecurityInfoW(str(path),1,7,None,None,None,None,ctypes.byref(security))
+            if error:raise RuntimeError(f"Broker workspace GetNamedSecurityInfoW({stage}) failed: Win32={error}")
+            try:
+                if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(security,1,4,ctypes.byref(text),None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                acl=text.value.replace(user_text.value,"<exact-user>")
+                acl=re.sub(r"S-1-5-5-\d+-\d+","<logon-SID>",acl)
+                acl=re.sub(r"S-\d+(?:-\d+)+","<other-SID>",acl)
+                mapping=Mapping(0x120089,0x120116,0x1200a0,0x1f01ff)
+                privileges=ctypes.create_string_buffer(4096);size=w.DWORD(len(privileges));granted=w.DWORD();allowed=w.BOOL()
+                # FILE_ADD_FILE: the access required to create the worker report.
+                ok=advapi.AccessCheck(security,probe,2,ctypes.byref(mapping),privileges,ctypes.byref(size),ctypes.byref(granted),ctypes.byref(allowed))
+                error=0 if ok else ctypes.get_last_error()
+                print(f"Broker workspace {stage}: DACL={acl[:4096]}; AccessCheck(FILE_ADD_FILE) API-Win32={error} allowed={int(bool(allowed.value))} granted=0x{granted.value:x} (DACL check only)",file=sys.stderr,flush=True)
+                if not ok:raise RuntimeError(f"Broker workspace AccessCheck({stage}) failed: Win32={error}")
+                return bool(allowed.value)
+            finally:
+                if text:kernel.LocalFree(ctypes.cast(text,w.LPVOID))
+                kernel.LocalFree(security)
+        parent=pathlib.Path(temp).resolve()
+        inspect(parent,"inherited parent before private creation")
+        workspace=parent/("ordinary-worker-"+uuid.uuid4().hex)
+        # The supplied temporary parent is read-only. No existing path has its
+        # ACL changed. Protect only this new directory, at its atomic creation.
+        sddl=f"O:{user_text.value}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user_text.value})S:(ML;OICI;NW;;;ME)"
+        if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl,1,ctypes.byref(descriptor),None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        attributes=Attributes(ctypes.sizeof(Attributes),descriptor,False)
+        if not kernel.CreateDirectoryW(str(workspace),ctypes.byref(attributes)):
+            error=ctypes.get_last_error()
+            raise RuntimeError(f"Broker workspace CreateDirectoryW(protected owned directory) failed: Win32={error}") from ctypes.WinError(error)
+        if not inspect(workspace,"owned exact-user/SYSTEM directory"):
+            raise RuntimeError("Broker worker token cannot create its report in the owned directory")
+        return workspace
+    finally:
+        if descriptor:kernel.LocalFree(descriptor)
+        if probe:kernel.CloseHandle(probe)
+        kernel.LocalFree(ctypes.cast(user_text,w.LPVOID))
+
+def broker_worker_output(path):
+    """Bound diagnostics even if a child emits unexpectedly verbose errors."""
+    if not path.exists():return "No worker stdout/stderr file"
+    with path.open("rb") as stream:
+        stream.seek(0,2);size=stream.tell();stream.seek(max(0,size-65536))
+        return f"worker stdout/stderr ({size} bytes; last 65536):\n"+stream.read(65536).decode("utf-8",errors="replace")
+
 def check_broker_ordinary_token(exe):
     """Run only the fixed rejection request, after checking this process token."""
     advapi=broker_token_api()
@@ -597,10 +675,12 @@ def run_broker_ordinary_rejection(exe,temp):
         kernel.GetExitCodeProcess.argtypes=[w.HANDLE,ctypes.POINTER(w.DWORD)]
         kernel.GetExitCodeProcess.restype=w.BOOL
         kernel.TerminateProcess.argtypes=[w.HANDLE,w.UINT];kernel.TerminateProcess.restype=w.BOOL
-        report=pathlib.Path(temp)/"ordinary-token-result.txt"
+        workspace=prepare_broker_workspace(advapi,candidate,temp)
+        report=workspace/"ordinary-token-result.txt"
+        worker_log=workspace/"worker-output.log"
         python=str(pathlib.Path(sys.executable).resolve())
         command=ctypes.create_unicode_buffer(subprocess.list2cmdline([
-            python,str(pathlib.Path(__file__).resolve()),"--check-broker-ordinary",exe,str(report)]))
+            python,"-u",str(pathlib.Path(__file__).resolve()),"--check-broker-ordinary",exe,str(report)]))
         startup=StartupInfo();startup.cb=ctypes.sizeof(startup);process=ProcessInfo()
         directory=str(pathlib.Path(__file__).resolve().parent)
         if private:
@@ -609,13 +689,56 @@ def run_broker_ordinary_rejection(exe,temp):
             # and enables its required existing privileges for this call only:
             # https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw
             api="CreateProcessAsUserW"
-            created=advapi.CreateProcessAsUserW(candidate,python,command,None,None,False,0x08000000,
-                None,directory,ctypes.byref(startup),ctypes.byref(process))
+            import msvcrt
+            class ExtendedStartupInfo(ctypes.Structure):
+                _fields_=[("startup",StartupInfo),("attributes",w.LPVOID)]
+            kernel.InitializeProcThreadAttributeList.argtypes=[w.LPVOID,w.DWORD,w.DWORD,ctypes.POINTER(ctypes.c_size_t)]
+            kernel.InitializeProcThreadAttributeList.restype=w.BOOL
+            kernel.UpdateProcThreadAttribute.argtypes=[w.LPVOID,w.DWORD,ctypes.c_size_t,w.LPVOID,ctypes.c_size_t,w.LPVOID,w.LPVOID]
+            kernel.UpdateProcThreadAttribute.restype=w.BOOL
+            kernel.DeleteProcThreadAttributeList.argtypes=[w.LPVOID]
+            attribute_bytes=ctypes.c_size_t()
+            sized=kernel.InitializeProcThreadAttributeList(None,1,0,ctypes.byref(attribute_bytes))
+            if sized or ctypes.get_last_error()!=122 or not 0<attribute_bytes.value<=65536:
+                raise RuntimeError("Cannot size broker worker handle whitelist")
+            attribute_list=ctypes.create_string_buffer(attribute_bytes.value)
+            if not kernel.InitializeProcThreadAttributeList(attribute_list,1,0,ctypes.byref(attribute_bytes)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                # Only these two newly opened handles are inherited by this
+                # exact child. No console/global standard handles are changed.
+                with worker_log.open("wb") as output, open(os.devnull,"rb") as input_stream:
+                    output_handle=msvcrt.get_osfhandle(output.fileno())
+                    input_handle=msvcrt.get_osfhandle(input_stream.fileno())
+                    os.set_handle_inheritable(output_handle,True)
+                    os.set_handle_inheritable(input_handle,True)
+                    try:
+                        handles=(w.HANDLE*2)(output_handle,input_handle)
+                        if not kernel.UpdateProcThreadAttribute(attribute_list,0,0x20002,handles,ctypes.sizeof(handles),None,None):
+                            raise ctypes.WinError(ctypes.get_last_error())
+                        extended=ExtendedStartupInfo();extended.startup.cb=ctypes.sizeof(extended)
+                        extended.startup.flags=0x100 # STARTF_USESTDHANDLES
+                        extended.startup.stdin=input_handle
+                        extended.startup.stdout=output_handle;extended.startup.stderr=output_handle
+                        extended.attributes=ctypes.cast(attribute_list,w.LPVOID)
+                        created=advapi.CreateProcessAsUserW(candidate,python,command,None,None,True,0x08080000,
+                            None,directory,ctypes.cast(ctypes.byref(extended),ctypes.POINTER(StartupInfo)),ctypes.byref(process))
+                        error=0 if created else ctypes.get_last_error()
+                    finally:
+                        os.set_handle_inheritable(input_handle,False)
+                        os.set_handle_inheritable(output_handle,False)
+            finally:kernel.DeleteProcThreadAttributeList(attribute_list)
         else:
             api="CreateProcessWithTokenW"
+            # This API has no bInheritHandles parameter. Redirect within the
+            # interpreter before loading the fixture, using the owned directory.
+            bootstrap=('import runpy,sys; sys.stdout=open(sys.argv[1],"w",encoding="utf-8",buffering=1); '
+                       'sys.stderr=sys.stdout; sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name="__main__")')
+            command=ctypes.create_unicode_buffer(subprocess.list2cmdline([python,"-u","-c",bootstrap,
+                str(worker_log),str(pathlib.Path(__file__).resolve()),"--check-broker-ordinary",exe,str(report)]))
             created=advapi.CreateProcessWithTokenW(candidate,0,python,command,0x08000000,None,
                 directory,ctypes.byref(startup),ctypes.byref(process))
-        error=0 if created else ctypes.get_last_error()
+            error=0 if created else ctypes.get_last_error()
         print(f"Broker fixture {api}: Win32={error}; selection={selection}",file=sys.stderr,flush=True)
         if not created:
             raise RuntimeError(f"Broker fixture {api} failed: Win32={error}; selection={selection}") from ctypes.WinError(error)
@@ -626,14 +749,17 @@ def run_broker_ordinary_rejection(exe,temp):
                 if not kernel.TerminateProcess(process.process,1):
                     raise ctypes.WinError(ctypes.get_last_error())
                 kernel.WaitForSingleObject(process.process,5000)
-                raise RuntimeError(f"Ordinary-token broker worker did not finish: wait={wait}")
+                raise RuntimeError(f"Ordinary-token broker worker did not finish: wait={wait}; {broker_worker_output(worker_log)}")
             code=w.DWORD()
             if not kernel.GetExitCodeProcess(process.process,ctypes.byref(code)):
                 raise ctypes.WinError(ctypes.get_last_error())
-            details=report.read_text(encoding="utf-8") if report.exists() else "No worker report"
+            details="No worker report"
+            if report.exists():
+                with report.open(encoding="utf-8") as stream:details=stream.read(65536)
             if code.value!=0 or not details.startswith("passed\n"):
-                raise AssertionError(f"Ordinary-token broker worker failed: exit={code.value}; {details}")
+                raise AssertionError(f"Ordinary-token broker worker failed: exit={code.value}; {details}; {broker_worker_output(worker_log)}")
             print(details.rstrip(),file=sys.stderr,flush=True)
+            print(broker_worker_output(worker_log),file=sys.stderr,flush=True)
         finally:
             kernel.CloseHandle(process.thread);kernel.CloseHandle(process.process)
     finally:
@@ -758,11 +884,18 @@ def run_invalid_ready_event(exe):
 if __name__=="__main__":
     if len(sys.argv)==4 and sys.argv[1]=="--check-broker-ordinary":
         report=pathlib.Path(sys.argv[3])
+        print("Broker ordinary-token worker entered Python fixture",file=sys.stderr,flush=True)
         try:
             diagnostic=check_broker_ordinary_token(str(pathlib.Path(sys.argv[2]).resolve()))
+            print("Broker ordinary-token worker observed fixed client exit 5",file=sys.stderr,flush=True)
             report.write_text("passed\n"+diagnostic,encoding="utf-8")
         except Exception:
-            report.write_text(traceback.format_exc(),encoding="utf-8")
+            original=traceback.format_exc()
+            print(original,file=sys.stderr,flush=True)
+            try:report.write_text(original,encoding="utf-8")
+            except OSError:
+                print("Broker worker could not write its report:",file=sys.stderr,flush=True)
+                traceback.print_exc(file=sys.stderr)
             raise
     elif len(sys.argv)==3 and sys.argv[1]=="--check-read-maps":
         mount=pathlib.Path(sys.argv[2])

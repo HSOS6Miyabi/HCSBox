@@ -1600,6 +1600,8 @@
                 <ComboBoxItem x:Name="SettingsLabel176" x:Uid="/VirtualMachineSettingsPage/VmmsReplicationResume" Tag="VmmsReplicationResume" Content="Resume replication" AutomationProperties.AutomationId="VmmsReplicationResume" />
                 <ComboBoxItem x:Name="SettingsLabel177" x:Uid="/VirtualMachineSettingsPage/VmmsReplicationRemove" Tag="VmmsReplicationRemove" Content="Remove replication relationship" AutomationProperties.AutomationId="VmmsReplicationRemove" />
                 <ComboBoxItem x:Name="SettingsLabel178" x:Uid="/VirtualMachineSettingsPage/VmmsCpuPolicy" Tag="VmmsCpuPolicy" Content="Set CPU allocation and nested virtualization" AutomationProperties.AutomationId="VmmsCpuPolicy" />
+                <ComboBoxItem x:Name="VmmsProcessorCompatibilityAction" Tag="VmmsProcessorCompatibility" Content="Set processor compatibility" AutomationProperties.AutomationId="VmmsProcessorCompatibility" />
+                <ComboBoxItem x:Name="VmmsSmartPagingPathAction" Tag="VmmsSmartPagingPath" Content="Set Smart Paging folder" AutomationProperties.AutomationId="VmmsSmartPagingPath" />
                 <ComboBoxItem x:Name="VmmsNumaProcessorAction" Tag="VmmsNumaProcessor" Content="Set virtual NUMA processor topology" AutomationProperties.AutomationId="VmmsNumaProcessor" />
                 <ComboBoxItem x:Name="VmmsNumaMemoryAction" Tag="VmmsNumaMemory" Content="Set virtual NUMA memory limit" AutomationProperties.AutomationId="VmmsNumaMemory" />
                 <ComboBoxItem x:Name="SettingsLabel179" x:Uid="/VirtualMachineSettingsPage/VmmsGpuAdd" Tag="VmmsGpuAdd" Content="Add GPU partition adapter" AutomationProperties.AutomationId="VmmsGpuAdd" />
@@ -1743,6 +1745,21 @@
                 </Grid>
               </StackPanel>
                 <CheckBox x:Name="VmmsCpuNestedCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsCpuNestedCheckBox" Content="Expose virtualization extensions" AutomationProperties.AutomationId="VmmsCpuNestedCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+                <ComboBox x:Name="VmmsHwThreadsComboBox" Header="Hardware threads per core" IsEnabled="False" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="VmmsHwThreadsComboBox">
+                  <ComboBoxItem x:Name="VmmsHwThreadsInherit" Content="0 — Inherit host setting" Tag="0" />
+                  <ComboBoxItem x:Name="VmmsHwThreadsOne" Content="1 — One thread per core" Tag="1" />
+                  <ComboBoxItem x:Name="VmmsHwThreadsTwo" Content="2 — Two threads per core" Tag="2" />
+                </ComboBox>
+                <TextBlock x:Name="VmmsHwThreadsNote" TextWrapping="Wrap" Opacity="0.75" />
+                <CheckBox x:Name="VmmsMigrationCompatibilityCheckBox" Content="Migrate to a computer with a different processor version" IsEnabled="False" ContentTemplate="{StaticResource SettingsActionTextTemplate}" AutomationProperties.AutomationId="VmmsMigrationCompatibilityCheckBox" />
+                <CheckBox x:Name="VmmsOlderOsCompatibilityCheckBox" Content="Run an older operating system" IsEnabled="False" ContentTemplate="{StaticResource SettingsActionTextTemplate}" AutomationProperties.AutomationId="VmmsOlderOsCompatibilityCheckBox" />
+                <TextBlock x:Name="VmmsProcessorCompatibilityNote" TextWrapping="Wrap" Opacity="0.75" />
+                <Grid x:Name="VmmsSmartPagingPathPanel" ColumnSpacing="8">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                  <TextBox x:Name="VmmsSmartPagingPathTextBox" Header="Smart Paging folder" IsEnabled="False" AutomationProperties.AutomationId="VmmsSmartPagingPathTextBox" />
+                  <Button x:Name="VmmsSmartPagingBrowseButton" Grid.Column="1" Content="Browse…" IsEnabled="False" VerticalAlignment="Bottom" Tag="BrowseSmartPaging" Click="VmmsButtonClick" AutomationProperties.AutomationId="VmmsSmartPagingBrowseButton" />
+                </Grid>
+                <TextBlock x:Name="VmmsSmartPagingNote" TextWrapping="Wrap" Opacity="0.75" />
                 <TextBox x:Name="VmmsNumaProcessorsTextBox" Header="Maximum virtual processors per NUMA node" Text="8" InputScope="Number" AutomationProperties.AutomationId="VmmsNumaProcessorsTextBox" />
                 <TextBox x:Name="VmmsNumaSocketsTextBox" Header="NUMA socket count limit" Text="1" InputScope="Number" AutomationProperties.AutomationId="VmmsNumaSocketsTextBox" />
                 <TextBox x:Name="VmmsNumaMemoryTextBox" Header="Maximum memory per NUMA node (MiB)" Text="8192" InputScope="Number" AutomationProperties.AutomationId="VmmsNumaMemoryTextBox" />

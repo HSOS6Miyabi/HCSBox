@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$QoSPolicyOnly)
+param([switch]$QoSPolicyOnly,[switch]$CpuPagingOnly)
 $ErrorActionPreference = 'Stop'
 # Match the Windows PowerShell host used by the production VMMS bridge,
 # regardless of which PowerShell edition launches this test.
@@ -25,10 +25,12 @@ $a = Get-Content -LiteralPath $InputPath -Raw | ConvertFrom-Json
 $script:inventory = @([pscustomobject]@{
     Id=[guid]'25b0d094-7bb4-4d22-8f31-7e7aebbd52ae'; Name='Test VM'
     State=$(if ($a.MockState) {$a.MockState} else {'Off'})
-    Generation=2; Version='12.0'; Path='C:\VMs'; CPUUsage=0
+    Generation=2; Version='12.0'; Path='C:\VMs'; CPUUsage=0; SmartPagingFilePath='C:\Paging'
     MemoryAssigned=0; Uptime=[timespan]::Zero; CheckpointType='Production'; ReplicationState='Disabled'
 })
 $script:checkpoint = [pscustomobject]@{Id=[guid]'038acb5a-e5e1-43b9-858e-24f1b47bb323';Name='Test checkpoint';CreationTime=[datetime]'2026-01-01';ParentSnapshotId=$null;SnapshotType='Standard'}
+$script:processor = [pscustomobject]@{Count=2;Maximum=100;Reserve=0;RelativeWeight=100;ExposeVirtualizationExtensions=$false;CompatibilityForMigrationEnabled=$false;CompatibilityForOlderOperatingSystemsEnabled=$true;HwThreadCountPerCore=0}
+$script:processorReads = 0
 function Import-Module { [CmdletBinding()] param([string]$Name)
     if ($Name -ne 'Hyper-V') { throw "Unexpected module: $Name" }
 }
@@ -50,7 +52,24 @@ function Get-VM { param([guid]$Id)
     if ($PSBoundParameters.ContainsKey('Id')) { $script:inventory | Where-Object Id -eq $Id }
     else { $script:inventory }
 }
-function Get-VMProcessor { param($VM) @{Count=2;Maximum=100;Reserve=0;RelativeWeight=100;ExposeVirtualizationExtensions=$false} }
+function Get-VMProcessor { param($VM)
+    $script:processorReads++
+    $value = $script:processor.PSObject.Copy()
+    if ($a.MockMissingCurrent -and $a.MockMissingCurrent -ne '') { $value.PSObject.Properties.Remove([string]$a.MockMissingCurrent) }
+    if ($a.MockReadbackMismatch -and $script:processorReads -gt 1) {
+        $key = [string]$a.MockReadbackMismatch
+        if ($value.PSObject.Properties[$key]) { $value.$key = if ($value.$key -is [bool]) {-not $value.$key} else {$value.$key + 1} }
+    }
+    return $value
+}
+function Get-Command { [CmdletBinding()] param([string]$Name)
+    $command = Microsoft.PowerShell.Core\Get-Command -Name $Name -ErrorAction SilentlyContinue
+    if ($a.MockNoSet -and $Name -in @('Set-VMProcessor','Set-VM')) { return $null }
+    if ($null -eq $command -or $Name -notin @('Set-VMProcessor','Set-VM') -or !$a.MockUnsupported) { return $command }
+    $parameters = @{}; foreach ($key in $command.Parameters.Keys) { $parameters[$key] = $command.Parameters[$key] }
+    $parameters.Remove([string]$a.MockUnsupported)
+    return [pscustomobject]@{Name=$command.Name;Parameters=$parameters}
+}
 function Get-VMMemory { param($VM) @{Startup=1GB;Minimum=512MB;Maximum=2GB;DynamicMemoryEnabled=$true;Buffer=20;Priority=50} }
 function Get-VMSnapshot { param($VM) $script:checkpoint }
 function Get-VMHardDiskDrive { param($VM,$VMSnapshot) [pscustomobject]@{Id='disk1';ControllerType='SCSI';ControllerNumber=0;ControllerLocation=0;Path='C:\test.vhdx';MinimumIOPS=0;MaximumIOPS=0;QoSPolicyID=$(if ($a.MockDiskPolicy) {$a.MockDiskPolicy} else {$null})} }
@@ -88,7 +107,7 @@ function Set-VMNetworkAdapterVlan { [CmdletBinding(SupportsShouldProcess)] param
 function Enable-VMIntegrationService { [CmdletBinding(SupportsShouldProcess)] param($VMIntegrationService) Record-Call 'Enable-VMIntegrationService' $PSBoundParameters }
 function Disable-VMIntegrationService { [CmdletBinding(SupportsShouldProcess)] param($VMIntegrationService) Record-Call 'Disable-VMIntegrationService' $PSBoundParameters }
 function Set-VMFirmware { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$EnableSecureBoot,[string]$SecureBootTemplate) Record-Call 'Set-VMFirmware' $PSBoundParameters }
-function Set-VM { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$AutomaticStartAction,[int]$AutomaticStartDelay,[string]$AutomaticStopAction,[string]$CheckpointType,[bool]$AutomaticCheckpointsEnabled) Record-Call 'Set-VM' $PSBoundParameters }
+function Set-VM { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$AutomaticStartAction,[int]$AutomaticStartDelay,[string]$AutomaticStopAction,[string]$CheckpointType,[bool]$AutomaticCheckpointsEnabled,[string]$SmartPagingFilePath) Record-Call 'Set-VM' $PSBoundParameters; if ($PSBoundParameters.ContainsKey('SmartPagingFilePath') -and !$a.MockReadbackMismatch) {$VM.SmartPagingFilePath=$SmartPagingFilePath} }
 function Remove-VMSavedState { [CmdletBinding(SupportsShouldProcess)] param($VM) Record-Call 'Remove-VMSavedState' $PSBoundParameters; $VM.State='Off' }
 function Rename-VMSnapshot { [CmdletBinding(SupportsShouldProcess)] param($VMSnapshot,[string]$NewName) Record-Call 'Rename-VMSnapshot' $PSBoundParameters; $VMSnapshot.Name=$NewName }
 function Export-VMSnapshot { param($VMSnapshot,[string]$Path) Record-Call 'Export-VMSnapshot' $PSBoundParameters }
@@ -140,7 +159,10 @@ function Restore-VMSnapshot { [CmdletBinding(SupportsShouldProcess)] param($VMSn
 function Remove-VMSnapshot { [CmdletBinding(SupportsShouldProcess)] param($VMSnapshot) Record-Call 'Remove-VMSnapshot' $PSBoundParameters }
 function Export-VM { param($VM,[string]$Path) Record-Call 'Export-VM' $PSBoundParameters }
 function Move-VMStorage { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$DestinationStoragePath) Record-Call 'Move-VMStorage' $PSBoundParameters }
-function Set-VMProcessor { [CmdletBinding(SupportsShouldProcess)] param($VM,[int]$Count,[int]$Reserve,[int]$Maximum,[int]$RelativeWeight,[bool]$ExposeVirtualizationExtensions) Record-Call 'Set-VMProcessor' $PSBoundParameters }
+function Set-VMProcessor { [CmdletBinding(SupportsShouldProcess)] param($VM,[int]$Count,[int]$Reserve,[int]$Maximum,[int]$RelativeWeight,[bool]$ExposeVirtualizationExtensions,[bool]$CompatibilityForMigrationEnabled,[bool]$CompatibilityForOlderOperatingSystemsEnabled,[long]$HwThreadCountPerCore)
+    Record-Call 'Set-VMProcessor' $PSBoundParameters
+    foreach ($key in @('Reserve','Maximum','RelativeWeight','ExposeVirtualizationExtensions','CompatibilityForMigrationEnabled','CompatibilityForOlderOperatingSystemsEnabled','HwThreadCountPerCore')) { if ($PSBoundParameters.ContainsKey($key)) {$script:processor.$key=$PSBoundParameters[$key]} }
+}
 function Set-VMMemory { [CmdletBinding(SupportsShouldProcess)] param($VM,[bool]$DynamicMemoryEnabled,[long]$StartupBytes,[long]$MinimumBytes,[long]$MaximumBytes,[int]$Buffer,[int]$Priority) Record-Call 'Set-VMMemory' $PSBoundParameters }
 function Move-VM { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$DestinationHost,[switch]$IncludeStorage,[string]$DestinationStoragePath) Record-Call 'Move-VM' $PSBoundParameters; $script:inventory=@() }
 function Enable-VMReplication { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$ReplicaServerName,[int]$ReplicaServerPort,[string]$AuthenticationType,[int]$ReplicationFrequencySec,[int]$RecoveryHistory,[bool]$CompressionEnabled,[string]$CertificateThumbprint) Record-Call 'Enable-VMReplication' $PSBoundParameters }
@@ -164,6 +186,7 @@ try {
     $script:count = 0
     function Test-Command([string]$Action,[hashtable]$Arguments,[string]$Command,[hashtable]$Expected,[bool]$Fails=$false,[bool]$CalledOnFailure=$false) {
         if ($QoSPolicyOnly -and $Action -notin @('VmmsInspect','VmmsDiskQoS')) { return }
+        if ($CpuPagingOnly -and $Action -notin @('VmmsCpuPolicy','VmmsProcessorCompatibility','VmmsSmartPagingPath')) { return }
         $script:count++
         $inputFile = Join-Path $temp "input-$script:count.json"
         $callFile = Join-Path $temp "calls-$script:count.jsonl"
@@ -184,6 +207,12 @@ try {
             foreach ($key in $Expected.Keys) {
                 $property = $calls[0].Parameters.PSObject.Properties[$key]
                 if ($null -eq $property -or $property.Value -ne $Expected[$key]) { throw "$Action parameter $key expected $($Expected[$key]); observed $($property.Value)" }
+            }
+            if ($Action -eq 'VmmsCpuPolicy' -and !$Arguments.ContainsKey('HwThreadCountPerCore') -and $calls[0].Parameters.PSObject.Properties['HwThreadCountPerCore']) { throw 'Omitted hardware thread count was unexpectedly sent.' }
+            if ($Action -eq 'VmmsProcessorCompatibility') {
+                foreach ($key in @('CompatibilityForMigrationEnabled','CompatibilityForOlderOperatingSystemsEnabled')) {
+                    if (!$Arguments.ContainsKey($key) -and $calls[0].Parameters.PSObject.Properties[$key]) { throw "Omitted compatibility setting $key was unexpectedly sent." }
+                }
             }
         }
         if (!$Fails) {
@@ -304,5 +333,29 @@ try {
     Test-Command 'VmmsNicMac' @{DeviceId='Nic:nic1';Mac='010000000000'} '' @{} $true
     Test-Command 'VmmsNicVlan' @{DeviceId='Nic:nic1';Vlan=4095} '' @{} $true
     Test-Command 'VmmsStart' @{MockFailure=$true} 'Start-VM' @{VM=$vm} $true $true
+    if ($CpuPagingOnly) {
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled=$true} 'Set-VMProcessor' @{VM=$vm;CompatibilityForMigrationEnabled=$true}
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForOlderOperatingSystemsEnabled=$false} 'Set-VMProcessor' @{VM=$vm;CompatibilityForOlderOperatingSystemsEnabled=$false}
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled=$true;CompatibilityForOlderOperatingSystemsEnabled=$false} 'Set-VMProcessor' @{VM=$vm;CompatibilityForMigrationEnabled=$true;CompatibilityForOlderOperatingSystemsEnabled=$false}
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled=$true;MockUnsupported='CompatibilityForMigrationEnabled'} '' @{} $true
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled=$true;MockNoSet=$true} '' @{} $true
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled=$true;MockMissingCurrent='CompatibilityForMigrationEnabled'} '' @{} $true
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled='true'} '' @{} $true
+        Test-Command 'VmmsProcessorCompatibility' @{} '' @{} $true
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled=$true;MockState='Running'} '' @{} $true
+        Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled=$true;MockReadbackMismatch='CompatibilityForMigrationEnabled'} 'Set-VMProcessor' @{VM=$vm;CompatibilityForMigrationEnabled=$true} $true $true
+        Test-Command 'VmmsCpuPolicy' @{Reserve=10;Maximum=75;Weight=200;Nested=$true} 'Set-VMProcessor' @{VM=$vm;Reserve=10;Maximum=75;RelativeWeight=200;ExposeVirtualizationExtensions=$true}
+        Test-Command 'VmmsCpuPolicy' @{Reserve=10;Maximum=75;Weight=200;Nested=$true;HwThreadCountPerCore=2} 'Set-VMProcessor' @{VM=$vm;Reserve=10;Maximum=75;RelativeWeight=200;ExposeVirtualizationExtensions=$true;HwThreadCountPerCore=2}
+        Test-Command 'VmmsCpuPolicy' @{Reserve=10;Maximum=75;Weight=200;Nested=$true;HwThreadCountPerCore=1;MockUnsupported='HwThreadCountPerCore'} '' @{} $true
+        Test-Command 'VmmsCpuPolicy' @{Reserve=10;Maximum=75;Weight=200;Nested=$true;HwThreadCountPerCore=1;MockNoSet=$true} '' @{} $true
+        Test-Command 'VmmsCpuPolicy' @{Reserve=10;Maximum=75;Weight=200;Nested=$true;HwThreadCountPerCore='1'} '' @{} $true
+        Test-Command 'VmmsCpuPolicy' @{Reserve=10;Maximum=75;Weight=200;Nested=$true;HwThreadCountPerCore=2;MockState='Running'} '' @{} $true
+        Test-Command 'VmmsCpuPolicy' @{Reserve=10;Maximum=75;Weight=200;Nested=$true;HwThreadCountPerCore=2;MockReadbackMismatch='HwThreadCountPerCore'} 'Set-VMProcessor' @{VM=$vm;HwThreadCountPerCore=2} $true $true
+        Test-Command 'VmmsSmartPagingPath' @{Path=$temp} 'Set-VM' @{VM=$vm;SmartPagingFilePath=$temp}
+        Test-Command 'VmmsSmartPagingPath' @{Path=$temp;MockUnsupported='SmartPagingFilePath'} '' @{} $true
+        Test-Command 'VmmsSmartPagingPath' @{Path=$temp;MockNoSet=$true} '' @{} $true
+        Test-Command 'VmmsSmartPagingPath' @{Path=$temp;MockState='Running'} '' @{} $true
+        Test-Command 'VmmsSmartPagingPath' @{Path=$temp;MockReadbackMismatch='SmartPagingFilePath'} 'Set-VM' @{VM=$vm;SmartPagingFilePath=$temp} $true $true
+    }
     Write-Host "$script:count VMMS production command cases passed."
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }

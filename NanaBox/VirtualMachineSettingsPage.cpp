@@ -121,7 +121,9 @@ namespace
             {L"VmmsMoveStorage", {L"VmmsPathTextBox"}},
             {L"VmmsMigrate", {L"SettingsLabel207", L"SettingsLabel208", L"VmmsRemoteHostTextBox", L"VmmsRemotePathTextBox"}},
             {L"VmmsReplicationEnable", {L"SettingsLabel207", L"SettingsLabel208", L"VmmsRemoteHostTextBox", L"VmmsReplicaPortTextBox", L"VmmsReplicaFrequencyComboBox", L"VmmsReplicaHistoryRangePanel", L"VmmsReplicaCertificateTextBox", L"VmmsReplicaAuthComboBox", L"VmmsReplicaCompressionCheckBox"}},
-            {L"VmmsCpuPolicy", {L"VmmsCpuReserveRangePanel", L"VmmsCpuMaximumRangePanel", L"VmmsCpuWeightRangePanel", L"VmmsCpuNestedCheckBox"}},
+            {L"VmmsCpuPolicy", {L"VmmsCpuReserveRangePanel", L"VmmsCpuMaximumRangePanel", L"VmmsCpuWeightRangePanel", L"VmmsCpuNestedCheckBox", L"VmmsHwThreadsComboBox", L"VmmsHwThreadsNote"}},
+            {L"VmmsProcessorCompatibility", {L"VmmsMigrationCompatibilityCheckBox", L"VmmsOlderOsCompatibilityCheckBox", L"VmmsProcessorCompatibilityNote"}},
+            {L"VmmsSmartPagingPath", {L"VmmsSmartPagingPathPanel", L"VmmsSmartPagingNote"}},
             {L"VmmsNumaProcessor", {L"VmmsNumaProcessorsTextBox", L"VmmsNumaSocketsTextBox", L"VmmsNumaNote"}},
             {L"VmmsNumaMemory", {L"VmmsNumaMemoryTextBox", L"VmmsNumaNote"}},
             {L"VmmsGpuAdd", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsGpuSourceComboBox", L"SettingsLabel212", L"VmmsGpuVRAMGrid", L"VmmsGpuEncodeGrid", L"VmmsGpuDecodeGrid", L"VmmsGpuComputeGrid"}},
@@ -209,6 +211,7 @@ namespace
             }
             else if (auto Check = Control.try_as<CheckBox>())
             {
+                if (!Check.IsEnabled()) return;
                 auto Caption = winrt::AutomationProperties::GetName(Check);
                 if (Caption.empty())
                     Caption = winrt::unbox_value_or<winrt::hstring>(Check.Content(), winrt::hstring());
@@ -1647,6 +1650,9 @@ namespace winrt::NanaBox::implementation
         ::BindRange(this->VmmsMaximumMemorySlider(), this->VmmsMaximumMemoryTextBox(), ::GetSettingsString(L"VmmsMaximumMemoryTextBox.Header"), true, 16777216.0, 0);
         ::BindRange(this->VmmsMemoryBufferSlider(), this->VmmsMemoryBufferTextBox(), ::GetSettingsString(L"VmmsMemoryBufferTextBox.Header"), false, 2000.0, 0);
         ::BindRange(this->VmmsMemoryPrioritySlider(), this->VmmsMemoryPriorityTextBox(), ::GetSettingsString(L"VmmsMemoryPriorityTextBox.Header"), false, 100.0, 0);
+        this->VmmsHwThreadsNote().Text(::GetSettingsString(L"VmmsFeatureInspect"));
+        this->VmmsProcessorCompatibilityNote().Text(::GetSettingsString(L"VmmsFeatureInspect"));
+        this->VmmsSmartPagingNote().Text(::GetSettingsString(L"VmmsFeatureInspect"));
         ::BindRange(this->VmmsCpuReserveSlider(), this->VmmsCpuReserveTextBox(), ::GetSettingsString(L"VmmsCpuReserveTextBox.Header"), false, 100.0, 0);
         ::BindRange(this->VmmsCpuMaximumSlider(), this->VmmsCpuMaximumTextBox(), ::GetSettingsString(L"VmmsCpuMaximumTextBox.Header"), false, 100.0, 0);
         ::BindRange(this->VmmsCpuWeightSlider(), this->VmmsCpuWeightTextBox(), ::GetSettingsString(L"VmmsCpuWeightTextBox.Header"), false, 10000.0, 0);
@@ -5077,6 +5083,18 @@ namespace winrt::NanaBox::implementation
     void VirtualMachineSettingsPage::VmmsSelectionChanged(winrt::IInspectable const&,
         winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
     {
+        this->VmmsMigrationCompatibilityCheckBox().IsChecked(nullptr);
+        this->VmmsOlderOsCompatibilityCheckBox().IsChecked(nullptr);
+        this->VmmsMigrationCompatibilityCheckBox().IsEnabled(false);
+        this->VmmsOlderOsCompatibilityCheckBox().IsEnabled(false);
+        this->VmmsHwThreadsComboBox().IsEnabled(false);
+        this->VmmsHwThreadsComboBox().SelectedIndex(-1);
+        this->VmmsSmartPagingPathTextBox().IsEnabled(false);
+        this->VmmsSmartPagingPathTextBox().Text(L"");
+        this->VmmsSmartPagingBrowseButton().IsEnabled(false);
+        this->VmmsHwThreadsNote().Text(::GetSettingsString(L"VmmsFeatureInspect"));
+        this->VmmsProcessorCompatibilityNote().Text(::GetSettingsString(L"VmmsFeatureInspect"));
+        this->VmmsSmartPagingNote().Text(::GetSettingsString(L"VmmsFeatureInspect"));
         if (auto Box = this->VmmsCheckpointsComboBox())
         {
             Box.Items().Clear();
@@ -5114,6 +5132,28 @@ namespace winrt::NanaBox::implementation
         {
             auto Action = winrt::unbox_value<winrt::hstring>(
                 Sender.as<winrt::Windows::UI::Xaml::Controls::Button>().Tag());
+            if (Action == L"BrowseSmartPaging")
+            {
+                if (!this->VmmsSmartPagingPathTextBox().IsEnabled()) co_return;
+                winrt::com_ptr<IFileOpenDialog> Dialog;
+                winrt::check_hresult(::CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+                    CLSCTX_INPROC_SERVER, IID_PPV_ARGS(Dialog.put())));
+                DWORD Options = 0;
+                winrt::check_hresult(Dialog->GetOptions(&Options));
+                winrt::check_hresult(Dialog->SetOptions(Options | FOS_PICKFOLDERS |
+                    FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT));
+                winrt::check_hresult(Dialog->SetTitle(::GetSettingsString(L"VmmsSmartPagingPath.Header").c_str()));
+                auto Result = Dialog->Show(this->m_WindowHandle);
+                if (Result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) co_return;
+                winrt::check_hresult(Result);
+                winrt::com_ptr<IShellItem> Folder;
+                winrt::check_hresult(Dialog->GetResult(Folder.put()));
+                LPWSTR Path = nullptr;
+                winrt::check_hresult(Folder->GetDisplayName(SIGDN_FILESYSPATH, &Path));
+                auto Free = Mile::ScopeExitTaskHandler([&]() { ::CoTaskMemFree(Path); });
+                this->VmmsSmartPagingPathTextBox().Text(Path);
+                co_return;
+            }
             std::wstring Confirmation;
             Json Data = Json::object();
             if (Action == L"Execute")
@@ -5234,12 +5274,34 @@ namespace winrt::NanaBox::implementation
                         else Data["MemoryMiB"] = Number(this->VmmsNumaMemoryTextBox(), 32, 16777216);
                         Confirmation += ::DescribeVmmsParameters(this, Action);
                     }
+                    else if (Action == L"VmmsProcessorCompatibility")
+                    {
+                        if (this->VmmsMigrationCompatibilityCheckBox().IsEnabled())
+                            Data["CompatibilityForMigrationEnabled"] = this->VmmsMigrationCompatibilityCheckBox().IsChecked().Value();
+                        if (this->VmmsOlderOsCompatibilityCheckBox().IsEnabled())
+                            Data["CompatibilityForOlderOperatingSystemsEnabled"] = this->VmmsOlderOsCompatibilityCheckBox().IsChecked().Value();
+                        if (Data.size() == 1) throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsFeatureInspect"));
+                        Confirmation += ::DescribeVmmsParameters(this, Action);
+                    }
+                    else if (Action == L"VmmsSmartPagingPath")
+                    {
+                        if (!this->VmmsSmartPagingPathTextBox().IsEnabled())
+                            throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsFeatureInspect"));
+                        Data["Path"] = winrt::to_string(this->VmmsSmartPagingPathTextBox().Text());
+                        Confirmation += L"\n" + std::wstring(this->VmmsSmartPagingPathTextBox().Text().c_str());
+                    }
                     else if (Action == L"VmmsCpuPolicy")
                     {
                         Data["Reserve"] = Number(this->VmmsCpuReserveTextBox(), 0, 100);
                         Data["Maximum"] = Number(this->VmmsCpuMaximumTextBox(), 0, 100);
                         Data["Weight"] = Number(this->VmmsCpuWeightTextBox(), 1, 10000);
                         Data["Nested"] = this->VmmsCpuNestedCheckBox().IsChecked().Value();
+                        if (this->VmmsHwThreadsComboBox().IsEnabled())
+                        {
+                            auto Threads = this->VmmsHwThreadsComboBox().SelectedIndex();
+                            if (Threads < 0 || Threads > 2) throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsFeatureInspect"));
+                            Data["HwThreadCountPerCore"] = Threads;
+                        }
                         if (Data["Reserve"] > Data["Maximum"]) throw winrt::hresult_invalid_argument(L"CPU reserve exceeds maximum.");
                         Confirmation += ::DescribeVmmsParameters(this, Action);
                     }
@@ -5465,6 +5527,32 @@ namespace winrt::NanaBox::implementation
                 if (Result.contains("Details") && Result.at("Details").is_object())
                 {
                     auto const& Details = Result.at("Details");
+                    auto Processor = Details.value("Processor", Json::object());
+                    auto LoadCompatibility = [&](winrt::CheckBox const& Box, char const* Supported, char const* Value)
+                    {
+                        bool Available = Processor.is_object() && Processor.value(Supported, false) &&
+                            Processor.contains(Value) && Processor.at(Value).is_boolean();
+                        Box.IsEnabled(Available);
+                        if (Available) Box.IsChecked(Processor.at(Value).get<bool>());
+                        else Box.IsChecked(nullptr);
+                    };
+                    LoadCompatibility(this->VmmsMigrationCompatibilityCheckBox(), "CompatibilityForMigrationSupported", "CompatibilityForMigrationEnabled");
+                    LoadCompatibility(this->VmmsOlderOsCompatibilityCheckBox(), "CompatibilityForOlderOperatingSystemsSupported", "CompatibilityForOlderOperatingSystemsEnabled");
+                    bool ThreadsSupported = Processor.is_object() && Processor.value("HwThreadCountPerCoreSupported", false) &&
+                        Processor.contains("HwThreadCountPerCore") && Processor.at("HwThreadCountPerCore").is_number_integer();
+                    int Threads = ThreadsSupported ? Processor.at("HwThreadCountPerCore").get<int>() : -1;
+                    ThreadsSupported = ThreadsSupported && Threads >= 0 && Threads <= 2;
+                    this->VmmsHwThreadsComboBox().IsEnabled(ThreadsSupported);
+                    this->VmmsHwThreadsComboBox().SelectedIndex(ThreadsSupported ? Threads : -1);
+                    this->VmmsHwThreadsNote().Text(::GetSettingsString(ThreadsSupported ? L"VmmsHwThreadsHelp" : L"VmmsFeatureUnavailable"));
+                    bool BothCompatibility = this->VmmsMigrationCompatibilityCheckBox().IsEnabled() && this->VmmsOlderOsCompatibilityCheckBox().IsEnabled();
+                    this->VmmsProcessorCompatibilityNote().Text(::GetSettingsString(BothCompatibility ? L"VmmsCompatibilityHelp" : L"VmmsCompatibilityPartial"));
+                    bool PagingSupported = Details.value("SmartPagingPathSupported", false) &&
+                        Details.contains("SmartPagingFilePath") && Details.at("SmartPagingFilePath").is_string();
+                    this->VmmsSmartPagingPathTextBox().IsEnabled(PagingSupported);
+                    this->VmmsSmartPagingBrowseButton().IsEnabled(PagingSupported);
+                    this->VmmsSmartPagingPathTextBox().Text(PagingSupported ? winrt::to_hstring(Details.at("SmartPagingFilePath").get<std::string>()) : L"");
+                    this->VmmsSmartPagingNote().Text(::GetSettingsString(PagingSupported ? L"VmmsSmartPagingHelp" : L"VmmsFeatureUnavailable"));
                     Fill(this->VmmsCheckpointsComboBox(), Details.at("Checkpoints"), "");
                     ::NanaBox::UpdateVmmsCheckpointTree(this->VmmsCheckpointsComboBox(), Details.at("Checkpoints"));
                     auto Devices = Details.value("Devices", Json::array());

@@ -1748,7 +1748,15 @@ function Describe-Devices($vm) {
 )PS"
         LR"PS(function VmDetails($vm) {
     $cpu = Get-VMProcessor -VM $vm
-    $memory = Get-VMMemory -VM $vm
+    $processorCommand = Get-Command Set-VMProcessor -ErrorAction SilentlyContinue
+    $vmCommand = Get-Command Set-VM -ErrorAction SilentlyContinue
+    $processorSupport = @{}
+    foreach ($key in @('CompatibilityForMigrationEnabled','CompatibilityForOlderOperatingSystemsEnabled','HwThreadCountPerCore')) {
+        $processorSupport[$key] = ($null -ne $processorCommand -and $processorCommand.Parameters.ContainsKey($key) -and $null -ne $cpu.PSObject.Properties[$key] -and $null -ne $cpu.$key)
+    }
+    $smartPagingSupported = ($null -ne $vmCommand -and $vmCommand.Parameters.ContainsKey('SmartPagingFilePath') -and $null -ne $vm.PSObject.Properties['SmartPagingFilePath'] -and $null -ne $vm.SmartPagingFilePath)
+)PS"
+        LR"PS(    $memory = Get-VMMemory -VM $vm
     $security = $null
     if ($vm.Generation -eq 2) {
         try {
@@ -1796,6 +1804,8 @@ function Describe-Devices($vm) {
         } catch { $qosError = $_.Exception.Message }
     } else { $qosError = 'Storage QoS policy discovery is unavailable on this host.' }
     @{
+        SmartPagingFilePath=[string]$vm.SmartPagingFilePath
+        SmartPagingPathSupported=$smartPagingSupported
         StorageQosPolicies=$qosPolicies
         StorageQosPolicyAssignmentSupported=$qosAssignmentSupported
         StorageQosPolicyDiscoverySupported=$qosDiscoverySupported
@@ -1809,7 +1819,7 @@ function Describe-Devices($vm) {
         PartitionableGpus=$gpuSources
         GpuInventoryErrors=$gpuErrors
         Switches=@(Get-VMSwitch | ForEach-Object { [pscustomobject]@{Id=[string]$_.Id;Name=$_.Name;State=[string]$_.SwitchType} })
-        Processor=@{Count=$cpu.Count; Maximum=$cpu.Maximum; Reserve=$cpu.Reserve; RelativeWeight=$cpu.RelativeWeight; ExposeVirtualizationExtensions=$cpu.ExposeVirtualizationExtensions; MaximumCountPerNumaNode=$cpu.MaximumCountPerNumaNode; MaximumCountPerNumaSocket=$cpu.MaximumCountPerNumaSocket}
+        Processor=@{Count=$cpu.Count; Maximum=$cpu.Maximum; Reserve=$cpu.Reserve; RelativeWeight=$cpu.RelativeWeight; ExposeVirtualizationExtensions=$cpu.ExposeVirtualizationExtensions; MaximumCountPerNumaNode=$cpu.MaximumCountPerNumaNode; MaximumCountPerNumaSocket=$cpu.MaximumCountPerNumaSocket; CompatibilityForMigrationEnabled=$cpu.CompatibilityForMigrationEnabled; CompatibilityForOlderOperatingSystemsEnabled=$cpu.CompatibilityForOlderOperatingSystemsEnabled; HwThreadCountPerCore=$cpu.HwThreadCountPerCore; CompatibilityForMigrationSupported=$processorSupport.CompatibilityForMigrationEnabled; CompatibilityForOlderOperatingSystemsSupported=$processorSupport.CompatibilityForOlderOperatingSystemsEnabled; HwThreadCountPerCoreSupported=$processorSupport.HwThreadCountPerCore}
         Memory=@{Startup=$memory.Startup; Minimum=$memory.Minimum; Maximum=$memory.Maximum; DynamicMemoryEnabled=$memory.DynamicMemoryEnabled; Buffer=$memory.Buffer; Priority=$memory.Priority}
         Checkpoints=@(Get-VMSnapshot -VM $vm | ForEach-Object { [pscustomobject]@{Id=[string]$_.Id; Name=$_.Name; CreationTime=[string]$_.CreationTime; ParentId=[string]$_.ParentSnapshotId; Type=[string]$_.SnapshotType} })
         Disks=@(Get-VMHardDiskDrive -VM $vm | Select-Object ControllerType,ControllerNumber,ControllerLocation,Path,DiskNumber)
@@ -1961,9 +1971,53 @@ try {
             'VmmsReplicationResume' { Resume-VMReplication -VM $vm -Confirm:$false | Out-Null }
             'VmmsReplicationRemove' { Remove-VMReplication -VM $vm -Confirm:$false | Out-Null }
             'VmmsCpuPolicy' {
+                if ([string]$vm.State -ne 'Off') { throw 'Shut down the VM before changing processor policy.' }
                 $reserve = [int]$a.Reserve; $maximum = [int]$a.Maximum; $weight = [int]$a.Weight
-                if ($reserve -lt 0 -or $maximum -gt 100 -or $maximum -lt $reserve -or $weight -lt 1 -or $weight -gt 10000) { throw 'Invalid processor allocation.' }
-                Set-VMProcessor -VM $vm -Reserve $reserve -Maximum $maximum -RelativeWeight $weight -ExposeVirtualizationExtensions ([bool]$a.Nested) -Confirm:$false | Out-Null
+                if ($reserve -lt 0 -or $maximum -gt 100 -or $maximum -lt $reserve -or $weight -lt 1 -or $weight -gt 10000 -or $a.Nested -isnot [bool]) { throw 'Invalid processor allocation.' }
+                $parameters = @{Reserve=$reserve;Maximum=$maximum;RelativeWeight=$weight;ExposeVirtualizationExtensions=$a.Nested}
+                if ($null -ne $a.PSObject.Properties['HwThreadCountPerCore']) {
+                    if (($a.HwThreadCountPerCore -isnot [int] -and $a.HwThreadCountPerCore -isnot [long]) -or $a.HwThreadCountPerCore -notin @(0,1,2)) { throw 'Hardware threads per core must be the integer 0, 1 or 2.' }
+                    $parameters.HwThreadCountPerCore = [long]$a.HwThreadCountPerCore
+                }
+                $command = Get-Command Set-VMProcessor -ErrorAction Stop
+                $current = Get-VMProcessor -VM $vm -ErrorAction Stop
+                foreach ($key in @($parameters.Keys)) {
+                    if (!$command.Parameters.ContainsKey($key) -or $null -eq $current.PSObject.Properties[$key] -or $null -eq $current.$key) { throw ('Processor setting is unsupported on this host: ' + $key) }
+                }
+                Set-VMProcessor -VM $vm @parameters -Confirm:$false -ErrorAction Stop | Out-Null
+                $readback = Get-VMProcessor -VM $vm -ErrorAction Stop
+                foreach ($key in @($parameters.Keys)) {
+                    if ($null -eq $readback.PSObject.Properties[$key] -or $null -eq $readback.$key -or $readback.$key -ne $parameters[$key]) { throw ('Processor setting readback failed: ' + $key) }
+                }
+            }
+            'VmmsProcessorCompatibility' {
+                if ([string]$vm.State -ne 'Off') { throw 'Shut down the VM before changing processor compatibility.' }
+                $parameters = @{}
+                $command = Get-Command Set-VMProcessor -ErrorAction Stop
+                $current = Get-VMProcessor -VM $vm -ErrorAction Stop
+                foreach ($key in @('CompatibilityForMigrationEnabled','CompatibilityForOlderOperatingSystemsEnabled')) {
+                    if ($null -ne $a.PSObject.Properties[$key]) {
+                        if ($a.$key -isnot [bool]) { throw ('Processor compatibility must be a JSON boolean: ' + $key) }
+                        if (!$command.Parameters.ContainsKey($key) -or $null -eq $current.PSObject.Properties[$key] -or $null -eq $current.$key) { throw ('Processor compatibility setting is unsupported on this host: ' + $key) }
+                        $parameters[$key] = $a.$key
+                    }
+                }
+                if (!$parameters.Count) { throw 'Select at least one processor compatibility setting.' }
+                Set-VMProcessor -VM $vm @parameters -Confirm:$false -ErrorAction Stop | Out-Null
+                $readback = Get-VMProcessor -VM $vm -ErrorAction Stop
+                foreach ($key in @($parameters.Keys)) {
+                    if ($null -eq $readback.PSObject.Properties[$key] -or $null -eq $readback.$key -or $readback.$key -ne $parameters[$key]) { throw ('Processor compatibility readback failed: ' + $key) }
+                }
+            }
+            'VmmsSmartPagingPath' {
+                if ([string]$vm.State -ne 'Off') { throw 'Shut down the VM before changing its Smart Paging directory.' }
+                if ($a.Path -isnot [string] -or [string]::IsNullOrWhiteSpace($a.Path) -or $a.Path.IndexOf([char]0) -ge 0) { throw 'Select an existing Smart Paging directory.' }
+                $command = Get-Command Set-VM -ErrorAction Stop
+                if (!$command.Parameters.ContainsKey('SmartPagingFilePath') -or $null -eq $vm.PSObject.Properties['SmartPagingFilePath'] -or $null -eq $vm.SmartPagingFilePath) { throw 'Smart Paging directory management is unsupported on this host.' }
+                $path = RequireDirectory $a.Path
+                Set-VM -VM $vm -SmartPagingFilePath $path -Confirm:$false -ErrorAction Stop | Out-Null
+                $readback = Get-VM -Id $vm.Id -ErrorAction Stop
+                if ($null -eq $readback.PSObject.Properties['SmartPagingFilePath'] -or [string]::IsNullOrEmpty([string]$readback.SmartPagingFilePath) -or ![string]::Equals([IO.Path]::GetFullPath([string]$readback.SmartPagingFilePath).TrimEnd('\'), [IO.Path]::GetFullPath($path).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Smart Paging directory readback failed.' }
             }
             'VmmsNumaProcessor' {
                 if ($vm.State -ne 'Off') { throw 'Shut down the VM before changing virtual NUMA topology.' }
@@ -2863,6 +2917,45 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
         return winrt::to_hstring(ExecuteHcnDiagnosticManagement(Data).dump());
     if(lower.starts_with(L"vmms")&&lower!=L"vmmslist"&&lower!=L"vmmsinspect"&&lower!=L"vmmsreferenceinventory")
         RequireCheckpointVmmsMutationAllowed();
+    if (Action == L"VmmsProcessorCompatibility")
+    {
+        bool selected = false;
+        for (auto key : {"CompatibilityForMigrationEnabled", "CompatibilityForOlderOperatingSystemsEnabled"})
+        {
+            if (!Data.contains(key)) continue;
+            if (!Data.at(key).is_boolean()) throw winrt::hresult_invalid_argument(L"Processor compatibility settings must be JSON booleans.");
+            selected = true;
+        }
+        if (!selected) throw winrt::hresult_invalid_argument(L"Select at least one processor compatibility setting.");
+    }
+    if (Action == L"VmmsCpuPolicy")
+    {
+        for (auto key : {"Reserve", "Maximum", "Weight"})
+            if (!Data.at(key).is_number_integer()) throw winrt::hresult_invalid_argument(L"Processor allocation values must be JSON integers.");
+        if (!Data.at("Nested").is_boolean()) throw winrt::hresult_invalid_argument(L"Nested virtualization must be a JSON boolean.");
+        if (Data.contains("HwThreadCountPerCore"))
+        {
+            auto const& value = Data.at("HwThreadCountPerCore");
+            if (!value.is_number_integer() || value < 0 || value > 2)
+                throw winrt::hresult_invalid_argument(L"Hardware threads per core must be the integer 0, 1 or 2.");
+        }
+    }
+    if (Action == L"VmmsSmartPagingPath")
+    {
+        auto const& value = Data.at("Path");
+        if (!value.is_string()) throw winrt::hresult_invalid_argument(L"Select an existing Smart Paging directory.");
+        auto path = value.get<std::string>();
+        if (path.empty() || path.size() > 131072 || path.find('\0') != path.npos)
+            throw winrt::hresult_invalid_argument(L"Select an existing Smart Paging directory.");
+        auto directory = ::GetAbsolutePath(winrt::to_hstring(path).c_str());
+        auto attributes = ::GetFileAttributesW(directory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+            throw winrt::hresult_invalid_argument(L"Select an existing Smart Paging directory.");
+        CheckpointArtifactStore::Guard publication;
+        CheckpointMaintenance::RequireDirectoryAllowed(directory);
+        CheckpointArtifactRegistry().RegisterDirectoryExposure(directory);
+        Data["Path"] = winrt::to_string(winrt::hstring(directory));
+    }
     if (Action == L"VmmsDiskQoS")
     {
         VmmsDiskQosSettings settings;

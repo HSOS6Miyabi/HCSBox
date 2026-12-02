@@ -597,6 +597,36 @@ function Open-NativeVmMenuItem([string]$itemId) {
 function Get-ClonePlanText {
     return (Get-MockUiElementText (Find-Control 'ClonePlan'))
 }
+function Wait-CloneStatus([string]$pattern) {
+    # CloneStatus follows the disk plan and confirmation inside the dialog's
+    # ScrollViewer. At the CI window size it is below the viewport even after
+    # submission finishes. Reveal that status before asserting and capturing it.
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    $lastStatus = ''
+    do {
+        if ($process.HasExited) { throw "Mock UI process exited: $($process.ExitCode)" }
+        try {
+            $status = Find-Control 'CloneStatus' -Optional
+            if ($null -ne $status) {
+                Scroll $status
+                $ancestor = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($status)
+                while ($null -ne $ancestor -and $ancestor.Current.AutomationId -ne 'CloneManager') {
+                    $scroll = $null
+                    if ($ancestor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$scroll) -and
+                        $scroll.Current.VerticallyScrollable) {
+                        $scroll.SetScrollPercent(-1,100)
+                        break
+                    }
+                    $ancestor = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($ancestor)
+                }
+                $lastStatus = Get-MockUiElementText $status
+                if (-not $status.Current.IsOffscreen -and $lastStatus -match $pattern) { return $status }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $until)
+    throw "Timed out waiting for visible CloneStatus: $pattern; last status: $lastStatus"
+}
 function Assert-CloneOperationId {
     $plan = Get-ClonePlanText
     if ($plan -notmatch '00000000-0000-4000-8000-000000000071') { throw "Clone plan lost its synthetic OperationId: $plan" }
@@ -2357,7 +2387,7 @@ try {
         Capture-MockDialog 'native-clone-plan'
         Set-MockUiCheck 'I reviewed the source, target and disk copy plan|我已核对源、目标和磁盘复制计划' $true
         Invoke-MockUiButton '^(Create stopped clone|创建关闭状态的克隆)$'
-        $null = Wait-MockUiText 'Synthetic copy failure\. Continue the same clone to recover\.|克隆操作失败'
+        $null = Wait-CloneStatus 'Synthetic copy failure\. Continue the same clone to recover\.|克隆操作失败'
         Assert-CloneOperationId
         if ((Find-Control 'CloneTargetName').Current.IsEnabled) { throw 'Clone target name became editable after copy failure.' }
         if ((Pattern (Find-Control 'CloneConfirmation') ([System.Windows.Automation.TogglePattern]::Pattern)).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
@@ -2365,11 +2395,11 @@ try {
         }
         Capture-MockDialog 'native-clone-failure'
         Invoke-MockUiButton '^(Continue this clone|继续此克隆)$'
-        $null = Wait-MockUiText 'Waiting for free disk space|正在等待可用磁盘空间'
+        $null = Wait-CloneStatus 'Waiting for free disk space|正在等待可用磁盘空间'
         Assert-CloneOperationId
         Capture-MockDialog 'native-clone-waiting-space'
         Invoke-MockUiButton '^(Continue this clone|继续此克隆)$'
-        $null = Wait-MockUiText 'Clone created and registered\. It is stopped; start it explicitly when ready\.|克隆已创建并注册，当前保持关闭'
+        $null = Wait-CloneStatus 'Clone created and registered\. It is stopped; start it explicitly when ready\.|克隆已创建并注册，当前保持关闭'
         Assert-CloneOperationId
         $registeredContinue = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Continue this clone|继续此克隆)$'
         if ($registeredContinue.Current.IsEnabled) { throw 'Registered clone still allowed a second submission.' }

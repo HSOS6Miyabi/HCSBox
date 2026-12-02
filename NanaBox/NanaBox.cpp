@@ -207,7 +207,7 @@ int WINAPI wWinMain(
             if(Count!=5)
             {
                 std::fprintf(stderr,"%s\n",nlohmann::json{{"Version",1},{"Success",false},{"HResult",static_cast<std::uint32_t>(E_INVALIDARG)},
-                    {"Error","Use --query-guest <absolute worker configuration> <lifecycle|system|heartbeat|shutdown> <absolute report.json>"}}.dump().c_str());
+                    {"Error","Use --query-guest <absolute worker configuration> <lifecycle|system|heartbeat|shutdown|plan9> <absolute report.json>"}}.dump().c_str());
                 return ERROR_INVALID_PARAMETER;
             }
             return NanaBox::RunHeadlessGuestQuery(Arguments[2],winrt::to_string(Arguments[3]),Arguments[4]);

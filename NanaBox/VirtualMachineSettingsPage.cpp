@@ -33,6 +33,7 @@
 #include "HcsNamespaceView.h"
 #include "HcsStoppedOwnership.h"
 #include "HcnDiagnosticView.h"
+#include "HcnNamespaceContainerView.h"
 #include "HcnLoadBalancerSettings.h"
 #include "NativeCheckpointPolicyView.h"
 #include "NativeRuntimeLifecycleView.h"
@@ -1785,6 +1786,8 @@ namespace winrt::NanaBox::implementation
                 auto Kind = winrt::unbox_value<winrt::hstring>(Choice.Tag());
                 bool Expert = Page->HcnExpertCheckBox().IsChecked().Value();
                 auto Visible = [](bool Show) { return Show ? winrt::Visibility::Visible : winrt::Visibility::Collapsed; };
+                Page->HcnEndpointLocationPanel().Visibility(Visible(Kind == L"Endpoint"));
+                Page->HcnEndpointPeerFields().Visibility(Visible(Kind == L"Endpoint" && !Expert && Page->HcnEndpointLocationComboBox().SelectedIndex() == 1));
                 Page->HcnModifyControls().Visibility(Visible(Expert && (Kind == L"Network" || Kind == L"Endpoint")));
                 Page->HcnGuidedPanel().Visibility(Visible(!Expert));
                 Page->HcnNameTextBox().Visibility(Visible(Expert || Kind == L"Network"));
@@ -1797,6 +1800,7 @@ namespace winrt::NanaBox::implementation
             }
         };
         this->HcnKindComboBox().SelectionChanged([UpdateHcnForm](winrt::IInspectable const&, winrt::SelectionChangedEventArgs const&) { UpdateHcnForm(); });
+        this->HcnEndpointLocationComboBox().SelectionChanged([UpdateHcnForm](winrt::IInspectable const&, winrt::SelectionChangedEventArgs const&) { UpdateHcnForm(); });
         this->HcnExpertCheckBox().Checked([UpdateHcnForm](winrt::IInspectable const&, winrt::RoutedEventArgs const&) { UpdateHcnForm(); });
         this->HcnExpertCheckBox().Unchecked([UpdateHcnForm](winrt::IInspectable const&, winrt::RoutedEventArgs const&) { UpdateHcnForm(); });
         UpdateHcnForm();
@@ -4933,6 +4937,7 @@ namespace winrt::NanaBox::implementation
     void VirtualMachineSettingsPage::HcnResourceSelectionChanged(winrt::IInspectable const&,
         winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
     {
+        if (auto Text = this->HcnEndpointClassificationText()) Text.Text(::GetSettingsString(L"HcnEndpointInspectLocation.Text"));
         this->m_HcnModifyId.clear();
         this->m_HcnModifyKind.clear();
         this->m_HcnModifyProperties.clear();
@@ -4974,6 +4979,16 @@ namespace winrt::NanaBox::implementation
         {
             auto Action = winrt::unbox_value<winrt::hstring>(
                 Sender.as<winrt::Windows::UI::Xaml::Controls::Button>().Tag());
+            if(Action==L"HcnNamespaceContainerUi")
+            {
+                co_await ::NanaBox::ShowHcnNamespaceContainerManager(Lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>(),
+                    [Operations=this->m_HostOperations](Json const& request)
+                    {
+                        auto command=winrt::to_hstring(request.at("Action").get<std::string>());auto arguments=request;arguments.erase("Action");
+                        return Json::parse(winrt::to_string(Operations->Manage(command,winrt::to_hstring(arguments.dump()))));
+                    });
+                co_return;
+            }
             Json Data = {{"Kind", Selected(this->HcnKindComboBox())}};
             if (Data.at("Kind") == "LoadBalancer" && (Action == L"HcnList" || Action == L"HcnInspect"))
             {
@@ -5011,6 +5026,7 @@ namespace winrt::NanaBox::implementation
             {
                 Data["Name"] = winrt::to_string(this->HcnNameTextBox().Text());
                 Data["NetworkId"] = winrt::to_string(this->HcnNetworkIdTextBox().Text());
+                if (Data.at("Kind") == "Endpoint") Data["EndpointLocation"] = Selected(this->HcnEndpointLocationComboBox());
             }
             if (Action == L"HcnCreate" || Action == L"HcnModify")
             {
@@ -5063,6 +5079,11 @@ namespace winrt::NanaBox::implementation
                         if (!this->HcnParentNetworkComboBox().SelectedItem())
                             throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnSelectParentNetwork"));
                         Data["NetworkId"] = Selected(this->HcnParentNetworkComboBox());
+                        if (Data.at("EndpointLocation") == "Remote")
+                        {
+                            Settings["IpConfigurations"] = Json::array({{{"IpAddress", Address(this->HcnRemoteIpv4TextBox())}}});
+                            Settings["MacAddress"] = ::NanaBox::NormalizeNetworkMacAddress(winrt::to_string(this->HcnRemoteMacTextBox().Text()));
+                        }
                     }
                     else if (Kind == "Namespace" && Action == L"HcnCreate")
                         Settings["Type"] = Selected(this->HcnNamespaceTypeComboBox());
@@ -5234,7 +5255,14 @@ namespace winrt::NanaBox::implementation
                         auto Id = Entry.at("Id").get<std::string>();
                         winrt::Windows::UI::Xaml::Controls::ComboBoxItem Item;
                         Item.Tag(winrt::box_value(winrt::to_hstring(Id)));
-                        Item.Content(winrt::box_value(winrt::to_hstring(Entry.at("Name").get<std::string>() + " (" + Id + ")")));
+                        auto DisplayName = Entry.at("Name").get<std::string>();
+                        if (Entry.value("Kind", std::string()) == "Endpoint")
+                        {
+                            auto Location = Entry.value("EndpointClassification", Json::object()).value("Location", std::string("Unknown"));
+                            auto Key = Location == "Remote" ? L"HcnEndpointRemoteLabel" : Location == "Local" ? L"HcnEndpointLocalLabel" : L"HcnEndpointUnknownLabel";
+                            DisplayName += " — " + winrt::to_string(::GetSettingsString(Key));
+                        }
+                        Item.Content(winrt::box_value(winrt::to_hstring(DisplayName + " (" + Id + ")")));
                         if (Result.value("Id", std::string()) == Id) Selection = static_cast<int>(Box.Items().Size());
                         winrt::AutomationProperties::SetAutomationId(Item, winrt::hstring(
                             std::wstring(winrt::AutomationProperties::GetAutomationId(Box).c_str()) + L"_" + winrt::to_hstring(Id).c_str()));
@@ -5245,6 +5273,19 @@ namespace winrt::NanaBox::implementation
                     Box.PlaceholderText(Box.Items().Size() ? winrt::hstring()
                         : ::GetSettingsString(L"HcnResourcesEmpty"));
                 }
+                if (Result.contains("EndpointCapability"))
+                    this->HcnEndpointCapabilityText().Text(::GetSettingsString(
+                        Result.at("EndpointCapability").value("CreateApiAdmitted", false) ? L"HcnEndpointCapabilityAdmitted" : L"HcnEndpointCapabilityUnavailable"));
+                if (Result.value("Kind", std::string()) == "Endpoint" && Result.contains("EndpointClassification"))
+                {
+                    auto Location = Result.at("EndpointClassification").value("Location", std::string("Unknown"));
+                    auto Key = Location == "Remote" ? L"HcnEndpointRemoteLabel" : Location == "Local" ? L"HcnEndpointLocalLabel" : L"HcnEndpointUnknownLabel";
+                    this->HcnEndpointClassificationText().Text(::GetSettingsString(Key));
+                    if (Action == L"HcnCreate" && !Result.value("LocationVerified", false))
+                        this->HcnEndpointClassificationText().Text(::GetSettingsString(L"HcnEndpointReadbackUnverified"));
+                }
+                if (Action == L"HcnCreate" && Json::parse(Arguments).at("Kind") == "Endpoint" && !Result.value("ReadbackSucceeded", false))
+                    this->HcnEndpointClassificationText().Text(::GetSettingsString(L"HcnEndpointReadbackUnverified"));
                 if (Action == L"HcnInspect" && Result.value("Managed", false) &&
                     (Result.value("Kind", std::string()) == "Network" || Result.value("Kind", std::string()) == "Endpoint"))
                 {

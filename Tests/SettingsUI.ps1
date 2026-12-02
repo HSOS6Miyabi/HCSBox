@@ -581,17 +581,132 @@ function Capture([string]$name) {
         throw "Captured HWND does not belong to the test process $($process.Id): $metadata"
     }
 }
+function Find-CheckpointRawControl([string]$automationId,[switch]$Optional) {
+    # Search the desktop subtree filtered by the app PID first. ContentDialog can
+    # surface as a separate UIA root even when it is not a descendant of the
+    # primary ContentWindow HWND used by Find-Control.
+    try {
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $idCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty,$automationId)
+        foreach ($element in $desktop.FindAll($desc,$idCondition)) {
+            if ($element.Current.ProcessId -eq $process.Id) { return $element }
+        }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $visited = 0
+    foreach ($handle in [NanaBoxNativeDialogs]::Windows($process.Id,$false)) {
+        try { $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle) }
+        catch [System.Windows.Automation.ElementNotAvailableException] { continue }
+        $stack = New-Object 'System.Collections.Generic.Stack[System.Windows.Automation.AutomationElement]'
+        $first = $walker.GetFirstChild($window)
+        if ($null -ne $first) { $stack.Push($first) }
+        while ($stack.Count -gt 0 -and $visited -lt 20000) {
+            $element = $stack.Pop()
+            $visited++
+            try {
+                if ($element.Current.AutomationId -eq $automationId) { return $element }
+                $sibling = $walker.GetNextSibling($element)
+                if ($null -ne $sibling) { $stack.Push($sibling) }
+                $child = $walker.GetFirstChild($element)
+                if ($null -ne $child) { $stack.Push($child) }
+            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        }
+    }
+    if ($Optional) { return $null }
+    throw "RawView UI Automation element unavailable: $automationId; visited=$visited"
+}
+function Write-CheckpointManagerUiDiagnostics {
+    if (-not ('NanaBoxCheckpointUiDiagnostics' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class NanaBoxCheckpointUiDiagnostics {
+    private delegate bool EnumProc(IntPtr h, IntPtr data);
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left,Top,Right,Bottom; }
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr h, StringBuilder text, int max);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassNameW(IntPtr h, StringBuilder text, int max);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr h);
+    private static string Clean(string value) { return (value ?? "").Replace("\r"," ").Replace("\n"," ").Replace("\t"," "); }
+    private static string Describe(IntPtr h, uint expectedPid, string kind) {
+        uint pid; GetWindowThreadProcessId(h,out pid); if(pid!=expectedPid)return null;
+        var cls=new StringBuilder(256);GetClassNameW(h,cls,cls.Capacity);
+        var title=new StringBuilder(512);GetWindowTextW(h,title,title.Capacity);
+        RECT r;GetWindowRect(h,out r);
+        return String.Format("{0}\tHWND=0x{1:X}\tParent=0x{2:X}\tPID={3}\tClass={4}\tVisible={5}\tEnabled={6}\tBounds={7},{8},{9},{10}\tTitle={11}",
+            kind,h.ToInt64(),GetParent(h).ToInt64(),pid,Clean(cls.ToString()),IsWindowVisible(h),IsWindowEnabled(h),r.Left,r.Top,r.Right,r.Bottom,Clean(title.ToString()));
+    }
+    public static string[] Enumerate(int expectedPid) {
+        var output=new List<string>();var seen=new HashSet<IntPtr>();
+        EnumWindows(delegate(IntPtr top,IntPtr unused){
+            uint pid;GetWindowThreadProcessId(top,out pid);if(pid!=(uint)expectedPid)return true;
+            if(seen.Add(top)){var row=Describe(top,(uint)expectedPid,"top");if(row!=null)output.Add(row);}
+            EnumChildWindows(top,delegate(IntPtr child,IntPtr ignored){
+                if(seen.Add(child)){var row=Describe(child,(uint)expectedPid,"child");if(row!=null)output.Add(row);}return true;
+            },IntPtr.Zero);return true;
+        },IntPtr.Zero);
+        return output.ToArray();
+    }
+}
+'@
+    }
+    $rows = New-Object 'System.Collections.Generic.List[string]'
+    $hwnds = @([NanaBoxCheckpointUiDiagnostics]::Enumerate($process.Id))
+    $rows.Add("ProcessId=$($process.Id); TopAndChildHwndCount=$($hwnds.Count)")
+    foreach ($row in $hwnds) { $rows.Add($row) }
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $pidOnly = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$process.Id)
+    $elements = $desktop.FindAll($desc,$pidOnly)
+    $rows.Add("DesktopControlViewSamePidCount=$($elements.Count)")
+    $limit = [Math]::Min(3000,$elements.Count)
+    for ($index = 0; $index -lt $limit; $index++) {
+        try {
+            $current = $elements[$index].Current
+            $bounds = $current.BoundingRectangle
+            $name = ($current.Name -replace '[\r\n\t]',' ')
+            $rows.Add(('UIA\tHWND=0x{0:X}\tPID={1}\tType={2}\tId={3}\tClass={4}\tOffscreen={5}\tEnabled={6}\tBounds={7},{8},{9},{10}\tName={11}' -f
+                $current.NativeWindowHandle,$current.ProcessId,$current.ControlType.ProgrammaticName,$current.AutomationId,
+                $current.ClassName,$current.IsOffscreen,$current.IsEnabled,$bounds.Left,$bounds.Top,$bounds.Right,$bounds.Bottom,$name))
+        } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    }
+    if ($elements.Count -gt $limit) { $rows.Add("UIA diagnostics truncated at $limit elements.") }
+    [IO.File]::WriteAllLines((Join-Path $OutputDirectory 'checkpoint-manager-ui-diagnostics.txt'),$rows,[Text.UTF8Encoding]::new($false))
+}
 function Find-CheckpointActionComboBox {
-    $dialog = Find-Control 'NativeCheckpointManager'
-    $comboCondition = New-Object System.Windows.Automation.PropertyCondition(
+    return (Find-CheckpointRawControl 'NativeCheckpointAction')
+}
+function Find-CheckpointTree {
+    $tree = Find-CheckpointRawControl 'NativeCheckpointTree' -Optional
+    if ($tree) { return $tree }
+    # WinUI exposes this TreeView in the Desktop UIA subtree as ListControl,
+    # even though the surrounding manager ScrollViewer keeps its named ID.
+    # Locate it by its real control type under that manager instead of relying
+    # on an ID that the framework provider does not publish.
+    $content = Find-CheckpointRawControl 'NativeCheckpointManagerContent'
+    $treeCondition = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::ComboBox)
-    $combos = $dialog.FindAll($desc,$comboCondition)
-    # The dialog builds the Operation combo before the checkpoint Mode combo.
-    # The production controls intentionally have no dedicated UIA IDs, so keep
-    # this lookup scoped to the identified dialog and verify the expected pair.
-    if ($combos.Count -lt 2) { throw "Checkpoint manager exposed fewer than two combo boxes: $($combos.Count)" }
-    return $combos[0]
+        [System.Windows.Automation.ControlType]::Tree)
+    $trees = $content.FindAll($desc,$treeCondition)
+    if ($trees.Count -eq 1) { return $trees[0] }
+    throw "Checkpoint manager TreeView lookup expected one control under NativeCheckpointManagerContent, found $($trees.Count)."
+}
+function Find-CheckpointContentScroll {
+    return (Find-CheckpointRawControl 'NativeCheckpointManagerContent')
+}
+function Find-CheckpointRunButton {
+    return (Find-CheckpointRawControl 'NativeCheckpointRun')
+}
+function Find-CheckpointCloseButton {
+    return (Find-CheckpointRawControl 'NativeCheckpointClose')
 }
 function Select-CheckpointManagerAction([string]$displayNamePattern) {
     $combo = Find-CheckpointActionComboBox
@@ -817,14 +932,15 @@ try {
             $captures = New-Object 'System.Collections.Generic.List[object]'
             Select-Tab 'TabVmms'
             $null = Find-Control 'NativeVmManagementButton'
-            Capture-CheckpointManagerReview 'checkpoint-manager-settings-entry' $captures
             Invoke-Control 'NativeVmManagementButton'
             $null = Find-Control 'NativeCheckpointsButton'
             Capture-CheckpointManagerReview 'checkpoint-manager-settings-menu' $captures
             Invoke-Control 'NativeCheckpointsButton'
-            $dialog = Find-Control 'NativeCheckpointManager'
-            $tree = Find-Control 'NativeCheckpointTree'
-            $null = Find-Control 'NativeCheckpointRun'
+            $null = Wait-MockUiText '^(Native checkpoints|原生检查点)$'
+            Write-CheckpointManagerUiDiagnostics
+            $tree = Find-CheckpointTree
+            $checkpointContent = Find-CheckpointContentScroll
+            $null = Find-CheckpointRunButton
             Capture-CheckpointManagerReview 'checkpoint-manager-synthetic-tree' $captures
 
             $treeItemCondition = New-Object System.Windows.Automation.PropertyCondition(
@@ -845,49 +961,84 @@ try {
             $treeItems = @($tree.FindAll($desc,$treeItemCondition))
             if ($treeItems.Count -lt 4) { throw "Synthetic checkpoint tree did not expose all four rows: $($treeItems.Count)" }
             $rootRow = $null
+            $rootTextCondition = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Text)
             foreach ($item in $treeItems) {
                 if ($item.Current.Name -match 'Synthetic: clean installation|合成：干净安装') { $rootRow = $item; break }
+                foreach ($text in $item.FindAll($desc,$rootTextCondition)) {
+                    if ($text.Current.Name -match 'Synthetic: clean installation|合成：干净安装') { $rootRow = $item; break }
+                }
+                if ($rootRow) { break }
             }
-            if ($null -eq $rootRow) { throw 'Synthetic checkpoint root row was not available to UI Automation.' }
+            if ($null -eq $rootRow) { throw 'The synthetic checkpoint root row name was not exposed to UI Automation.' }
             $selection = Pattern $rootRow ([System.Windows.Automation.SelectionItemPattern]::Pattern)
             $selection.Select()
+            $checkpointScroll = Pattern $checkpointContent ([System.Windows.Automation.ScrollPattern]::Pattern)
+            if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,0) }
             Capture-CheckpointManagerReview 'checkpoint-manager-expanded-tree' $captures
 
             Select-CheckpointManagerAction '^(Refresh|刷新)$'
-            $refresh = Find-Control 'NativeCheckpointRun'
+            $refresh = Find-CheckpointRunButton
             if (-not $refresh.Current.IsEnabled) { throw 'Read-only checkpoint Refresh action is unexpectedly disabled.' }
-            Invoke-Control 'NativeCheckpointRun'
+            Scroll $refresh
+            (Pattern $refresh ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
             $refreshText = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Text) '(?i)(checkpoint list loaded|no checkpoints yet|检查点列表已加载|还没有检查点)'
             if (-not $refreshText) { throw 'Synthetic checkpoint Refresh result was not visible.' }
             Capture-CheckpointManagerReview 'checkpoint-manager-refresh-result' $captures
 
+            Select-CheckpointManagerAction '^(Create checkpoint|创建检查点)$'
+            if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,100) }
+            $fallbackControl = Wait-MockUiElement ([System.Windows.Automation.ControlType]::CheckBox) '(?i)(allow standard fallback|允许回退到标准检查点)'
+            if ($fallbackControl.Current.IsOffscreen) {
+                throw 'Create-mode Standard fallback option could not be brought into the modal scroll viewport.'
+            }
+            if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,0) }
+
             Select-CheckpointManagerAction '^(Delete current leaf and consolidate|删除当前叶并整理)$'
-            $deleteCurrentLeaf = Find-Control 'NativeCheckpointRun'
+            $deleteCurrentLeaf = Find-CheckpointRunButton
             if (-not $deleteCurrentLeaf.Current.IsEnabled) {
                 throw 'Current-leaf action was disabled while the synthetic current leaf exists, despite another tree row being selected.'
             }
-            $null = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Text) '(?i)(current leaf restore point|当前叶还原点)'
+            if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,100) }
+            Start-Sleep -Milliseconds 200
+            $leafDescription = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Text) '(?i)(current leaf restore point|当前叶还原点)'
+            if ($deleteCurrentLeaf.Current.IsOffscreen) {
+                throw 'The current-leaf Run action could not be brought into the modal scroll viewport.'
+            }
+            $descriptionBounds = $leafDescription.Current.BoundingRectangle
+            $runBounds = $deleteCurrentLeaf.Current.BoundingRectangle
+            if ($descriptionBounds.Left -lt $runBounds.Right -and $descriptionBounds.Right -gt $runBounds.Left -and
+                $descriptionBounds.Top -lt $runBounds.Bottom -and $descriptionBounds.Bottom -gt $runBounds.Top) {
+                throw 'Checkpoint action description overlaps the Run button.'
+            }
+            if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,0) }
+            Capture-CheckpointManagerReview 'checkpoint-manager-current-leaf-action-top' $captures
+            if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,100) }
+            Start-Sleep -Milliseconds 200
             Capture-CheckpointManagerReview 'checkpoint-manager-current-leaf-action' $captures
-            Invoke-Control 'NativeCheckpointRun'
-            $null = Find-Control 'CheckpointConfirmationFlyout'
+            Scroll $deleteCurrentLeaf
+            (Pattern $deleteCurrentLeaf ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
+            $null = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Cancel|取消)$'
             Capture-CheckpointManagerReview 'checkpoint-manager-current-leaf-confirmation' $captures
             $cancel = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Cancel|取消)$'
             (Pattern $cancel ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
             $confirmDeadline = [DateTime]::UtcNow.AddSeconds(8)
             do {
-                if ($null -eq (Find-Control 'CheckpointConfirmationFlyout' -Optional)) { break }
+                if ($null -eq (Find-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Cancel|取消)$' -Optional)) { break }
                 Start-Sleep -Milliseconds 100
             } while ([DateTime]::UtcNow -lt $confirmDeadline)
-            if (Find-Control 'CheckpointConfirmationFlyout' -Optional) { throw 'Checkpoint confirmation did not close after cancel.' }
-            if (-not (Find-Control 'NativeCheckpointManager' -Optional)) { throw 'Checkpoint manager closed after canceling confirmation.' }
+            if (Find-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Cancel|取消)$' -Optional) { throw 'Checkpoint confirmation did not close after cancel.' }
+            $null = Wait-MockUiText '^(Native checkpoints|原生检查点)$'
             Capture-CheckpointManagerReview 'checkpoint-manager-after-cancel' $captures
             [ordered]@{
                 mode='CheckpointManagerVisualOnly'; synthetic=$true; nativeCallMade=$false
                 processId=$process.Id; executable=$Executable; syntheticConfig=$config
-                actions=@('initial synthetic List','expand tree rows','select unrelated root row','Refresh/List','select DeleteCurrentLeaf','open confirmation','cancel confirmation')
+                actions=@('initial synthetic List','expand tree rows','select unrelated root row','Refresh/List','select Create and verify fallback control','select DeleteCurrentLeaf','open confirmation','cancel confirmation')
                 mutationConfirmed=$false; captures=$captures.ToArray()
             } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'checkpoint-manager-visual-evidence.json') -Encoding UTF8
-            Invoke-Control 'NativeCheckpointClose'
+            $closeManager = Find-CheckpointCloseButton
+            (Pattern $closeManager ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
             Write-Host 'Synthetic checkpoint manager visuals passed; only mock List/Refresh ran and the destructive confirmation was canceled.'
             return
         }
@@ -2036,6 +2187,8 @@ try {
                 Invoke-Control 'HcnInspect'
                 if ($kind -eq 'LoadBalancer') {
                     $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.FrontendVIPs[0] -eq '192.0.2.101'}
+                } elseif ($kind -eq 'Namespace') {
+                    $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.RequestType -eq 'Update' -and $v.Properties.Settings.RequestType -eq 'Add'}
                 } else {
                     $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.RequestType -eq 'Add'}
                 }

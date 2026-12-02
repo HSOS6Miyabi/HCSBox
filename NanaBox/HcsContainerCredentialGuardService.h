@@ -198,6 +198,7 @@ inline Inventory ExecuteOwned(Request const& request,AddInput const* input=nullp
 inline Json CreateOwnedContainer(ContainerSelection const& selected,std::uint64_t ccgRevision,
     std::string const& ccgId,std::string const& ccgEpoch)
 {
+    ProtectedMachineMutex networkLock(L"Global\\NanaBox.HostNetwork.Mutation.v1");
     HcsLayers::Store store;ServiceEffects effects(store);auto owner=effects.AuthenticatedOwnerSid();
     auto ccgs=effects.ReadLocked();if(ccgs.Revision!=ccgRevision)throw std::runtime_error("Stale CCG selection");
     auto c=std::find_if(ccgs.Records.begin(),ccgs.Records.end(),[&](auto const& r){return r.Id==ccgId&&r.Epoch==ccgEpoch&&r.OwnerSid==owner&&r.State==Phase::Active;});
@@ -213,6 +214,7 @@ inline Json CreateOwnedContainer(ContainerSelection const& selected,std::uint64_
     auto layers=store.Read();HcsContainers::Resources pins(store,layers,config,item,true);
     PrivateJson nativeDocument(std::move(pins.NativeDocument));
     auto state=effects.PrivateState(*c);
+    HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
     item["KernelId"]=HcsNamespaceIdentity::NewKernelId();item["Epoch"]=HcsNamespaceIdentity::NewKernelId();item["RuntimeId"]="";
     nativeDocument.Value["Owner"]=HcsContainers::NativeOwner(item);
     nativeDocument.Value["Container"]["ContainerCredentialGuard"]=state.Release();
@@ -225,7 +227,13 @@ inline Json CreateOwnedContainer(ContainerSelection const& selected,std::uint64_
     HRESULT result=S_OK;
     try
     {
-        PrivateJson observed(native.CreateCredentialed(item,nativeDocument.Value));item["RuntimeId"]=HcsContainers::Id(observed.Value.at("RuntimeId"));
+        if(config.Options.Network)HcnNamespaceContainers::MembershipStore(store).BeforeCreate(item,config.Options.Network->NamespaceId);
+        HcnNamespaceContainers::MembershipStore(store).BeforeSubmit(item);
+        PrivateJson observed(native.CreateCredentialed(item,nativeDocument.Value,[&](Json const& identity)
+        {
+            item["RuntimeId"]=HcsContainers::Id(identity.at("RuntimeId"));
+            HcnNamespaceContainers::MembershipStore(store).CompleteCreation(item,identity);
+        }));item["RuntimeId"]=HcsContainers::Id(observed.Value.at("RuntimeId"));
         if(observed.Value.value("State",std::string())!="Created")throw std::runtime_error("Container creation outcome uncertain");
         ledger.back()["RuntimeId"]=item.at("RuntimeId");ledger.back()["Phase"]="Bound";effects.SaveLedger(ledger);
     }

@@ -1290,4 +1290,18 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GuestFilesystemAbortInstall" xml:space="preserve"><value>中止未完成安装</value></data>
   <data name="GuestFilesystemRecoverInstallConfirm" xml:space="preserve"><value>是否恢复受保护的原待安装包？其他程序的登录启动项和网络提供程序注册会保留。尚未解决的冲突会继续保留待安装状态。</value></data>
   <data name="GuestFilesystemAbortInstallConfirm" xml:space="preserve"><value>是否恢复已保存的安装基线？中止操作要求完整的受保护恢复记录及精确归属检查。缺少基线的历史操作、其他程序注册项和未知变更会保留待处理日志。</value></data>
+  <data name="HcnEndpointInspectLocation.Text" xml:space="preserve"><value>检查端点以读取本地或远程分类。</value></data>
+  <data name="HcnEndpointCapabilityUnknown.Text" xml:space="preserve"><value>刷新端点列表以检查原生创建前提。所选网络是否接受远程端点由 HCN 决定。</value></data>
+  <data name="HcnEndpointLocation.Header" xml:space="preserve"><value>新建端点的位置</value></data>
+  <data name="HcnEndpointLocalChoice.Content" xml:space="preserve"><value>此宿主上的本地端点</value></data>
+  <data name="HcnEndpointRemoteChoice.Content" xml:space="preserve"><value>代表其他宿主端点的远程端点</value></data>
+  <data name="HcnEndpointRemoteNote.Text" xml:space="preserve"><value>远程端点代表其他宿主上的端点，不会连接本地虚拟机网卡。此创建选项对引导及专家模式均生效。已有端点的位置只读；命名空间成员关系和策略仍使用各自的原生操作。</value></data>
+  <data name="HcnRemoteIpv4.Header" xml:space="preserve"><value>远程端点 IPv4 地址（引导式创建）</value></data>
+  <data name="HcnRemoteMac.Header" xml:space="preserve"><value>远程端点单播 MAC 地址（引导式创建）</value></data>
+  <data name="HcnEndpointRemoteLabel" xml:space="preserve"><value>远程端点（其他宿主）</value></data>
+  <data name="HcnEndpointLocalLabel" xml:space="preserve"><value>本地端点（此宿主）</value></data>
+  <data name="HcnEndpointUnknownLabel" xml:space="preserve"><value>端点位置不可用：标志无效</value></data>
+  <data name="HcnEndpointCapabilityAdmitted" xml:space="preserve"><value>已满足原生端点创建前提（架构 2.0、Windows 10 1809 / Server 2019 或更新版本，以及所需导出）。这不证明网络可接受该配置；HCN 仍可能拒绝操作。</value></data>
+  <data name="HcnEndpointCapabilityUnavailable" xml:space="preserve"><value>原生端点创建前提不可用或无法核实。将在调用 HCN 前拒绝创建。</value></data>
+  <data name="HcnEndpointReadbackUnverified" xml:space="preserve"><value>端点创建已应用，但未能验证请求的位置。重试前请检查已登记端点，避免重复创建。</value></data>
 </root>

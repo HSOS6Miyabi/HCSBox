@@ -1290,4 +1290,18 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GuestFilesystemAbortInstall" xml:space="preserve"><value>Abort pending installation</value></data>
   <data name="GuestFilesystemRecoverInstallConfirm" xml:space="preserve"><value>Resume the exact protected pending package? Foreign sign-in and provider registrations are retained. An unresolved collision keeps the installation pending.</value></data>
   <data name="GuestFilesystemAbortInstallConfirm" xml:space="preserve"><value>Restore the saved installation baseline? Abort requires a complete protected recovery record and exact ownership checks. Historical operations without a baseline, foreign registrations and unknown changes retain their pending journal.</value></data>
+  <data name="HcnEndpointInspectLocation.Text" xml:space="preserve"><value>Inspect an endpoint to read its local or remote classification.</value></data>
+  <data name="HcnEndpointCapabilityUnknown.Text" xml:space="preserve"><value>Refresh endpoint inventory to check native creation prerequisites. HCN determines whether the selected network accepts a remote endpoint.</value></data>
+  <data name="HcnEndpointLocation.Header" xml:space="preserve"><value>Location for a new endpoint</value></data>
+  <data name="HcnEndpointLocalChoice.Content" xml:space="preserve"><value>Local endpoint on this host</value></data>
+  <data name="HcnEndpointRemoteChoice.Content" xml:space="preserve"><value>Remote endpoint representing another host</value></data>
+  <data name="HcnEndpointRemoteNote.Text" xml:space="preserve"><value>Remote endpoints represent endpoints on another host; they do not attach a local VM adapter. The creation choice applies in guided and expert modes. Existing endpoint location is read-only. Namespace membership and policies use their separate native operations.</value></data>
+  <data name="HcnRemoteIpv4.Header" xml:space="preserve"><value>Remote endpoint IPv4 address (guided creation)</value></data>
+  <data name="HcnRemoteMac.Header" xml:space="preserve"><value>Remote endpoint unicast MAC address (guided creation)</value></data>
+  <data name="HcnEndpointRemoteLabel" xml:space="preserve"><value>Remote endpoint (another host)</value></data>
+  <data name="HcnEndpointLocalLabel" xml:space="preserve"><value>Local endpoint (this host)</value></data>
+  <data name="HcnEndpointUnknownLabel" xml:space="preserve"><value>Endpoint location unavailable: invalid flags</value></data>
+  <data name="HcnEndpointCapabilityAdmitted" xml:space="preserve"><value>Native endpoint creation prerequisites are met (schema 2.0, Windows 10 1809 / Server 2019 or newer, required exports). This does not verify network acceptance; HCN may reject the operation.</value></data>
+  <data name="HcnEndpointCapabilityUnavailable" xml:space="preserve"><value>Native endpoint creation prerequisites are unavailable or could not be verified. Creation is rejected before invoking HCN.</value></data>
+  <data name="HcnEndpointReadbackUnverified" xml:space="preserve"><value>Endpoint creation was applied, but its requested location could not be verified. Inspect the recorded endpoint before retrying; do not create a duplicate.</value></data>
 </root>

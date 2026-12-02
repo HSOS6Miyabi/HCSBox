@@ -271,6 +271,11 @@
     <ClInclude Include="VirtualPciView.h" />
     <ClInclude Include="GpuPackageStorageSelection.h" />
     <ClInclude Include="HcnNetworkOwnership.h" />
+    <ClInclude Include="HcnNamespaceContainerSettings.h" />
+    <ClInclude Include="HcnContainerMembershipStore.h" />
+    <ClInclude Include="HcnNamespaceContainerService.h" />
+    <ClInclude Include="HcnNamespaceContainerView.h" />
+
     <ClInclude Include="NativeProductionSaveSettlement.h" />
     <ClInclude Include="HcnResourceModification.h" />
     <ClInclude Include="HostNatDhcpView.h" />
@@ -654,5 +659,18 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="HcsProcessCallbacks.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CheckpointTreePresentation.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="HcsContainerEndpointLeases.h" />
+    <ClInclude Include="HcsContainerOptionsManagement.h" />
+    <ClInclude Include="HcsContainerOptionsNative.h" />
+    <ClInclude Include="HcsContainerOptionsView.h" />
+    <ClInclude Include="HcsContainerTypedOptions.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="HcnEndpointKinds.h" />
   </ItemGroup>
 </Project>

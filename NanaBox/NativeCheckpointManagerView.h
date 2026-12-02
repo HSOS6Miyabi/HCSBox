@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "CheckpointTree.h"
+#include "CheckpointTreePresentation.h"
 #include "CheckpointConfirmation.h"
 #include "NativeCheckpointRequest.h"
 #include "NativeCheckpointRecoveryView.h"
@@ -188,7 +189,9 @@ namespace NanaBox
         Current->Dialog.XamlRoot(Anchor.XamlRoot());Current->Dialog.Title(winrt::box_value(Chinese?L"原生检查点":L"Native checkpoints"));
         Current->Dialog.CloseButtonText(Chinese?L"关闭":L"Close");Current->Dialog.DefaultButton(Controls::ContentDialogButton::Close);
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->Dialog,L"NativeCheckpointManager");
+        Xaml::Automation::AutomationProperties::SetAutomationId(Current->Action,L"NativeCheckpointAction");
         Controls::StackPanel Content;Content.Spacing(12);Content.MinWidth(360);Content.MaxWidth(680);
+        ConfigureCheckpointTreePresentation(Current->Tree);
         Current->Tree.SelectionMode(Controls::TreeViewSelectionMode::Single);Current->Tree.MinHeight(100);Current->Tree.MaxHeight(260);
         Current->Tree.Visibility(Xaml::Visibility::Collapsed);
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->Tree,L"NativeCheckpointTree");
@@ -225,7 +228,8 @@ namespace NanaBox
         Controls::ScrollViewer::SetVerticalScrollBarVisibility(Current->RecoveryDetails,Controls::ScrollBarVisibility::Auto);
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->RecoveryDetails,L"NativeCheckpointRecoveryDiagnostics");
         Content.Children().Append(Current->Fallback);Content.Children().Append(Current->Description);Content.Children().Append(Current->RecoveryDetails);Content.Children().Append(Current->Result);
-        Controls::ScrollViewer Scroll;if(!Standalone)Scroll.MaxHeight(680);Scroll.Content(Content);Scroll.HorizontalScrollBarVisibility(Controls::ScrollBarVisibility::Disabled);
+        Controls::ScrollViewer Scroll;if(!Standalone)Scroll.MaxHeight((std::max)(160.0,(std::min)(560.0,Anchor.XamlRoot().Size().Height-240.0)));Scroll.Content(Content);
+        Xaml::Automation::AutomationProperties::SetAutomationId(Scroll,L"NativeCheckpointManagerContent");Scroll.HorizontalScrollBarVisibility(Controls::ScrollBarVisibility::Disabled);
         Scroll.VerticalScrollBarVisibility(Controls::ScrollBarVisibility::Auto);
         Xaml::FrameworkElement::SizeChanged_revoker resized;
         if(Standalone)

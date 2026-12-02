@@ -18,6 +18,19 @@ Private deployment paths and guest identities remain outside this repository.
 Native198 and Native199 failed compilation and produced no package. Their
 reported errors were corrected before Native200. Historical Native197 success
 remains evidence only for its own snapshot.
+Native201 then compiled the checkpoint node-content template and bounded modal
+layout; 19 package files matched their manifests. Its start-time witness covers
+five changed application inputs, with a separately labelled after-start tracked
+snapshot. Actual screenshots confirm readable node labels and hierarchy; the
+full scroll/action/cancel GUI flow remains incomplete.
+
+Native203 is the current successful integration candidate (exit 0, 278633 ms),
+after correcting Native202's HCN task-memory wrapper compile failure. Its 19
+package files matched size and SHA256. The application SHA256 is
+`5D0D762E7F69462B6116E8DD0D9F7B535A3AFD67177D0B1840DE691355DBAF56`.
+The start-time source snapshot records the 2b817df base, tracked-source metadata
+and 43 changed application inputs; those changed inputs did not drift. This is
+build evidence, not native acceptance of the new container/network operations.
 ## Integration after Native197
 
 The next source candidate now includes managed Container Credential Guard and
@@ -58,6 +71,10 @@ this is not general writable UNC acceptance.
 
 | Area | Current implementation | Evidence and limits |
 |---|---|---|
+| Container typed settings | Processor limits, owned endpoint/network leases and bounded HvSocket options are integrated and compiled in Native203 | Public pure fixture passed 58 checks; Windows native container acceptance remains pending. |
+| HCN namespace containers | Provider-observed HCS/HCN identity receipt, typed membership CAS, unknown-result retention and deletion dependencies are integrated and compiled in Native203 | Public pure fixture passed 44 checks. Actual provider mapping has not been exercised on a supported native container. |
+| Remote endpoints | Typed Local/Remote selection, native API prerequisites, post-create classification and existing ownership/CAS rules are integrated and compiled in Native203 | Public fixtures passed 56 helper and 17 wiring checks; actual remote network/controller acceptance remains pending. Settings resources passed 1178 bilingual keys and 724 bindings. |
+| Read-only Plan9 CLI | The normal authenticated guest-query CLI now supports `plan9`, with existing report/configuration/owner/epoch guards | 32 source-contract checks passed. Guest mount Query acceptance is tracked separately; no Mount/Unmount is requested. |
 | Checkpoint tree | Tree/listing, single-node and subtree removal, descendant reparenting, active-leaf handling, revision guards | Listing/graph-helper suite passed 36 checks. Coordinator crash/restore transactions and disk-full behavior require separate integration evidence. |
 | Running production checkpoint | Non-GPU execution-continuation backend freezes the guest, saves temporary RAM, captures disks and persistent state, restores the original execution and confirms thaw; retained checkpoint excludes RAM | Capability suite passed 55 checks; external publication-fault fixture passed 3 cases. No full guest-consistency or multi-volume integration acceptance is implied. See NativeProductionContinuation.md. |
 | Pending native save | Typed same-process Inspect/Reconcile retains the exact native context, RAM target, journal and original guest capability | Initial integration compiled in Native195. Follow-up target-retirement, accepted-termination and recovery-entry fixes were integrated afterward; targeted production-template tests and source review passed, including persisted-then-threw metadata retry. Full native recovery and host-process-loss lease recovery remain unverified. |

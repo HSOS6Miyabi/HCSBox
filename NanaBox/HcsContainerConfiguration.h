@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsLayerCatalog.h"
+#include "HcsContainerTypedOptions.h"
 #include <initializer_list>
 
 namespace NanaBox::HcsContainers
@@ -19,17 +20,21 @@ inline void Fields(Json const& value,std::initializer_list<char const*> names)
 }
 // Process-isolated Windows containers only. Resources are selected from the
 // protected layer store; no native paths, arbitrary JSON, VM or HostedSystem
-// settings, host processes, network endpoints or host mappings are accepted.
+// settings, host processes or host mappings are accepted. Networking accepts only
+// registered owned endpoint/namespace selections under a protected lease.
 struct HcsContainerConfiguration
 {
     std::string NamespaceId,WritableLayerId;
     std::vector<std::string> LayerIds;
     std::uint64_t MemoryMB=0;
+    ContainerOptions::Options Options;
     static HcsContainerConfiguration Parse(Json const& value)
     {
-        Fields(value,{"NamespaceId","LayerIds","WritableLayerId","MemoryMB"});
+        if(value.contains("Options"))Fields(value,{"NamespaceId","LayerIds","WritableLayerId","MemoryMB","Options"});
+        else Fields(value,{"NamespaceId","LayerIds","WritableLayerId","MemoryMB"});
         HcsContainerConfiguration result;
         result.NamespaceId=Id(value.at("NamespaceId"));
+        if(value.contains("Options"))result.Options=ContainerOptions::Parse(value.at("Options"));
         result.WritableLayerId=Id(value.at("WritableLayerId"));
         auto const& layers=value.at("LayerIds");
         if(!layers.is_array()||layers.empty()||layers.size()>128)throw winrt::hresult_invalid_argument();
@@ -44,7 +49,10 @@ struct HcsContainerConfiguration
         return result;
     }
     Json Describe()const
-    {return {{"NamespaceId",NamespaceId},{"LayerIds",LayerIds},{"WritableLayerId",WritableLayerId},{"MemoryMB",MemoryMB}};}
+    {
+        Json result{{"NamespaceId",NamespaceId},{"LayerIds",LayerIds},{"WritableLayerId",WritableLayerId},{"MemoryMB",MemoryMB}};
+        if(Options.Configured())result["Options"]=ContainerOptions::Describe(Options);return result;
+    }
     std::vector<std::string> Resources()const
     {auto ids=LayerIds;ids.push_back(WritableLayerId);return ids;}
 };

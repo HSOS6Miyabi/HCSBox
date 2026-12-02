@@ -1899,12 +1899,26 @@
             </Grid>
             <TextBox x:Name="HcnNameTextBox" x:Uid="/VirtualMachineSettingsPage/HcnName" Header="Network name (network creation)" AutomationProperties.AutomationId="HcnNameTextBox" />
             <TextBox x:Name="HcnNetworkIdTextBox" Visibility="Collapsed" x:Uid="/VirtualMachineSettingsPage/HcnNetworkId" Header="Parent network ID (endpoint creation)" AutomationProperties.AutomationId="HcnNetworkIdTextBox" />
+            <StackPanel x:Name="HcnEndpointLocationPanel" Visibility="Collapsed" Spacing="8">
+              <TextBlock x:Name="HcnEndpointClassificationText" x:Uid="/VirtualMachineSettingsPage/HcnEndpointInspectLocation" Text="Inspect an endpoint to read its local or remote classification." TextWrapping="Wrap" AutomationProperties.AutomationId="HcnEndpointClassificationText" />
+              <TextBlock x:Name="HcnEndpointCapabilityText" x:Uid="/VirtualMachineSettingsPage/HcnEndpointCapabilityUnknown" Text="Refresh endpoint inventory to check native creation prerequisites. HCN determines whether the selected network accepts a remote endpoint." TextWrapping="Wrap" />
+              <ComboBox x:Name="HcnEndpointLocationComboBox" x:Uid="/VirtualMachineSettingsPage/HcnEndpointLocation" Header="Location for a new endpoint" SelectedIndex="0" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnEndpointLocationComboBox">
+                <ComboBoxItem x:Name="HcnEndpointLocalChoice" x:Uid="/VirtualMachineSettingsPage/HcnEndpointLocalChoice" Content="Local endpoint on this host" Tag="Local" />
+                <ComboBoxItem x:Name="HcnEndpointRemoteChoice" x:Uid="/VirtualMachineSettingsPage/HcnEndpointRemoteChoice" Content="Remote endpoint representing another host" Tag="Remote" />
+              </ComboBox>
+              <TextBlock x:Name="HcnEndpointRemoteNote" x:Uid="/VirtualMachineSettingsPage/HcnEndpointRemoteNote" Text="Remote endpoints represent endpoints on another host; they do not attach a local VM adapter. This creation choice applies in guided and expert modes. Existing endpoint location is read-only. Namespace membership and policies still use their separate native operations." TextWrapping="Wrap" />
+              <StackPanel x:Name="HcnEndpointPeerFields" Visibility="Collapsed" Spacing="8">
+                <TextBox x:Name="HcnRemoteIpv4TextBox" x:Uid="/VirtualMachineSettingsPage/HcnRemoteIpv4" Header="Remote endpoint IPv4 address" PlaceholderText="192.0.2.10" AutomationProperties.AutomationId="HcnRemoteIpv4TextBox" />
+                <TextBox x:Name="HcnRemoteMacTextBox" x:Uid="/VirtualMachineSettingsPage/HcnRemoteMac" Header="Remote endpoint unicast MAC address" PlaceholderText="02-00-00-00-00-10" AutomationProperties.AutomationId="HcnRemoteMacTextBox" />
+              </StackPanel>
+            </StackPanel>
             <StackPanel x:Name="HcnGuidedPanel" Spacing="8">
               <StackPanel x:Name="HcnParentNetworkPanel" Visibility="Collapsed" Spacing="4">
                 <ComboBox x:Name="HcnParentNetworkComboBox" x:Uid="/VirtualMachineSettingsPage/HcnParentNetwork" Header="Parent virtual network" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnParentNetworkComboBox">
                 </ComboBox>
               </StackPanel>
               <StackPanel x:Name="HcnNamespacePanel" Visibility="Collapsed" Spacing="8">
+                <Button Content="Owned container membership… / 受管容器成员…" Tag="HcnNamespaceContainerUi" Click="HcnResourceButtonClick" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnNamespaceContainerManager" />
                 <ComboBox x:Name="HcnNamespaceTypeComboBox" x:Uid="/VirtualMachineSettingsPage/HcnNamespaceType" Header="Network namespace type" HorizontalAlignment="Stretch" SelectedIndex="0" AutomationProperties.AutomationId="HcnNamespaceTypeComboBox">
                   <ComboBoxItem x:Name="HcnNamespaceHost" x:Uid="/VirtualMachineSettingsPage/HcnNamespaceHost" Content="Host namespace" Tag="Host" AutomationProperties.AutomationId="HcnNamespaceHost" />
                   <ComboBoxItem x:Name="HcnNamespaceGuest" x:Uid="/VirtualMachineSettingsPage/HcnNamespaceGuest" Content="Guest namespace" Tag="Guest" AutomationProperties.AutomationId="HcnNamespaceGuest" />

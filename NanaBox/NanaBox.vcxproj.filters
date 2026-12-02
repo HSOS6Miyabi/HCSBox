@@ -416,4 +416,24 @@
   <ItemGroup>
     <ClInclude Include="HcsProcessCallbacks.h" />
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="CheckpointTreePresentation.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="HcnContainerMembershipStore.h" />
+    <ClInclude Include="HcnNamespaceContainerService.h" />
+    <ClInclude Include="HcnNamespaceContainerSettings.h" />
+    <ClInclude Include="HcnNamespaceContainerView.h" />
+    <ClInclude Include="HcsContainerCatalog.h" />
+    <ClInclude Include="HcsContainerConfiguration.h" />
+    <ClInclude Include="HcsContainerEndpointLeases.h" />
+    <ClInclude Include="HcsContainerOptionsManagement.h" />
+    <ClInclude Include="HcsContainerOptionsNative.h" />
+    <ClInclude Include="HcsContainerOptionsView.h" />
+    <ClInclude Include="HcsContainerTypedOptions.h" />
+    <ClInclude Include="QuickStartPage.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="HcnEndpointKinds.h" />
+  </ItemGroup>
 </Project>

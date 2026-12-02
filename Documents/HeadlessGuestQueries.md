@@ -47,3 +47,16 @@ report itself cannot be validated/written, a structured error is emitted to
 standard error. A zero exit code means the report succeeded; guest capabilities
 inside the data remain observations, not proof of a GPU workload or completed
 shutdown. No guest mutation or host power command is issued by this entry point.
+
+## Read-only Plan9 mount status
+
+`NanaBox.exe --query-guest C:\Example\machine.7b plan9 C:\Example\plan9.json`
+
+This selects the existing authenticated Plan9 component's `Plan9Shares/Query`
+operation. It reports mount state and configured share metadata without issuing
+Mount or Unmount requests. The same protected worker-configuration, report ACL,
+owner-process and before/after runtime-epoch checks apply. Use the selected
+service's protected worker snapshot, not an unrelated source configuration.
+`Mounted` is produced by the guest's mount/source/identity checks; exposed GPU
+library paths alone are not mount-readiness proof. An absent or incompatible
+Plan9 component produces an error, not an assumed healthy mount.

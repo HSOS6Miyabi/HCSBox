@@ -21,6 +21,7 @@
 #include "HcsRuntimeDiagnosticsBinding.h"
 #include "HcsLayerView.h"
 #include "HcsContainerCredentialGuardView.h"
+#include "HcsContainerOptionsView.h"
 #include "HostCompute.h"
 #include "GuestFilesystemSessionClient.h"
 #include <winrt/Windows.UI.Xaml.Input.h>
@@ -1179,6 +1180,16 @@ namespace winrt::NanaBox::implementation
             co_await ::NanaBox::ShowHcsLayerManager(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>(), this->m_WindowHandle, execute);
         }
         catch (...) { ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError()); }
+    }
+    winrt::fire_and_forget QuickStartPage::ManagedContainersButtonClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();
+        try
+        {
+            if(!this->m_DefaultDesktopFilesystemBackend)throw winrt::hresult_not_implemented();
+            co_await ::NanaBox::ShowManagedContainerOptions(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
+        }
+        catch(...){this->WorkspaceStatusText().Text(L"Managed container options are unavailable. Open an authorized desktop session and refresh.");}
     }
     winrt::fire_and_forget QuickStartPage::ContainerCredentialGuardButtonClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
     {

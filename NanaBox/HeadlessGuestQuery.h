@@ -233,7 +233,7 @@ inline nlohmann::json Query(Paths &paths, std::wstring const &configurationPath,
     else
     {
         auto result = nlohmann::json::parse(
-            QueryGuestTools(winrt::guid(epoch), resource == "system" ? "GuestInformation" : "Heartbeat"));
+            QueryGuestTools(winrt::guid(epoch), resource == "plan9" ? "Plan9Shares" : resource == "system" ? "GuestInformation" : "Heartbeat"));
         if (!result.value("Success", false))
             throw winrt::hresult_error(E_FAIL);
         data = result.at("Data");
@@ -289,8 +289,8 @@ inline int RunHeadlessGuestQuery(std::wstring const &configuration, std::string 
             winrt::throw_last_error();
         paths.ValidateFile(report.get());
         reportValidated = true;
-        if (resource != "lifecycle" && resource != "system" && resource != "heartbeat"&&resource!="shutdown")
-            throw winrt::hresult_invalid_argument(L"Guest query resource must be lifecycle, system, heartbeat or shutdown.");
+        if (resource != "lifecycle" && resource != "system" && resource != "heartbeat"&&resource!="shutdown"&&resource!="plan9")
+            throw winrt::hresult_invalid_argument(L"Guest query resource must be lifecycle, system, heartbeat, shutdown or plan9.");
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         apartment.Initialized = true;
         paths.PinParents(sourcePath);

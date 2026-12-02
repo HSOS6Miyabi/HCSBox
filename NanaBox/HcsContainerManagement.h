@@ -2,9 +2,12 @@
 #pragma once
 #include "HcsLayerBaseOSGuard.h"
 #include "HcsContainerCatalog.h"
+#include "HcsContainerOptionsNative.h"
+#include "HcnContainerMembershipStore.h"
 #include "HcsContainerCredentialGuard.h"
 #include "HcsNamespaceProfiles.h"
 #include "HcsOwnedProcessManager.h"
+#include <functional>
 
 namespace NanaBox::HcsContainers
 {
@@ -116,7 +119,8 @@ public:
     {
         auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));
         winrt::check_hresult(HcsNamespaceApi::Instance().Open(configuration.NamespaceId,item.at("KernelId").get<std::string>(),&system.Handle));
-        auto properties=Query(system.Handle);Verify(item,properties,requireEpoch);return properties;
+        auto properties=Query(system.Handle);Verify(item,properties,requireEpoch);
+        properties["ObservedHcsNamespaceId"]=configuration.NamespaceId;return properties;
     }
     // Only a successful scoped enumeration proves absence. Errors, unsupported
     // exports and inaccessible objects are never translated into "stopped".
@@ -133,17 +137,19 @@ public:
         if(!found)return nullptr;
         System system(*this);return Open(item,system,requireEpoch);
     }
-    Json Create(Json const& item,Json const& document)
+    Json Create(Json const& item,Json const& document,std::function<void(Json const&)> const& verifyMapping={})
     {
         auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));System system(*this);HcsWorkflows::Operation operation;
         winrt::check_hresult(HcsNamespaceApi::Instance().Create(configuration.NamespaceId,item.at("KernelId").get<std::string>(),
             winrt::to_hstring(document.dump()).c_str(),operation.get(),&system.Handle));operation.MarkSubmitted();
         HcsWorkflows::Document result;winrt::check_hresult(operation.Wait(10000,result));
-        auto properties=Query(system.Handle);Verify(item,properties,false);return properties;
+        auto properties=Query(system.Handle);Verify(item,properties,false);properties["ObservedHcsNamespaceId"]=configuration.NamespaceId;
+        if(verifyMapping)verifyMapping(properties); // exact native handle stays pinned through HCN readback
+        return properties;
     }
     // Private credentialed creation boundary. Native error documents are never
     // parsed, exposed or logged, and all wire/result buffers are wiped.
-    Json CreateCredentialed(Json const& item,Json const& document)
+    Json CreateCredentialed(Json const& item,Json const& document,std::function<void(Json const&)> const& verifyMapping={})
     {
         auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));System system(*this);HcsWorkflows::Operation operation;
         struct Wire
@@ -166,7 +172,10 @@ public:
             winrt::check_hresult(HcsNamespaceApi::Instance().Create(configuration.NamespaceId,item.at("KernelId").get<std::string>(),
                 wire.Utf16.c_str(),operation.get(),&system.Handle));operation.MarkSubmitted();
             winrt::check_hresult(operation.Wait(10000,result));
-            ContainerCCG::PrivateJson properties(Query(system.Handle));Verify(item,properties.Value,false);return PublicIdentity(properties.Value);
+            ContainerCCG::PrivateJson properties(Query(system.Handle));Verify(item,properties.Value,false);
+            properties.Value["ObservedHcsNamespaceId"]=configuration.NamespaceId;
+            if(verifyMapping)verifyMapping(properties.Value); // private owner + exact handle remain alive
+            return PublicIdentity(properties.Value);
         }
         catch(...){throw winrt::hresult_error(E_FAIL,L"Credentialed container creation could not be verified.");}
     }
@@ -194,6 +203,8 @@ public:
     }
 };
 
+inline std::vector<std::string> ContainerNativeIds(HcsLayers::Store& store,Json const& item)
+{return ::NanaBox::HcnNamespaceContainers::MembershipStore(store).ProviderContainerIds(item);}
 struct Resources
 {
     std::vector<winrt::handle> Pins;
@@ -201,6 +212,7 @@ struct Resources
     Resources(HcsLayers::Store& store,HcsLayers::Catalog const& layers,HcsContainerConfiguration const& configuration,
               Json const& item,bool requireLease)
     {
+        ContainerOptions::ValidateNetworkingResources(store,configuration.Options,item.at("Id").get<std::string>(),item.at("OwnerSid").get<std::string>(),requireLease,ContainerNativeIds(store,item));
         auto nativeLayers=Json::array();auto resources=configuration.Resources();
         for(auto const& id:resources)
         {
@@ -227,12 +239,14 @@ struct Resources
         }
         Json storage{{"Layers",nativeLayers},{"Path",winrt::to_string(store.LayerPath(configuration.WritableLayerId).wstring())}};
         Json container{{"Storage",storage},{"Memory",{{"SizeInMB",configuration.MemoryMB}}}};
+        auto options=ContainerOptions::Native(configuration.Options);
+        for(auto const& [key,value]:options.items())container[key]=value;
         NativeDocument={{"SchemaVersion",{{"Major",2},{"Minor",1}}},{"Owner",NativeOwner(item)},
             {"ShouldTerminateOnLastHandleClosed",false},{"Container",container}};
     }
 };
 inline void References(HcsLayers::Store& store,HcsLayers::Catalog& layers,HcsContainerConfiguration const& configuration,
-                       std::string const& consumer,bool acquire)
+                       std::string const& consumer,bool acquire,std::string const& owner,std::vector<std::string> const& allowedContainers)
 {
     for(auto const& id:configuration.Resources())
     {
@@ -245,6 +259,7 @@ inline void References(HcsLayers::Store& store,HcsLayers::Catalog& layers,HcsCon
         if(acquire||owned)layers.Reference(id,consumer,acquire,HcsLayers::Unsigned(layers.Snapshot().at("Revision")));
     }
     store.Publish(layers);
+    ContainerOptions::UpdateNetworkingLease(store,configuration.Options,consumer,owner,acquire,allowedContainers);
 }
 inline void RequireNamespace(std::string const& id)
 {
@@ -326,6 +341,7 @@ inline Json Execute(Json const& input)
     else if(recover)Fields(input,{"Version","Action","Id","ExpectedEpoch","ExpectedRevision","ExpectedOperationId","Confirmed"});
     else if(create||start||stop||terminate||remove)Fields(input,{"Version","Action","Id","ExpectedEpoch","ExpectedRevision","Confirmed"});
     else throw winrt::hresult_invalid_argument();
+    ProtectedMachineMutex networkLock(L"Global\\NanaBox.HostNetwork.Mutation.v1");
     HcsLayers::Store store;auto catalog=Catalog::Read(store);
     if(list)return {{"Version",1},{"Success",true},{"Catalog",catalog.Visible(owner)}};
     if(!status&&!bind&&!process)
@@ -339,7 +355,7 @@ inline Json Execute(Json const& input)
         HcsNamespaceApi::Instance().RequireScopedSupport();auto layers=store.Read();auto& item=catalog.Register(configuration,owner);
         Resources pins(store,layers,configuration,item,false);auto nonce=catalog.Begin(item,"Register");catalog.Publish(store);
         HRESULT result=S_OK;
-        try{References(store,layers,configuration,item.at("Id").get<std::string>(),true);}
+        try{References(store,layers,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));}
         catch(...){result=Mile::WinRT::ToHResultError().code();}
         catalog.Complete(item,nonce,result,"Registered");catalog.Publish(store);
         return {{"Version",1},{"Success",SUCCEEDED(result)},{"HResult",static_cast<std::uint32_t>(result)},{"Container",item},{"Revision",catalog.Revision()}};
@@ -412,12 +428,28 @@ inline Json Execute(Json const& input)
         try
         {
             if(!api.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
-            References(store,layers,configuration,item.at("Id").get<std::string>(),false);
+            HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
+            References(store,layers,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
             Controllers().erase(item.at("Id").get<std::string>());
         }
         catch(...){code=Mile::WinRT::ToHResultError().code();}
         catalog.Complete(item,nonce,code,"Deleted");catalog.Publish(store);
         return {{"Version",1},{"Success",SUCCEEDED(code)},{"HResult",static_cast<std::uint32_t>(code)},{"Container",item},{"Revision",catalog.Revision()}};
+    }
+    // Establish an interrupted creation mapping before validating the network
+    // lease: its native member is unknown until this exact held-handle proof.
+    if(recover)
+    {
+        HcnNamespaceContainers::MembershipStore memberships(store);
+        if(auto mapping=memberships.Find(item.at("Id").get<std::string>());mapping&&mapping->at("Phase")=="Intent")
+        {
+            auto observed=api.Observe(item,item.at("RuntimeId")!="");
+            if(!observed.is_null())
+            {
+                Native::System held(api);auto identity=api.Open(item,held,item.at("RuntimeId")!="");
+                item["RuntimeId"]=Id(identity.at("RuntimeId"));memberships.CompleteCreation(item,identity);
+            }
+        }
     }
     Resources pins(store,layers,configuration,item,!recover);
     std::string operation=recover?"Recover":create?"Create":start?"Start":stop?"Stop":terminate?"Terminate":"Delete";
@@ -426,6 +458,7 @@ inline Json Execute(Json const& input)
     if(create)
     {
         if(!api.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
         item["KernelId"]=HcsNamespaceIdentity::NewKernelId();item["Epoch"]=HcsNamespaceIdentity::NewKernelId();item["RuntimeId"]="";
         // NativeOwner includes the newly published epoch.
         pins.NativeDocument["Owner"]=NativeOwner(item);
@@ -436,7 +469,14 @@ inline Json Execute(Json const& input)
     {
         if(create)
         {
-            auto observed=api.Create(item,pins.NativeDocument);item["RuntimeId"]=Id(observed.at("RuntimeId"));
+            if(configuration.Options.Network)
+                HcnNamespaceContainers::MembershipStore(store).BeforeCreate(item,configuration.Options.Network->NamespaceId);
+            HcnNamespaceContainers::MembershipStore(store).BeforeSubmit(item);
+            auto observed=api.Create(item,pins.NativeDocument,[&](Json const& identity)
+            {
+                item["RuntimeId"]=Id(identity.at("RuntimeId"));
+                HcnNamespaceContainers::MembershipStore(store).CompleteCreation(item,identity);
+            });item["RuntimeId"]=Id(observed.at("RuntimeId"));
             if(observed.value("State",std::string())!="Created")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));finalPhase="Created";
         }
         else if(start||stop||terminate)
@@ -447,7 +487,8 @@ inline Json Execute(Json const& input)
         else if(remove)
         {
             if(!api.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"A container must disappear from its scoped HCS inventory before deletion.");
-            References(store,layers,configuration,item.at("Id").get<std::string>(),false);finalPhase="Deleted";
+            HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
+            References(store,layers,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));finalPhase="Deleted";
             Controllers().erase(item.at("Id").get<std::string>());
         }
         else
@@ -455,7 +496,7 @@ inline Json Execute(Json const& input)
             auto observed=api.Observe(item,item.at("RuntimeId")!="");
             // Repair only this consumer's durable references; never replay an
             // interrupted native create/start/stop/delete operation.
-            References(store,layers,configuration,item.at("Id").get<std::string>(),true);
+            References(store,layers,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
             if(observed.is_null())finalPhase=previousOperation=="Register"?"Registered":"Stopped";
             else
             {

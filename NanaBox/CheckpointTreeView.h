@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "CheckpointTree.h"
+#include "CheckpointTreePresentation.h"
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Data.h>
@@ -39,6 +40,7 @@ namespace NanaBox
         }
         auto Layout=BuildCheckpointTree(Entries);
         Controls::TreeView Tree;
+        ConfigureCheckpointTreePresentation(Tree);
         Tree.SelectionMode(Controls::TreeViewSelectionMode::Single);
         Tree.MinHeight(72);Tree.MaxHeight(320);
         Xaml::Automation::AutomationProperties::SetAutomationId(Tree,L"VmmsCheckpointTree");

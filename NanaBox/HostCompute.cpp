@@ -34,9 +34,12 @@
 #include "HcsNamespaceManagement.h"
 #include "HcsLayerManagement.h"
 #include "HcsContainerManagement.h"
+#include "HcnNamespaceContainerService.h"
+#include "HcsContainerOptionsNative.h"
 #include "ProtectedMachineMutex.h"
 #include "HcnNetworkOwnership.h"
 #include "HcnResourceModification.h"
+#include "HcnEndpointKinds.h"
 #include <functional>
 #include <wbemidl.h>
 #include <oleauto.h>
@@ -2532,6 +2535,9 @@ namespace
 void NanaBox::ConfigureOwnedEndpointPort(winrt::guid const& EndpointId, std::string const& Owner,
     winrt::hstring const& Settings)
 {
+    std::unique_ptr<NanaBox::ContainerOptions::HostMutationLeaseGuard> containerLease;
+    if(Owner=="NanaBox.ResourceManager")
+    {containerLease=std::make_unique<NanaBox::ContainerOptions::HostMutationLeaseGuard>();containerLease->Check("Endpoint",winrt::to_string(winrt::to_hstring(EndpointId)));}
     auto Policy = NanaBox::ToNetworkPortSettings(nlohmann::json::parse(winrt::to_string(Settings)));
     auto Endpoint = NanaBox::HcnOpenOwnedEndpoint(EndpointId, Owner);
     if (!Endpoint) throw winrt::hresult_error(HCN_E_ENDPOINT_NOT_FOUND);
@@ -2992,10 +2998,29 @@ namespace
         return Query && Query(&Version) >= 0 ? Version.dwBuildNumber : 0;
     }
 
+    bool EndpointApiExportsPresent(HcnResourceApi const& Api)
+    {
+        for (auto Name : {"HcnOpenNetwork", "HcnCloseNetwork", "HcnCreateEndpoint", "HcnOpenEndpoint",
+            "HcnQueryEndpointProperties", "HcnCloseEndpoint", "HcnDeleteEndpoint"})
+            if (!::GetProcAddress(Api.Module, Name)) return false;
+        return true;
+    }
+
     HcnJson HcnManagement(std::string const& Action, HcnJson const& Arguments)
     {
         auto Kind = Arguments.at("Kind").get<std::string>();
         HcnResourceApi Api(Kind);
+        if (Action == "HcnEndpointCapabilities")
+        {
+            if (Kind != "Endpoint") throw winrt::hresult_invalid_argument();
+            return {{"Kind", Kind}, {"EndpointCapability", NanaBox::HcnEndpointKinds::Capability(HcnHostBuild(), EndpointApiExportsPresent(Api))}};
+        }
+        std::unique_ptr<NanaBox::ContainerOptions::HostMutationLeaseGuard> containerLeases;
+        if((Action=="HcnDelete"||Action=="HcnModify")&&(Kind=="Endpoint"||Kind=="Namespace"||Kind=="Network"))
+        {
+            containerLeases=std::make_unique<NanaBox::ContainerOptions::HostMutationLeaseGuard>();
+            containerLeases->Check(Kind,winrt::to_string(winrt::to_hstring(ResourceId(Arguments.at("Id")))));
+        }
         if (Action == "HcnList")
         {
             auto Items = HcnJson::array();
@@ -3011,6 +3036,7 @@ namespace
                     bool Managed = Kind == "Network"
                         ? OwnedNetwork(Id, Properties)
                         : RegisteredResource(Kind, Id);
+                    if (Kind == "Endpoint") Item["EndpointClassification"] = NanaBox::HcnEndpointKinds::Describe(Properties);
                     Item["Managed"] = Managed;
                     Item["Name"] = Name + (Managed ? " [managed]" : " [read-only]");
                 }
@@ -3022,7 +3048,9 @@ namespace
                 }
                 Items.push_back(std::move(Item));
             }
-            return {{"Items", std::move(Items)}};
+            HcnJson Result = {{"Items", std::move(Items)}};
+            if (Kind == "Endpoint") Result["EndpointCapability"] = NanaBox::HcnEndpointKinds::Capability(HcnHostBuild(), EndpointApiExportsPresent(Api));
+            return Result;
         }
         if (Action == "HcnCreate")
         {
@@ -3047,6 +3075,10 @@ namespace
             {
                 if (Kind == "Endpoint")
                 {
+                    if (!Arguments.contains("EndpointLocation") || !Arguments.at("EndpointLocation").is_string())
+                        throw winrt::hresult_invalid_argument(L"Choose a local or remote endpoint explicitly.");
+                    Data = NanaBox::HcnEndpointKinds::BuildCreate(std::move(Data),
+                        Arguments.at("EndpointLocation").get<std::string>(), HcnHostBuild(), EndpointApiExportsPresent(Api));
                     auto NetworkId = ResourceId(Arguments.at("NetworkId"));
                     RequireManagedNetwork(NetworkId);
                     for (auto It = Data.begin(); It != Data.end(); ++It)
@@ -3086,7 +3118,26 @@ namespace
                 try { RecordResource(Kind, Id); }
                 catch (...) { try { Api.Remove(Id); } catch (...) {} throw; }
             }
-            return {{"Id", winrt::to_string(winrt::hstring(HcnGuidName(Id)))}, {"Kind", Kind}};
+            HcnJson Result = {{"Id", winrt::to_string(winrt::hstring(HcnGuidName(Id)))}, {"Kind", Kind}, {"Applied", true}};
+            if (Kind == "Endpoint")
+            {
+                Result["RequestedLocation"] = Arguments.at("EndpointLocation");
+                Result["ReadbackSucceeded"] = false;
+                Result["LocationVerified"] = false;
+                try
+                {
+                    auto Properties = Api.Properties(Id);
+                    Result["EndpointClassification"] = NanaBox::HcnEndpointKinds::Describe(Properties);
+                    Result["LocationVerified"] = Result.at("EndpointClassification").at("ClassificationValid").get<bool>() &&
+                        Result.at("EndpointClassification").at("Location") == Arguments.at("EndpointLocation");
+                    Result["Properties"] = std::move(Properties);
+                    Result["ReadbackSucceeded"] = true;
+                }
+                catch (winrt::hresult_error const& Error) { Result["ReadbackError"] = winrt::to_string(Error.message()); }
+                catch (std::exception const& Error) { Result["ReadbackError"] = Error.what(); }
+                catch (...) { Result["ReadbackError"] = "Endpoint created and ownership recorded; inspect before retrying."; }
+            }
+            return Result;
         }
         auto Id = ResourceId(Arguments.at("Id"));
         auto IdText = winrt::to_string(winrt::hstring(HcnGuidName(Id)));
@@ -3097,6 +3148,11 @@ namespace
                 ? OwnedNetwork(Id, Properties)
                 : RegisteredResource(Kind, Id);
             HcnJson Result = {{"Id", IdText}, {"Kind", Kind}, {"Managed", Managed}, {"Properties", std::move(Properties)}};
+            if (Kind == "Endpoint")
+            {
+                Result["EndpointClassification"] = NanaBox::HcnEndpointKinds::Describe(Result.at("Properties"));
+                Result["EndpointCapability"] = NanaBox::HcnEndpointKinds::Capability(HcnHostBuild(), EndpointApiExportsPresent(Api));
+            }
             if (Kind == "Network")
                 Result["AdoptionCandidate"] = !HasResourceRecord(Id) &&
                     NanaBox::HcnNetworkOwnership::LegacyCandidate(IdText, Result.at("Properties"));
@@ -3134,6 +3190,8 @@ namespace
             if (Kind == "Network") NanaBox::DeleteManagedNetwork(Id);
             else
             {
+                if (Kind == "Namespace")
+                    NanaBox::HcnNamespaceContainers::RequireNamespaceUnreferenced(NanaBox::HcnNetworkOwnership::GuidKey(IdText),containerLeases->LockedStore());
                 if (Kind == "Namespace" && !Api.Properties(Id).value("Resources", HcnJson::array()).empty())
                     throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY), L"Remove namespace resources before deleting it.");
                 Api.Remove(Id);
@@ -3185,7 +3243,13 @@ namespace
                 if (!Arguments.contains("ExpectedProperties"))
                     throw winrt::hresult_invalid_argument(L"Inspect this resource before modifying it.");
                 auto Result = NanaBox::HcnResourceModification::Execute(Kind, Data, Build,
-                    Arguments.at("ExpectedProperties"), [&]() { return Api.Properties(Id); },
+                    Arguments.at("ExpectedProperties"), [&]()
+                    {
+                        auto Properties = Api.Properties(Id);
+                        if (Kind == "Endpoint" && NanaBox::HcnEndpointKinds::Classify(Properties) == NanaBox::HcnEndpointKinds::Location::Unknown)
+                            throw winrt::hresult_error(E_UNEXPECTED, L"Endpoint flags are malformed; inspect the resource again.");
+                        return Properties;
+                    },
                     [&](HcnJson const& Payload) { Api.Apply(Id, Payload); });
                 Result["Id"] = IdText; Result["Kind"] = Kind; Result["Managed"] = true;
                 return Result;
@@ -3201,6 +3265,7 @@ namespace
                 {
                     if (Request == "Update") throw winrt::hresult_invalid_argument(L"Use Add or Remove for namespace membership.");
                     auto Endpoint = ResourceId(Data.at("Settings").at("EndpointId"));
+                    if(containerLeases)containerLeases->Check("Endpoint",winrt::to_string(winrt::to_hstring(Endpoint)));
                     if (!RegisteredResource("Endpoint", Endpoint))
                         throw winrt::hresult_error(E_ACCESSDENIED, L"Select an endpoint created by the resource manager.");
                     Data = {{"ResourceType", Resource}, {"RequestType", Request},
@@ -3229,9 +3294,12 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
     bool hostNatRead = Action == L"HostNatDhcpCapabilities" || Action == L"HostNatDhcpList" || Action == L"HostNatDhcpInspect";
     bool networkMutation = (hostNat && !hostNatRead) || lower == L"disconnectednetworkcreate" || lower == L"switchcreate" || lower == L"switchdelete" ||
         lower.starts_with(L"hostswitch") || (lower.starts_with(L"hostnic") && lower != L"hostniclist") ||
-        lower == L"hcncreate" || lower == L"hcnmodify" || lower == L"hcndelete" || lower == L"hcnadoptnetwork";
+        lower == L"hcncreate" || lower == L"hcnmodify" || lower == L"hcndelete" || lower == L"hcnadoptnetwork" || lower == L"hcnnamespacecontaineradd" || lower == L"hcnnamespacecontainerremove" || lower == L"hcnnamespacecontainerreconcile";
     std::unique_ptr<ProtectedMachineMutex> networkLock;
     if (networkMutation) networkLock = std::make_unique<ProtectedMachineMutex>(L"Global\\NanaBox.HostNetwork.Mutation.v1");
+    std::unique_ptr<NanaBox::ContainerOptions::HostMutationLeaseGuard> containerSwitchLease;
+    if(lower==L"switchdelete")
+    {containerSwitchLease=std::make_unique<NanaBox::ContainerOptions::HostMutationLeaseGuard>();containerSwitchLease->Check("Network",Data.at("Id").get<std::string>());}
     Data["Action"] = winrt::to_string(Action);
     if (hostNat)
     {
@@ -3263,6 +3331,8 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
         return winrt::to_hstring(ExecuteHcsVmGroupFileAccessManagement(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsLayer"))
         return winrt::to_hstring(HcsLayers::Execute(Data).dump());
+    if(std::wstring_view(Action.c_str()).starts_with(L"HcnNamespaceContainer"))
+        return winrt::to_hstring(HcnNamespaceContainers::ExecuteOwned(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsContainer"))
         return winrt::to_hstring(HcsContainers::Execute(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsNamespace"))

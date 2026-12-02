@@ -38,6 +38,28 @@ advapi.GetNamedSecurityInfoW.argtypes = [ctypes.c_wchar_p, ctypes.c_int, ctypes.
 advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
     ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
     ctypes.POINTER(ctypes.c_wchar_p), ctypes.POINTER(ctypes.c_uint32)]
+advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+    ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+    ctypes.POINTER(ctypes.c_uint32)]
+advapi.ConvertStringSidToSidW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)]
+advapi.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+                                            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_int)]
+advapi.GetAce.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+advapi.IsValidSid.argtypes = [ctypes.c_void_p]
+advapi.GetLengthSid.argtypes = [ctypes.c_void_p]
+advapi.GetLengthSid.restype = ctypes.c_uint32
+advapi.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+
+
+class AclHeader(ctypes.Structure):
+    _fields_ = [("revision", ctypes.c_ubyte), ("reserved", ctypes.c_ubyte),
+                ("size", ctypes.c_uint16), ("count", ctypes.c_uint16),
+                ("reserved2", ctypes.c_uint16)]
+
+
+class AllowAceHeader(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_ubyte), ("flags", ctypes.c_ubyte),
+                ("size", ctypes.c_uint16), ("mask", ctypes.c_uint32)]
 
 
 def current_user_sid():
@@ -88,18 +110,57 @@ def assert_caller_acl(path, writable, sid):
 
 
 def assert_caller_acl_text(sddl, path, writable, sid):
-    trustees = __import__("re").findall(r"\(A;[^;]*;[^;]*;;;([^)]*)\)", sddl)
-    expected = {"SY", sid}
-    if set(trustees) != expected:
-        raise AssertionError(f"Unexpected ACL trustees for {path}: {sddl}")
-    if any(trustee in {"BU", "WD", "BA"} for trustee in trustees):
-        raise AssertionError(f"Broad ACL trustee found for {path}: {sddl}")
-    rights = "FA" if writable else "0x1200a9"
-    if f"(A;;{rights};;;{sid})" not in sddl:
-        raise AssertionError(f"Caller ACL rights do not match {'RW' if writable else 'RO'} for {path}: {sddl}")
-    if "(A;;FA;;;SY)" not in sddl:
-        raise AssertionError(f"SYSTEM full access missing for {path}: {sddl}")
-    return sddl
+    # Windows may render the exact caller SID as an SDDL alias (e.g. LA for
+    # the local Administrator). Resolve with Windows, then compare binary SIDs;
+    # accepting an alias by spelling alone would allow the wrong account.
+    descriptor = ctypes.c_void_p()
+    caller = ctypes.c_void_p()
+    system = ctypes.c_void_p()
+    try:
+        if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, 1, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        for text, target in ((sid, caller), ("S-1-5-18", system)):
+            if not advapi.ConvertStringSidToSidW(text, ctypes.byref(target)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        present, defaulted = ctypes.c_int(), ctypes.c_int()
+        dacl = ctypes.c_void_p()
+        if not advapi.GetSecurityDescriptorDacl(
+                descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not present.value or not dacl.value:
+            raise AssertionError(f"Missing ACL for {path}: {sddl}")
+        header = AclHeader.from_address(dacl.value)
+        if header.count != 2:
+            raise AssertionError(f"Unexpected ACL trustee count for {path}: {sddl}")
+        seen = set()
+        for index in range(header.count):
+            ace = ctypes.c_void_p()
+            if not advapi.GetAce(dacl, index, ctypes.byref(ace)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            entry = AllowAceHeader.from_address(ace.value)
+            if entry.type != 0 or entry.flags != 0 or entry.size < 16:
+                raise AssertionError(f"Unexpected ACL ACE for {path}: {sddl}")
+            trustee = ctypes.c_void_p(ace.value + ctypes.sizeof(AllowAceHeader))
+            if (not advapi.IsValidSid(trustee)
+                    or advapi.GetLengthSid(trustee) != entry.size - ctypes.sizeof(AllowAceHeader)):
+                raise AssertionError(f"Invalid ACL SID for {path}: {sddl}")
+            if advapi.EqualSid(trustee, system):
+                name, mask = "SYSTEM", 0x1f01ff
+            elif advapi.EqualSid(trustee, caller):
+                name, mask = "caller", 0x1f01ff if writable else 0x1200a9
+            else:
+                raise AssertionError(f"Unexpected ACL trustee for {path}: {sddl}")
+            if name in seen or entry.mask != mask:
+                raise AssertionError(f"Unexpected {name} ACL rights or duplicate for {path}: {sddl}")
+            seen.add(name)
+        if seen != {"SYSTEM", "caller"}:
+            raise AssertionError(f"Missing expected ACL trustee for {path}: {sddl}")
+        return sddl
+    finally:
+        for allocation in (system, caller, descriptor):
+            if allocation.value:
+                kernel32.LocalFree(allocation)
 
 
 def hidden_startup():

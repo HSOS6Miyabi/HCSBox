@@ -65,6 +65,39 @@ function Assert-ProtectedExecutable([string]$Path) { Assert-ProtectedFile $Path 
 Assert-ProtectedExecutable $FrontendExecutable
 Assert-ProtectedExecutable $HostExecutable
 
+# Drain both redirected pipes concurrently without retaining unbounded child output.
+# Read fixed-size blocks: ReadLine/ReadToEnd can allocate an unbounded single line.
+if (-not ('NanaBox.InstallationDiagnostics.BoundedOutput' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+namespace NanaBox.InstallationDiagnostics
+{
+    public static class BoundedOutput
+    {
+        public static async Task<string> DrainAsync(TextReader reader)
+        {
+            const int limit = 4096;
+            var retained = new StringBuilder(limit);
+            var buffer = new char[1024];
+            bool truncated = false;
+            int count;
+            while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) != 0)
+            {
+                int keep = Math.Min(count, limit - retained.Length);
+                if (keep > 0) retained.Append(buffer, 0, keep);
+                if (keep < count) truncated = true;
+            }
+            if (truncated) retained.Append(" [output truncated]");
+            return retained.ToString();
+        }
+    }
+}
+"@
+}
+
 function Invoke-InstalledProgram([string]$Image, [string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Image
@@ -78,20 +111,41 @@ function Invoke-InstalledProgram([string]$Image, [string[]]$Arguments) {
     try {
         $process.StartInfo = $start
         if (-not $process.Start()) { throw 'The installed program could not start.' }
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
+        $stdout = [NanaBox.InstallationDiagnostics.BoundedOutput]::DrainAsync($process.StandardOutput)
+        $stderr = [NanaBox.InstallationDiagnostics.BoundedOutput]::DrainAsync($process.StandardError)
+        $failure = $null
         if (-not $process.WaitForExit(30000)) {
             # Only this exact owned child is terminated. A partial registry
             # pair is retained and its identifier is reported for recovery.
-            $process.Kill()
+            try { $process.Kill() }
+            catch { $failure = "The installed program could not be terminated after timeout. Track process ID $($process.Id) before profile recovery. $($_.Exception.Message)" }
             if (-not $process.WaitForExit(5000)) {
-                throw "The installed program has not confirmed exit after timeout. Track process ID $($process.Id) before profile recovery."
+                $failure = "The installed program has not confirmed exit after timeout. Track process ID $($process.Id) before profile recovery."
+            } elseif (-not $failure) {
+                $failure = 'The installed program exceeded its operation timeout.'
             }
-            throw 'The installed program exceeded its operation timeout.'
+        } elseif ($process.ExitCode -ne 0) {
+            $failure = 'The installed program failed: 0x{0:X8}' -f $process.ExitCode
         }
-        $null = $stdout.GetAwaiter().GetResult()
-        $null = $stderr.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw ('The installed program failed: 0x{0:X8}' -f $process.ExitCode) }
+        # A descendant may inherit a pipe, so do not wait indefinitely for EOF.
+        $drains = [Threading.Tasks.Task[]]@($stdout, $stderr)
+        $drained = $false
+        try { $drained = [Threading.Tasks.Task]::WhenAll($drains).Wait(5000) }
+        catch {
+            if (-not $failure) { $failure = 'The installed program output could not be captured.' }
+        }
+        if (-not $drained -and -not $failure) { $failure = 'The installed program output did not close after exit.' }
+        if ($failure) {
+            $details = @()
+            foreach ($stream in @(@('stdout', $stdout), @('stderr', $stderr))) {
+                if ($stream[1].IsCompletedSuccessfully) {
+                    # Strip terminal controls; do not include command arguments or broker files.
+                    $value = [regex]::Replace($stream[1].GetAwaiter().GetResult(), '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]', '').Trim()
+                    if ($value) { $details += "$($stream[0]): $value" }
+                } else { $details += "$($stream[0]): [capture incomplete]" }
+            }
+            throw ([InvalidOperationException]::new((@($failure) + $details) -join [Environment]::NewLine))
+        }
     } finally { $process.Dispose() }
 }
 
@@ -176,7 +230,9 @@ try {
 } catch {
     # Native registration retains owned half-pairs with closed start gates if
     # publication fails. Always preserve the recovery identifier for the admin.
-    throw "Mount profile registration failed. Recovery profile: $($ProfileId.ToString('D')). Retire any owned partial pair through --hosted-retire before retrying."
+    throw [InvalidOperationException]::new(
+        "Mount profile registration failed. Recovery profile: $($ProfileId.ToString('D')). Retire any owned partial pair through --hosted-retire before retrying. $($_.Exception.Message)",
+        $_.Exception)
 }
 try {
     $after = Read-ApprovedEntry
@@ -188,14 +244,23 @@ try {
         & $namespaceScript -Action PublishProfile -ManagedId $ManagedId -ProfileId $ProfileId -UserSid $UserSid -RuntimeService $ServiceName
     }
 } catch {
+    $publicationError = $_
     # The broker independently checks live approval, including during this
     # interval. Retire through the official API; never force-delete busy keys.
     try {
         if ($namespaceGuard) { & $namespaceScript -Action RetireProfile -ManagedId $ManagedId -ProfileId $ProfileId -UserSid $UserSid }
         Invoke-InstalledProgram $FrontendExecutable @('--hosted-retire', $ProfileId.ToString('D'))
     }
-    catch { throw "Profile requires administrative retirement: $($ProfileId.ToString('D')). No registry keys were force-deleted." }
-    throw
+    catch {
+        $cleanupError = $_
+        $failure = [InvalidOperationException]::new(
+            "Mount profile publication failed: $($publicationError.Exception.Message) Profile requires administrative retirement: $($ProfileId.ToString('D')). Cleanup also failed: $($cleanupError.Exception.Message) No registry keys were force-deleted.",
+            $publicationError.Exception)
+        $failure.Data['ProfileId'] = $ProfileId.ToString('D')
+        $failure.Data['CleanupException'] = $cleanupError.Exception
+        throw $failure
+    }
+    throw $publicationError
 }
 [pscustomobject]@{
     Version = 1

@@ -216,6 +216,7 @@ void NanaBox::MainWindow::OnCommand(
     {
         this->m_RdpClientMode = RdpClientMode::BasicSession;
         this->m_NeedRdpClientModeChange = true;
+        if (this->m_ConnectedRuntime) this->m_VirtualMachineNeverConnected = false;
 
         this->m_RdpClient->Disconnect();
 
@@ -225,6 +226,7 @@ void NanaBox::MainWindow::OnCommand(
     {
         this->m_RdpClientMode = RdpClientMode::EnhancedSession;
         this->m_NeedRdpClientModeChange = true;
+        if (this->m_ConnectedRuntime) this->m_VirtualMachineNeverConnected = false;
 
         this->m_RdpClient->Disconnect();
 
@@ -1181,8 +1183,13 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
     }
     this->m_Configuration.NetworkAdapters=std::move(adapters);
     this->UpdatePowerControls();
-    if (previous != this->m_VirtualMachineGuid || previousGeneration != this->m_VirtualMachineGeneration ||
-        previousOwner != this->m_ConnectedInstance || wasRunning != this->m_VirtualMachineRunning ||
+    bool runtimeChanged = previous != this->m_VirtualMachineGuid || previousGeneration != this->m_VirtualMachineGeneration ||
+        previousOwner != this->m_ConnectedInstance || wasRunning != this->m_VirtualMachineRunning;
+    // Despite its historical name, this flag is true after a successful login.
+    // Keep it across retries in one runtime epoch; a new owner/start gets a new
+    // chance to connect even if the preceding epoch had an established session.
+    if (runtimeChanged) this->m_VirtualMachineNeverConnected = false;
+    if (runtimeChanged ||
         (this->m_VirtualMachineRunning && (!this->m_RdpClient || this->m_RdpReconnectPending)))
     {
         this->m_RdpReconnectPending = this->m_VirtualMachineRunning;
@@ -1439,10 +1446,13 @@ void NanaBox::MainWindow::RdpClientOnDisconnected(
 
     if (this->m_ConnectedRuntime)
     {
-        // The owner may still be starting or replacing its named pipe. Retry
-        // after the next authoritative status poll, not recursively from the
-        // failure callback, and never recreate certificates or stop its VM.
-        this->m_RdpReconnectPending = true;
+        // Retry startup failures after the next authoritative status poll.
+        // Once a session has logged in, another console may have taken over:
+        // leave it disconnected instead of repeatedly stealing that session.
+        // A runtime epoch change or an explicit session-mode change permits a
+        // fresh connection. The historical flag is set true by LoginComplete.
+        this->m_RdpReconnectPending = !this->m_VirtualMachineNeverConnected ||
+            this->m_NeedRdpClientModeChange;
         return;
     }
 

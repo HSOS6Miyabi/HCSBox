@@ -44,6 +44,7 @@
 #include "HostNatDhcpView.h"
 #include "VirtualPMemView.h"
 #include "VirtualPciView.h"
+#include "VirtualPciLiveClient.h"
 #include "GuestFilesystemSessionClient.h"
 #include <shellapi.h>
 
@@ -1436,6 +1437,23 @@ namespace winrt::NanaBox::implementation
         this->VirtualPciContainer().Children().Append(this->m_VirtualPci->Root);
         auto PciWeak = this->get_weak();
         this->m_VirtualPci->OnChanged = [PciWeak]() { if (auto page = PciWeak.get()) page->RebuildNavigation(); };
+        this->m_VirtualPci->BindLive = [PciWeak]() -> ::NanaBox::VirtualPciView::LiveAction
+        {
+            auto page=PciWeak.get();if(!page)throw winrt::hresult_error(RO_E_CLOSED);
+            if(page->m_HostOperations->VirtualPciAction)
+            {
+                auto execute=page->m_HostOperations->VirtualPciAction;
+                return [execute](nlohmann::json const& request){return nlohmann::json::parse(execute(request.dump()));};
+            }
+            if(page->m_HostOperations->RuntimeServiceAction)
+            {
+                if(page->m_NativeRuntimeLifecycle&&page->m_NativeRuntimeLifecycle->CanDiagnose())return page->m_NativeRuntimeLifecycle->VirtualPciOperation();
+                throw winrt::hresult_illegal_method_call(L"The settings backend requires an explicit Virtual PCI operation or selected managed runtime.");
+            }
+            if(page->m_MainWindow)return page->m_MainWindow->VirtualPciOperation();
+            if(page->m_NativeRuntimeLifecycle&&page->m_NativeRuntimeLifecycle->CanDiagnose())return page->m_NativeRuntimeLifecycle->VirtualPciOperation();
+            return ::NanaBox::CreateVirtualPciLiveClient(page->m_ConfigurationFilePath);
+        };
         this->m_HcsGuestServices=std::make_shared<::NanaBox::HcsGuestServicesOptionsView>(Configuration.GuestServices);
         this->HcsTypedOptionsContainer().Children().Clear();
         this->HcsTypedOptionsContainer().Children().Append(this->m_HcsComputeOptions->Root);

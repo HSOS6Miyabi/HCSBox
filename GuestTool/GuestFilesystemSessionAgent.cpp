@@ -28,7 +28,7 @@ namespace
     void Caller()
     {
         auto status=::CoImpersonateClient();if(FAILED(status))throw Hosted::Failure("An authenticated local COM caller is required");
-        struct Revert{~Revert(){::CoRevertToSelf();}} revert;
+        struct Revert{~Revert() noexcept {if(FAILED(::CoRevertToSelf())){::TerminateProcess(::GetCurrentProcess(),ERROR_CANNOT_IMPERSONATE);::ExitProcess(ERROR_CANNOT_IMPERSONATE);}}} revert;
         Hosted::Handle token;
         if(!::OpenThreadToken(::GetCurrentThread(),TOKEN_QUERY,TRUE,&token.Value)||Hosted::Sid(token.Value)!=Owner)
             throw Hosted::Failure("The filesystem session belongs to another Windows account");

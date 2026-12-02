@@ -8,10 +8,11 @@
 
 nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteHcsMigrationRequest(nlohmann::json const& value)
 {
+    RequireNoVirtualPciTransition();
     auto request=HcsMigration::Parse(value);
     if(!m_VirtualMachine||m_VirtualMachineGuid.empty()||request.RuntimeId!=CanonicalNativeCheckpointId(m_VirtualMachineGuid))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Refresh the explicitly selected live migration source.");
-    bool safeHardware=m_Configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&m_Configuration.AdditionalHcsSettings.empty()&&
+    bool safeHardware=m_Configuration.VirtualPci.Devices.empty()&&m_Configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&m_Configuration.AdditionalHcsSettings.empty()&&
         m_Configuration.NetworkAdapters.empty()&&!m_Configuration.MirroredNetworking&&m_Configuration.Plan9Shares.empty()&&
         m_Configuration.VirtualSmbShares.empty()&&m_Configuration.ComPorts.UefiConsole==UefiConsoleMode::Disabled&&
         m_Configuration.ComPorts.ComPort1.empty()&&m_Configuration.ComPorts.ComPort2.empty();

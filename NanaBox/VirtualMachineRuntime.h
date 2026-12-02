@@ -10,6 +10,7 @@
 #include "HcsGuestCrashManager.h"
 #include "HcsWerReport.h"
 #include "RuntimePresence.h"
+#include "VirtualPciLiveManager.h"
 #include <optional>
 #include <functional>
 #include <memory>
@@ -58,6 +59,24 @@ namespace NanaBox
         nlohmann::json ExecuteHcsCloneRequest(nlohmann::json const& Request);
         nlohmann::json ExecuteHcsMigrationRequest(nlohmann::json const& Request);
         nlohmann::json ExecuteGuestCrashRequest(nlohmann::json const& Request);
+        nlohmann::json ExecuteVirtualPciRequest(nlohmann::json const& Request);
+        bool HasVirtualPciTransition() const { return m_VirtualPciLive && m_VirtualPciLive->Frozen(); }
+        void RequireNoVirtualPciTransition() const
+        { if(HasVirtualPciTransition())throw winrt::hresult_error(E_PENDING,L"Settle the live Virtual PCI operation or end this exact runtime epoch before other mutations."); }
+        bool HasAcceptedTerminationForCurrentEpoch() const noexcept
+        { return m_TerminationAccepted && m_TerminationGeneration==m_VirtualMachineGeneration && m_TerminationRuntimeId==m_VirtualMachineGuid; }
+        bool HasObservedCurrentEpochExit() const noexcept
+        { return m_VirtualMachineGeneration && m_ExitedRuntimeGeneration==m_VirtualMachineGeneration && !m_VirtualMachineRunning; }
+        void PrepareOwnedTerminationProof()
+        {
+            if(m_TerminationAccepted)throw winrt::hresult_error(E_PENDING,L"Await the accepted termination's original epoch exit before another native termination.");
+            m_TerminationRuntimeId=m_VirtualMachineGuid;m_TerminationGeneration=m_VirtualMachineGeneration;
+        }
+        void ObserveOwnedTerminationAccepted(UINT_PTR generation) noexcept
+        {
+            if(m_TerminationGeneration==generation&&m_VirtualMachineGeneration==generation)
+            {m_TerminationAccepted=true;m_PowerTransitionPending=true;}
+        }
         nlohmann::json ExecuteHcsWerReportRequest(nlohmann::json const& Request);
         bool HasHcsTemplateTransition() const noexcept { return m_HcsTemplateTransition; }
         bool HasHcsMigrationTransition() const noexcept { return m_HcsMigrationTransition; }
@@ -71,7 +90,7 @@ namespace NanaBox
         bool IsNetworkDevicePresent(std::string const& Id) const { return m_NetworkDeviceIds.count(Id) != 0; }
         std::uint32_t ActiveHcsSchemaMinor() const noexcept { return m_ActiveHcsSchemaMinor; }
         std::uint32_t NetworkAdmissionSchemaMinor() const noexcept { return m_NetworkAdmissionSchemaMinor; }
-        bool IsPowerTransitionPending() const noexcept { return m_PowerTransitionPending; }
+        bool IsPowerTransitionPending() const noexcept { return m_PowerTransitionPending || HasVirtualPciTransition(); }
         VirtualMachineConfiguration const& Configuration() const noexcept { return m_Configuration; }
         std::string const& RuntimeId() const noexcept { return m_VirtualMachineGuid; }
         UINT_PTR Generation() const noexcept { return m_VirtualMachineGeneration; }
@@ -97,6 +116,7 @@ namespace NanaBox
         std::unique_ptr<HcsClones::OwnedCloneManager> m_CloneManager;
         std::unique_ptr<HcsMigration::OwnedMigrationManager> m_MigrationManager;
         std::unique_ptr<HcsGuestCrash::OwnedManager> m_GuestCrashManager;
+        std::unique_ptr<VirtualPciLive::Manager> m_VirtualPciLive;
         std::shared_ptr<HcsWerReports::OwnerReport> m_WerReport;
         std::shared_ptr<NativeProductionSavedState> m_PendingProductionState;
         bool m_HcsTemplateTransition = false;
@@ -108,6 +128,10 @@ namespace NanaBox
         bool m_VirtualMachineRunning = false;
         bool m_VirtualMachinePaused = false;
         bool m_PowerTransitionPending = false;
+        bool m_TerminationAccepted = false;
+        UINT_PTR m_TerminationGeneration = 0;
+        UINT_PTR m_ExitedRuntimeGeneration = 0;
+        std::string m_TerminationRuntimeId;
         std::uint32_t m_ActiveHcsSchemaMinor = 1;
         std::uint32_t m_NetworkAdmissionSchemaMinor = 0;
         std::set<std::string> m_UnverifiedNetworkAdapters;

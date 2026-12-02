@@ -169,6 +169,18 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
 public:
     Panel Root;
     bool CanClone()const{return !Busy&&!Closed&&!Unknown&&!RemovalPending&&!Id.empty()&&State=="Stopped";}
+    std::function<Json(Json const&)> VirtualPciOperation()
+    {
+        if(!CanDiagnose())throw winrt::hresult_illegal_method_call(L"Refresh the selected managed runtime before live PCI work.");
+        auto scope=Scope;auto id=Id;auto execute=Execute;
+        return [scope,id,execute](Json const& inner)
+        {
+            auto statusRequest=scope;statusRequest["Action"]="GuestRuntimeStatus";statusRequest["Id"]=id;
+            auto status=execute(statusRequest);auto request=scope;
+            request["Action"]="VirtualPci";request["Id"]=id;request["ExpectedInstance"]=status.at("Instance");request["Request"]=inner;
+            return execute(request);
+        };
+    }
     bool CanDiagnose()const{return !Busy&&!Closed&&!Unknown&&!RemovalPending&&!Id.empty();}
     winrt::Windows::Foundation::IAsyncAction ShowDiagnostics(winrt::Windows::UI::Xaml::FrameworkElement anchor,bool wer)
     {

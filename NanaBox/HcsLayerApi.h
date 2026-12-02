@@ -209,6 +209,14 @@ class Api
         auto mount = MountPath(vhd);
         return Require(SetupVolume)(root.c_str(), mount.c_str(), settings.c_str());
     }
+    // Internal adapter only: volume was resolved and identity-pinned from an
+    // admitted managed VHD by the caller, never from a request path.
+    HRESULT SetupOwnedVolume(std::wstring const& root, std::wstring const& volume, OsLayerOptions const& options)
+    {
+        Path(root); Path(volume);
+        auto settings = options.Serialize();
+        return Require(SetupVolume)(root.c_str(), volume.c_str(), settings.c_str());
+    }
     HRESULT Overlay(HANDLE vhd, std::vector<Parent> const &parents, bool attach,
                     std::string const& filterType = "WCIFS")
     {

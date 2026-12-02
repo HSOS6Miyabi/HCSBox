@@ -51,7 +51,7 @@ namespace NanaBox
             bool Closed=false,Busy=false,Chinese=false;
             winrt::handle WorkFinished{::CreateEventW(nullptr,TRUE,TRUE,nullptr)};
             winrt::handle WindowClosed{::CreateEventW(nullptr,TRUE,FALSE,nullptr)};
-            std::string Selected;
+            std::string Selected,CurrentLeaf;
             std::uint64_t Revision=0;
             std::wstring Text(wchar_t const* English,wchar_t const* Local)const{return Chinese?Local:English;}
             std::string ActionName()const
@@ -113,7 +113,7 @@ namespace NanaBox
                 auto action=ActionName();bool create=action=="Create",inspect=action=="ProcessorRequirements"||action=="MemoryProcessorRequirements";
                 Name.Visibility(create?Xaml::Visibility::Visible:Xaml::Visibility::Collapsed);
                 Mode.Visibility(Name.Visibility());Fallback.Visibility(Name.Visibility());
-                bool selected=!Selected.empty();bool pending=Catalog.contains("PendingOperation")&&!Catalog.at("PendingOperation").is_null();
+                bool selected=action=="DeleteCurrentLeaf"?!CurrentLeaf.empty():!Selected.empty();bool pending=Catalog.contains("PendingOperation")&&!Catalog.at("PendingOperation").is_null();
                 bool enabled=!Catalog.contains("Policy")||ParseCheckpointPolicy(Catalog.at("Policy")).Enabled;
                 auto recovery=Recovery();bool recoverable=recovery.is_null()||recovery.value("CanAttemptStoppedRecovery",false);
                 bool pendingSave=action=="InspectPendingProductionSave"||action=="ReconcilePendingProductionSave";
@@ -124,13 +124,13 @@ namespace NanaBox
                 auto label=action=="InspectPendingProductionSave"?Text(L"Inspect pending production save",L"检查待完成生产保存"):
                     action=="ReconcilePendingProductionSave"?Text(L"Continue original guest execution",L"继续原客体执行"):inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
                     action=="Delete"?Text(L"Delete selected checkpoint",L"删除所选检查点"):action=="DeleteSubtree"?Text(L"Delete selected subtree",L"删除所选子树"):
-                    action=="DeleteCurrentLeaf"?Text(L"Delete and consolidate",L"删除并整理"):action=="Recover"?Text(L"Recover operation",L"恢复未完成操作"):Text(L"Refresh",L"刷新");
+                    action=="DeleteCurrentLeaf"?Text(L"Delete current leaf and consolidate",L"删除当前叶并整理"):action=="Recover"?Text(L"Recover operation",L"恢复未完成操作"):Text(L"Refresh",L"刷新");
                 RunButton.Content(winrt::box_value(label));ShowRecovery();
                 Description.Text(pendingSave?Text(L"Use the original host process to inspect or reconcile the accepted native save. Continue only the exact original execution and confirm guest thaw. A pending or unknown result keeps the recovery fence. No new checkpoint is created.",L"使用原宿主进程检查或协调已接受的原生保存。仅继续精确的原执行并确认客体解冻。结果待完成或未知时保持恢复隔离，不创建新检查点。"):inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
                     action=="Restore"?Text(L"Shut down the VM first. Restoring replaces its current disk and saved execution state. The VM remains stopped until you start it.",L"请先关闭虚拟机。还原会替换其当前磁盘和保存的执行状态，之后虚拟机保持关闭，直到你主动启动。"):
                     action=="Delete"?Text(L"Shut down the VM first. Remove only the selected restore point and preserve its descendants. Current contents are preserved. Cold disks are copied into independent files; RAM checkpoints retain their exact original bindings. Extra space is required, and original files are retained.",L"请先关闭虚拟机。仅删除所选还原点，其后代和当前内容均保留。冷磁盘复制到独立文件，含内存的检查点保留原有精确绑定。需要额外空间，原文件保留。"):
                     action=="DeleteSubtree"?Text(L"Shut down the VM first. Remove the selected restore point and ALL descendant restore points. The active VM's current contents remain intact even when its logical parent is removed. This requires extra copy space and does not immediately reclaim original files.",L"请先关闭虚拟机。删除所选还原点及其全部后代还原点。即使当前逻辑父节点被移除，虚拟机当前内容仍保留。操作需要额外复制空间，不会立即回收原文件。"):
-                    action=="DeleteCurrentLeaf"?Text(L"Shut down the VM first. The current leaf restore point is removed after current contents are copied into new standalone disks. Original disks and other branches are retained. Extra free space is required; this does not immediately reclaim the old files.",L"请先关闭虚拟机。当前内容复制到新的独立磁盘后，当前叶还原点才会移除。原磁盘和其他分支保留，需要额外可用空间，不会立即回收旧文件。"):
+                    action=="DeleteCurrentLeaf"?Text(L"Shut down the VM first. This acts on the current leaf restore point, regardless of the tree selection, and is available only when the current restore point has no descendants. It is removed after current contents are copied into new standalone disks. Original disks and other branches are retained. Extra free space is required; this does not immediately reclaim the old files.",L"请先关闭虚拟机。此操作针对当前叶还原点，不受树中所选节点影响，仅在当前还原点没有后代时可用。当前内容复制到新的独立磁盘后，当前叶还原点才会移除。原磁盘和其他分支保留，需要额外可用空间，不会立即回收旧文件。"):
                     action=="Recover"?Text(L"Shut down the VM first. Continue or safely retire the exact protected operation journal. Disk files are retained when ownership is uncertain.",L"请先关闭虚拟机。继续或安全结束对应的受保护操作日志；无法确认所有权时保留磁盘文件。"):
                     action=="Create"?Text(L"Standard captures a running VM's RAM. Production requires real guest quiescing and excludes RAM from the checkpoint. The fallback option permits Standard when production is unavailable.",L"标准检查点会保存运行中虚拟机的内存。生产检查点需要真正冻结客体文件系统，且检查点不包含内存。允许回退时，生产能力不可用会改用标准检查点。"):
                     Text(L"Refresh the checkpoint tree and protected catalog revision.",L"刷新检查点树和受保护目录的修订版本。"));
@@ -149,6 +149,15 @@ namespace NanaBox
                 }
                 auto layout=BuildCheckpointTree(ParseCheckpointTreeEntries(value.at("Checkpoints")),value.value("CurrentParentId",std::string()));
                 Catalog=std::move(value);Revision=Catalog.at("Revision").get<std::uint64_t>();Tree.RootNodes().Clear();Selected.clear();
+                // Consolidation targets the catalog's current leaf, never an
+                // unrelated selected restore point. The worker rechecks this
+                // identity and topology against ExpectedRevision.
+                CurrentLeaf.clear();
+                if(!layout.CurrentParentId.empty()&&layout.Entries.count(layout.CurrentParentId))
+                {
+                    auto children=layout.Children.find(layout.CurrentParentId);
+                    if(children==layout.Children.end()||children->second.empty())CurrentLeaf=layout.CurrentParentId;
+                }
                 std::map<std::string,bool> stateRecorded;
                 for(auto const& item:Catalog.at("Checkpoints"))
                     stateRecorded.emplace(NormalizeCheckpointTreeId(item.at("Id").get<std::string>()),item.value("StateCaptureStatus",std::string())=="Recorded"||item.contains("StateCapture"));
@@ -186,6 +195,7 @@ namespace NanaBox
         for(auto const& item:{std::pair{L"Create",Chinese?L"创建检查点":L"Create checkpoint"},
             {L"Restore",Chinese?L"还原检查点":L"Restore checkpoint"},
             {L"Delete",Chinese?L"删除所选检查点（保留后代）":L"Delete selected checkpoint (preserve descendants)"},
+            {L"DeleteCurrentLeaf",Chinese?L"删除当前叶并整理":L"Delete current leaf and consolidate"},
             {L"DeleteSubtree",Chinese?L"删除所选检查点及全部后代":L"Delete selected checkpoint and all descendants"},
             {L"InspectPendingProductionSave",Chinese?L"检查待完成生产保存":L"Inspect pending production save"},
             {L"ReconcilePendingProductionSave",Chinese?L"继续原客体执行":L"Continue original guest execution"},
@@ -256,7 +266,7 @@ namespace NanaBox
         Current->Action.SelectionChanged([Weak](auto const&,auto const&){if(auto state=Weak.lock())state->Form();});
         auto Execute=[](std::shared_ptr<State> state)->winrt::Windows::Foundation::IAsyncAction
         {
-            if(!state||state->Closed||state->Busy)co_return;
+            if(!state||state->Closed||state->Busy||!state->RunButton.IsEnabled())co_return;
             auto ui=winrt::apartment_context();state->Busy=true;::ResetEvent(state->WorkFinished.get());
             auto finished=Mile::ScopeExitTaskHandler([state](){::SetEvent(state->WorkFinished.get());});
             state->Form();state->Action.IsEnabled(false);state->Tree.IsEnabled(false);
@@ -277,7 +287,8 @@ namespace NanaBox
                     policy.Mode=ParseCheckpointMode(winrt::to_string(winrt::unbox_value<winrt::hstring>(state->Mode.SelectedItem().as<Controls::ComboBoxItem>().Tag())));
                     policy.FallbackToStandard=state->Fallback.IsChecked().Value();request["Policy"]=SerializeCheckpointPolicy(policy);
                 }
-                else if(action=="Restore"||action=="DeleteCurrentLeaf"||action=="Delete"||action=="DeleteSubtree")request["Id"]=state->Selected;
+                else if(action=="DeleteCurrentLeaf")request["Id"]=state->CurrentLeaf;
+                else if(action=="Restore"||action=="Delete"||action=="DeleteSubtree")request["Id"]=state->Selected;
                 if(action!="Refresh")(void)ParseNativeCheckpointRequest(request);
                 if(action!="Refresh"&&action!="ProcessorRequirements"&&action!="MemoryProcessorRequirements"&&action!="InspectPendingProductionSave")
                 {

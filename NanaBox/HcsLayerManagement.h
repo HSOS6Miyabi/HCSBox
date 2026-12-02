@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerBaseOSManagement.h"
 #include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerApi.h"
 #include "HcsLayerStore.h"
@@ -18,6 +19,12 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     if(input.is_object()&&input.contains("Action")&&input.at("Action").is_string())
     {
         auto action=input.at("Action").get<std::string>();
+        if(action=="HcsLayerRecoverBaseOSMount") return RecoverBaseOSMount(input);
+        if(action=="HcsLayerAcquireBaseOSMount"||action=="HcsLayerReleaseBaseOSMount")
+            return ExecuteBaseOSMount(input);
+        if(action=="HcsLayerBaseOSList"||action=="HcsLayerSetupBaseOSLayer"||action=="HcsLayerSetupBaseOSVolume"||
+           action=="HcsLayerGetVhdMountPath"||action=="HcsLayerRecoverBaseOS")
+            return ExecuteManagedBaseOS(input);
         if(action=="HcsLayerLegacyLeaseList"||action=="HcsLayerInitializeLegacyWritable"||action=="HcsLayerAcquireLegacyLease"||action=="HcsLayerExportLegacyWritable"||action=="HcsLayerReleaseLegacyLease"||action=="HcsLayerRecoverLegacyLease")
             return ExecuteLegacy(input);
         if(action=="HcsLayerOverlayList"||action=="HcsLayerCreateOverlayLease"||action=="HcsLayerAcquireOverlayLease"||action=="HcsLayerReleaseOverlayLease"||action=="HcsLayerRecoverOverlayLease")
@@ -44,6 +51,11 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     if (!create && !exportLayer && !destroy)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
             L"This operation requires the managed layer disk/filter workflow.");
+    if (!create)
+    {
+        if (exportLayer) RequireBaseOSLayerReadable(store, request.Id);
+        else RequireBaseOSUnreferenced(store, request.Id, false);
+    }
     if (!create) OverlayCatalog::Read(store).RequireUnreferenced(request.Id, false);
     if (!create) LegacyCatalog::Read(store).RequireUnreferenced(request.Id, false);
     std::vector<winrt::handle> pins;
@@ -84,6 +96,7 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     std::vector<Parent> parents;
     for (auto const& id : request.Parents)
     {
+        RequireBaseOSLayerReadable(store, id);
         auto witness = store.ReadWitness(id);
         pins.push_back(store.PinOwnedDirectory(witness));
         parents.push_back({id, store.LayerPath(id).wstring()});

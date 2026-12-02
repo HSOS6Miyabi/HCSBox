@@ -87,6 +87,38 @@ jobs:
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\AtomicRenameClientFixture.Tests.ps1
+    - name: Test HCS layer VM reference classification fixture
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\HcsLayerVmReferenceClassification.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsLayerVmReferenceClassification')
+    - name: Check GuestFS session impersonation revert source guards
+      shell: pwsh
+      timeout-minutes: 1
+      run: .\Tests\GuestFilesystemSessionRevert.Tests.ps1
+    - name: Check host NAT DHCP mock source contract
+      shell: pwsh
+      timeout-minutes: 1
+      run: .\Tests\HostNatDhcpMockContract.Tests.ps1
+    - name: Check current checkpoint leaf UI source and topology model
+      shell: pwsh
+      timeout-minutes: 1
+      run: .\Tests\NativeCheckpointCurrentLeafUi.Tests.ps1
+    - name: Test container credential guard private JSON fixture
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\ContainerCredentialGuardPrivateJson.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ContainerCredentialGuardPrivateJson')
+    - name: Test HCS process callback fixture against production source
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\HcsProcessCallbacks.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsProcessCallbacks')
+    - name: Test virtual PCI configuration version production parser
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\VirtualPciConfigurationVersionParser.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'VirtualPciConfigurationVersionParser')
+    - name: Test virtual PCI termination acceptance sequence and source contracts
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\VirtualPciTerminationAccepted.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'VirtualPciTerminationAccepted')
     - name: Test checkpoint capability and runtime lifecycle helpers
       shell: pwsh
       run: |

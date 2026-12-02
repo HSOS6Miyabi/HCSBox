@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsProcessRequest.h"
+#include "VirtualPciLiveWire.h"
 #include <Windows.h>
 #include <winrt/base.h>
 #include <atomic>
@@ -37,10 +38,16 @@ namespace NanaBox
         }
         nlohmann::json Execute(nlohmann::json request)
         {
-            auto parsed=HcsWorkflows::ParseProcessRequest(request);
+            bool pci=request.is_object()&&request.value("OwnerWork",std::string())=="VirtualPci";
+            if(pci)
+            {
+                if(request.size()!=2)throw winrt::hresult_invalid_argument();
+                VirtualPciLive::Validate(request.at("Request"));
+            }
+            else (void)HcsWorkflows::ParseProcessRequest(request);
             if(::GetCurrentThreadId()==Thread)throw winrt::hresult_illegal_method_call(L"Process work must be awaited off the window owner thread.");
             auto item=std::make_shared<Work>();item->Request=std::move(request);auto result=item->Result.get_future();bool posted=false;
-            item->Deadline=::GetTickCount64()+30000;
+            item->Deadline=pci?0:(::GetTickCount64()+30000);
             {
                 std::lock_guard lock(Gate);if(Closed)throw winrt::hresult_error(RO_E_CLOSED);
                 if(Pending.size()>=64)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));Pending.push_back(item);posted=::PostMessageW(Window,Message,0,0)!=FALSE;

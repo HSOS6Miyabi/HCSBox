@@ -93,6 +93,7 @@
     <ClCompile Include="VirtualMachineRuntime.Migration.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="VirtualMachineRuntime.GuestCrash.cpp" />
     <ClCompile Include="VirtualMachineRuntime.WerReport.cpp" />
+    <ClCompile Include="VirtualMachineRuntime.VirtualPci.cpp" />
     <ClCompile Include="HcsMigrationTransport.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="HcsMigrationTargetCommand.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RuntimeService.cpp" />
@@ -263,6 +264,10 @@
     <ClInclude Include="VirtualPciNative.h" />
     <ClInclude Include="VirtualPciHostQuery.inc" />
     <ClInclude Include="VirtualPciLiveRequest.h" />
+    <ClInclude Include="VirtualPciLiveWire.h" />
+    <ClInclude Include="VirtualPciLiveManager.h" />
+    <ClInclude Include="VirtualPciLiveClient.h" />
+    <ClInclude Include="VirtualPciForcePower.h" />
     <ClInclude Include="VirtualPciView.h" />
     <ClInclude Include="GpuPackageStorageSelection.h" />
     <ClInclude Include="HcnNetworkOwnership.h" />
@@ -633,4 +638,21 @@
       <FileWrites Include="$(IntDir)$(TargetName).WinMD.iobj;$(IntDir)$(TargetName).WinMD.ipdb;$(IntDir)$(TargetName).WinMD.pdb" />
     </ItemGroup>
   </Target>
+  <ItemGroup>
+    <ClInclude Include="HcsContainerCredentialGuard.h" />
+    <ClInclude Include="HcsContainerCredentialGuardNative.h" />
+    <ClInclude Include="HcsContainerCredentialGuardService.h" />
+    <ClInclude Include="HcsContainerCredentialGuardView.h" />
+    <ClInclude Include="HcsLayerBaseOSCatalog.h" />
+    <ClInclude Include="HcsLayerBaseOSCommand.h" />
+    <ClInclude Include="HcsLayerBaseOSGuard.h" />
+    <ClInclude Include="HcsLayerBaseOSManagement.h" />
+    <ClInclude Include="HcsLayerBaseOSRecord.h" />
+    <ClInclude Include="HcsLayerBaseOSWorkflow.h" />
+    <ClInclude Include="HcsLayerVmReferenceClassification.h" />
+    <ClInclude Include="HcsLayerVmStorageScope.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="HcsProcessCallbacks.h" />
+  </ItemGroup>
 </Project>

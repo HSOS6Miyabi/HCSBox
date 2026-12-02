@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "VirtualPciNative.h"
+#include "VirtualPciLiveWire.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
@@ -28,6 +29,8 @@ namespace NanaBox
         Panel Root, Overview, DeviceList;
         std::vector<std::shared_ptr<DeviceRow>> Rows;
         std::function<void()> OnChanged;
+        using LiveAction=std::function<nlohmann::json(nlohmann::json const&)>;
+        std::function<LiveAction()> BindLive;
     private:
         CheckBox Enabled;
         TextBox AdmissionStatus;
@@ -56,6 +59,76 @@ namespace NanaBox
         static void Note(Panel const& parent, wchar_t const* text)
         { TextBlock note; note.Text(text); note.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap); parent.Children().Append(note); }
         void Changed() { if (OnChanged) OnChanged(); }
+        winrt::fire_and_forget RunLive(std::string action,std::string id)
+        {
+            auto output=AdmissionStatus;auto ui=winrt::apartment_context();
+            LiveAction execute;nlohmann::json selected;
+            try
+            {
+                if(!BindLive)throw winrt::hresult_illegal_method_call(L"No owned runtime is bound to this PCI editor.");
+                execute=BindLive();
+                if(action=="Add")selected=MakeHcsVirtualPciDevice(Read().Devices.at(id));
+            }
+            catch(winrt::hresult_error const& error){output.Text(error.message());co_return;}
+            catch(std::exception const& error){output.Text(winrt::to_hstring(error.what()));co_return;}
+            output.Text(T(L"Contacting the owned PCI runtime…",L"正在联系 PCI 运行时所有者…"));
+            co_await winrt::resume_background();nlohmann::json result;
+            try
+            {
+                auto query=nlohmann::json{{"Version",1},{"Action","Inspect"}};
+                if(!id.empty())query["InstanceId"]=id;
+                auto inspected=execute(query);
+                if(!inspected.value("Success",false)||action=="Inspect"||(action=="Settle"&&inspected.value("RequestId",std::string()).empty()))result=inspected;
+                else if(action=="ForcePowerOff")
+                {
+                    if(!inspected.value("Frozen",false))result=inspected;
+                    else
+                    {
+                        // Preserve this inspected epoch across confirmation.
+                        // A fresh owner/epoch is never substituted after Yes.
+                        co_await ui;
+                        winrt::Windows::UI::Xaml::Controls::ContentDialog confirm;
+                        confirm.XamlRoot(output.XamlRoot());
+                        confirm.Title(winrt::box_value(T(L"Force power off this exact runtime?",L"强制关闭这个确定的运行时？")));
+                        auto details=winrt::to_string(winrt::hstring(T(L"Stops this VM and may lose unsaved guest data. The PCI submission is not claimed cancelled.",L"这会停止此虚拟机，可能丢失来宾中未保存的数据；不会声称 PCI 提交已被取消。")))+"\n"+
+                            inspected.at("VmIdentity").get<std::string>()+"\nRuntime: "+inspected.at("RuntimeId").get<std::string>()+
+                            "\nEpoch: "+std::to_string(::NanaBox::VirtualPciLive::Unsigned(inspected.at("Epoch")))+
+                            "\nOwner PID: "+std::to_string(::NanaBox::VirtualPciLive::Unsigned(inspected.at("OwnerInstance").at("ProcessId")));
+                        confirm.Content(winrt::box_value(winrt::to_hstring(details)));
+                        confirm.PrimaryButtonText(T(L"Force power off",L"强制断电"));confirm.CloseButtonText(T(L"Cancel",L"取消"));
+                        confirm.DefaultButton(winrt::Windows::UI::Xaml::Controls::ContentDialogButton::Close);
+                        auto answer=co_await confirm.ShowAsync();
+                        if(answer!=winrt::Windows::UI::Xaml::Controls::ContentDialogResult::Primary)result=inspected;
+                        else
+                        {
+                            co_await winrt::resume_background();
+                            result=execute({{"Version",1},{"Action","ForcePowerOff"},{"Confirmed",true},
+                                {"RuntimeId",inspected.at("RuntimeId")},{"VmIdentity",inspected.at("VmIdentity")},{"Epoch",inspected.at("Epoch")},
+                                {"OwnerInstance",inspected.at("OwnerInstance")}});
+                        }
+                    }
+                }
+                else
+                {
+                    GUID guid{};winrt::check_hresult(::CoCreateGuid(&guid));
+                    auto request=nlohmann::json{{"Version",1},{"Action",action},{"RuntimeId",inspected.at("RuntimeId")},
+                        {"VmIdentity",inspected.at("VmIdentity")},{"Epoch",inspected.at("Epoch")},
+                        {"RequestId",action=="Settle"?inspected.at("RequestId"):nlohmann::json(CanonicalNativeCheckpointId(winrt::to_string(winrt::to_hstring(winrt::guid(guid)))))}};
+                    if(action!="Settle")
+                    {
+                        request["ExpectedRevision"]=inspected.at("Revision");request["InstanceId"]=id;
+                        if(action=="Add")request["Device"]=selected;
+                        else request["ExpectedActiveDevice"]=inspected.at("ActiveDevices").at(id);
+                    }
+                    result=execute(request);
+                }
+            }
+            catch(winrt::hresult_error const& error){result={{"Success",false},{"Message",winrt::to_string(error.message())},{"Recovery","Inspect/Settle the same operation. Do not assume a timed-out response means native failure."}};}
+            catch(std::exception const& error){result={{"Success",false},{"Message",error.what()}};}
+            try {co_await ui;output.Text(winrt::to_hstring(result.dump(2)));}
+            catch(...) {/* The native journal remains authoritative if the page closed. */}
+        }
+
         void AddFunction(std::shared_ptr<DeviceRow> const& device, VirtualPciFunctionConfiguration const& value)
         {
             auto row = std::make_shared<FunctionRow>(); row->Container.Spacing(6);
@@ -100,7 +173,14 @@ namespace NanaBox
             add.Click([this, weak](auto const&, auto const&) { if (auto item = weak.lock()) AddFunction(item, {}); }); row->Container.Children().Append(add);
             Button remove; remove.Content(winrt::box_value(T(L"Remove PCI instance", L"移除 PCI 实例")));
             remove.Click([this, weak](auto const&, auto const&) { if (auto item = weak.lock()) { item->Removed = true; item->Container.Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed); Changed(); } });
-            row->Container.Children().Append(remove); DeviceList.Children().Append(row->Container); Rows.push_back(row);
+            row->Container.Children().Append(remove);
+            for(auto operation:{std::string("Add"),std::string("Remove")})
+            {
+                Button live;live.Content(winrt::box_value(operation=="Add"?T(L"Add to running VM",L"添加到运行中的虚拟机"):T(L"Remove from running VM",L"从运行中的虚拟机移除")));
+                live.Click([this,weak,operation](auto const&,auto const&){if(auto item=weak.lock())RunLive(operation,winrt::to_string(item->InstanceId.Text()));});
+                row->Container.Children().Append(live);
+            }
+            DeviceList.Children().Append(row->Container); Rows.push_back(row);
         }
     public:
         explicit VirtualPciView(VirtualPciConfiguration const& value)
@@ -136,6 +216,14 @@ namespace NanaBox
                 output.Text(winrt::to_hstring(ledger.dump(2)));
             });
             Overview.Children().Append(check); Overview.Children().Append(AdmissionStatus);
+            Note(Overview,T(L"Live actions change this owned running VM and save configuration after HCS completes. HCS completion does not verify guest readiness. Reload settings after success. Unknown native outcomes freeze other changes; Settle never replays Modify.",L"实时操作更改当前拥有的运行中虚拟机，并在 HCS 完成后保存配置。HCS 完成不代表来宾设备已就绪。成功后请重新加载设置。未知结果会冻结其他更改；结算不会重发 Modify。"));
+            for(auto operation:{std::string("Inspect"),std::string("Settle")})
+            {
+                Button live;live.Content(winrt::box_value(operation=="Inspect"?T(L"Inspect live PCI state",L"检查实时 PCI 状态"):T(L"Settle pending PCI operation",L"结算待定 PCI 操作")));
+                live.Click([this,operation](auto const&,auto const&){RunLive(operation,{});});Overview.Children().Append(live);
+            }
+            Button force;force.Content(winrt::box_value(T(L"Force power off inspected epoch (PCI recovery)",L"强制关闭已检查的运行时（PCI 恢复）")));
+            force.Click([this](auto const&,auto const&){RunLive("ForcePowerOff",{});});Overview.Children().Append(force);
             for (auto const& [id, device] : value.Devices) AddDevice(id, device);
         }
         void Show(winrt::Windows::UI::Xaml::Controls::StackPanel const& selected)

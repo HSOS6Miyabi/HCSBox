@@ -2,6 +2,7 @@
 #pragma once
 #include "HcsProcessRequest.h"
 #include "HcsProcessStreams.h"
+#include "HcsProcessCallbacks.h"
 #include "HcsNamespaceApi.h"
 
 namespace NanaBox::HcsWorkflows
@@ -18,6 +19,7 @@ namespace NanaBox::HcsWorkflows
             decltype(&::HcsCreateProcess) Create=nullptr;decltype(&::HcsCloseProcess) Close=nullptr;
             decltype(&::HcsOpenProcess) Open=nullptr;decltype(&::HcsGetProcessProperties) Properties=nullptr;
             decltype(&::HcsSignalProcess) Signal=nullptr;decltype(&::HcsTerminateProcess) Terminate=nullptr;
+            decltype(&::HcsSetProcessCallback) SetCallback=nullptr;
             decltype(&::HcsModifyProcess) Modify=nullptr;decltype(&::HcsWaitForProcessExit) WaitExit=nullptr;
             template<class T>T Import(char const* name)
             {auto address=::GetProcAddress(Module,name);if(!address)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND));return reinterpret_cast<T>(address);}
@@ -30,6 +32,7 @@ namespace NanaBox::HcsWorkflows
                     SystemProperties=Import<decltype(SystemProperties)>("HcsGetComputeSystemProperties");Create=Import<decltype(Create)>("HcsCreateProcess");
                     Close=Import<decltype(Close)>("HcsCloseProcess");Open=Import<decltype(Open)>("HcsOpenProcess");Properties=Import<decltype(Properties)>("HcsGetProcessProperties");
                     Signal=Import<decltype(Signal)>("HcsSignalProcess");Terminate=Import<decltype(Terminate)>("HcsTerminateProcess");
+                    SetCallback=reinterpret_cast<decltype(SetCallback)>(::GetProcAddress(Module,"HcsSetProcessCallback"));
                     Modify=Import<decltype(Modify)>("HcsModifyProcess");WaitExit=Import<decltype(WaitExit)>("HcsWaitForProcessExit");
                 }
                 catch(...){::FreeLibrary(Module);Module=nullptr;throw;}
@@ -40,9 +43,9 @@ namespace NanaBox::HcsWorkflows
         {
             Api* Functions=nullptr;HCS_PROCESS Handle=nullptr;DWORD Pid=0;
             std::string Id,RequestId; nlohmann::json Launch,Exit=nullptr;
-            std::unique_ptr<Operation> Creation,Control;ProcessStreams Streams;
+            std::unique_ptr<Operation> Creation,Control;ProcessStreams Streams;ProcessCallback Callback;
             HRESULT CreationStatus=E_PENDING,StreamStatus=E_PENDING,ControlStatus=S_OK;bool Created=false,Ready=false,Released=false,Exited=false;
-            ~Session(){Streams.Stop();Control.reset();Creation.reset();if(Handle)Functions->Close(Handle);}
+            ~Session(){Callback.Remove();Streams.Stop();Control.reset();Creation.reset();if(Handle)Functions->Close(Handle);}
         };
         HCS_SYSTEM System=nullptr;std::string Runtime;bool Linux=false;
         std::map<std::string,std::unique_ptr<Session>> Sessions;std::map<std::string,std::string> Requests;
@@ -74,6 +77,7 @@ namespace NanaBox::HcsWorkflows
                 {
                     // Ownership survives host stdio setup failure on this exact handle.
                     session.Pid=information.ProcessId;session.Created=true;
+                    session.Callback.Attach(session.Handle,Functions.SetCallback);
                     try{session.Streams.Adopt(information);session.Ready=true;session.StreamStatus=S_OK;}
                     catch(...){session.StreamStatus=winrt::to_hresult();}
                 }
@@ -88,12 +92,14 @@ namespace NanaBox::HcsWorkflows
             if(session.Created&&session.Handle&&!session.Released&&!session.Exited)
             {
                 Document document;auto status=Functions.WaitExit(session.Handle,0,document.put());
-                if(SUCCEEDED(status)){session.Exited=true;session.Exit=document.Parse();}
+                if(SUCCEEDED(status)){auto exit=document.Parse();session.Exited=true;session.Exit=std::move(exit);session.Streams.ProcessExited();}
             }
         }
         nlohmann::json Summary(Session& session)
         {
             Poll(session);return {{"SessionId",session.Id},{"RequestId",session.RequestId},{"ProcessId",session.Created?nlohmann::json(session.Pid):nlohmann::json(nullptr)},
+                {"ProcessCallbackRegistered",session.Callback.Registered()},{"ProcessCallbackStatus",static_cast<std::int32_t>(session.Callback.RegistrationStatus())},
+                {"ProcessExitHint",session.Callback.ExitHint()},{"ProcessServiceDisconnected",session.Callback.Disconnected()},
                 {"Created",session.Created},{"Ready",session.Ready},{"StreamStatus",static_cast<std::int32_t>(session.StreamStatus)},{"Starting",session.Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session.CreationStatus)},
                 {"ControlPending",session.Control!=nullptr},{"ControlStatus",static_cast<std::int32_t>(session.ControlStatus)},
                 {"Released",session.Released},{"Exited",session.Exited},{"Exit",session.Exit},
@@ -194,7 +200,7 @@ namespace NanaBox::HcsWorkflows
             if(request.Action==ProcessAction::Release)
             {
                 if(session.Creation||session.Control)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
-                session.Streams.Stop();if(session.Handle){Functions.Close(session.Handle);session.Handle=nullptr;}session.Released=true;session.Ready=false;
+                session.Callback.Remove();session.Streams.Stop();if(session.Handle){Functions.Close(session.Handle);session.Handle=nullptr;}session.Released=true;session.Ready=false;
                 result["Session"]=Summary(session);return result;
             }
             if(!session.Created||!session.Handle||session.Released||session.Exited)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));

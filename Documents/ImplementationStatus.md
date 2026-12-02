@@ -5,18 +5,55 @@ HCS/HCN capability or production workload has passed acceptance.
 
 ## Build and integration baseline
 
-The local Native197 coherent-package build completed successfully (exit 0). Its 19
-manifest entries matched size and SHA256, and 128 application-source pins matched.
-The application SHA256 was
-`0136BA0F068BB09DF443DBA2631B3266DF00A00CD1240C442764569B07F2B9DB`.
-This is a candidate-build witness, not a published release, an installation
-receipt, or evidence for subsequent edits. Its captured base was ee009359 plus
-the frozen dirty application snapshot. Original run-start metadata is retained;
-a noncompiled CI-workflow change is separately recorded, and Tests-only files
-are outside application pins. It is not a clean tagged release. Check current CI
-before reproducing a result. Private deployment paths and guest identities are
-intentionally kept outside this repository.
+The local Native200 coherent-package build completed successfully (exit 0,
+395180 ms). All 19 manifest entries matched size and SHA256; 146 application
+source pins matched the captured and current tree. The application SHA256 is
+`2EFC08B7D42BAB2B7E453A480A3154C5FE656BEEFC083D10D9C5CA79D992F65B`.
+Its base is 206cf6f plus the frozen dirty application snapshot. This is a
+candidate-build witness, not a tagged release, installation receipt or native
+workload acceptance. The 33 Docs/Tests pins are separate; one test runner changed
+during the build and is recorded independently. CI inputs did not drift.
+Private deployment paths and guest identities remain outside this repository.
 
+Native198 and Native199 failed compilation and produced no package. Their
+reported errors were corrected before Native200. Historical Native197 success
+remains evidence only for its own snapshot.
+## Integration after Native197
+
+The next source candidate now includes managed Container Credential Guard and
+Base OS layer/volume setup, mount ownership and recovery. Both are integrated
+into the application project and compiled in Native200. Real native acceptance
+remains pending. CCG's final focused private-data
+and failure-path fixture passed 19 checks; earlier broader results used a
+previous draft and do not validate this candidate. Base OS reference
+classification passed 14 checks using the actual production visitor with
+injected filesystem effects. Real path aliases, VHD mounting and native setup
+remain separate acceptance gates. See ContainerCredentialGuard.md and the
+Base OS layer management documentation.
+
+The pushed 206cf6f Build Binaries workflow failed on four missing localization
+fallback keys and an outdated lifecycle test locator. Both have been corrected;
+targeted resource validation and the 15-check lifecycle runner passed. Four
+separate guest/server package workflows succeeded. These
+results do not supersede the recorded local Native197 application build.
+
+Follow-up UI/source fixes expose current-leaf consolidation with the current
+checkpoint identity and no-descendants eligibility, and merge running-state
+information into folder workspaces without adding unrelated machines. The
+current-leaf source/eligibility fixture passed 12 checks; actual XAML interaction
+remains separate. NAT/DHCP synthetic inventory now returns an explicit empty
+list instead of falling through to an unrelated mock action (9 contract checks).
+The guest-file session agent now terminates on failed COM impersonation revert
+(8 source-contract checks, not an injected system failure test).
+The next build also includes a journaled live VirtualPCI executor and exact-epoch
+termination-acceptance tracking; the focused acceptance-proof revision passed 7 mock cases and 16 source
+contracts, without native HCS execution. Local DDA execution remains excluded on unsupported
+hardware. Process callback registration now publishes bounded state hints;
+WaitExit remains authoritative (23 fake-seam checks and source contracts passed,
+not native callback-drain acceptance). Guest-file append mode now uses the
+kernel append operation instead of positional WriteAt. Targeted Windows tests
+passed for Open/Create offsets, readonly refusal and concurrent append handles;
+this is not general writable UNC acceptance.
 ## Implemented changes and evidence
 
 | Area | Current implementation | Evidence and limits |

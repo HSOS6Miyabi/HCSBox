@@ -1,6 +1,8 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerBaseOSGuard.h"
 #include "HcsContainerCatalog.h"
+#include "HcsContainerCredentialGuard.h"
 #include "HcsNamespaceProfiles.h"
 #include "HcsOwnedProcessManager.h"
 
@@ -33,10 +35,49 @@ class Native
     decltype(&::HcsTerminateComputeSystem) Terminate=nullptr;
     template<class T>T Import(char const* name)
     {auto raw=::GetProcAddress(Module,name);if(!raw)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND));return reinterpret_cast<T>(raw);}
+    static ContainerCCG::PrivateJson WaitPrivate(HcsWorkflows::Operation& operation)
+    {
+        HcsWorkflows::Document raw;
+        struct Wipe
+        {
+            HcsWorkflows::Document& D;
+            ~Wipe(){if(D.Value)::SecureZeroMemory(D.Value,::wcslen(D.Value)*sizeof(wchar_t));}
+        } wipe{raw};
+        winrt::check_hresult(operation.Wait(10000,raw));
+        if(!raw.Value)throw winrt::hresult_error(E_FAIL,L"The private HCS response was empty.");
+        auto length=::wcsnlen_s(raw.Value,8*1024*1024+1);
+        if(length>8*1024*1024)throw winrt::hresult_error(E_FAIL,L"The private HCS response exceeded its bound.");
+        ContainerCCG::Secret utf8(winrt::to_string(std::wstring_view(raw.Value,length)));
+        ContainerCCG::PrivateJson value(Json::parse(utf8.PrivateValue(),nullptr,false));
+        if(value.Value.is_discarded())throw winrt::hresult_error(E_FAIL,L"The private HCS response was invalid.");
+        return value;
+    }
+    static Json PublicIdentity(Json const& value)
+    {
+        // Schema whitelist only. Reflected CCG state, diagnostics and every
+        // unrecognized HCS property remain in the wiping private owner.
+        if(value.value("SystemType",std::string())!="Container")throw winrt::hresult_access_denied();
+        auto const& owner=value.at("Owner").get_ref<std::string const&>();std::string const prefix="NanaBox.Container.";
+        if(owner.rfind(prefix,0)!=0)throw winrt::hresult_access_denied();
+        auto split=owner.find('.',prefix.size());if(split==owner.npos)throw winrt::hresult_access_denied();
+        (void)Id(owner.substr(prefix.size(),split-prefix.size()));(void)Id(owner.substr(split+1));
+        auto runtime=Id(value.at("RuntimeId"));auto state=value.at("State").get<std::string>();
+        if(state!="Created"&&state!="Running"&&state!="Stopped")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        Json result{{"SystemType","Container"},{"Owner",owner},{"RuntimeId",runtime},{"State",state}};
+        if(value.contains("Id"))result["Id"]=Id(value.at("Id"));
+        return result;
+    }
     Json Query(HCS_SYSTEM handle)
     {
         HcsWorkflows::Operation operation;winrt::check_hresult(Properties(handle,operation.get(),L"{}"));operation.MarkSubmitted();
-        HcsWorkflows::Document document;winrt::check_hresult(operation.Wait(10000,document));return document.Parse();
+        auto privateResponse=WaitPrivate(operation);return PublicIdentity(privateResponse.Value);
+    }
+    ContainerCCG::PrivateJson PrivateInventory(std::string const& namespaceId)
+    {
+        HcsWorkflows::Operation operation;winrt::check_hresult(HcsNamespaceApi::Instance().Enumerate(namespaceId,L"{}",operation.get()));operation.MarkSubmitted();
+        auto inventory=WaitPrivate(operation);
+        if(!inventory.Value.is_array()||inventory.Value.size()>4096)throw winrt::hresult_error(E_FAIL,L"The private HCS inventory was invalid.");
+        return inventory;
     }
     static void Verify(Json const& item,Json const& properties,bool requireEpoch)
     {
@@ -83,7 +124,8 @@ public:
     {
         auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));
         bool found=false;
-        for(auto const& entry:HcsNamespaceApi::Instance().ReadInventory(configuration.NamespaceId))
+        auto inventory=PrivateInventory(configuration.NamespaceId);
+        for(auto const& entry:inventory.Value)
         {
             if(!entry.is_object()||!entry.contains("Id"))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
             if(entry.at("Id")==item.at("KernelId")){if(found)throw winrt::hresult_access_denied();found=true;Verify(item,entry,requireEpoch);}
@@ -98,6 +140,35 @@ public:
             winrt::to_hstring(document.dump()).c_str(),operation.get(),&system.Handle));operation.MarkSubmitted();
         HcsWorkflows::Document result;winrt::check_hresult(operation.Wait(10000,result));
         auto properties=Query(system.Handle);Verify(item,properties,false);return properties;
+    }
+    // Private credentialed creation boundary. Native error documents are never
+    // parsed, exposed or logged, and all wire/result buffers are wiped.
+    Json CreateCredentialed(Json const& item,Json const& document)
+    {
+        auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));System system(*this);HcsWorkflows::Operation operation;
+        struct Wire
+        {
+            std::string Utf8;std::wstring Utf16;
+            ~Wire(){if(!Utf8.empty())::SecureZeroMemory(&Utf8[0],Utf8.size());if(!Utf16.empty())::SecureZeroMemory(&Utf16[0],Utf16.size()*sizeof(wchar_t));}
+        } wire;
+        wire.Utf8=document.dump();
+        int count=::MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,wire.Utf8.data(),static_cast<int>(wire.Utf8.size()),nullptr,0);
+        winrt::check_bool(count>0);wire.Utf16.resize(count);
+        winrt::check_bool(::MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,wire.Utf8.data(),static_cast<int>(wire.Utf8.size()),wire.Utf16.data(),count)==count);
+        HcsWorkflows::Document result;
+        struct Wipe
+        {
+            HcsWorkflows::Document& D;
+            ~Wipe(){if(D.Value)::SecureZeroMemory(D.Value,::wcslen(D.Value)*sizeof(wchar_t));}
+        } wipe{result};
+        try
+        {
+            winrt::check_hresult(HcsNamespaceApi::Instance().Create(configuration.NamespaceId,item.at("KernelId").get<std::string>(),
+                wire.Utf16.c_str(),operation.get(),&system.Handle));operation.MarkSubmitted();
+            winrt::check_hresult(operation.Wait(10000,result));
+            ContainerCCG::PrivateJson properties(Query(system.Handle));Verify(item,properties.Value,false);return PublicIdentity(properties.Value);
+        }
+        catch(...){throw winrt::hresult_error(E_FAIL,L"Credentialed container creation could not be verified.");}
     }
     Json Control(Json const& item,std::string const& action)
     {
@@ -136,6 +207,8 @@ struct Resources
             Json selected=nullptr;
             for(auto const& layer:layers.Snapshot().at("Layers"))if(layer.at("Id")==id)selected=layer;
             bool writable=id==configuration.WritableLayerId;
+            if(writable)HcsLayers::RequireBaseOSUnreferenced(store,id,false);
+            else HcsLayers::RequireBaseOSLayerReadable(store,id);
             if(selected.is_null()||selected.at("Phase")!="Ready"||selected.at("Kind")!=(writable?"Writable":"ReadOnly")||
                 (writable&&(selected.at("Parents")!=Json(configuration.LayerIds)||
                     (selected.at("Operation")!="InitializeWritable"&&
@@ -273,6 +346,21 @@ inline Json Execute(Json const& input)
     }
     auto& item=catalog.Find(Id(input.at("Id")),owner,Id(input.at("ExpectedEpoch")));
     if(item.at("Phase")=="Deleted")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+    // A credential consumer must be released by the typed CCG path after
+    // successful scoped absence proof before any replacement can be created.
+    if(create)
+    {
+        auto leasePath=store.RootPath()/L"ccg-consumers.json";
+        auto attributes=::GetFileAttributesW(leasePath.c_str());
+        if(attributes!=INVALID_FILE_ATTRIBUTES)
+        {
+            auto leases=Json::parse(RuntimeStorage::ReadProtectedText(leasePath,4*1024*1024),nullptr,false);
+            if(!leases.is_array())throw winrt::hresult_access_denied();
+            for(auto const& lease:leases)if(lease.at("ContainerId")==item.at("Id")&&lease.at("Phase")!="Released")
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"Release the retained credential consumer before re-creating this container.");
+        }
+        else if(::GetLastError()!=ERROR_FILE_NOT_FOUND)winrt::throw_last_error();
+    }
     Native api;
     if(bind)
     {auto result=Process(input,item,api,true);result["Revision"]=catalog.Revision();return result;}

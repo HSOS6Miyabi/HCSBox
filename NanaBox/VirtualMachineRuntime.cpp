@@ -12,6 +12,7 @@
 #include "VirtualPciNative.h"
 #include "CheckpointArtifactNative.h"
 #include "HcsNamespaceApi.h"
+#include "HcsLayerVmStorageScope.h"
 #include "DisconnectedNetworkStore.h"
 #include "HcsMigrationStartAdmission.h"
 #include "NetworkDeviceAdmission.h"
@@ -24,6 +25,9 @@
 
 void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<void(char const*)> Progress,RuntimeStartReason Reason)
 {
+    if(m_TerminationAccepted)throw winrt::hresult_error(E_PENDING,L"Await the original accepted termination epoch exit before startup.");
+    RequireNoVirtualPciTransition();
+    if(!m_VirtualMachineRunning)m_VirtualPciLive.reset();
     if(Reason==RuntimeStartReason::Normal&&m_PendingProductionState&&m_PendingProductionState->Recovery)
         throw winrt::hresult_error(E_PENDING,L"Reconcile the retained production save and confirm original guest thaw before normal startup.");
     // A new startup never inherits another VM epoch's report or grace timer.
@@ -41,6 +45,11 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
 
     this->m_Configuration = NanaBox::DeserializeConfiguration(
         ConfigurationFileContent);
+
+    // Admission precedes automatic checkpoints, ACL preparation, PCI/PMem,
+    // network changes and native create/start; keep identity/link pins alive.
+    HcsLayers::VmStorageScope vmStorage;
+    vmStorage.Document(nlohmann::json::parse(SerializeConfiguration(this->m_Configuration)),CheckpointArtifactWorkingDirectory());
 
     if(Reason==RuntimeStartReason::CheckpointContinuation)
     {
@@ -478,6 +487,7 @@ void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
  }
 void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
 {
+    RequireNoVirtualPciTransition();
     if(this->m_PowerTransitionPending)throw winrt::hresult_error(E_PENDING,L"The virtual machine has an unresolved power or saved-state transition.");
     if (!Paused && this->m_VirtualMachinePaused)
     {
@@ -515,6 +525,8 @@ void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
 void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSave,
     std::function<void(winrt::hstring const&)> SaveOverride,std::function<void()> AfterPublish,std::function<void()> BeforeTerminate,std::function<void()> TerminateAccepted)
 {
+    RequireNoVirtualPciTransition();
+    if(m_VirtualMachineRunning&&!m_Configuration.VirtualPci.Devices.empty())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"Saved execution state is unavailable while physical Virtual PCI devices are assigned.");
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending) return;
     auto Expected = ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
     if (Expected != this->m_PersistedConfigurationContent)
@@ -600,7 +612,12 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSav
         if (!::DeleteFileW(Path.c_str()) && ::GetLastError() != ERROR_FILE_NOT_FOUND)
             winrt::throw_last_error();
     };
-    Operations.Terminate = [&]() { if(BeforeTerminate)BeforeTerminate();this->m_VirtualMachine->Terminate(TerminateAccepted); };
+    Operations.Terminate = [&]()
+    {
+        if(BeforeTerminate)BeforeTerminate();PrepareOwnedTerminationProof();auto generation=m_VirtualMachineGeneration;
+        this->m_VirtualMachine->Terminate([&,generation]()
+        {ObserveOwnedTerminationAccepted(generation);if(TerminateAccepted)TerminateAccepted();});
+    };
     Operations.RollbackError = [&](char const* Stage)
     {
         RecoveryErrors += L"\n" + std::wstring(winrt::to_hstring(Stage).c_str()) + L": " +
@@ -631,6 +648,7 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSav
 
 void NanaBox::VirtualMachineRuntime::RequestShutdown()
 {
+    RequireNoVirtualPciTransition();
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine)
         throw winrt::hresult_error(E_FAIL, L"The virtual machine is not running.");
     if (this->m_PowerTransitionPending)
@@ -717,14 +735,20 @@ void NanaBox::VirtualMachineRuntime::ForcePowerOff()
 {
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine)
         throw winrt::hresult_error(E_FAIL, L"The virtual machine is not running.");
-    this->m_VirtualMachine->Terminate();
-    this->m_PowerTransitionPending = true;
+    if(HasAcceptedTerminationForCurrentEpoch())return;
+    PrepareOwnedTerminationProof();auto generation=m_VirtualMachineGeneration;
+    this->m_VirtualMachine->Terminate([this,generation]() noexcept {ObserveOwnedTerminationAccepted(generation);});
     this->m_Presence.Publish(this->m_ConfigurationFilePath, this->m_Configuration.Name, this->m_VirtualMachineGuid, "Stopping");
 }
 
 bool NanaBox::VirtualMachineRuntime::AcceptExit(UINT_PTR Generation)
 {
     if (Generation != this->m_VirtualMachineGeneration || !this->m_OwnsVmResources) return false;
+    m_ExitedRuntimeGeneration=Generation;
+    if(m_TerminationGeneration==Generation&&m_TerminationRuntimeId==m_VirtualMachineGuid)
+    {m_TerminationAccepted=false;m_TerminationGeneration=0;m_TerminationRuntimeId.clear();}
+    // Matching original-epoch exit is the retirement proof; never a pending flag.
+    m_VirtualPciLive.reset(); // Unresolved native operation + lease transfer to reaper; journal remains.
     this->m_VirtualMachineRunning = false;
     this->m_VirtualMachinePaused = false;
     this->m_PowerTransitionPending = false;
@@ -860,6 +884,7 @@ void NanaBox::VirtualMachineRuntime::SetRetainedNetworkConnected(size_t Index, b
 
 void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bool Connected)
 {
+    RequireNoVirtualPciTransition();
     if (!this->m_VirtualMachineRunning || this->m_PowerTransitionPending || !this->m_VirtualMachine)
         throw winrt::hresult_illegal_method_call();
     auto& Current = this->m_Configuration.NetworkAdapters.at(Index);
@@ -1307,6 +1332,7 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
 
 void NanaBox::VirtualMachineRuntime::ReloadConfiguration()
 {
+    RequireNoVirtualPciTransition();
     auto checkpointPending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
     if (!checkpointPending.is_null() && checkpointPending.at("Payload").value("OnlineCapture",false))
         throw winrt::hresult_illegal_method_call(L"Recover the pending online checkpoint before changing device configuration.");

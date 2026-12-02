@@ -1,5 +1,6 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerBaseOSGuard.h"
 #include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerApi.h"
 #include "HcsLayerStore.h"
@@ -37,6 +38,7 @@ inline nlohmann::json ExecuteFilter(nlohmann::json const& input)
     if (!capabilities.at("AttachStorageFilter").get<bool>() || !capabilities.at("DetachStorageFilter").get<bool>())
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), L"This host does not provide both managed storage-filter APIs.");
     Store store;
+    RequireBaseOSUnreferenced(store, id, false);
     auto catalog = store.Read();
     Json before;
     for (auto const& layer : catalog.Snapshot().at("Layers")) if (layer.at("Id") == id) before = layer;

@@ -78,6 +78,7 @@ public:
         Disk.attach(raw);
         if (CheckpointArtifacts::Inspect(File.get()).Identity != identity) throw winrt::hresult_access_denied();
     }
+    HANDLE Handle() const { return Disk.get(); }
     bool Loaded() const
     {
         GET_VIRTUAL_DISK_INFO info{}; info.Version = GET_VIRTUAL_DISK_INFO_IS_LOADED;

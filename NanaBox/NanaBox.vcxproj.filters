@@ -391,4 +391,29 @@
     <ClInclude Include="HcsWerReportCommand.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsRuntimeDiagnosticsBinding.h"><Filter>HostCompute</Filter></ClInclude>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="HcsContainerCredentialGuard.h" />
+    <ClInclude Include="HcsContainerCredentialGuardNative.h" />
+    <ClInclude Include="HcsContainerCredentialGuardService.h" />
+    <ClInclude Include="HcsContainerCredentialGuardView.h" />
+    <ClInclude Include="HcsContainerManagement.h" />
+    <ClInclude Include="HcsLayerApi.h" />
+    <ClInclude Include="HcsLayerBaseOSCatalog.h" />
+    <ClInclude Include="HcsLayerBaseOSCommand.h" />
+    <ClInclude Include="HcsLayerBaseOSGuard.h" />
+    <ClInclude Include="HcsLayerBaseOSManagement.h" />
+    <ClInclude Include="HcsLayerBaseOSRecord.h" />
+    <ClInclude Include="HcsLayerBaseOSWorkflow.h" />
+    <ClInclude Include="HcsLayerDiskManagement.h" />
+    <ClInclude Include="HcsLayerFilterManagement.h" />
+    <ClInclude Include="HcsLayerLegacyManagement.h" />
+    <ClInclude Include="HcsLayerManagement.h" />
+    <ClInclude Include="HcsLayerOverlayDisk.h" />
+    <ClInclude Include="HcsLayerOverlayManagement.h" />
+    <ClInclude Include="HcsLayerVmReferenceClassification.h" />
+    <ClInclude Include="HcsLayerVmStorageScope.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="HcsProcessCallbacks.h" />
+  </ItemGroup>
 </Project>

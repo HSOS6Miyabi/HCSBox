@@ -45,6 +45,7 @@ namespace NanaBox
         std::function<std::string(std::string const&)> GuestFilesystemMaintenance;
         std::function<std::string(std::string const&)> NativeCheckpointAction;
         std::function<std::string(std::string const&)> GuestProcessAction;
+        std::function<std::string(std::string const&)> VirtualPciAction;
         std::function<std::string()> GuestProcessBind;
         std::function<std::string(std::string const&,std::string const&)> GuestLinuxShutdown;
         std::function<std::string(std::string const&)> GuestGpuMaintenance;

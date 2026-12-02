@@ -7,6 +7,7 @@
 
 nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteGuestCrashRequest(nlohmann::json const& value)
 {
+    RequireNoVirtualPciTransition();
     auto request=HcsGuestCrash::Parse(value);
     if(!m_VirtualMachine||m_VirtualMachineGuid.empty()||request.RuntimeId!=CanonicalNativeCheckpointId(m_VirtualMachineGuid))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Refresh the exact live guest before diagnosis.");

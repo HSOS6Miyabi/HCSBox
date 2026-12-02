@@ -1188,13 +1188,13 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
     if (Action == "RefreshConfiguration") return RefreshRuntimeServiceConfiguration(Store, Request);
     if (Action == "List") { auto Data = Store.Edit([](Json&) {}); Data["Success"] = true; return Data; }
     if(Action=="GuestProcess"||Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsClone"||Action=="HcsCloneStatus"||
-        Action=="HcsMigration"||Action=="HcsMigrationStatus"||Action=="GuestCrash"||Action=="HcsWerReport")
+        Action=="HcsMigration"||Action=="HcsMigrationStatus"||Action=="GuestCrash"||Action=="HcsWerReport"||Action=="VirtualPci")
     {
         for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Id"&&key!="Request"&&
             key!="ExpectedInstance"&&key!="Root"&&key!="ServiceName")throw winrt::hresult_invalid_argument(L"Unexpected runtime management argument.");
         bool clone=Action=="HcsClone"||Action=="HcsCloneStatus";
         bool migration=Action=="HcsMigration"||Action=="HcsMigrationStatus";
-        bool crash=Action=="GuestCrash",wer=Action=="HcsWerReport";
+        bool crash=Action=="GuestCrash",wer=Action=="HcsWerReport",pci=Action=="VirtualPci";
         bool statusOnly=Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsCloneStatus"||Action=="HcsMigrationStatus";
         if(!statusOnly)
         {
@@ -1202,10 +1202,11 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
             else if(migration)(void)HcsMigration::Parse(Request.at("Request"));
             else if(crash)(void)HcsGuestCrash::Parse(Request.at("Request"));
             else if(wer)HcsWerReports::ValidateRequest(Request.at("Request"));
+            else if(pci)VirtualPciLive::Validate(Request.at("Request"));
             else (void)HcsWorkflows::ParseProcessRequest(Request.at("Request"));
         }
         else if(Request.contains("Request")||Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument();
-        auto deadline=::GetTickCount64()+30000;
+        auto deadline=::GetTickCount64()+(pci?90000:30000);
         auto remaining=[&]()->DWORD
         {auto now=::GetTickCount64();if(now>=deadline)winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));return static_cast<DWORD>(deadline-now);};
         auto id=CanonicalNativeCheckpointId(Request.at("Id").get<std::string>());
@@ -1231,7 +1232,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
             if(Request.contains("ExpectedInstance"))RuntimeControlDetail::RequireInstance(Request.at("ExpectedInstance"),instance);
             FILETIME created{},exited{},kernel{},user{};winrt::check_bool(::GetProcessTimes(worker.Process.get(),&created,&exited,&kernel,&user));
             RuntimeControlOwner owner{::GetProcessId(worker.Process.get()),(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime};
-            return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command",clone?"HcsClone":migration?"HcsMigration":crash?"GuestCrash":wer?"HcsWerReport":"GuestProcess"},
+            return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command",clone?"HcsClone":migration?"HcsMigration":crash?"GuestCrash":wer?"HcsWerReport":pci?"VirtualPci":"GuestProcess"},
                 {"ExpectedInstance",instance},{"Request",Request.at("Request")}},owner,remaining());
         }
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),L"The managed runtime is not available; process work never starts or replaces it.");

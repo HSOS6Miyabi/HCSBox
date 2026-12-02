@@ -9,6 +9,7 @@
  */
 
 #include "HostCompute.h"
+#include "HcsLayerVmStorageScope.h"
 #include "HostNatDhcpSettings.h"
 #include "HostNatManagementScript.h"
 
@@ -178,6 +179,15 @@ NanaBox::ComputeSystem::ComputeSystem(winrt::hstring const& Id,
     winrt::check_pointer(
         this->m_Operation.get());
 
+    // Retain ordinary VM path/link/identity pins through native completion.
+    // Containers use their separate managed-layer admission, not this rule.
+    auto document = nlohmann::json::parse(winrt::to_string(Configuration));
+    std::unique_ptr<HcsLayers::VmStorageScope> vmStorage;
+    if (HcsLayers::VmStorageScope::IsVirtualMachineDocument(document))
+    {
+        vmStorage = std::make_unique<HcsLayers::VmStorageScope>();
+        vmStorage->Document(document, HcsLayers::VmStorageScope::WorkingDirectory());
+    }
     winrt::check_hresult(HcsNamespaceApi::Instance().Create(
         NamespaceId, winrt::to_string(Id),
         Configuration.c_str(),
@@ -304,6 +314,8 @@ winrt::hstring NanaBox::ComputeSystem::GetProperties(
 void NanaBox::ComputeSystem::Modify(
     winrt::hstring const& Configuration)
 {
+    HcsLayers::VmStorageScope vmStorage;
+    vmStorage.Document(nlohmann::json::parse(winrt::to_string(Configuration)), HcsLayers::VmStorageScope::WorkingDirectory());
     winrt::check_hresult(::HcsModifyComputeSystem(
         this->m_ComputeSystem.get(),
         this->m_Operation.get(),

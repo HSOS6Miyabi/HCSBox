@@ -146,6 +146,12 @@ namespace NanaBox
                 throw winrt::hresult_error(E_FAIL, L"The guest must be running.");
             return winrt::guid(this->m_VirtualMachineGuid);
         }
+        std::function<nlohmann::json(nlohmann::json const&)> VirtualPciOperation()const
+        {
+            auto queue=this->m_ProcessQueue;
+            return [queue](nlohmann::json const& request)
+            {if(!queue)throw winrt::hresult_error(RO_E_CLOSED);return queue->Execute({{"OwnerWork","VirtualPci"},{"Request",request}});};
+        }
         std::function<nlohmann::json(nlohmann::json const&)> GuestProcessOperation()const
         {
             auto queue=this->m_ProcessQueue;

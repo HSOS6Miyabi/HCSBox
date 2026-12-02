@@ -3,6 +3,8 @@
     [string]$OutputDirectory = (Join-Path $env:TEMP ('NanaBox-UI-' + [guid]::NewGuid())),
     [switch]$HostIntegration,
     [switch]$VisualOnly,
+    [switch]$CheckpointManagerVisualOnly,
+    [switch]$NatDhcpVisualOnly,
     [switch]$VisualVariants,
     [switch]$SkipScreenshots,
     [switch]$PauseForDebugger,
@@ -19,8 +21,18 @@
     [ValidateSet('Windows','Linux')][string]$VisualGuest = 'Linux'
 )
 $ErrorActionPreference = 'Stop'
+if ($CheckpointManagerVisualOnly -or $NatDhcpVisualOnly) {
+    if ($HostIntegration -or $VisualVariants -or $PolicyFocused -or $HostManagementFocused -or
+        $MacAddressFocused -or $VmmsFocused -or $GuestFilesystemAccessFocused -or
+        $GuestFilesystemHostCardVisualOnly -or $GuestFilesystemHostApprovalFocused) {
+        throw 'Focused visual review is an isolated mock-only mode.'
+    }
+    if ($CheckpointManagerVisualOnly -and $NatDhcpVisualOnly) { throw 'Select only one focused visual-only page mode.' }
+    $VisualOnly = $true
+    if ($CheckpointManagerVisualOnly) { $VisualStartAt = 'TabVmms' }
+}
 if ($VisualOnly -and $SkipScreenshots) { throw 'Visual review cannot skip screenshots.' }
-if (@($PolicyFocused,$HostManagementFocused,$MacAddressFocused,$VmmsFocused,$GuestFilesystemAccessFocused,$GuestFilesystemHostCardVisualOnly,$GuestFilesystemHostApprovalFocused).Where({$_}).Count -gt 1) {
+if (@($PolicyFocused,$HostManagementFocused,$MacAddressFocused,$VmmsFocused,$GuestFilesystemAccessFocused,$GuestFilesystemHostCardVisualOnly,$GuestFilesystemHostApprovalFocused,$CheckpointManagerVisualOnly,$NatDhcpVisualOnly).Where({$_}).Count -gt 1) {
     throw 'Only one focused settings sequence can run at a time.'
 }
 . (Join-Path $PSScriptRoot 'ModalUI.ps1')
@@ -47,6 +59,7 @@ if ($GuestFilesystemAccessFocused) {
     }
 }
 $mockUiLaunchProofPath = Join-Path $OutputDirectory 'mock-ui-launch-proof.txt'
+$mockUiLaunchProofJsonPath = Join-Path $OutputDirectory 'mock-ui-launch-proof.json'
 $isMockUiRun = -not ($HostIntegration -or $PolicyFocused -or $HostManagementFocused -or
     $MacAddressFocused -or $VmmsFocused -or $GuestFilesystemAccessFocused -or
     $GuestFilesystemHostCardVisualOnly -or $GuestFilesystemHostApprovalFocused)
@@ -114,6 +127,14 @@ if ($isMockUiRun) {
     }
     [IO.File]::WriteAllLines($mockUiLaunchProofPath,@(
         "PID=$($process.Id)","Executable=$($child.ExecutablePath)","CommandLine=$($child.CommandLine)","SyntheticConfig=$config"),[Text.UTF8Encoding]::new($false))
+    [ordered]@{
+        processId=[int]$process.Id
+        executable=[string]$child.ExecutablePath
+        commandLine=[string]$child.CommandLine
+        syntheticConfig=[string]$config
+        mockInvocation=$mode
+        recordedUtc=[DateTime]::UtcNow.ToString('o')
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $mockUiLaunchProofJsonPath -Encoding UTF8
 }
 if ($GuestFilesystemAccessFocused) {
     Add-Content -LiteralPath (Join-Path $OutputDirectory 'launch-context.txt') -Value ('Child PID={0}; HasExited={1}; ExitCode={2}; MainWindow=0x{3:X}; Title={4}' -f
@@ -560,6 +581,34 @@ function Capture([string]$name) {
         throw "Captured HWND does not belong to the test process $($process.Id): $metadata"
     }
 }
+function Find-CheckpointActionComboBox {
+    $dialog = Find-Control 'NativeCheckpointManager'
+    $comboCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ComboBox)
+    $combos = $dialog.FindAll($desc,$comboCondition)
+    # The dialog builds the Operation combo before the checkpoint Mode combo.
+    # The production controls intentionally have no dedicated UIA IDs, so keep
+    # this lookup scoped to the identified dialog and verify the expected pair.
+    if ($combos.Count -lt 2) { throw "Checkpoint manager exposed fewer than two combo boxes: $($combos.Count)" }
+    return $combos[0]
+}
+function Select-CheckpointManagerAction([string]$displayNamePattern) {
+    $combo = Find-CheckpointActionComboBox
+    $expand = Pattern $combo ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($expand.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Expand() }
+    $item = Wait-MockUiElement ([System.Windows.Automation.ControlType]::ListItem) $displayNamePattern
+    (Pattern $item ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
+    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Collapse() }
+}
+function Capture-CheckpointManagerReview(
+    [string]$name,
+    [System.Collections.Generic.List[object]]$captures,
+    [string]$navigation = 'NativeCheckpointManager',
+    [string]$section = 'Vmms') {
+    Capture $name
+    $captures.Add(@{Navigation=$navigation;Section=$section;Variant=$name;Image=($name+'.png');ScrollPercent=-1.0})
+}
 function Get-MockUiElementText($element) {
     $parts = New-Object 'System.Collections.Generic.List[string]'
     try { if (-not [string]::IsNullOrWhiteSpace($element.Current.Name)) { $parts.Add($element.Current.Name) } } catch {}
@@ -727,6 +776,121 @@ try {
         $scale = [NanaBoxNativeDialogs]::GetDpiForWindow([NanaBoxNativeDialogs]::MainWindow($process.Id)) / 96.0
         if ($scale -le 0) { throw 'Cannot query visual review DPI' }
         [NanaBoxNativeDialogs]::ResizeWithinWorkArea([NanaBoxNativeDialogs]::MainWindow($process.Id),[int](940 * $scale),[int](720 * $scale))
+        if ($NatDhcpVisualOnly) {
+            $captures = New-Object 'System.Collections.Generic.List[object]'
+            Select-Tab 'TabHostNatDhcp'
+            $viewer = Find-Control 'SectionHostManagement'
+            $scroll = $null
+            $canScroll = $viewer.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$scroll)
+            if ($canScroll -and $scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1,0) }
+            Start-Sleep -Milliseconds 350
+            Capture-CheckpointManagerReview 'nat-dhcp-init-top' $captures 'TabHostNatDhcp' 'HostManagement'
+            if ($canScroll -and $scroll.Current.VerticallyScrollable) {
+                $scroll.SetScrollPercent(-1,100)
+                Start-Sleep -Milliseconds 250
+            }
+            $deadline = [DateTime]::UtcNow.AddSeconds(20)
+            $successStatus = $null
+            do {
+                $successStatus = Find-MockUiElement ([System.Windows.Automation.ControlType]::Text) '^(Owned networks: 0|受管网络：0)$' -Optional
+                if ($successStatus) { break }
+                if ($process.HasExited) { throw "NanaBox exited while waiting for synthetic NAT list: $($process.ExitCode)" }
+                Start-Sleep -Milliseconds 150
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (-not $successStatus) {
+                $failureStatus = Find-MockUiElement ([System.Windows.Automation.ControlType]::Text) '(?i)(operation failed|操作失败|E_FAIL|2147467259)' -Optional
+                if ($failureStatus) { throw "Synthetic NAT inventory initialization rendered an error: $($failureStatus.Current.Name)" }
+                throw 'Synthetic NAT list did not report an empty successful inventory.'
+            }
+            Capture-CheckpointManagerReview 'nat-dhcp-init-list-success' $captures 'TabHostNatDhcp' 'HostManagement'
+            [ordered]@{
+                mode='NatDhcpVisualOnly'; synthetic=$true; nativeCallMade=$false; applied=$false
+                processId=$process.Id; executable=$Executable; syntheticConfig=$config
+                action='HostNatDhcpList'; success=$true; ownedNetworkCount=0
+                actions=@('navigate to NAT/DHCP settings','observe automatic mock HostNatDhcpList initialization')
+                mutationAttempted=$false; captures=$captures.ToArray()
+            } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'nat-dhcp-visual-evidence.json') -Encoding UTF8
+            Write-Host 'Synthetic NAT/DHCP inventory initialized successfully with zero owned networks; no host network action was invoked.'
+            return
+        }
+        if ($CheckpointManagerVisualOnly) {
+            $captures = New-Object 'System.Collections.Generic.List[object]'
+            Select-Tab 'TabVmms'
+            $null = Find-Control 'NativeVmManagementButton'
+            Capture-CheckpointManagerReview 'checkpoint-manager-settings-entry' $captures
+            Invoke-Control 'NativeVmManagementButton'
+            $null = Find-Control 'NativeCheckpointsButton'
+            Capture-CheckpointManagerReview 'checkpoint-manager-settings-menu' $captures
+            Invoke-Control 'NativeCheckpointsButton'
+            $dialog = Find-Control 'NativeCheckpointManager'
+            $tree = Find-Control 'NativeCheckpointTree'
+            $null = Find-Control 'NativeCheckpointRun'
+            Capture-CheckpointManagerReview 'checkpoint-manager-synthetic-tree' $captures
+
+            $treeItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::TreeItem)
+            for ($pass = 0; $pass -lt 12; $pass++) {
+                $expandedOne = $false
+                foreach ($item in $tree.FindAll($desc,$treeItemCondition)) {
+                    $expand = $null
+                    if ($item.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand) -and
+                        $expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                        $expand.Expand()
+                        $expandedOne = $true
+                    }
+                }
+                if (-not $expandedOne) { break }
+            }
+            $treeItems = @($tree.FindAll($desc,$treeItemCondition))
+            if ($treeItems.Count -lt 4) { throw "Synthetic checkpoint tree did not expose all four rows: $($treeItems.Count)" }
+            $rootRow = $null
+            foreach ($item in $treeItems) {
+                if ($item.Current.Name -match 'Synthetic: clean installation|合成：干净安装') { $rootRow = $item; break }
+            }
+            if ($null -eq $rootRow) { throw 'Synthetic checkpoint root row was not available to UI Automation.' }
+            $selection = Pattern $rootRow ([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            $selection.Select()
+            Capture-CheckpointManagerReview 'checkpoint-manager-expanded-tree' $captures
+
+            Select-CheckpointManagerAction '^(Refresh|刷新)$'
+            $refresh = Find-Control 'NativeCheckpointRun'
+            if (-not $refresh.Current.IsEnabled) { throw 'Read-only checkpoint Refresh action is unexpectedly disabled.' }
+            Invoke-Control 'NativeCheckpointRun'
+            $refreshText = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Text) '(?i)(checkpoint list loaded|no checkpoints yet|检查点列表已加载|还没有检查点)'
+            if (-not $refreshText) { throw 'Synthetic checkpoint Refresh result was not visible.' }
+            Capture-CheckpointManagerReview 'checkpoint-manager-refresh-result' $captures
+
+            Select-CheckpointManagerAction '^(Delete current leaf and consolidate|删除当前叶并整理)$'
+            $deleteCurrentLeaf = Find-Control 'NativeCheckpointRun'
+            if (-not $deleteCurrentLeaf.Current.IsEnabled) {
+                throw 'Current-leaf action was disabled while the synthetic current leaf exists, despite another tree row being selected.'
+            }
+            $null = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Text) '(?i)(current leaf restore point|当前叶还原点)'
+            Capture-CheckpointManagerReview 'checkpoint-manager-current-leaf-action' $captures
+            Invoke-Control 'NativeCheckpointRun'
+            $null = Find-Control 'CheckpointConfirmationFlyout'
+            Capture-CheckpointManagerReview 'checkpoint-manager-current-leaf-confirmation' $captures
+            $cancel = Wait-MockUiElement ([System.Windows.Automation.ControlType]::Button) '^(Cancel|取消)$'
+            (Pattern $cancel ([System.Windows.Automation.InvokePattern]::Pattern)).Invoke()
+            $confirmDeadline = [DateTime]::UtcNow.AddSeconds(8)
+            do {
+                if ($null -eq (Find-Control 'CheckpointConfirmationFlyout' -Optional)) { break }
+                Start-Sleep -Milliseconds 100
+            } while ([DateTime]::UtcNow -lt $confirmDeadline)
+            if (Find-Control 'CheckpointConfirmationFlyout' -Optional) { throw 'Checkpoint confirmation did not close after cancel.' }
+            if (-not (Find-Control 'NativeCheckpointManager' -Optional)) { throw 'Checkpoint manager closed after canceling confirmation.' }
+            Capture-CheckpointManagerReview 'checkpoint-manager-after-cancel' $captures
+            [ordered]@{
+                mode='CheckpointManagerVisualOnly'; synthetic=$true; nativeCallMade=$false
+                processId=$process.Id; executable=$Executable; syntheticConfig=$config
+                actions=@('initial synthetic List','expand tree rows','select unrelated root row','Refresh/List','select DeleteCurrentLeaf','open confirmation','cancel confirmation')
+                mutationConfirmed=$false; captures=$captures.ToArray()
+            } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'checkpoint-manager-visual-evidence.json') -Encoding UTF8
+            Invoke-Control 'NativeCheckpointClose'
+            Write-Host 'Synthetic checkpoint manager visuals passed; only mock List/Refresh ran and the destructive confirmation was canceled.'
+            return
+        }
         $reviewPages = @('General','Security','Firmware','Advanced','Gpu','Storage','Network','Shares','Session','SessionRedirection','SessionDisplay','Serial','GuestTools','GuestMounts','GuestClock','GuestFiles','HostManagement','HostSwitches','HostFirewall','Vmms','Hcn') | ForEach-Object { @{Id=('Tab'+$_);Section=$_} }
         $reviewPages += @(
             @{Id='DeviceStorage0';Section='Storage'}, @{Id='DeviceStorage1';Section='Storage'},

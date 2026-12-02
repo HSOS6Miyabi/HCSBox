@@ -1132,6 +1132,8 @@ void NanaBox::MainWindow::OnActivate(
 
 void NanaBox::MainWindow::OnClose()
 {
+    if(!this->m_ConnectedRuntime&&this->m_VirtualMachineRunning&&this->HasVirtualPciTransition())
+    {::MessageBoxW(this->m_hWnd,L"Settle the retained Virtual PCI operation, or explicitly force power off this runtime before closing.",L"NanaBox",MB_OK|MB_ICONINFORMATION);return;}
     if (this->m_ConnectedRuntime) { this->DestroyWindow(); return; }
     if (!this->m_VirtualMachineRunning)
     {
@@ -1238,6 +1240,7 @@ LRESULT NanaBox::MainWindow::OnCheckpointWork(UINT,WPARAM,LPARAM,BOOL&)
     queue->Drain([this](nlohmann::json const& request)
     {
         if (this->m_ConnectedRuntime) return this->ConnectedRequest("NativeCheckpoint", {{"Request", request}});
+        this->RequireNoVirtualPciTransition();
         if(this->m_VirtualMachineRestarting)throw winrt::hresult_error(E_PENDING,L"Finish the pending restart before checkpoint work.");
         auto generation=this->m_VirtualMachineGeneration;
         auto update=Mile::ScopeExitTaskHandler([this,generation]()
@@ -1364,8 +1367,8 @@ nlohmann::json NanaBox::MainWindow::ConnectedRequest(std::string const& Command,
     Extra["Version"] = 1; Extra["Command"] = Command;
     Extra["ExpectedInstance"] = this->m_ConnectedInstance;
     auto response = RequestRuntimeControlFromOwner(this->m_ConfigurationFilePath, Extra,
-        {this->m_ConnectedInstance.at("ProcessId").get<DWORD>(), this->m_ConnectedInstance.at("ProcessCreationTime").get<std::uint64_t>()});
-    if (!response.value("Success", false)) throw winrt::hresult_error(
+        {this->m_ConnectedInstance.at("ProcessId").get<DWORD>(), this->m_ConnectedInstance.at("ProcessCreationTime").get<std::uint64_t>()},Command=="VirtualPci"?90000:30000);
+    if (Command!="VirtualPci" && !response.value("Success", false)) throw winrt::hresult_error(
         static_cast<HRESULT>(response.value("HResult", static_cast<std::uint32_t>(E_FAIL))),
         winrt::to_hstring(response.value("Message", std::string("Runtime operation failed."))));
     return response;
@@ -2133,6 +2136,16 @@ void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectorError(
 LRESULT NanaBox::MainWindow::OnProcessWork(UINT,WPARAM,LPARAM,BOOL&)
 {
     if(this->m_ProcessQueue)this->m_ProcessQueue->Drain([this](nlohmann::json const& request)
-    {if(this->m_ConnectedRuntime)return this->ConnectedRequest("GuestProcess",{{"Request",request}});if(this->m_VirtualMachineRestarting)throw winrt::hresult_error(E_PENDING);return this->ExecuteGuestProcessRequest(request);});
+    {
+        if(request.value("OwnerWork",std::string())=="VirtualPci")
+        {
+            if(this->m_ConnectedRuntime)return this->ConnectedRequest("VirtualPci",{{"Request",request.at("Request")}});
+            if(this->m_VirtualMachineRestarting)throw winrt::hresult_error(E_PENDING);
+            return this->ExecuteVirtualPciRequest(request.at("Request"));
+        }
+        if(this->m_ConnectedRuntime)return this->ConnectedRequest("GuestProcess",{{"Request",request}});
+        this->RequireNoVirtualPciTransition();
+        if(this->m_VirtualMachineRestarting)throw winrt::hresult_error(E_PENDING);return this->ExecuteGuestProcessRequest(request);
+    });
     return 0;
 }

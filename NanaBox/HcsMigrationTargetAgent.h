@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsMigrationPeerEnrollment.h"
+#include "HcsLayerVmStorageScope.h"
 #include <mutex>
 
 namespace NanaBox::HcsMigration
@@ -103,6 +104,9 @@ class TargetAgent
         ReferenceLease=registry.AcquireReferences(path.wstring(),refs,"Runtime",b.TargetKernelId,{},b.TargetNamespaceId);
         auto doc=Json::parse(MakeHcsConfiguration(c));
         doc["VirtualMachine"]["MigrationOptions"]={{"Origin","Destination"},{"MemoryTransport","TCP"}};
+        HcsLayers::VmStorageScope vmStorage;
+        vmStorage.Document(doc,path.parent_path().wstring());
+        for(auto& pin:vmStorage.TakePins())Pins.push_back(std::move(pin));
         return doc;
     }
     void Poll()

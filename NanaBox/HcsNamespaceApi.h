@@ -2,6 +2,7 @@
 #pragma once
 #include "HcsNamespaceIdentity.h"
 #include "HcsOperationWorkflow.h"
+#include "HcsLayerVmStorageScope.h"
 
 namespace NanaBox
 {
@@ -127,6 +128,15 @@ class HcsNamespaceApi
         if (!configuration || !operation || !system)
             throw winrt::hresult_invalid_argument();
         *system = nullptr;
+        auto length = ::wcsnlen_s(configuration, 4 * 1024 * 1024 + 1);
+        if (length > 4 * 1024 * 1024) throw winrt::hresult_invalid_argument();
+        auto document = nlohmann::json::parse(winrt::to_string(std::wstring_view(configuration, length)));
+        std::unique_ptr<HcsLayers::VmStorageScope> vmStorage;
+        if (HcsLayers::VmStorageScope::IsVirtualMachineDocument(document))
+        {
+            vmStorage = std::make_unique<HcsLayers::VmStorageScope>();
+            vmStorage->Document(document, HcsLayers::VmStorageScope::WorkingDirectory());
+        }
         if (namespaceId.empty())
             return GlobalCreate(winrt::to_hstring(kernelId).c_str(), configuration, operation, nullptr, system);
         RequireScopedSupport();

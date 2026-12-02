@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerBaseOSGuard.h"
 #include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerOverlayCatalog.h"
 #include "HcsLayerOverlayDisk.h"
@@ -53,6 +54,7 @@ inline nlohmann::json ExecuteOverlay(nlohmann::json const& input)
             Unsigned(input.at("ExpectedLayerRevision")) != Unsigned(layers.Snapshot().at("Revision")))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         auto diskId = CanonicalNativeCheckpointId(input.at("DiskId").get<std::string>());
+        RequireBaseOSUnreferenced(store, diskId, true);
         overlays.RequireUnreferenced(diskId, true);
         LegacyCatalog::Read(store).RequireUnreferenced(diskId, true);
         Json selected;
@@ -107,6 +109,7 @@ inline nlohmann::json ExecuteOverlay(nlohmann::json const& input)
     for (auto const& parent : item.at("Parents"))
     {
         auto parentId = parent.get<std::string>();
+        RequireBaseOSLayerReadable(store, parentId);
         Json selected;
         for (auto const& entry : layers.Snapshot().at("Layers")) if (entry.at("Id") == parentId) selected = entry;
         if (selected.is_null() || selected.at("Phase") != "Ready" || selected.at("Kind") != "ReadOnly")
@@ -115,6 +118,7 @@ inline nlohmann::json ExecuteOverlay(nlohmann::json const& input)
         parents.push_back({parentId, store.LayerPath(parentId).wstring()});
         CheckpointMaintenance::RequireDirectoryAllowed(parents.back().Path);
     }
+    RequireBaseOSUnreferenced(store, item.at("DiskId").get<std::string>(), true);
     OverlayVolumePrivilege volumePrivilege;
     OverlayDisk disk(store, item.at("DirectoryWitness"), item.at("DiskIdentity").get<std::string>());
     if (create && disk.Loaded()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY), L"Existing mounted disks cannot be enrolled as owned overlay mounts.");

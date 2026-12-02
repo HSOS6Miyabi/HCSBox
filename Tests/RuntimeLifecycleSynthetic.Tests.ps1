@@ -39,11 +39,29 @@ if (-not $service.Contains('The virtual machine did not stop within its configur
     throw 'RuntimeService no longer records a stop timeout/retained-owner failure.'
 }
 
-$pendingText = 'NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation").is_null()'
-$pendingAt = $runtime.IndexOf($pendingText,[StringComparison]::Ordinal)
-$hcsAt = $runtime.IndexOf('OpenScopedHcsSystem(this->m_Configuration.HcsIdentity', $pendingAt, [StringComparison]::Ordinal)
-if ($pendingAt -lt 0 -or $hcsAt -le $pendingAt -or
-    -not $runtime.Contains('Recover the pending native checkpoint transaction before starting the virtual machine.')) {
+$pendingAssignment = 'auto pendingCheckpoint=NanaBox::NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");'
+$retainedMarker = 'bool retainedContinuation=Reason==RuntimeStartReason::CheckpointContinuation&&'
+$pendingGuard = 'if (!pendingCheckpoint.is_null()&&!retainedContinuation)'
+$pendingAt = $runtime.IndexOf($pendingAssignment,[StringComparison]::Ordinal)
+if ($pendingAt -lt 0) { throw 'Could not locate the production pending-checkpoint observation.' }
+$retainedAt = $runtime.IndexOf($retainedMarker,$pendingAt,[StringComparison]::Ordinal)
+if ($retainedAt -lt 0) { throw 'Could not locate the production retained-continuation exception.' }
+$guardAt = $runtime.IndexOf($pendingGuard,$retainedAt,[StringComparison]::Ordinal)
+if ($guardAt -lt 0) { throw 'Could not locate the production ordinary pending-checkpoint rejection.' }
+$hcsAt = $runtime.IndexOf('OpenScopedHcsSystem(this->m_Configuration.HcsIdentity', $guardAt, [StringComparison]::Ordinal)
+if ($hcsAt -lt 0 -or $pendingAt -ge $retainedAt -or $retainedAt -ge $guardAt -or $guardAt -ge $hcsAt) {
+    throw 'Pending-checkpoint observation, continuation exception, rejection and HCS open are out of order.'
+}
+$continuation = $runtime.Substring($retainedAt,$guardAt-$retainedAt)
+foreach ($required in @(
+    'm_PendingProductionState&&m_PendingProductionState->Recovery',
+    'm_PendingProductionState->Recovery->SourceReleased&&!m_PendingProductionState->Recovery->Continued',
+    '!pendingCheckpoint.is_null()&&pendingCheckpoint.at("Id")==m_PendingProductionState->Recovery->Journal->Id()',
+    'pendingCheckpoint.at("Phase")=="ContinuationAwaitingThaw"',
+    'pendingCheckpoint.at("Payload").at("AuthorizedContinuationContent")==ConfigurationFileContent',
+    'm_PendingProductionState->Recovery->ContinuationContent==ConfigurationFileContent'
+)) { if (-not $continuation.Contains($required)) { throw "Retained continuation exception is missing its binding: $required" } }
+if (-not $runtime.Contains('Recover the pending native checkpoint transaction before starting the virtual machine.')) {
     throw 'Cold-start guard no longer rejects a pending checkpoint transaction before opening HCS.'
 }
 

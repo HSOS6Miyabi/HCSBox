@@ -120,15 +120,16 @@ type node struct {
 	session *atomicRenameSession
 	control *atomicRenameControl
 	templatefs.NoopFile
-	owner    *export
-	name     string           // Relative to owner.root, never a host path.
-	children map[string]*node // Synthetic attach/Windows drive roots only.
-	qid      p9.QID
-	mu       sync.Mutex
-	file     *os.File
-	writing  bool
-	entries  p9.Dirents
-	loaded   bool
+	owner      *export
+	name       string           // Relative to owner.root, never a host path.
+	children   map[string]*node // Synthetic attach/Windows drive roots only.
+	qid        p9.QID
+	mu         sync.Mutex
+	file       *os.File
+	writing    bool
+	appendMode bool
+	entries    p9.Dirents
+	loaded     bool
 }
 
 var _ p9.File = (*node)(nil)
@@ -283,7 +284,8 @@ func (n *node) Open(mode p9.OpenFlags) (p9.QID, uint32, error) {
 		return q, 0, linux.EOPNOTSUPP
 	}
 	n.file = f
-	n.writing = write
+	n.writing = access != 0
+	n.appendMode = raw&0x400 != 0
 	return q, 0, nil
 }
 func (n *node) Close() error {
@@ -296,6 +298,7 @@ func (n *node) Close() error {
 	if n.file != nil {
 		err := n.file.Close()
 		n.file = nil
+		n.appendMode = false
 		return err
 	}
 	return nil
@@ -328,6 +331,19 @@ func (n *node) WriteAt(p []byte, offset int64) (int, error) {
 	}
 	if offset < 0 || len(p) > 1<<20 {
 		return 0, linux.EINVAL
+	}
+	if n.appendMode {
+		// The open descriptor carries O_APPEND. Let the kernel choose EOF for
+		// this write atomically, ignoring the request's positional offset.
+		// WriteAt rejects O_APPEND; Seek+Write would race other guest writers.
+		// A 9P reply can carry a count OR an error. p9 discards n when err
+		// is non-nil, so acknowledge bytes already appended as a short Rwrite
+		// instead of inviting a client to replay them after a bare Rerror.
+		written, err := n.file.Write(p)
+		if written > 0 {
+			return written, nil
+		}
+		return written, err
 	}
 	return n.file.WriteAt(p, offset)
 }
@@ -436,11 +452,14 @@ func (n *node) Create(name string, mode p9.OpenFlags, perm p9.FileMode, _ p9.UID
 	} else {
 		flags |= os.O_RDWR
 	}
+	if uint32(mode)&0x400 != 0 {
+		flags |= os.O_APPEND
+	}
 	f, err := n.owner.root.OpenFile(child, flags, fs.FileMode(perm)&0777)
 	if err != nil {
 		return nil, p9.QID{}, 0, err
 	}
-	out := &node{owner: n.owner, name: child, file: f, writing: access != 0, session: n.session}
+	out := &node{owner: n.owner, name: child, file: f, writing: access != 0, appendMode: uint32(mode)&0x400 != 0, session: n.session}
 	q, _, err := out.info()
 	if err != nil {
 		out.Close()

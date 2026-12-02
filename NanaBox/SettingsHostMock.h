@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include "VirtualMachineSettingsPage.h"
 #include "CheckpointArtifactRequest.h"
+#include "NativeCheckpointListing.h"
+#include "NativeCheckpointRequest.h"
 #include "HcsGuestCrashRequest.h"
 #include "HcsWerReport.h"
 #include "GpuDeploymentMock.h"
@@ -55,6 +57,44 @@ namespace NanaBox
         if (!RuntimeConfigurationPath.empty())
             Data->RuntimeConfigurationPath = winrt::to_string(winrt::hstring(RuntimeConfigurationPath));
         auto Operations = std::make_shared<SettingsHostOperations>();
+        // App-owned --edit-config-test / SettingsUI -VisualOnly fixture.
+        // These identities and labels are display data only: no catalog, disk,
+        // service, runtime or native checkpoint implementation is consulted.
+        // Refresh issues List again; every other request is rejected, including
+        // CPU inspection and all creation, restore, deletion and recovery work.
+        Json NativeCheckpointCatalog={{"Version",1},{"Revision",1},
+            {"CurrentParentId","00000000-0000-4000-8000-000000000084"},
+            {"Policy",SerializeCheckpointPolicy(CheckpointPolicy{})},
+            {"PendingOperation",nullptr},{"OnlineProductionStateSupported",false},
+            {"Checkpoints",Json::array({
+                Json{{"Id","00000000-0000-4000-8000-000000000081"},{"ParentId",""},
+                    {"Name","Synthetic: clean installation"},{"CreatedUtc","2026-12-01T08:00:00Z"},{"Mode","Production"},{"StateCapture",Json::object()}},
+                Json{{"Id","00000000-0000-4000-8000-000000000082"},{"ParentId","00000000-0000-4000-8000-000000000081"},
+                    {"Name","Synthetic: development tools"},{"CreatedUtc","2026-12-01T09:00:00Z"},{"Mode","Standard"},{"StateCapture",Json::object()}},
+                Json{{"Id","00000000-0000-4000-8000-000000000083"},{"ParentId","00000000-0000-4000-8000-000000000081"},
+                    {"Name","Synthetic: alternate branch"},{"CreatedUtc","2026-12-01T10:00:00Z"},{"Mode","Production"}},
+                Json{{"Id","00000000-0000-4000-8000-000000000084"},{"ParentId","00000000-0000-4000-8000-000000000082"},
+                    {"Name","Synthetic: current workspace"},{"CreatedUtc","2026-12-02T08:00:00Z"},{"Mode","Standard"},{"StateCapture",Json::object()}}
+            })}};
+        // Optional empty-state screenshot. This variable is read only inside
+        // the mock factory; normal settings never select a test backend.
+        wchar_t CheckpointView[16]{};
+        auto CheckpointViewLength=::GetEnvironmentVariableW(L"NANABOX_TEST_NATIVE_CHECKPOINT_VIEW",CheckpointView,ARRAYSIZE(CheckpointView));
+        if(CheckpointViewLength&&CheckpointViewLength<ARRAYSIZE(CheckpointView)&&!::_wcsicmp(CheckpointView,L"empty"))
+        {
+            NativeCheckpointCatalog["Checkpoints"]=Json::array();
+            NativeCheckpointCatalog["CurrentParentId"]="";
+        }
+        Operations->NativeCheckpointAction=[Catalog=std::move(NativeCheckpointCatalog)](std::string const& input)
+        {
+            auto value=Json::parse(input);
+            if(!value.is_object()||value.value("Action",std::string())!="List")
+                throw winrt::hresult_access_denied(L"Read-only synthetic checkpoint preview. Only listing and refresh are allowed; no native operation is available.");
+            auto request=ParseNativeCheckpointRequest(value);
+            auto page=BuildNativeCheckpointManagementPage(Catalog,request.Offset,request.ListingRevision);
+            page["Synthetic"]=true;page["ReadOnly"]=true;page["NativeCallMade"]=false;
+            return page.dump();
+        };
         auto GpuInstalled=std::make_shared<bool>(true);
         Operations->GuestGpuMaintenance=[Data,GpuInstalled](std::string const& input)
         {
@@ -340,6 +380,11 @@ namespace NanaBox
             std::lock_guard Lock(Data->Mutex);
             auto A = Json::parse(winrt::to_string(Arguments));
             auto Action = winrt::to_string(Command);
+            if(Action=="HostNatDhcpList")
+                return winrt::to_hstring(Json{{"Success",true},{"Synthetic",true},
+                    {"Items",Json::array()},{"NativeCallMade",false},{"Applied",false}}.dump());
+            if(Action.starts_with("HostNatDhcp"))
+                throw winrt::hresult_not_implemented(L"This synthetic backend supports NAT/DHCP inventory only.");
             if(Action.starts_with("HcsNamespace"))
             {
                 auto capabilities=Json{{"ScopedWorkflowExportsPresent",true},{"HostOperationVerified",false},

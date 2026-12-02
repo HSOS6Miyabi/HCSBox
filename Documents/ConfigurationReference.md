@@ -1,4 +1,4 @@
-﻿# NanaBox Configuration File Reference
+# NanaBox Configuration File Reference
 
 ## Overview
 
@@ -163,7 +163,7 @@ Available values: "VirtualMachine"
 
 ### Version
 
-The version of the virtual machine configuration. Versions 1, 2, 3 and 4 are supported.
+The version of the virtual machine configuration. Versions 1 through 8 are supported.
 Saving a configuration with multiple/custom SCSI controllers or nonsequential
 device locations uses version 2. Older NanaBox builds that only understand
 version 1 reject it instead of silently assigning devices to different addresses.
@@ -176,7 +176,13 @@ as a fixed request. The schema requires version 4 when this field is present.
 The current loader can also migrate an older declared version containing the
 field; the next save writes version 4.
 
-Available values: 1, 2, 3, 4
+Version 5 preserves explicit checkpoint policies and typed HCS options. Version 6
+adds scoped HCS kernel identity. Version 7 preserves disconnected network
+devices. Version 8 adds typed PMem, VirtualPCI and VirtioSerial devices.
+Feature-bearing configurations are promoted on save; older readers must reject
+unsupported versions rather than silently discard settings.
+
+Available values: 1, 2, 3, 4, 5, 6, 7, 8
 
 ### GuestType
 

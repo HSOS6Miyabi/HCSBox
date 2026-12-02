@@ -166,12 +166,21 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             auto Identity = Json{{"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()}};
             if (Request.contains("ExpectedInstance")) RequireInstance(Request.at("ExpectedInstance"), Identity);
+            if(Runtime.HasVirtualPciTransition()&&Command=="ForcePowerOff"&&!Request.contains("ExpectedInstance"))
+                throw winrt::hresult_invalid_argument(L"PCI recovery force termination requires the exact owner instance and generation.");
             if(Runtime.HasHcsTemplateTransition()&&Command!="Status"&&Command!="HcsClone"&&Command!="ForcePowerOff")
                 throw winrt::hresult_error(E_PENDING,L"The source has entered a template transition. Inspect the template journal or terminate this runtime before other work.");
             if(Runtime.HasHcsMigrationTransition()&&Command!="Status"&&Command!="HcsMigration")
                 throw winrt::hresult_error(E_PENDING,L"The source is restricted to migration recovery and inspection until its migration session is resolved.");
-            if(!Runtime.IsRunning()&&Runtime.HasRetainedWerReport()&&Command!="Status"&&Command!="HcsWerReport")
+            if(!Runtime.IsRunning()&&Runtime.HasRetainedWerReport()&&Command!="Status"&&Command!="HcsWerReport"&&Command!="VirtualPci")
                 throw winrt::hresult_error(E_PENDING,L"Review or discard the retained crash report before ending this runtime owner.");
+            if(Runtime.HasVirtualPciTransition()&&Command!="VirtualPci"&&Command!="Status"&&Command!="ForcePowerOff"&&Command!="HcsWerReport")
+                throw winrt::hresult_error(E_PENDING,L"The Virtual PCI outcome must be settled before another runtime mutation.");
+            if(Command=="VirtualPci")
+            {
+                if(Restarting)throw winrt::hresult_error(E_PENDING);
+                auto result=Runtime.ExecuteVirtualPciRequest(Request.at("Request"));result["Instance"]=Identity;return result;
+            }
             if(Command=="HcsMigration"||Command=="GuestCrash"||Command=="HcsWerReport")
             {
                 if(Restarting)throw winrt::hresult_error(E_PENDING,L"Finish the pending restart before migration or diagnostics.");

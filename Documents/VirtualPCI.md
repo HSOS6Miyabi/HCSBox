@@ -14,11 +14,11 @@ The identity button performs only Configuration Manager reads. A device interfac
 
 ## Live Add and Remove contract
 
-[HcsModifyComputeSystem](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcsmodifycomputesystem) documents Add and Remove at VirtualMachine/Devices/VirtualPci/{instance}, with a VirtualPciDevice Settings payload for Add and Settings ignored for Remove. The pure typed request builder emits only those operations and omits Settings on Remove. It provides no execution path or enabled UI action.
+[HcsModifyComputeSystem](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcsmodifycomputesystem) documents Add and Remove at VirtualMachine/Devices/VirtualPci/{instance}, with a VirtualPciDevice Settings payload for Add and Settings ignored for Remove. The pure typed request builder emits only those operations and omits Settings on Remove. The owned runtime executor and explicit per-instance UI actions submit these requests; see [live settlement and recovery](VirtualPCILive.md).
 
 PlanVirtualPciLiveRequest binds a plan to the owned VM identity and runtime epoch. Add requires an absent instance and checks the candidate complete map for duplicate device functions. Remove requires an exact instance ID and an expected device snapshot equal to confirmed active state. Both require negotiated schema support; a stale epoch, changed target or unsupported operation is rejected before dispatch.
 
-A future live executor can use the native read-only provider for Add eligibility, but must serialize changes through the existing runtime owner queue, recheck identity and active state immediately before HCS dispatch, retain the owned runtime and HCS operation through completion, and record Submitted, Completed, Failed or OutcomeUnknown with operation ID and epoch. It must distinguish HCS completion from guest readiness and must not invent an undocumented device-readback API. An uncertain result requires reconciliation before retry; it must not issue compensating physical-device preparation. A VM restart invalidates all outstanding plans. The typed plan does not submit live HCS work and live UI actions remain unavailable.
+The live executor now serializes work through the owned runtime queue, reuses native Add admission, retains HCS handles through terminal results, and publishes a durable operation intent before dispatch. Unknown outcomes freeze other mutations; metadata retries settle the known operation without replaying native work. A lost handle requires ending the old runtime epoch. HCS completion and guest readiness remain distinct; no undocumented PCI readback API is inferred.
 
 ## Implementation ledger
 
@@ -29,7 +29,7 @@ A future live executor can use the native read-only provider for Add eligibility
 | Read-only local identity Capture/Verify and structured ledger | Integrated in working tree | Mock identity/admission checks passed; no real device operation |
 | Native catalogue/schema admission and create recheck | Integrated native provider and call sites | Provider mocks 24/0, wiring checks 12/0; no real device operation |
 | Host DDA preparation | External supported workflow; never automated | Local host does not support the requested scenario |
-| Typed live request construction and active-state plan | Typed plan integrated | Pure planning fixtures passed; no HCS Modify execution path |
-| Live executor and durable operation journal | Design only | No acceptance claim or guessed readback API |
+| Typed live request construction, plan and native execution | Source draft with actual UI/runtime call sites | New live executor has no local platform acceptance claim |
+| Durable live operation journal and metadata settlement | Source draft | Native once, retained unknown outcome and metadata-only retry design; see independent validation report |
 
 Independent mock and source-contract verification covered the model, parser, schema, identity admission and provider. Native197 produced a verified complete package after correcting the unrelated Native196 management-script literal error. No local DDA, native device assignment, live Modify or guest driver readiness was tested. Unsupported local hardware is recorded rather than probed.

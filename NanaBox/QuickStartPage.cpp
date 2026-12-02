@@ -20,6 +20,7 @@
 #include "HcsCloneManagerView.h"
 #include "HcsRuntimeDiagnosticsBinding.h"
 #include "HcsLayerView.h"
+#include "HcsContainerCredentialGuardView.h"
 #include "HostCompute.h"
 #include "GuestFilesystemSessionClient.h"
 #include <winrt/Windows.UI.Xaml.Input.h>
@@ -355,11 +356,11 @@ namespace winrt::NanaBox::implementation
             this->ReloadWorkspaceScopes();
         }
         if (!Force && !FoldersChanged &&
-            (!this->m_ActiveFolder.empty() || (Paths == this->m_HistoryPaths && (!this->m_DefaultDesktopFilesystemBackend || ::GetTickCount64() - this->m_LastManagedRefresh < 5000)))) co_return;
+            Paths == this->m_HistoryPaths && ::GetTickCount64() - this->m_LastManagedRefresh < 5000) co_return;
         auto Scope = this->m_ActiveFolder;
         auto HistoryPaths = Paths;
-        bool DiscoverManaged = Scope.empty() && this->m_DefaultDesktopFilesystemBackend;
-        if (DiscoverManaged) this->m_LastManagedRefresh = ::GetTickCount64();
+        bool DiscoverManaged = this->m_DefaultDesktopFilesystemBackend;
+        this->m_LastManagedRefresh = ::GetTickCount64();
         this->m_Refreshing = true;
         std::vector<Workspace> Records;
         bool Failed = false, ManagedUnavailable = false;
@@ -416,6 +417,9 @@ namespace winrt::NanaBox::implementation
                     { return ::NanaBox::WorkspaceHistory::SamePath(record.Path, path.c_str()); });
                     if (found == Records.end())
                     {
+                        // Folder discovery defines membership; live discovery
+                        // only decorates its existing configurations.
+                        if (!Scope.empty()) continue;
                         Workspace entry;
                         entry.Path = path.c_str();
                         entry.Name = winrt::to_hstring(runtime.at("Name").get<std::string>()).c_str();
@@ -450,6 +454,12 @@ namespace winrt::NanaBox::implementation
                     entry.StartPolicy = machine.at("Policy").value("StartAction", std::string("Nothing"));
                     auto source = winrt::to_hstring(machine.at("SourcePath").get<std::string>());
                     entry.SourcePath = source.c_str();
+                    auto InScope = [&](std::wstring const& path)
+                    {
+                        return std::any_of(Paths.begin(), Paths.end(), [&](auto const& member)
+                        { return ::NanaBox::WorkspaceHistory::SamePath(member, path); });
+                    };
+                    if (!Scope.empty() && !InScope(entry.SourcePath) && !InScope(entry.Path)) continue;
                     std::erase_if(Records, [&](auto const& record)
                     { return !record.Managed && (::NanaBox::WorkspaceHistory::SamePath(record.Path, source.c_str()) || ::NanaBox::WorkspaceHistory::SamePath(record.Path, entry.Path)); });
                     try
@@ -468,9 +478,19 @@ namespace winrt::NanaBox::implementation
                 if (ManagedUnavailable)
                     for (auto entry : CachedManaged)
                     {
+                        if (!Scope.empty() && std::none_of(Paths.begin(), Paths.end(), [&](auto const& member)
+                        { return ::NanaBox::WorkspaceHistory::SamePath(member, entry.SourcePath) ||
+                            ::NanaBox::WorkspaceHistory::SamePath(member, entry.Path); })) continue;
                         bool present = std::any_of(Records.begin(), Records.end(), [&](auto const& current)
                         { return current.Managed && current.ManagedId == entry.ManagedId && current.ServiceName == entry.ServiceName && current.ServiceRoot == entry.ServiceRoot; });
-                        if (!present) { entry.RuntimeState = "Unknown"; Records.push_back(std::move(entry)); }
+                        if (!present)
+                        {
+                            std::erase_if(Records, [&](auto const& record)
+                            { return !record.Managed && (::NanaBox::WorkspaceHistory::SamePath(record.Path, entry.SourcePath) ||
+                                ::NanaBox::WorkspaceHistory::SamePath(record.Path, entry.Path)); });
+                            entry.RuntimeState = "Unknown";
+                            Records.push_back(std::move(entry));
+                        }
                     }
             }
         }
@@ -1159,6 +1179,16 @@ namespace winrt::NanaBox::implementation
             co_await ::NanaBox::ShowHcsLayerManager(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>(), this->m_WindowHandle, execute);
         }
         catch (...) { ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError()); }
+    }
+    winrt::fire_and_forget QuickStartPage::ContainerCredentialGuardButtonClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();
+        try
+        {
+            if(!this->m_DefaultDesktopFilesystemBackend)throw winrt::hresult_not_implemented();
+            co_await ::NanaBox::ShowContainerCredentialGuardManager(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
+        }
+        catch(...){::MessageBoxW(this->m_WindowHandle,L"Container Credential Guard management is unavailable.",L"NanaBox",MB_OK|MB_ICONERROR);}
     }
     void QuickStartPage::HostNetworkButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {

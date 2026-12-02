@@ -7,6 +7,7 @@
 
 nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteHcsCloneRequest(nlohmann::json const& value)
 {
+    RequireNoVirtualPciTransition();
     auto request=HcsClones::Parse(value);
     if(!m_VirtualMachine||m_VirtualMachineGuid.empty()||request.RuntimeId!=CanonicalNativeCheckpointId(m_VirtualMachineGuid))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Refresh the explicitly selected live managed source.");
@@ -18,7 +19,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteHcsCloneRequest(nlohmann::
         if(::ReadAllTextFromUtf8TextFile(m_ConfigurationFilePath)!=m_PersistedConfigurationContent)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Refresh the source configuration before saving a clone template.");
     };
-    bool safeHardware=m_Configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&m_Configuration.AdditionalHcsSettings.empty();
+    bool safeHardware=m_Configuration.VirtualPci.Devices.empty()&&m_Configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&m_Configuration.AdditionalHcsSettings.empty();
     for(auto const& disk:m_Configuration.ScsiDevices)if(disk.Type==ScsiDeviceType::PhysicalDevice)safeHardware=false;
     if(m_PowerTransitionPending||!NativeCheckpointCoordinator(m_ConfigurationFilePath).List().at("PendingOperation").is_null())safeHardware=false;
     if(!m_CloneManager)m_CloneManager=std::make_unique<HcsClones::OwnedCloneManager>(

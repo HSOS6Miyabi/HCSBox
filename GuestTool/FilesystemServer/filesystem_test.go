@@ -319,6 +319,28 @@ func TestWritableP9CreateReadWriteTruncateRenameDeleteAndDirectories(t *testing.
 	}
 }
 
+func TestWritableP9RenameDirectoryAndPreserveDescendants(t *testing.T) {
+	rootPath := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(rootPath, "before", "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootPath, "before", "nested", "seed.txt"), []byte("directory rename"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e := tempExport(t, rootPath, true)
+	_, root := startExportClient(t, e)
+
+	if err := root.RenameAt("before", root, "after"); err != nil {
+		t.Fatalf("rename directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rootPath, "before")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old directory path still exists: %v", err)
+	}
+	if got := readWireFile(t, root, "after", "nested", "seed.txt"); got != "directory rename" {
+		t.Fatalf("renamed directory descendant content=%q", got)
+	}
+}
+
 func TestFidCloneAndPerSessionIsolation(t *testing.T) {
 	rootPath := t.TempDir()
 	if err := os.WriteFile(filepath.Join(rootPath, "shared.txt"), []byte("session-local fid"), 0600); err != nil {

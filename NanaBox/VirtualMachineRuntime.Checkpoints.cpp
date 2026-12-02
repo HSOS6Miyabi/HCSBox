@@ -134,7 +134,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
     }
     auto configurationContent=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
     auto configuration=DeserializeConfiguration(configurationContent);
-    bool continuation=configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&configuration.AdditionalHcsSettings.empty();
+    bool continuation=configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&configuration.AdditionalHcsSettings.empty()&&configuration.VirtualPci.Devices.empty();
     for(auto const& disk:configuration.ScsiDevices)if(disk.Type==ScsiDeviceType::PhysicalDevice)continuation=false;
     // This is eligibility for the current online runtime, not a promise about
     // an inactive VM or configuration changes that have not been applied.
@@ -159,7 +159,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
     // HCS ToFile provides temporary continuation RAM. Guest production
     // consistency is separately confirmed over the existing AF_HV service.
     CheckpointCaptureCapabilities capabilities;
-    capabilities.SavedState=this->m_Configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&
+    capabilities.SavedState=this->m_Configuration.VirtualPci.Devices.empty()&&this->m_Configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&
         this->m_Configuration.AdditionalHcsSettings.empty();
     for(auto const& disk:this->m_Configuration.ScsiDevices)
         if(disk.Type==ScsiDeviceType::PhysicalDevice)capabilities.SavedState=false;
@@ -421,6 +421,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::RemoveNativeCheckpointLeaf(std::s
 nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nlohmann::json const& value,
     ExitCallback exited,std::function<void(char const*)> progress)
 {
+    RequireNoVirtualPciTransition();
     auto request=ParseNativeCheckpointRequest(value);
     auto summary=[](nlohmann::json result)
     {

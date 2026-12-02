@@ -162,6 +162,9 @@ namespace NanaBox::HcsWorkflows
         {
             if(!Input.State)return;auto& pipe=*Input.State;std::lock_guard lock(pipe.Gate);pipe.Closing=true;pipe.Wake.notify_one();
         }
+        // Run on the serialized owner worker only after authoritative exit.
+        // Retain output readers so already buffered guest output can drain.
+        void ProcessExited()noexcept{Input.Stop();}
         void Stop()noexcept{Input.Stop();Output.Stop();Error.Stop();}
     };
 }

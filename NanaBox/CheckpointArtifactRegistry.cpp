@@ -16,6 +16,8 @@
 #include "HcsLayerStore.h"
 #include "HcsLayerOverlayCatalog.h"
 #include "HcsLayerLegacyCatalog.h"
+#include "HcsLayerBaseOSGuard.h"
+#include "HcsLayerVmStorageScope.h"
 #include <computecore.h>
 #include <algorithm>
 #include <mutex>
@@ -85,10 +87,9 @@ namespace
 
 void NanaBox::CheckpointArtifactRegistry::EnrollConfiguration(std::wstring const& configuration,std::wstring const& workingDirectory)
 {
+    CheckpointMaintenance::RequireConfigurationAllowed(DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(Full(configuration))),
+        workingDirectory.empty()?std::filesystem::path(Full(configuration)).parent_path().wstring():workingDirectory);
     CheckpointArtifactStore::Guard guard;auto snapshot=Store.Read(guard);
-    if(CheckpointMaintenance::HasActive(snapshot.Value))
-        CheckpointMaintenance::RequireConfigurationAllowed(DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(Full(configuration))),
-            workingDirectory.empty()?std::filesystem::path(Full(configuration)).parent_path().wstring():workingDirectory);
     auto next=snapshot.Value;Enroll(next,configuration);
     if(!workingDirectory.empty())for(auto& entry:next.at("Configurations"))if(Same(entry.at("Path").get<std::string>(),configuration))
         entry["WorkingDirectory"]=winrt::to_string(Full(workingDirectory));
@@ -521,6 +522,9 @@ void RequireDirectoryAllowed(std::wstring const& path)
 {CheckpointArtifactStore::Guard guard;CheckpointArtifactStore store;CheckDirectory(store.Read(guard).Value,path);}
 void RequireConfigurationAllowed(VirtualMachineConfiguration const& configuration,std::wstring const& workingDirectory)
 {
+    // Permanent internal namespace exclusion does not take the HCS Store lock.
+    HcsLayers::VmStorageScope vmStorage;
+    vmStorage.Document(Json::parse(SerializeConfiguration(configuration)),workingDirectory);
     CheckpointArtifactStore::Guard guard;CheckpointArtifactStore store;auto ledger=store.Read(guard).Value;
     if(!HasActive(ledger))return;
     if(workingDirectory.empty()||!configuration.AdditionalHcsSettings.empty())
@@ -586,6 +590,7 @@ std::unique_ptr<Reservation> Reservation::ReserveManagedScratchMirror(ReserveReq
     for(auto const& item:disks.at("Layers"))if(item.at("Id")==request.ManagedDiskId)selected=item;
     if(selected.is_null()||selected.at("Phase")!="Ready"||selected.at("Kind")!="Writable"||!selected.at("Parents").empty())
         throw winrt::hresult_access_denied(L"Only an independent Ready managed scratch disk can be reserved.");
+    HcsLayers::RequireBaseOSUnreferenced(layers,request.ManagedDiskId,true);
     HcsLayers::OverlayCatalog::Read(layers).RequireUnreferenced(request.ManagedDiskId,true);
     HcsLayers::LegacyCatalog::Read(layers).RequireUnreferenced(request.ManagedDiskId,true);
     auto state=std::make_unique<State>();state->Id=CanonicalNativeCheckpointId(Id());state->Owner=OwnerIdentity();

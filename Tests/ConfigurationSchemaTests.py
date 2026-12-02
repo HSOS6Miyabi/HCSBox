@@ -81,6 +81,29 @@ class ConfigurationSchemaTests(unittest.TestCase):
         self.assert_invalid(vm_config(7, VirtualPMem=pmem))
         self.assert_valid(vm_config(8, VirtioSerialPorts=ports, VirtualPMem=pmem))
 
+    def test_virtual_pci_v8_compatibility_boundary(self):
+        virtual_pci = {
+            "PciInstanceA": {
+                "Functions": [{
+                    "DeviceInstancePath": r"PCI\VEN_1234&DEV_5678\1&ABCDEF&0&00",
+                    "VirtualFunction": 0,
+                }],
+                "PropagateNumaAffinity": False,
+            },
+        }
+        self.assert_invalid(vm_config(7, VirtualPci=virtual_pci))
+        self.assert_invalid(vm_config(9, VirtualPci=virtual_pci))
+
+        self.assert_valid(vm_config(8, HcsIdentity=None, VirtualPci=virtual_pci))
+        self.assert_valid(vm_config(8, HcsIdentity={
+            "NamespaceId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "KernelId": "12345678-1234-1234-1234-123456789abc",
+        }, VirtualPci=virtual_pci))
+
+        missing_identity = vm_config(8, VirtualPci=virtual_pci)["NanaBox"]
+        missing_identity.pop("HcsIdentity")
+        self.assert_invalid({"NanaBox": missing_identity})
+
     def test_legacy_version_without_checkpoint_policy_remains_valid(self):
         self.assert_valid(vm_config(4))
 

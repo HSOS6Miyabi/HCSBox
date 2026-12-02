@@ -76,6 +76,7 @@ namespace winrt::NanaBox::implementation
             winrt::RoutedEventArgs const& e);
 
         winrt::fire_and_forget LayersButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        winrt::fire_and_forget ContainerCredentialGuardButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void HostNetworkButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget GuestFilesButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
 

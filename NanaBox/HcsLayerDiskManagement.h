@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerBaseOSGuard.h"
 #include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerApi.h"
 #include "HcsLayerVirtualDisk.h"
@@ -53,6 +54,7 @@ inline nlohmann::json ExecuteDisk(nlohmann::json const& input)
         throw winrt::hresult_invalid_argument(L"Confirm this destructive operation on the managed scratch disk.");
     auto id = create ? catalog.Create("Writable", {}, "CreateVirtualDisk", revision)
                      : CanonicalNativeCheckpointId(input.at("Id").get<std::string>());
+    if (!create) RequireBaseOSUnreferenced(store, id, true);
     if (!create) OverlayCatalog::Read(store).RequireUnreferenced(id, true);
     if (!create) LegacyCatalog::Read(store).RequireUnreferenced(id, true);
     std::string nonce;

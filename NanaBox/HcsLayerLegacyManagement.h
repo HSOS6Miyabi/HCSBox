@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerBaseOSGuard.h"
 #include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerLegacyCatalog.h"
 #include "HcsLayerOverlayCatalog.h"
@@ -48,6 +49,7 @@ inline nlohmann::json ExecuteLegacy(nlohmann::json const& input)
         if (Unsigned(input.at("ExpectedDiskRevision")) != Unsigned(disks.Snapshot().at("Revision")) ||
             Unsigned(input.at("ExpectedLayerRevision")) != Unsigned(layers.Snapshot().at("Revision"))) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         auto diskId = CanonicalNativeCheckpointId(input.at("DiskId").get<std::string>());
+        RequireBaseOSUnreferenced(store, diskId, true);
         leases.RequireUnreferenced(diskId, true); OverlayCatalog::Read(store).RequireUnreferenced(diskId, true);
         Json selected;
         for (auto const& entry : disks.Snapshot().at("Layers")) if (entry.at("Id") == diskId) selected = entry;
@@ -90,7 +92,8 @@ inline nlohmann::json ExecuteLegacy(nlohmann::json const& input)
     std::vector<Parent> parents;
     for (auto const& parent : item.at("Parents"))
     {
-        auto parentId = parent.get<std::string>(); Json selected;
+        auto parentId = parent.get<std::string>();
+        RequireBaseOSLayerReadable(store, parentId); Json selected;
         for (auto const& entry : layers.Snapshot().at("Layers")) if (entry.at("Id") == parentId) selected = entry;
         if (selected.is_null() || selected.at("Phase") != "Ready" || selected.at("Kind") != "ReadOnly") throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
         parentPins.push_back(store.PinOwnedDirectory(store.ReadWitness(parentId)));
@@ -118,6 +121,7 @@ inline nlohmann::json ExecuteLegacy(nlohmann::json const& input)
     auto hivePath = store.LayerPath(id).wstring();
     if (create || hivePin) CheckpointMaintenance::RequireDirectoryAllowed(hivePath);
     OverlayVolumePrivilege privilege;
+    RequireBaseOSUnreferenced(store, item.at("DiskId").get<std::string>(), true);
     OverlayDisk disk(store, item.at("DirectoryWitness"), item.at("DiskIdentity").get<std::string>());
     if (create && disk.Loaded()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY), L"An existing mounted disk cannot be enrolled as a legacy writable mount.");
     if (acquire) disk.ObserveVolume(api, item.at("MountPath").get<std::string>(), item.at("MountIdentity").get<std::string>());

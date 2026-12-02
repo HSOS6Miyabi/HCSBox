@@ -29,8 +29,29 @@ after correcting Native202's HCN task-memory wrapper compile failure. Its 19
 package files matched size and SHA256. The application SHA256 is
 `5D0D762E7F69462B6116E8DD0D9F7B535A3AFD67177D0B1840DE691355DBAF56`.
 The start-time source snapshot records the 2b817df base, tracked-source metadata
-and 43 changed application inputs; those changed inputs did not drift. This is
-build evidence, not native acceptance of the new container/network operations.
+and 43 changed entries in the snapshot's ApplicationOrOther category; those
+entries did not drift. That mixed category is not a count of production compile
+inputs. This is build evidence, not native acceptance of the new container/network
+operations.
+
+Commit e849c2c5 publishes the Native203 container/network and read-only Plan9
+query integration, its focused tests and CI runners. Native204 produced no package:
+the test-only welcome-page disk-dialog entry lacked the complete WinRT dispatcher
+header. That include is corrected in the next candidate. The candidate also fixes
+post-login console reconnect after transient transport loss while retaining
+explicit disconnect, shutdown and replaced-session exclusions. Its pure policy
+fixture passed 16 cases; application compilation and actual console recovery
+remain separate acceptance gates.
+
+Native205 completed successfully (exit 0, 246662 ms). All 19 package entries
+matched size and SHA256. NanaBox.exe SHA256 is
+`C92080A32EACB20BFAF3FD74EC6B59BD6E0A45AE42C428E91BCAA9C62AEDBCD9`.
+The preserved PDB matches the executable's RSDS GUID and age. Its 34 production
+source pins include two project-list files; those two were updated after build
+completion only to list the already-compiled reconnect header. The other 32
+production pins remain unchanged. This package supports the next welcome-dialog
+crash investigation; that investigation and real console recovery are not yet
+accepted.
 ## Integration after Native197
 
 The next source candidate now includes managed Container Credential Guard and

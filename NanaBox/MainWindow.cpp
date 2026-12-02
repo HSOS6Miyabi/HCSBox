@@ -19,6 +19,7 @@
 #include "Utils.h"
 #include "NetworkReconciliation.h"
 #include "PowerTransition.h"
+#include "ConsoleReconnectPolicy.h"
 #include "Plan9Reconciliation.h"
 #include "KeyboardText.h"
 #include "ScsiTopology.h"
@@ -1683,13 +1684,18 @@ void NanaBox::MainWindow::RdpClientOnDisconnected(
 
     if (this->m_ConnectedRuntime)
     {
-        // Retry startup failures after the next authoritative status poll.
-        // Once a session has logged in, another console may have taken over:
-        // leave it disconnected instead of repeatedly stealing that session.
-        // A runtime epoch change or an explicit session-mode change permits a
-        // fresh connection. The historical flag is set true by LoginComplete.
-        this->m_RdpReconnectPending = !this->m_VirtualMachineNeverConnected ||
-            this->m_NeedRdpClientModeChange;
+        // Read the extended reason while the disconnected control still exists.
+        // If it cannot be read, fail closed rather than reclaim another session.
+        long extendedReason = -1;
+        try
+        {
+            if (this->m_RdpClient)
+                extendedReason = static_cast<long>(this->m_RdpClient->ExtendedDisconnectReason());
+        }
+        catch (...) {}
+        this->m_RdpReconnectPending = ShouldRetryConsoleDisconnect(
+            DisconnectReason, extendedReason, this->m_VirtualMachineRunning,
+            this->m_PowerTransitionPending, this->m_NeedRdpClientModeChange);
         return;
     }
 

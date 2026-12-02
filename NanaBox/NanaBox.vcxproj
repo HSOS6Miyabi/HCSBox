@@ -662,6 +662,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CheckpointTreePresentation.h" />
+    <ClInclude Include="ConsoleReconnectPolicy.h" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="HcsContainerEndpointLeases.h" />

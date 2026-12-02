@@ -116,19 +116,94 @@ namespace
             ::DeregisterEventSource(source);
         }
     }
-    winrt::fire_and_forget ShowOwnerCheckpoints(HWND window,winrt::Windows::UI::Xaml::FrameworkElement anchor,
+    struct CheckpointWindowLifetime
+    {
+        winrt::handle Ready{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        bool Closed = false;
+        static LRESULT CALLBACK Subclass(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam,
+            UINT_PTR Id, DWORD_PTR Data)
+        {
+            auto State = reinterpret_cast<CheckpointWindowLifetime*>(Data);
+            if (Message == WM_DESTROY)
+            {
+                // Mile.Xaml posts WM_QUIT when any top-level island closes.
+                // This modeless island shares the console's UI thread. Run
+                // normal island cleanup, remove its quit, and preserve any
+                // application quit that was already pending before cleanup.
+                MSG PendingQuit{};
+                const bool HadQuit = ::PeekMessageW(&PendingQuit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) != FALSE;
+                const auto Result = ::DefSubclassProc(Window, Message, WParam, LParam);
+                MSG IslandQuit{};
+                ::PeekMessageW(&IslandQuit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
+                if (HadQuit) ::PostQuitMessage(static_cast<int>(PendingQuit.wParam));
+                return Result;
+            }
+            if (Message == WM_GETMINMAXINFO)
+            {
+                auto Limits = reinterpret_cast<MINMAXINFO*>(LParam);
+                const auto Dpi = ::GetDpiForWindow(Window);
+                Limits->ptMinTrackSize.x = ::MulDiv(480, Dpi, USER_DEFAULT_SCREEN_DPI);
+                Limits->ptMinTrackSize.y = ::MulDiv(360, Dpi, USER_DEFAULT_SCREEN_DPI);
+                return 0;
+            }
+            if (Message == WM_NCDESTROY)
+            {
+                State->Closed = true;
+                ::SetEvent(State->Ready.get());
+                ::RemoveWindowSubclass(Window, Subclass, Id);
+            }
+            return ::DefSubclassProc(Window, Message, WParam, LParam);
+        }
+    };
+
+    winrt::fire_and_forget ShowOwnerCheckpoints(HWND window,
         std::shared_ptr<NanaBox::NativeCheckpointOwnerQueue> queue)
     {
         if(!queue||queue->DialogOpen.exchange(true))co_return;
         auto release=Mile::ScopeExitTaskHandler([queue](){queue->DialogOpen.store(false);});
         try
         {
+            // The connection window's XAML island is only the toolbar height.
+            // Its popup layer cannot host a checkpoint manager. Use an owned,
+            // modeless top-level island, leaving the console input available.
+            CheckpointWindowLifetime lifetime;
+            winrt::check_pointer(lifetime.Ready.get());
+            auto host = ::CreateXamlWindow(window, 0, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN);
+            winrt::check_pointer(host);
+            auto closeHost = Mile::ScopeExitTaskHandler([&]() { if (::IsWindow(host)) ::DestroyWindow(host); });
+            winrt::check_bool(::SetWindowSubclass(host, CheckpointWindowLifetime::Subclass,
+                0x4e424350, reinterpret_cast<DWORD_PTR>(&lifetime)));
+            const bool chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+            ::SetWindowTextW(host, chinese ? L"检查点管理 - NanaBox" : L"Checkpoint manager - NanaBox");
+            winrt::Windows::UI::Xaml::Controls::Grid root;
+            winrt::Windows::UI::Xaml::Controls::TextBlock loading;
+            loading.Text(chinese ? L"正在读取检查点…" : L"Loading checkpoints…");
+            loading.HorizontalAlignment(winrt::Windows::UI::Xaml::HorizontalAlignment::Center);
+            loading.VerticalAlignment(winrt::Windows::UI::Xaml::VerticalAlignment::Center);
+            root.Children().Append(loading);
+            auto loaded = root.Loaded(winrt::auto_revoke, [&](auto const&, auto const&) { ::SetEvent(lifetime.Ready.get()); });
+            winrt::check_hresult(::SetXamlWindowContent(host, winrt::get_abi(root)));
+            MONITORINFO monitor{sizeof(MONITORINFO)};
+            winrt::check_bool(::GetMonitorInfoW(::MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor));
+            const auto dpi = ::GetDpiForWindow(host);
+            const auto width = (std::min)(::MulDiv(800, dpi, USER_DEFAULT_SCREEN_DPI), static_cast<int>(monitor.rcWork.right - monitor.rcWork.left));
+            const auto height = (std::min)(::MulDiv(860, dpi, USER_DEFAULT_SCREEN_DPI), static_cast<int>(monitor.rcWork.bottom - monitor.rcWork.top));
+            ::SetWindowPos(host, nullptr, monitor.rcWork.left + (monitor.rcWork.right - monitor.rcWork.left - width) / 2,
+                monitor.rcWork.top + (monitor.rcWork.bottom - monitor.rcWork.top - height) / 2, width, height, SWP_NOZORDER);
+            ::ShowWindow(host, SW_SHOW);
+            auto ui = winrt::apartment_context();
+            const bool ready = co_await winrt::resume_on_signal(lifetime.Ready.get(), std::chrono::seconds(5));
+            co_await ui;
+            if (lifetime.Closed || !::IsWindow(host)) co_return;
+            if (!ready || !root.IsLoaded() || !root.XamlRoot())
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT), L"The checkpoint window did not finish loading.");
             NanaBox::NativeCheckpointViewOperations operations;
             operations.Read=[queue](){return NanaBox::ReadNativeCheckpointManagementTree([queue](nlohmann::json const& request){return queue->Execute(request);});};
             operations.Execute=[queue](nlohmann::json const& request){return queue->Execute(request);};
-            co_await NanaBox::ShowNativeCheckpointManager(anchor,std::move(operations));
+            co_await NanaBox::ShowNativeCheckpointManager(root,std::move(operations),true,
+                [host]() { if (::IsWindow(host)) ::DestroyWindow(host); });
         }
-        catch(...){if(::IsWindow(window))::ShowErrorMessageDialog(window,Mile::WinRT::ToHResultError());}
+        catch(...){if(::IsWindow(window))::ShowErrorMessageDialog(Mile::WinRT::ToHResultError());}
     }
     winrt::fire_and_forget RequestForcedPower(HWND Window, bool Restart)
     {
@@ -349,7 +424,7 @@ void NanaBox::MainWindow::OnCommand(
     }
     case NanaBox::MainWindowCommands::NativeCheckpoints:
     {
-        ShowOwnerCheckpoints(this->m_hWnd,this->m_MainWindowControl,this->m_CheckpointQueue);
+        ShowOwnerCheckpoints(this->m_hWnd,this->m_CheckpointQueue);
         break;
     }
     case NanaBox::MainWindowCommands::VirtualMachineSettings:

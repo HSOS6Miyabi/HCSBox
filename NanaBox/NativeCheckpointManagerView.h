@@ -6,8 +6,11 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
+#include <winrt/Windows.UI.Xaml.Media.h>
 #include <functional>
 #include <memory>
+#include <exception>
+#include <Mile.Helpers.h>
 
 namespace NanaBox
 {
@@ -19,7 +22,8 @@ namespace NanaBox
         std::function<nlohmann::json(nlohmann::json const&)> Execute;
     };
     inline winrt::Windows::Foundation::IAsyncAction ShowNativeCheckpointManager(
-        winrt::Windows::UI::Xaml::FrameworkElement Anchor,NativeCheckpointViewOperations Operations)
+        winrt::Windows::UI::Xaml::FrameworkElement Anchor,NativeCheckpointViewOperations Operations,
+        bool Standalone=false,std::function<void()> CloseStandalone={})
     {
         namespace Xaml=winrt::Windows::UI::Xaml;
         namespace Controls=Xaml::Controls;
@@ -35,9 +39,17 @@ namespace NanaBox
             Controls::CheckBox Fallback;
             Controls::TextBlock Description,Result;
             Controls::StackPanel Fields;
+            Controls::Border EmptyCard;
+            Controls::Button RunButton,CloseButton;
+            Xaml::FrameworkElement Root{nullptr};
+            Controls::ContentDialog Confirmation{nullptr};
+            std::function<void()> CloseWindow;
+            bool Standalone=false;
             Json Catalog=Json::object();
             NativeCheckpointViewOperations Operations;
             bool Closed=false,Busy=false,Chinese=false;
+            winrt::handle WorkFinished{::CreateEventW(nullptr,TRUE,TRUE,nullptr)};
+            winrt::handle WindowClosed{::CreateEventW(nullptr,TRUE,FALSE,nullptr)};
             std::string Selected;
             std::uint64_t Revision=0;
             std::wstring Text(wchar_t const* English,wchar_t const* Local)const{return Chinese?Local:English;}
@@ -98,10 +110,11 @@ namespace NanaBox
                 bool enabled=!Catalog.contains("Policy")||ParseCheckpointPolicy(Catalog.at("Policy")).Enabled;
                 auto recovery=Recovery();bool recoverable=recovery.is_null()||recovery.value("CanAttemptStoppedRecovery",false);
                 Dialog.IsPrimaryButtonEnabled((action!="Recover"||recoverable)&&!Busy&&(inspect?selected:action=="Refresh"||action=="Recover"?action=="Refresh"||pending:!pending&&((create&&enabled)||(!create&&selected))));
+                RunButton.IsEnabled(Dialog.IsPrimaryButtonEnabled());
                 auto label=inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
                     action=="Delete"?Text(L"Delete selected checkpoint",L"删除所选检查点"):action=="DeleteSubtree"?Text(L"Delete selected subtree",L"删除所选子树"):
                     action=="DeleteCurrentLeaf"?Text(L"Delete and consolidate",L"删除并整理"):action=="Recover"?Text(L"Recover operation",L"恢复未完成操作"):Text(L"Refresh",L"刷新");
-                Dialog.PrimaryButtonText(label);ShowRecovery();
+                Dialog.PrimaryButtonText(label);RunButton.Content(winrt::box_value(label));ShowRecovery();
                 Description.Text(inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
                     action=="Restore"?Text(L"Shut down the VM first. Restoring replaces its current disk and saved execution state. The VM remains stopped until you start it.",L"请先关闭虚拟机。还原会替换其当前磁盘和保存的执行状态，之后虚拟机保持关闭，直到你主动启动。"):
                     action=="Delete"?Text(L"Shut down the VM first. Remove only the selected restore point and preserve its descendants. Current contents are preserved. Cold disks are copied into independent files; RAM checkpoints retain their exact original bindings. Extra space is required, and original files are retained.",L"请先关闭虚拟机。仅删除所选还原点，其后代和当前内容均保留。冷磁盘复制到独立文件，含内存的检查点保留原有精确绑定。需要额外空间，原文件保留。"):
@@ -141,15 +154,23 @@ namespace NanaBox
                 }
                 for(auto const& [id,children]:layout.Children)for(auto const& child:children)nodes.at(id).Children().Append(nodes.at(child));
                 for(auto const& root:layout.Roots)Tree.RootNodes().Append(nodes.at(root));Form();
+                const bool empty=layout.Roots.empty();
+                Tree.Visibility(empty?Xaml::Visibility::Collapsed:Xaml::Visibility::Visible);
+                EmptyCard.Visibility(empty?Xaml::Visibility::Visible:Xaml::Visibility::Collapsed);
             }
         };
         auto Current=std::make_shared<State>();Current->Chinese=Chinese;Current->Operations=std::move(Operations);
+        Current->Standalone=Standalone;Current->CloseWindow=std::move(CloseStandalone);
+        Current->Root=Anchor;
+        winrt::check_pointer(Current->WorkFinished.get());
+        winrt::check_pointer(Current->WindowClosed.get());
         auto Weak=std::weak_ptr<State>(Current);
         Current->Dialog.XamlRoot(Anchor.XamlRoot());Current->Dialog.Title(winrt::box_value(Chinese?L"原生检查点":L"Native checkpoints"));
         Current->Dialog.CloseButtonText(Chinese?L"关闭":L"Close");Current->Dialog.DefaultButton(Controls::ContentDialogButton::Close);
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->Dialog,L"NativeCheckpointManager");
         Controls::StackPanel Content;Content.Spacing(12);Content.MinWidth(360);Content.MaxWidth(680);
         Current->Tree.SelectionMode(Controls::TreeViewSelectionMode::Single);Current->Tree.MinHeight(100);Current->Tree.MaxHeight(260);
+        Current->Tree.Visibility(Xaml::Visibility::Collapsed);
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->Tree,L"NativeCheckpointTree");
         for(auto const& item:{std::pair{L"Create",Chinese?L"创建检查点":L"Create checkpoint"},
             {L"Restore",Chinese?L"还原检查点":L"Restore checkpoint"},
@@ -166,22 +187,58 @@ namespace NanaBox
         Current->Mode.Header(winrt::box_value(Chinese?L"检查点类型":L"Checkpoint type"));Current->Mode.SelectedIndex(0);
         Current->Fallback.Content(winrt::box_value(Chinese?L"生产能力不可用时允许回退到标准检查点":L"Allow Standard fallback when production is unavailable"));Current->Fallback.IsChecked(true);
         Current->Description.TextWrapping(Xaml::TextWrapping::Wrap);Current->Result.TextWrapping(Xaml::TextWrapping::Wrap);Current->Result.IsTextSelectionEnabled(true);
-        Content.Children().Append(Current->Tree);Content.Children().Append(Current->Action);Content.Children().Append(Current->Name);Content.Children().Append(Current->Mode);
+        Controls::StackPanel EmptyContent;EmptyContent.Spacing(8);
+        Controls::TextBlock EmptyTitle;EmptyTitle.Text(Chinese?L"还没有检查点":L"No checkpoints yet");EmptyTitle.FontSize(18);
+        Controls::TextBlock EmptyDescription;EmptyDescription.Text(Chinese?L"创建检查点后，还原点及其分支会显示在这里。":L"Restore points and their branches will appear here after you create a checkpoint.");EmptyDescription.TextWrapping(Xaml::TextWrapping::Wrap);
+        EmptyContent.Children().Append(EmptyTitle);EmptyContent.Children().Append(EmptyDescription);
+        Current->EmptyCard.Padding(Xaml::Thickness{20});Current->EmptyCard.CornerRadius(Xaml::CornerRadius{8});
+        Current->EmptyCard.Background(Xaml::Media::SolidColorBrush(winrt::Windows::UI::Color{16,128,128,128}));
+        Current->EmptyCard.Child(EmptyContent);Current->EmptyCard.Visibility(Xaml::Visibility::Collapsed);
+        Xaml::Automation::AutomationProperties::SetAutomationId(Current->EmptyCard,L"NativeCheckpointEmptyState");
+        Content.Children().Append(Current->Tree);Content.Children().Append(Current->EmptyCard);Content.Children().Append(Current->Action);Content.Children().Append(Current->Name);Content.Children().Append(Current->Mode);
         Current->RecoveryDetails.Header(winrt::box_value(Chinese?L"未完成检查点的恢复诊断":L"Pending checkpoint recovery diagnostics"));
         Current->RecoveryDetails.IsReadOnly(true);Current->RecoveryDetails.AcceptsReturn(true);Current->RecoveryDetails.TextWrapping(Xaml::TextWrapping::Wrap);
         Current->RecoveryDetails.MaxHeight(240);Current->RecoveryDetails.Visibility(Xaml::Visibility::Collapsed);
         Controls::ScrollViewer::SetVerticalScrollBarVisibility(Current->RecoveryDetails,Controls::ScrollBarVisibility::Auto);
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->RecoveryDetails,L"NativeCheckpointRecoveryDiagnostics");
         Content.Children().Append(Current->Fallback);Content.Children().Append(Current->Description);Content.Children().Append(Current->RecoveryDetails);Content.Children().Append(Current->Result);
-        Controls::ScrollViewer Scroll;Scroll.MaxHeight(680);Scroll.Content(Content);Scroll.HorizontalScrollBarVisibility(Controls::ScrollBarVisibility::Disabled);Current->Dialog.Content(Scroll);
+        Controls::ScrollViewer Scroll;if(!Standalone)Scroll.MaxHeight(680);Scroll.Content(Content);Scroll.HorizontalScrollBarVisibility(Controls::ScrollBarVisibility::Disabled);
+        Scroll.VerticalScrollBarVisibility(Controls::ScrollBarVisibility::Auto);
+        Xaml::FrameworkElement::SizeChanged_revoker resized;
+        if(Standalone)
+        {
+            auto Host=Anchor.try_as<Controls::Panel>();
+            if(!Host)throw winrt::hresult_invalid_argument(L"Standalone checkpoint manager requires a panel host.");
+            Controls::Grid Page;Page.Padding(Xaml::Thickness{24});Page.RowSpacing(20);
+            Controls::RowDefinition HeaderRow,BodyRow,FooterRow;
+            HeaderRow.Height({0,Xaml::GridUnitType::Auto});BodyRow.Height({1,Xaml::GridUnitType::Star});FooterRow.Height({0,Xaml::GridUnitType::Auto});
+            Page.RowDefinitions().Append(HeaderRow);Page.RowDefinitions().Append(BodyRow);Page.RowDefinitions().Append(FooterRow);
+            Controls::TextBlock Title;Title.Text(Chinese?L"检查点管理":L"Checkpoint manager");Title.FontSize(26);Title.TextWrapping(Xaml::TextWrapping::Wrap);
+            Controls::Grid::SetRow(Scroll,1);Page.Children().Append(Title);Page.Children().Append(Scroll);
+            Controls::StackPanel Footer;Footer.Orientation(Controls::Orientation::Horizontal);Footer.HorizontalAlignment(Xaml::HorizontalAlignment::Right);Footer.Spacing(12);
+            Current->CloseButton.Content(winrt::box_value(Chinese?L"关闭":L"Close"));
+            Current->RunButton.Content(winrt::box_value(Chinese?L"正在读取…":L"Loading…"));Current->RunButton.IsEnabled(false);
+            Current->Result.Text(Chinese?L"正在读取检查点列表…":L"Loading checkpoint list…");
+            Current->Action.IsEnabled(false);Current->Tree.IsEnabled(false);
+            Footer.Children().Append(Current->RunButton);Footer.Children().Append(Current->CloseButton);Controls::Grid::SetRow(Footer,2);Page.Children().Append(Footer);
+            Xaml::Automation::AutomationProperties::SetAutomationId(Page,L"NativeCheckpointManagerPage");
+            Xaml::Automation::AutomationProperties::SetAutomationId(Current->RunButton,L"NativeCheckpointRun");
+            Xaml::Automation::AutomationProperties::SetAutomationId(Current->CloseButton,L"NativeCheckpointClose");
+            Host.Children().Clear();Host.Children().Append(Page);
+            resized=Anchor.SizeChanged(winrt::auto_revoke,[Weak](auto const&,Xaml::SizeChangedEventArgs const& Args)
+            {if(auto state=Weak.lock())state->Tree.MaxHeight((std::max)(100.0,Args.NewSize().Height*0.35));});
+        }
+        else Current->Dialog.Content(Scroll);
         Current->Tree.ItemInvoked([Weak](auto const&,Controls::TreeViewItemInvokedEventArgs const& args)
         {if(auto state=Weak.lock())if(auto node=args.InvokedItem().try_as<Controls::TreeViewNode>())
             {state->Selected=winrt::to_string(winrt::unbox_value<winrt::hstring>(node.Content().as<Controls::StackPanel>().Tag()));state->Form();}});
         Current->Action.SelectionChanged([Weak](auto const&,auto const&){if(auto state=Weak.lock())state->Form();});
-        Current->Dialog.PrimaryButtonClick([Weak](auto const&,Controls::ContentDialogButtonClickEventArgs args)->winrt::fire_and_forget
+        auto Execute=[](std::shared_ptr<State> state)->winrt::Windows::Foundation::IAsyncAction
         {
-            args.Cancel(true);auto state=Weak.lock();if(!state||state->Closed||state->Busy)co_return;auto deferral=args.GetDeferral();
-            auto ui=winrt::apartment_context();state->Busy=true;state->Form();state->Action.IsEnabled(false);state->Tree.IsEnabled(false);
+            if(!state||state->Closed||state->Busy)co_return;
+            auto ui=winrt::apartment_context();state->Busy=true;::ResetEvent(state->WorkFinished.get());
+            auto finished=Mile::ScopeExitTaskHandler([state](){::SetEvent(state->WorkFinished.get());});
+            state->Form();state->Action.IsEnabled(false);state->Tree.IsEnabled(false);
             winrt::hresult failure{S_OK};
             winrt::hstring failureMessage;
             try
@@ -198,6 +255,23 @@ namespace NanaBox
                 }
                 else if(action=="Restore"||action=="DeleteCurrentLeaf"||action=="Delete"||action=="DeleteSubtree")request["Id"]=state->Selected;
                 if(action!="Refresh")(void)ParseNativeCheckpointRequest(request);
+                if(state->Standalone&&action!="Refresh"&&action!="ProcessorRequirements"&&action!="MemoryProcessorRequirements")
+                {
+                    Controls::ContentDialog confirm;
+                    state->Confirmation=confirm;confirm.XamlRoot(state->Root.XamlRoot());
+                    confirm.Title(winrt::box_value(state->Text(L"Confirm checkpoint operation",L"确认检查点操作")));
+                    Controls::TextBlock warning;warning.Text(state->Description.Text());warning.TextWrapping(Xaml::TextWrapping::Wrap);
+                    Controls::ScrollViewer warningScroll;warningScroll.MaxHeight(260);warningScroll.Content(warning);
+                    confirm.Content(warningScroll);confirm.PrimaryButtonText(state->Dialog.PrimaryButtonText());
+                    confirm.CloseButtonText(state->Text(L"Cancel",L"取消"));confirm.DefaultButton(Controls::ContentDialogButton::Close);
+                    auto approved=co_await confirm.ShowAsync();state->Confirmation=nullptr;
+                    if(state->Closed||approved!=Controls::ContentDialogResult::Primary)
+                    {
+                        state->Busy=false;
+                        if(!state->Closed){state->Action.IsEnabled(true);state->Tree.IsEnabled(true);state->Form();}
+                        co_return;
+                    }
+                }
                 co_await winrt::resume_background();Json result=Json::object();
                 if(action!="Refresh")
                 {
@@ -212,6 +286,7 @@ namespace NanaBox
                     state->Result.Text(result.contains("Requirements")?state->Text(L"Saved processor requirements (this is not a host compatibility test):\n",L"保存的处理器要求（此项不是宿主兼容性测试）：\n")+std::wstring(winrt::to_hstring(result.at("Requirements").dump(2)).c_str()):
                         result.value("ArtifactMaintenancePending",false)?state->Text(L"The checkpoint operation completed. Storage retirement remains pending verification; review checkpoint storage maintenance.",L"检查点操作已完成。存储退役仍待验证，请审查检查点存储维护。"):
                         result.value("FellBackToStandard",false)?state->Text(L"Created using Standard fallback; RAM was captured.",L"已回退为标准检查点，并保存了内存。"):
+                        action=="Refresh"?state->Text(state->Catalog.at("Checkpoints").empty()?L"No checkpoints yet.":L"Checkpoint list loaded.",state->Catalog.at("Checkpoints").empty()?L"还没有检查点。":L"检查点列表已加载。"):
                         state->Text(L"Operation completed.",L"操作已完成。"));
                 }
             }
@@ -231,15 +306,52 @@ namespace NanaBox
                 if(failedCatalog.is_object()&&failedCatalog.contains("Checkpoints"))state->Fill(std::move(failedCatalog));
                 state->Result.Text(failureMessage.empty()?winrt::hresult_error(failure).message():failureMessage);
             }
-            state->Busy=false;if(!state->Closed){state->Action.IsEnabled(true);state->Tree.IsEnabled(true);state->Form();}deferral.Complete();
+            state->Busy=false;if(!state->Closed){state->Action.IsEnabled(true);state->Tree.IsEnabled(true);state->Form();}
+        };
+        Current->Dialog.PrimaryButtonClick([Weak,Execute](auto const&,Controls::ContentDialogButtonClickEventArgs args)->winrt::fire_and_forget
+        {
+            args.Cancel(true);auto deferral=args.GetDeferral();
+            co_await Execute(Weak.lock());deferral.Complete();
         });
-        auto unloaded=Anchor.Unloaded(winrt::auto_revoke,[Weak](auto const&,auto const&){if(auto state=Weak.lock()){state->Closed=true;state->Dialog.Hide();}});
+        Current->RunButton.Click([Weak,Execute](auto const&,auto const&)->winrt::fire_and_forget{co_await Execute(Weak.lock());});
+        Current->CloseButton.Click([Weak](auto const&,auto const&)
+        {
+            if(auto state=Weak.lock())
+            {
+                state->Closed=true;::SetEvent(state->WindowClosed.get());
+                if(state->CloseWindow)state->CloseWindow();
+            }
+        });
+        auto unloaded=Anchor.Unloaded(winrt::auto_revoke,[Weak](auto const&,auto const&)
+        {if(auto state=Weak.lock()){state->Closed=true;state->Dialog.Hide();if(state->Confirmation)state->Confirmation.Hide();::SetEvent(state->WindowClosed.get());}});
+        std::exception_ptr failure;
         try
         {
             auto ui=winrt::apartment_context();co_await winrt::resume_background();auto initial=Current->Operations.Read();co_await ui;
-            if(!Current->Closed&&Anchor.IsLoaded()){Current->Fill(std::move(initial));co_await Current->Dialog.ShowAsync();}
+            if(!Current->Closed&&Anchor.IsLoaded())
+            {
+                Current->Fill(std::move(initial));
+                Current->Action.IsEnabled(true);Current->Tree.IsEnabled(true);
+                Current->Result.Text(Current->Catalog.at("Checkpoints").empty()?Current->Text(L"No checkpoints yet.",L"还没有检查点。"):Current->Text(L"Checkpoint list loaded.",L"检查点列表已加载。"));
+                if(Standalone)
+                {
+                    co_await winrt::resume_on_signal(Current->WindowClosed.get());
+                    co_await ui;
+                }
+                else co_await Current->Dialog.ShowAsync();
+            }
         }
-        catch(...){Current->Closed=true;throw;}
+        catch(...){Current->Closed=true;failure=std::current_exception();}
         Current->Closed=true;
+        // Closing the window cancels only its UI subscription. Keep the bound
+        // operation callbacks and caller's duplicate-dialog guard alive until
+        // an already submitted native operation reaches its terminal result.
+        if(Current->Busy)
+        {
+            auto ui=winrt::apartment_context();
+            co_await winrt::resume_on_signal(Current->WorkFinished.get());
+            co_await ui;
+        }
+        if(failure)std::rethrow_exception(failure);
     }
 }

@@ -1,10 +1,15 @@
-#pragma once
+﻿#pragma once
 
 #include <exception>
 #include <functional>
 
 namespace NanaBox
 {
+    class SaveStateNativePending final : public std::exception
+    {
+    public:
+        char const* what()const noexcept override{return "The accepted native save remains pending or unknown; rollback is forbidden.";}
+    };
     template<typename Operation>
     inline void RequestVmStop(bool Restart, bool& Pending, bool& Restarting, Operation&& Stop)
     {
@@ -23,10 +28,10 @@ namespace NanaBox
     // Every successful transition is paired with its inverse. The saved file
     // remains intact if publishing succeeded but the configuration cannot be restored.
     inline void SaveStateTransaction(bool InitiallyPaused, bool HasGpu, bool HasMirror,
-        SaveStateOperations const& Operations)
+        SaveStateOperations const& Operations,bool PreservePublishedOnFailure=false)
     {
         bool Paused = InitiallyPaused, Detached = false, GpuDisabled = false;
-        bool SaveAttempted = false, Published = false;
+        bool SaveAttempted = false, Published = false, PublishingAttempted=false;
         try
         {
             if (Paused && (HasGpu || HasMirror)) { Operations.ResumeVm(); Paused = false; }
@@ -35,13 +40,18 @@ namespace NanaBox
             if (!Paused) { Operations.PauseVm(); Paused = true; }
             SaveAttempted = true;
             Operations.Save();
-            Operations.Publish();
+            PublishingAttempted=true;Operations.Publish();
             Published = true;
             Operations.Terminate();
         }
+        catch (SaveStateNativePending const&){throw;}
         catch (...)
         {
             auto Original = std::current_exception();
+            // A production continuation cannot discard RAM or resume an owner
+            // after publication/termination became ambiguous. Preserve both
+            // journal and state for exact reconciliation instead.
+            if(PreservePublishedOnFailure&&PublishingAttempted)std::rethrow_exception(Original);
             auto Recover = [&](std::function<void()> const& Operation, char const* Name)
             {
                 try { Operation(); return true; }

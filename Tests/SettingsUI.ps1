@@ -47,7 +47,7 @@ if ($GuestFilesystemAccessFocused) {
     }
 }
 $mockUiLaunchProofPath = Join-Path $OutputDirectory 'mock-ui-launch-proof.txt'
-$isMockUiRun = -not ($HostIntegration -or $VisualOnly -or $PolicyFocused -or $HostManagementFocused -or
+$isMockUiRun = -not ($HostIntegration -or $PolicyFocused -or $HostManagementFocused -or
     $MacAddressFocused -or $VmmsFocused -or $GuestFilesystemAccessFocused -or
     $GuestFilesystemHostCardVisualOnly -or $GuestFilesystemHostApprovalFocused)
 if ($GuestFilesystemHostApprovalFocused) {
@@ -161,6 +161,70 @@ function Scroll($e) {
     $s = $null
     if ($e.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$s)) { $s.ScrollIntoView() }
 }
+function Find-NavigationItem([string]$id) {
+    $navigation = Find-Control 'SettingsNavigation'
+    $treeItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::TreeItem)
+    $expanded = @{}
+    for ($pass = 0; $pass -lt 128; $pass++) {
+        $item = Find-Control $id -Optional
+        if ($item) {
+            # Reacquire after each expansion because XAML may rebuild the peer.
+            $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+            for ($depth = 0; $depth -lt 32; $depth++) {
+                $ancestor = $walker.GetParent($item)
+                $collapsedAncestor = $null
+                while ($null -ne $ancestor) {
+                    try {
+                        if ($ancestor.Current.AutomationId -eq 'SettingsNavigation') { break }
+                        if ($ancestor.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem) {
+                            $expand = $null
+                            if ($ancestor.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand) -and
+                                $expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                                $collapsedAncestor = $ancestor
+                                break
+                            }
+                        }
+                        $ancestor = $walker.GetParent($ancestor)
+                    } catch [System.Windows.Automation.ElementNotAvailableException] { break }
+                }
+                if ($null -eq $collapsedAncestor) { return $item }
+                Scroll $collapsedAncestor
+                $expand = $collapsedAncestor.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                $expand.Expand()
+                Start-Sleep -Milliseconds 30
+                $item = Find-Control $id -Optional
+                if ($null -eq $item) { break }
+            }
+            if ($item) { return $item }
+        }
+
+        # If a collapsed parent hides the target from UIA, expand the next
+        # visible tree item and search again. This follows the live tree rather
+        # than assuming that every device lives directly under its category.
+        $items = $navigation.FindAll($desc,$treeItemCondition)
+        $expandedOne = $false
+        foreach ($candidate in $items) {
+            try {
+                $pattern = $null
+                if (-not $candidate.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern) -or
+                    $pattern.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Collapsed) { continue }
+                $runtimeId = [string]::Join(',', [string[]]$candidate.GetRuntimeId())
+                if ($expanded.ContainsKey($runtimeId)) { continue }
+                $expanded[$runtimeId] = $true
+                Scroll $candidate
+                $pattern.Expand()
+                $expandedOne = $true
+                Start-Sleep -Milliseconds 30
+                break
+            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        }
+        if (-not $expandedOne) { break }
+        $navigation = Find-Control 'SettingsNavigation'
+    }
+    return (Find-Control $id -Optional)
+}
 function Invoke-Control([string]$id) {
     Write-Host "Invoke: $id"
     $e = Find-Control $id
@@ -198,27 +262,8 @@ function Set-Check([string]$id,[bool]$value) {
     throw "Toggle failed: $id"
 }
 function Select-Tab([string]$id) {
-    $parentId = switch -Regex ($id) {
-        '^DeviceGpu' { 'TabGpu'; break }
-        '^DeviceStorage' { 'TabStorage'; break }
-        '^DeviceNetwork' { 'TabNetwork'; break }
-        '^(Device(Plan9|Smb)|TabGuestMounts)' { 'TabShares'; break }
-        '^TabGuest(Clock|Files|FilesystemAccess)$' { 'TabGuestTools'; break }
-        '^TabSession(Redirection|Display)$' { 'TabSession'; break }
-        '^TabHost(Switches|Firewall)$' { 'TabHostManagement'; break }
-        '^(HostSwitchCreate|HostSwitch_)' { 'TabHostSwitches'; break }
-        '^Tab(Advanced|Security|Firmware|NativeLifecycle)$' { 'TabGeneral'; break }
-    }
-    if ($parentId) {
-        $parent = Find-Control $parentId
-        Scroll $parent
-        $expand = $null
-        if ($parent.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand) -and
-            $expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
-            $expand.Expand()
-        }
-    }
-    $e = Find-Control $id
+    $e = Find-NavigationItem $id
+    if ($null -eq $e) { throw "Navigation item unavailable: $id" }
     Scroll $e
     $expectedHeading = $e.Current.Name
     (Pattern $e ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
@@ -688,6 +733,11 @@ try {
             @{Id='DeviceNetwork0';Section='Network'}, @{Id='DeviceNetwork1';Section='Network'},
             @{Id='DevicePlan90';Section='Shares'}, @{Id='DevicePlan91';Section='Shares'},
             @{Id='DeviceSmb0';Section='Shares'})
+        $reviewPages += @(
+            @{Id='TabVirtualPMem';Section='Storage'},
+            @{Id='TabVirtualPci';Section='VirtualPci'},
+            @{Id='TabVirtioSerial';Section='VirtioSerial'},
+            @{Id='TabHostNatDhcp';Section='HostManagement'})
         if ($VisualVariants) {
             # Enumerate every actual action form without running its mutation.
             # Only the explicit read-only mock operations below are invoked.

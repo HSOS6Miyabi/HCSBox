@@ -22,6 +22,10 @@ namespace NanaBox
     class HcsComputeOptionsView;
     class HcsGuestServicesOptionsView;
     class HcsNetworkAdapterOptionsView;
+    class HcsVirtioSerialView;
+    class VirtualPMemView;
+    class VirtualPciView;
+    class HostNatDhcpView;
 
     struct SettingsHostOperations
     {
@@ -149,6 +153,7 @@ namespace winrt::NanaBox::implementation
         winrt::fire_and_forget NativeVmDiagnosticsClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget HcsVmGroupFileAccessClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget HcnResourceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        void HcnResourceSelectionChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void HcnKindChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         winrt::fire_and_forget VmmsButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void VmmsSelectionChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
@@ -272,6 +277,10 @@ namespace winrt::NanaBox::implementation
         std::shared_ptr<::NanaBox::NativeCheckpointPolicyView> m_NativeCheckpointPolicy;
         std::shared_ptr<::NanaBox::NativeRuntimeLifecycleView> m_NativeRuntimeLifecycle;
         std::shared_ptr<::NanaBox::HcsComputeOptionsView> m_HcsComputeOptions;
+        std::shared_ptr<::NanaBox::HcsVirtioSerialView> m_VirtioSerial;
+        std::shared_ptr<::NanaBox::VirtualPMemView> m_VirtualPMem;
+        std::shared_ptr<::NanaBox::VirtualPciView> m_VirtualPci;
+        std::shared_ptr<::NanaBox::HostNatDhcpView> m_HostNatDhcp;
         std::shared_ptr<::NanaBox::HcsGuestServicesOptionsView> m_HcsGuestServices;
         bool m_GuestToolsRunning = false;
         bool m_GuestFilesystemHostRunning = false;
@@ -280,7 +289,10 @@ namespace winrt::NanaBox::implementation
         std::function<std::string(std::string const&)> m_GuestQuery;
         bool m_DiskOperationRunning = false;
         bool m_HostManagementRunning = false;
+        std::string m_HcnAdoptionId, m_HcnAdoptionProperties;
+        std::string m_HcnModifyId, m_HcnModifyKind, m_HcnModifyProperties;
         bool m_HcnResourceRunning = false;
+        std::string m_HcnLoadBalancerId, m_HcnLoadBalancerProperties;
         winrt::fire_and_forget RunHcnResourceOperation(winrt::hstring Action, std::string Arguments);
         bool m_VmmsRunning = false;
         winrt::fire_and_forget RunVmmsOperation(winrt::hstring Action, std::string Arguments);

@@ -1069,7 +1069,8 @@ nlohmann::json NanaBox::FromVirtualMachineConfiguration(
 {
     nlohmann::json Result;
 
-    Result["Version"] = Value.Version;
+    Result["Version"] = Value.VirtioSerialPorts.empty() && !Value.VirtualPMem.Configured && !Value.VirtualPci.Configured ? Value.Version : (std::max)(Value.Version, 8u);
+    if (!Value.VirtioSerialPorts.empty()) Result["VirtioSerialPorts"] = NanaBox::FromVirtioSerialPorts(Value.VirtioSerialPorts);
 
     Result["GuestType"] = NanaBox::FromGuestType(Value.GuestType);
 
@@ -1235,6 +1236,8 @@ nlohmann::json NanaBox::FromVirtualMachineConfiguration(
     if(Value.HasCheckpointSettings)Result["CheckpointSettings"]=NanaBox::SerializeCheckpointPolicy(Value.CheckpointSettings);
     if(Value.ComputeOptions.Configured)Result["HcsComputeOptions"]=NanaBox::FromHcsComputeOptions(Value.ComputeOptions);
     if(Value.GuestServices.Configured)Result["HcsGuestServices"]=NanaBox::FromHcsGuestServicesOptions(Value.GuestServices);
+    if (Value.VirtualPMem.Configured) Result["VirtualPMem"] = NanaBox::FromVirtualPMemConfiguration(Value.VirtualPMem);
+    if (Value.VirtualPci.Configured) Result["VirtualPci"] = NanaBox::FromVirtualPciConfiguration(Value.VirtualPci);
     if (Value.GuestFilesystemAccess.Enabled || !Value.GuestFilesystemAccess.ReadOnly ||
         !Value.GuestFilesystemAccess.Alias.empty() || !Value.GuestFilesystemAccess.AuthorizedUserSids.empty())
         Result["GuestFilesystemAccess"] = NanaBox::FromGuestFilesystemAccess(Value.GuestFilesystemAccess);
@@ -1283,6 +1286,11 @@ NanaBox::VirtualMachineConfiguration NanaBox::ToVirtualMachineConfiguration(
         Mile::Json::GetSubKey(Value, "Version")));
 
     Result.HcsIdentity = NanaBox::ParseHcsNamespaceConfiguration(Value);
+    if (Value.contains("VirtioSerialPorts"))
+    {
+        Result.VirtioSerialPorts = NanaBox::ToVirtioSerialPorts(Value.at("VirtioSerialPorts"));
+        if (!Result.VirtioSerialPorts.empty()) Result.Version = (std::max)(Result.Version, 8u);
+    }
 
     Result.GuestType = NanaBox::ToGuestType(
         Mile::Json::GetSubKey(Value, "GuestType"));
@@ -1447,6 +1455,10 @@ NanaBox::VirtualMachineConfiguration NanaBox::ToVirtualMachineConfiguration(
     {Result.HasCheckpointSettings=true;Result.CheckpointSettings=NanaBox::ParseCheckpointPolicy(Value.at("CheckpointSettings"));}
     if(Value.contains("HcsComputeOptions"))Result.ComputeOptions=NanaBox::ToHcsComputeOptions(Value.at("HcsComputeOptions"));
     if(Value.contains("HcsGuestServices"))Result.GuestServices=NanaBox::ToHcsGuestServicesOptions(Value.at("HcsGuestServices"));
+    if (Value.contains("VirtualPMem")) Result.VirtualPMem = NanaBox::ToVirtualPMemConfiguration(Value.at("VirtualPMem"));
+    if (Result.VirtualPMem.Configured) Result.Version = (std::max)(Result.Version, 8u);
+    if (Value.contains("VirtualPci")) Result.VirtualPci = NanaBox::ToVirtualPciConfiguration(Value.at("VirtualPci"));
+    if (Result.VirtualPci.Configured) Result.Version = (std::max)(Result.Version, 8u);
 
     for (nlohmann::json const& Plan9Share : Mile::Json::ToArray(
         Mile::Json::GetSubKey(Value, "Plan9Shares")))

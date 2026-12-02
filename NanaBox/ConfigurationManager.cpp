@@ -174,7 +174,7 @@ namespace
             {"virtualmachine/securitysettings", {"enabletpm", "isolation"}},
             {"virtualmachine/storageqos", {"iopsmaximum", "bandwidthmaximum"}},
             {"virtualmachine/devices", {"videomonitor", "enhancedmodevideo", "keyboard", "mouse", "comports",
-                "networkadapters", "scsi", "gpu", "gpupartition", "plan9", "virtualsmb"}}
+                "networkadapters", "scsi", "gpu", "gpupartition", "plan9", "virtualsmb", "virtioserial", "virtualpmem"}}
         };
         std::set<std::string> Seen;
         auto Reserved = Managed.find(LowerHcsKey(Path));
@@ -458,7 +458,11 @@ std::string NanaBox::MakeHcsConfiguration(
         if(LinuxDirect&&(Configuration.GuestType!=NanaBox::GuestType::Linux||Configuration.SecureBoot))
             throw std::invalid_argument("LinuxKernelDirect requires a Linux guest with UEFI secure boot disabled");
     }
+    NanaBox::ValidateVirtioSerialPorts(Configuration.VirtioSerialPorts);
+    NanaBox::RejectVirtualPciExpertSettings(Configuration.AdditionalHcsSettings);
+    (void)NanaBox::ValidateVirtualPci(Configuration.VirtualPci);
     auto Minor = Configuration.HcsSchemaMinor;
+    if (!Configuration.VirtioSerialPorts.empty()) Minor = (std::max)(Minor, 2u);
     Minor=(std::max)(Minor,NanaBox::RequiredHcsOptionsSchemaMinor(Configuration));
     if(LinuxDirect)Minor=(std::max)(Minor,2u);
     for (auto const& Share : Configuration.Plan9Shares)
@@ -713,6 +717,8 @@ std::string NanaBox::MakeHcsConfiguration(
                 Configuration.ComPorts.ComPort2);
         }
         Devices["ComPorts"] = ComPorts;
+        if (!Configuration.VirtioSerialPorts.empty()) Devices["VirtioSerial"] = NanaBox::MakeHcsVirtioSerial(Configuration.VirtioSerialPorts);
+        NanaBox::AppendHcsVirtualPci(Devices, Configuration.VirtualPci);
 
         if (!Configuration.NetworkAdapters.empty())
         {
@@ -732,6 +738,20 @@ std::string NanaBox::MakeHcsConfiguration(
 
         {
             auto Storage = Configuration;
+            if (Configuration.VirtualPMem.Configured)
+            {
+                auto pmem = NanaBox::FromVirtualPMemConfiguration(Configuration.VirtualPMem);
+                auto resolve = [](nlohmann::json& item)
+                {
+                    if (item.contains("HostPath")) item["HostPath"] = winrt::to_string(::GetAbsolutePath(winrt::to_hstring(item.at("HostPath").get<std::string>()).c_str()));
+                };
+                for (auto& entry : pmem["Devices"].items())
+                {
+                    auto& device = entry.value(); resolve(device);
+                    if (device.contains("Mappings")) for (auto& mapping : device["Mappings"].items()) resolve(mapping.value());
+                }
+                Devices["VirtualPMem"] = std::move(pmem);
+            }
             NanaBox::NormalizeScsiTopology(Storage);
             for (auto const& Controller : Storage.ScsiControllers)
                 Devices["Scsi"][Controller.Id]["Attachments"] = nlohmann::json::object();
@@ -1636,7 +1656,7 @@ NanaBox::VirtualMachineConfiguration NanaBox::DeserializeConfiguration(
     NanaBox::VirtualMachineConfiguration Result =
         NanaBox::ToVirtualMachineConfiguration(RootJson);
 
-    if (Result.Version < 1 || Result.Version > 7)
+    if (Result.Version < 1 || Result.Version > 8)
     {
         throw std::exception("Invalid Version");
     }
@@ -1653,6 +1673,7 @@ NanaBox::VirtualMachineConfiguration NanaBox::DeserializeConfiguration(
     if(Result.HasCheckpointSettings)
     {(void)NanaBox::SerializeCheckpointPolicy(Result.CheckpointSettings);Result.Version=(std::max)(Result.Version,5u);}
     (void)NanaBox::RequiredHcsOptionsSchemaMinor(Result);
+    if (Result.VirtualPMem.Configured || Result.VirtualPci.Configured) Result.Version = (std::max)(Result.Version, 8u);
     if(NanaBox::HasHcsConfigurationOptions(Result))Result.Version=(std::max)(Result.Version,5u);
 
     if (Result.MirroredBindCoordination && (!Result.MirroredNetworking || Result.GuestType != NanaBox::GuestType::Linux))
@@ -1692,10 +1713,15 @@ std::string NanaBox::SerializeConfiguration(
 
     auto Normalized = Configuration;
     Normalized.HcsIdentity.Validate();
-    if (Normalized.HcsIdentity.HasKernelId()) Normalized.Version = 6;
+    if (Normalized.HcsIdentity.HasKernelId()) Normalized.Version = (std::max)(Normalized.Version, 6u);
+    NanaBox::ValidateVirtioSerialPorts(Normalized.VirtioSerialPorts);
+    if (!Normalized.VirtioSerialPorts.empty()) Normalized.Version = (std::max)(Normalized.Version, 8u);
     if(Normalized.HasCheckpointSettings)
     {(void)NanaBox::SerializeCheckpointPolicy(Normalized.CheckpointSettings);Normalized.Version=(std::max)(Normalized.Version,5u);}
     (void)NanaBox::RequiredHcsOptionsSchemaMinor(Normalized);
+    if (Normalized.VirtualPMem.Configured || Normalized.VirtualPci.Configured) Normalized.Version = (std::max)(Normalized.Version, 8u);
+    (void)NanaBox::ValidateVirtualPci(Normalized.VirtualPci);
+    NanaBox::RejectVirtualPciExpertSettings(Normalized.AdditionalHcsSettings);
     if(NanaBox::HasHcsConfigurationOptions(Normalized))Normalized.Version=(std::max)(Normalized.Version,5u);
     for (auto const& Adapter : Normalized.NetworkAdapters)
     {

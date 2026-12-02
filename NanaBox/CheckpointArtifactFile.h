@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "CheckpointArtifactGraph.h"
+#include "CheckpointArtifactAncestorAcl.h"
 #include "RuntimeStorageTrust.h"
 #include "Utils.h"
 #include <sddl.h>
@@ -69,7 +70,7 @@ namespace NanaBox::CheckpointArtifacts
     }
     inline bool Below(std::wstring const& path,std::wstring const& root)
     {return path.size()>root.size()&&path[root.size()]==L'\\'&&!::_wcsnicmp(path.c_str(),root.c_str(),root.size());}
-    inline std::vector<winrt::handle> PinAncestors(std::filesystem::path path)
+    inline std::vector<winrt::handle> PinAncestors(std::filesystem::path path,bool creatingLeaf=false)
     {
         std::vector<winrt::handle> result;
         for(auto directory=path.parent_path();!directory.empty();)
@@ -86,16 +87,7 @@ namespace NanaBox::CheckpointArtifacts
             struct Sid{PSID Value;~Sid(){::LocalFree(Value);}} installerOwner{installer};
             auto trusted=[&](PSID value){return Trusted(value)||(value&&::EqualSid(value,installer));};
             if(!trusted(owner)||!acl||!::IsValidAcl(acl))throw winrt::hresult_access_denied(L"Checkpoint artifact ancestor ownership changed.");
-            constexpr DWORD mutation=DELETE|WRITE_DAC|WRITE_OWNER|FILE_DELETE_CHILD|FILE_WRITE_ATTRIBUTES|FILE_WRITE_EA;
-            for(DWORD index=0;index<acl->AceCount;++index)
-            {
-                void* raw=nullptr;winrt::check_bool(::GetAce(acl,index,&raw));auto header=static_cast<ACE_HEADER*>(raw);
-                if(header->AceFlags&INHERIT_ONLY_ACE)continue;if(header->AceType==ACCESS_DENIED_ACE_TYPE)continue;
-                if(header->AceType!=ACCESS_ALLOWED_ACE_TYPE)throw winrt::hresult_access_denied();
-                auto allowed=static_cast<ACCESS_ALLOWED_ACE*>(raw);auto mask=allowed->Mask;
-                GENERIC_MAPPING mapping{FILE_GENERIC_READ,FILE_GENERIC_WRITE,FILE_GENERIC_EXECUTE,FILE_ALL_ACCESS};::MapGenericMask(&mask,&mapping);
-                if((mask&mutation)&&!trusted(&allowed->SidStart))throw winrt::hresult_access_denied(L"Checkpoint artifact ancestor permits untrusted replacement.");
-            }
+            RequireAncestorAclSafe(acl,creatingLeaf,directory==path.parent_path(),installer);
             result.push_back(std::move(file));if(result.size()>128)throw winrt::hresult_invalid_argument();
             auto parent=directory.parent_path();if(parent==directory)break;directory=std::move(parent);
         }

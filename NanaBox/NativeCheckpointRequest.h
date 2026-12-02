@@ -11,11 +11,11 @@
 
 namespace NanaBox
 {
-    enum class NativeCheckpointAction { List, Create, Restore, DeleteCurrentLeaf, DeleteGraph, Recover,InspectProcessorRequirements };
+    enum class NativeCheckpointAction { List, Create, Restore, DeleteCurrentLeaf, DeleteGraph, Recover,InspectPendingProductionSave,ReconcilePendingProductionSave,InspectProcessorRequirements };
     struct NativeCheckpointRequest
     {
         NativeCheckpointAction Action=NativeCheckpointAction::List;
-        std::string Id,Name;
+        std::string Id,Name,ExpectedRuntimeEpoch;
         std::uint64_t ExpectedRevision=0;
         CheckpointPolicy Policy;
         std::uint32_t Offset=0,PageTimeoutMilliseconds=5000;
@@ -86,6 +86,12 @@ namespace NanaBox
                 result.Id=CanonicalNativeCheckpointId(value.at("Id").get<std::string>());
                 if(value.contains("IncludeDescendants"))
                 {if(!value.at("IncludeDescendants").is_boolean())throw std::invalid_argument("Checkpoint subtree selection must be Boolean");result.IncludeDescendants=value.at("IncludeDescendants").get<bool>();}
+            }
+            else if(action=="InspectPendingProductionSave"||action=="ReconcilePendingProductionSave")
+            {
+                result.Action=action=="InspectPendingProductionSave"?NativeCheckpointAction::InspectPendingProductionSave:NativeCheckpointAction::ReconcilePendingProductionSave;
+                allowed.emplace("ExpectedRuntimeEpoch");
+                result.ExpectedRuntimeEpoch=CanonicalNativeCheckpointId(value.at("ExpectedRuntimeEpoch").get<std::string>());
             }
             else if(action=="Recover")result.Action=NativeCheckpointAction::Recover;
             else if(action=="ProcessorRequirements")

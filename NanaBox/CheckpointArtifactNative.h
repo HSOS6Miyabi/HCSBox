@@ -95,11 +95,12 @@ namespace NanaBox
         }
     }
     inline CheckpointCatalogSnapshot PublishCheckpointArtifactOperation(std::wstring const& configuration,CheckpointCatalogStore const& store,
-        CheckpointCatalogSnapshot const& catalog,CheckpointCatalogSnapshot const& operation,nlohmann::json next)
+        CheckpointCatalogSnapshot const& catalog,CheckpointCatalogSnapshot const& operation,nlohmann::json next,bool retainContinuationFence=false)
     {
         // Called with VM ownership held. No path from this global critical
         // section acquires VM ownership; catalog acquisition is always last.
         CheckpointArtifactStore::Guard guard;auto published=store.PublishOperation(catalog,operation,std::move(next));
+        if(retainContinuationFence)return published;
         store.CompleteOperation(operation);if(!CompleteCheckpointArtifactPublication(configuration,operation))published.Value["ArtifactMaintenancePending"]=true;return published;
     }
 }

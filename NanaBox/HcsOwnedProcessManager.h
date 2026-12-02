@@ -41,7 +41,7 @@ namespace NanaBox::HcsWorkflows
             Api* Functions=nullptr;HCS_PROCESS Handle=nullptr;DWORD Pid=0;
             std::string Id,RequestId; nlohmann::json Launch,Exit=nullptr;
             std::unique_ptr<Operation> Creation,Control;ProcessStreams Streams;
-            HRESULT CreationStatus=E_PENDING,ControlStatus=S_OK;bool Ready=false,Released=false,Exited=false;
+            HRESULT CreationStatus=E_PENDING,StreamStatus=E_PENDING,ControlStatus=S_OK;bool Created=false,Ready=false,Released=false,Exited=false;
             ~Session(){Streams.Stop();Control.reset();Creation.reset();if(Handle)Functions->Close(Handle);}
         };
         HCS_SYSTEM System=nullptr;std::string Runtime;bool Linux=false;
@@ -64,7 +64,7 @@ namespace NanaBox::HcsWorkflows
         {for(auto handle:{information.StdInput,information.StdOutput,information.StdError})if(handle&&handle!=INVALID_HANDLE_VALUE)::CloseHandle(handle);information={};}
         void Poll(Session& session)
         {
-            if(session.Creation&&!session.Ready)
+            if(session.Creation&&!session.Created)
             {
                 Document document;HCS_PROCESS_INFORMATION information{};
                 auto status=session.Creation->WaitProcess(0,information,document);
@@ -72,8 +72,10 @@ namespace NanaBox::HcsWorkflows
                 session.CreationStatus=status;
                 if(SUCCEEDED(status))
                 {
-                    session.Pid=information.ProcessId;
-                    try{session.Streams.Adopt(information);session.Ready=true;}catch(...){CloseInformation(information);session.Creation.reset();throw;}
+                    // Ownership survives host stdio setup failure on this exact handle.
+                    session.Pid=information.ProcessId;session.Created=true;
+                    try{session.Streams.Adopt(information);session.Ready=true;session.StreamStatus=S_OK;}
+                    catch(...){session.StreamStatus=winrt::to_hresult();}
                 }
                 CloseInformation(information);session.Creation.reset();
             }
@@ -83,7 +85,7 @@ namespace NanaBox::HcsWorkflows
                 if(status!=HRESULT_FROM_WIN32(ERROR_TIMEOUT)&&status!=static_cast<HRESULT>(0x80370117)&&status!=static_cast<HRESULT>(0x80370118))
                 {session.ControlStatus=status;session.Control.reset();}
             }
-            if(session.Ready&&!session.Exited)
+            if(session.Created&&session.Handle&&!session.Released&&!session.Exited)
             {
                 Document document;auto status=Functions.WaitExit(session.Handle,0,document.put());
                 if(SUCCEEDED(status)){session.Exited=true;session.Exit=document.Parse();}
@@ -91,8 +93,8 @@ namespace NanaBox::HcsWorkflows
         }
         nlohmann::json Summary(Session& session)
         {
-            Poll(session);return {{"SessionId",session.Id},{"RequestId",session.RequestId},{"ProcessId",session.Ready?nlohmann::json(session.Pid):nlohmann::json(nullptr)},
-                {"Ready",session.Ready},{"Starting",session.Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session.CreationStatus)},
+            Poll(session);return {{"SessionId",session.Id},{"RequestId",session.RequestId},{"ProcessId",session.Created?nlohmann::json(session.Pid):nlohmann::json(nullptr)},
+                {"Created",session.Created},{"Ready",session.Ready},{"StreamStatus",static_cast<std::int32_t>(session.StreamStatus)},{"Starting",session.Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session.CreationStatus)},
                 {"ControlPending",session.Control!=nullptr},{"ControlStatus",static_cast<std::int32_t>(session.ControlStatus)},
                 {"Released",session.Released},{"Exited",session.Exited},{"Exit",session.Exit},
                 {"CreationOperation",session.Creation?session.Creation->Inspect():nlohmann::json(nullptr)},
@@ -160,8 +162,8 @@ namespace NanaBox::HcsWorkflows
                 result["Offset"]=request.Offset;result["NextOffset"]=end;result["Complete"]=end==inventory.size();result["Sessions"]=nlohmann::json::array();
                 for(auto& [id,session]:Sessions)
                 {
-                    Poll(*session);result["Sessions"].push_back({{"SessionId",id},{"ProcessId",session->Ready?nlohmann::json(session->Pid):nlohmann::json(nullptr)},
-                        {"Ready",session->Ready},{"Starting",session->Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session->CreationStatus)},
+                    Poll(*session);result["Sessions"].push_back({{"SessionId",id},{"ProcessId",session->Created?nlohmann::json(session->Pid):nlohmann::json(nullptr)},
+                        {"Created",session->Created},{"Ready",session->Ready},{"StreamStatus",static_cast<std::int32_t>(session->StreamStatus)},{"Starting",session->Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session->CreationStatus)},
                         {"Released",session->Released},{"Exited",session->Exited},{"ControlPending",session->Control!=nullptr}});
                 }
                 return result;
@@ -195,7 +197,9 @@ namespace NanaBox::HcsWorkflows
                 session.Streams.Stop();if(session.Handle){Functions.Close(session.Handle);session.Handle=nullptr;}session.Released=true;session.Ready=false;
                 result["Session"]=Summary(session);return result;
             }
-            if(!session.Ready||session.Released||session.Exited)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+            if(!session.Created||!session.Handle||session.Released||session.Exited)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+            if(!session.Ready&&(request.Action==ProcessAction::Write||request.Action==ProcessAction::CloseInput||request.Action==ProcessAction::Resize))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE),L"The process was created, but its host streams are unavailable. Inspect, signal, or terminate the owned session.");
             if(request.Action==ProcessAction::Write){result["Input"]=session.Streams.Write(request.Data,request.InputOffset);return result;}
             if(request.Action==ProcessAction::CloseInput){session.Streams.CloseInput();return result;}
             if(session.Control)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The prior process operation is still pending; refresh its status.");

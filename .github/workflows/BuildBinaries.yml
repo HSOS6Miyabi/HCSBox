@@ -1,4 +1,4 @@
-﻿name: Build Binaries
+name: Build Binaries
 
 on:
   workflow_dispatch:
@@ -23,6 +23,75 @@ jobs:
       run: python -m pip install 'jsonschema>=4.17,<5'
     - name: Test configuration schema constraints
       run: python Tests/ConfigurationSchemaTests.py
+
+  production-helper-tests:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: 1
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        submodules: 'recursive'
+    - uses: microsoft/setup-msbuild@v3
+    - name: Restore production helper dependencies
+      shell: pwsh
+      run: |
+        msbuild NanaBox\NanaBox.vcxproj /t:Restore /p:Configuration=Release /p:Platform=x64
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Test GPU production helpers
+      shell: pwsh
+      run: |
+        & .\Tests\GpuLinuxElfMetadata.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GpuLinuxElfMetadata')
+        & .\Tests\GpuLinuxExportFilter.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GpuLinuxExportFilter')
+        & .\Tests\GpuDriverInventoryCim.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GpuDriverInventoryCim')
+        & .\Tests\GpuDriverInventoryWmi.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GpuDriverInventoryWmi')
+    - name: Test host network recovery mocks with PowerShell 7
+      shell: pwsh
+      run: |
+        pwsh -NoProfile -File .\Tests\HostNetworkRecoveryMocks.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Test host network recovery mocks with Windows PowerShell
+      shell: pwsh
+      run: |
+        powershell -NoProfile -File .\Tests\HostNetworkRecoveryMocks.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Test workspace launch admission
+      shell: pwsh
+      run: .\Tests\WorkspaceLaunchAdmission.Tests.ps1
+    - name: Test configuration compatibility production parser
+      shell: pwsh
+      run: .\Tests\ConfigurationVersionCompatibilityParser.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ConfigurationVersionCompatibilityParser')
+    - name: Test HCN load balancer production helper
+      shell: pwsh
+      run: .\Tests\HcnLoadBalancerSettings.Tests.ps1
+    - name: Test failed production save cleanup template
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\FailedProductionSaveCleanup.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'FailedProductionSaveCleanup')
+    - name: Compile host NAT DHCP lifecycle and check static guards
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\HostNatDhcpLifecycle.Tests.ps1
+    - name: Test checkpoint artifact ancestor ACL guard
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\CheckpointArtifactAncestorAcl.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CheckpointArtifactAncestorAcl')
+    - name: Test host NAT DHCP protocol fixture
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\HostNatDhcpProtocol.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HostNatDhcpProtocol')
+    - name: Test atomic rename client fixture
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\AtomicRenameClientFixture.Tests.ps1
+    - name: Test checkpoint capability and runtime lifecycle helpers
+      shell: pwsh
+      run: |
+        & .\Tests\NativeCheckpointStateCapability.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'NativeCheckpointStateCapability')
+        & .\Tests\RuntimeLifecycleSynthetic.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'RuntimeLifecycleSynthetic')
 
   build:
     runs-on: windows-latest

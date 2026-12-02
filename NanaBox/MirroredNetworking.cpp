@@ -2006,10 +2006,10 @@ nlohmann::json NanaBox::RequestGuestGpuMaintenance(winrt::guid const& runtime,st
         allowed={"Offset"};if(settings.contains("Offset"))
         {auto const& offset=settings.at("Offset");if(!offset.is_number_integer()||(!offset.is_number_unsigned()&&offset.get<std::int64_t>()<0)||offset.get<std::uint64_t>()>4096)throw winrt::hresult_invalid_argument();}
     }
-    else if(action=="Verify"||action=="Recover"||action=="Deactivate"||action=="Rollback"||action=="RetireProjection")
+    else if(action=="Verify"||action=="Census"||action=="Recover"||action=="Deactivate"||action=="Rollback"||action=="RetireProjection")
     {
         auto boot=settings.at("ExpectedBootId").get<std::string>();if(CanonicalNativeCheckpointId(boot)!=boot)throw winrt::hresult_invalid_argument();
-        if(action=="Verify")
+        if(action=="Verify"||action=="Census")
         {
             allowed={"ExpectedBootId","PackageId","ManifestRevision"};auto id=settings.at("PackageId").get<std::string>(),revision=settings.at("ManifestRevision").get<std::string>();
             if(id.size()!=32||id.find_first_not_of("0123456789abcdef")!=id.npos||revision.size()!=64||revision.find_first_not_of("0123456789abcdef")!=revision.npos)throw winrt::hresult_invalid_argument();

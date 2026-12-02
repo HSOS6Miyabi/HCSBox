@@ -47,6 +47,11 @@ namespace NanaBox
         // Extend before live attachment; old references remain until HCS proves
         // the exact owner absent, so failed/partial detach cannot release data.
         void ExtendReferences(std::string const& lease,std::vector<CheckpointArtifactReference> const& files);
+        // Internal production-save cleanup only: verify the current process's
+        // exact active runtime lease before deleting its failed output, then
+        // remove only that proven-deleted identity. Other references stay put.
+        void UpdateFailedSaveReference(std::string const& lease,std::string const& expectedRuntimeEpoch,
+            std::string const& backingIdentity,bool release,bool allowAlreadyReleased=false);
         void ReleaseStoppedReferences(std::string const& lease);
         void RegisterExternalDisk(std::wstring const& disk);
         void RegisterDirectoryExposure(std::wstring const& directory);

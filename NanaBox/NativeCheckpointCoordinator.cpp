@@ -148,7 +148,8 @@ nlohmann::json NanaBox::NativeCheckpointCoordinator::List()const
 
 NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureStopped(
     std::string const& name,CheckpointPolicy const& policy,NativeCheckpointConsistency consistency,std::optional<std::uint64_t> revision,
-    std::optional<std::string> expectedConfigurationContent)
+    std::optional<std::string> expectedConfigurationContent,std::string const& continuationOperationId,
+    std::function<void()> const& checkDeadline)
 {
     (void)SerializeCheckpointPolicy(policy);
     if(!policy.Enabled||name.empty()||name.size()>4096||name.find('\0')!=std::string::npos)throw winrt::hresult_invalid_argument();
@@ -159,7 +160,15 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureSto
     CheckpointArtifactRegistry().EnrollConfiguration(ConfigurationPath,CheckpointArtifactWorkingDirectory());
     if(::ReadAllTextFromUtf8TextFile(ConfigurationPath)!=expected)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The configuration changed while acquiring checkpoint ownership.");
-    EnsureNoPending(Store);ValidateStorage(original);
+    auto continuation=Store.ReadOperation();
+    if(continuationOperationId.empty())EnsureNoPending(Store);
+    else
+    {
+        if(!continuation.Exists||policy.Mode!=CheckpointMode::Production||consistency!=NativeCheckpointConsistency::GuestQuiesced||original.SaveStateFile.empty())
+            throw winrt::hresult_illegal_method_call(L"The production continuation journal does not prove this saved, guest-quiesced cut.");
+        RequireNativeProductionContinuationJournal(continuation.Value,continuationOperationId,expected);
+    }
+    ValidateStorage(original);if(checkDeadline)checkDeadline();
     if(consistency==NativeCheckpointConsistency::SavedExecutionState&&
         (policy.Mode!=CheckpointMode::Standard||original.SaveStateFile.empty()))
         throw winrt::hresult_invalid_argument(L"Standard running capture requires a saved execution state.");
@@ -168,19 +177,22 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureSto
     auto catalog=Store.Read();
     if(revision&&catalog.Value.at("Revision").get<std::uint64_t>()!=*revision)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The checkpoint catalog changed; refresh before continuing.");
-    auto id=Guid();
+    auto id=continuationOperationId.empty()?Guid():continuation.Value.at("Payload").at("CheckpointId").get<std::string>();
     Json payload={{"CheckpointId",id},{"OriginalConfiguration",Json::parse(expected)},{"ExpectedConfigurationContent",expected},
         {"Consistency",consistency==NativeCheckpointConsistency::Offline?"Offline":consistency==NativeCheckpointConsistency::SavedExecutionState?"SavedExecutionState":"GuestQuiesced"},
         {"CreatedDisks",Json::array()},{"ArtifactReferenceProtocol",1}};
     CheckpointStorageLocation storage(ConfigurationPath,policy.Location,Store.Directory());
-    auto operation=Store.BeginOperation(catalog,"Create",payload);
+    if(!continuationOperationId.empty())payload=continuation.Value.at("Payload");
+    auto operation=continuationOperationId.empty()?Store.BeginOperation(catalog,"Create",payload):continuation;
     Directory directory(storage.Path+L"\\Capture-"+winrt::to_hstring(id).c_str());
     auto frozen=original,next=original;
     auto operationId=operation.Value.at("Id").get<std::string>();CheckpointArtifactRegistry artifacts;
     try
     {
     frozen.GuestStateFile=CopyState(original.GuestStateFile,directory,L"Guest.vmgs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::GuestState);
+    if(checkDeadline)checkDeadline();
     frozen.RuntimeStateFile=CopyState(original.RuntimeStateFile,directory,L"Runtime.vmrs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::RuntimeState);
+    if(checkDeadline)checkDeadline();
     // A production cut may use temporary RAM solely to continue the original
     // running guest. Its retained checkpoint configuration never contains RAM.
     // The active next configuration keeps the temporary source until Start()
@@ -188,11 +200,12 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureSto
     frozen.SaveStateFile=policy.Mode==CheckpointMode::Production?std::string():CopyState(original.SaveStateFile,directory,L"Memory.vmrs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::MemoryState);
     }
     catch(winrt::hresult_error const& error)
-    {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
+    {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_DISK_QUOTA_EXCEEDED))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
     Json disks=Json::array();
     for(std::size_t i=0;i<original.ScsiDevices.size();++i)
     {
         auto const& device=original.ScsiDevices[i];if(device.Type!=ScsiDeviceType::VirtualDisk)continue;
+        if(checkDeadline)checkDeadline();
         auto parent=Absolute(device.Path);auto information=QueryCheckpointDisk(parent);
         auto child=directory.File(L"Current-"+std::to_wstring(i)+(information.StorageType==VIRTUAL_STORAGE_TYPE_DEVICE_VHD?L".vhd":L".vhdx"));
         Json intent={{"ControllerId",device.ControllerId},{"Location",device.Location},{"Parent",winrt::to_string(parent)},
@@ -205,21 +218,28 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureSto
             auto created=CreateCheckpointDiskChild(parent,child,true);(void)AcknowledgeNativeCheckpointFile(artifacts,creation,child,created.BackingIdentity);intent["ChildInfo"]=DiskInfo(created);
         }
         catch(winrt::hresult_error const& error)
-        {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
+        {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_DISK_QUOTA_EXCEEDED))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
         payload["CreatedDisks"].back()=intent;operation=Store.AdvanceOperation(operation,"DisksCreated",payload);
         frozen.ScsiDevices[i].Path=winrt::to_string(parent);next.ScsiDevices[i].Path=winrt::to_string(child);disks.push_back(intent);
     }
     auto record=Json{{"Id",id},{"ParentId",catalog.Value.value("CurrentParentId",std::string())},{"Name",name},{"CreatedUtc",Time()},
         {"Mode",CheckpointModeName(policy.Mode)},{"Automatic",policy.Automatic},{"Consistency",payload.at("Consistency")},
         {"Configuration",Json::parse(SerializeConfiguration(frozen))},{"StateCapture",NativeCheckpointStateCaptureWitness(frozen)},{"Disks",disks}};
+    if(!continuationOperationId.empty())
+    {
+        record["CaptureMethod"]="SavedContinuation";record["PausedCutConfirmed"]=true;
+        record["SourceRuntimeEpoch"]=payload.at("SourceRuntimeEpoch");
+        record["SourceRuntimeGeneration"]=payload.at("SourceRuntimeGeneration");
+    }
     payload["NextConfiguration"]=Json::parse(SerializeConfiguration(next));payload["Checkpoint"]=record;
+    if(checkDeadline)checkDeadline();
     operation=Store.AdvanceOperation(operation,"PublishingConfiguration",payload);
     CheckpointArtifactStore::Guard publication;
     CheckpointMaintenance::RequireConfigurationAllowed(frozen,CheckpointArtifactWorkingDirectory());
     PublishConfiguration(ConfigurationPath,expected,next);
     operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
     auto updated=catalog.Value;updated["Checkpoints"].push_back(record);updated["CurrentParentId"]=id;updated["ActiveDisks"]=disks;
-    auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated));
+    auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated),!continuationOperationId.empty());
     return {id,published.Value,std::move(next)};
 }
 
@@ -336,7 +356,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
     next.SaveStateFile=CopyState(frozen.SaveStateFile,directory,L"Memory.vmrs",ConfigurationPath,operationId,storage.Path,CheckpointArtifactKind::MemoryState);
     }
     catch(winrt::hresult_error const& error)
-    {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
+    {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_DISK_QUOTA_EXCEEDED))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
     for(auto const& disk:record.at("Disks"))
     {
         auto parent=disk.at("Parent").get<std::string>();VerifyDisk(parent,disk.at("ParentInfo"));bool found=false;
@@ -356,7 +376,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
                 auto binding=disk;binding["Child"]=device.Path;binding["ChildInfo"]=DiskInfo(created);active.push_back(binding);found=true;break;
             }
             catch(winrt::hresult_error const& error)
-            {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
+            {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_DISK_QUOTA_EXCEEDED))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
         }
         if(!found)throw winrt::hresult_access_denied(L"Checkpoint disk address is missing from its saved configuration.");
     }
@@ -398,6 +418,9 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The checkpoint catalog changed; refresh before continuing.");
     if(!operation.Exists)return {"",catalog.Value,std::move(current)};
     auto payload=operation.Value.at("Payload");auto id=payload.at("CheckpointId").get<std::string>();
+    if(payload.value("ContinuationCapture",false)&&!expectedCaptureConfigurationContent)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_RECOVERY_FAILURE),
+            L"This production operation owns a saved guest freeze lease. The current process has no proof that it owns the original thaw token. Its journal and continuation RAM were retained; automatic recovery cannot report success.");
     auto kind=operation.Value.at("Kind").get<std::string>();
     if(kind=="Consolidate")return RecoverNativeCheckpointConsolidationStopped(ConfigurationPath,revision);
     if(kind=="RemoveGraph")return RecoverNativeCheckpointGraphStopped(ConfigurationPath,
@@ -442,7 +465,9 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         }
     }
     if(catalog.Value.value("LastOperationId",std::string())==operation.Value.at("Id").get<std::string>())
-    {CheckpointArtifactStore::Guard publication;Store.CompleteOperation(operation);CompleteCheckpointArtifactPublication(ConfigurationPath,operation);return {id,catalog.Value,std::move(current)};}
+    {CheckpointArtifactStore::Guard publication;
+        if(!payload.value("ContinuationCapture",false)){Store.CompleteOperation(operation);CompleteCheckpointArtifactPublication(ConfigurationPath,operation);}
+        return {id,catalog.Value,std::move(current)};}
     auto updated=catalog.Value;
     if(kind=="Delete")
         throw winrt::hresult_not_implemented(
@@ -476,6 +501,6 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
     if(content!=std::string("\xEF\xBB\xBF")+SerializeConfiguration(next))PublishConfiguration(ConfigurationPath,content,next);
     else RequireCheckpointConfigurationPublication(ConfigurationPath,next,CheckpointArtifactWorkingDirectory());
     operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
-    auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated));
+    auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated),payload.value("ContinuationCapture",false));
     return {id,published.Value,std::move(next)};
 }

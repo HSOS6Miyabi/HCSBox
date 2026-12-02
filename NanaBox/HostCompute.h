@@ -18,6 +18,7 @@
 #endif
 
 #include <Windows.h>
+#include <functional>
 #include <computecore.h>
 #include <computenetwork.h>
 #include <cstdint>
@@ -135,7 +136,7 @@ namespace NanaBox
 
         void Shutdown();
 
-        void Terminate();
+        void Terminate(std::function<void()> Accepted = {});
 
         void Pause(
             winrt::hstring const& Options = winrt::hstring());
@@ -229,7 +230,9 @@ namespace NanaBox
     };
 
     std::vector<HostGpuInfo> EnumeratePartitionableGpus();
-    winrt::hstring EnumerateGpuDriverMappings(std::vector<std::string> const& Selected, bool All);
+    enum class GpuDriverInventoryTarget { Windows, Linux };
+    winrt::hstring EnumerateGpuDriverMappings(std::vector<std::string> const& Selected, bool All,
+        GpuDriverInventoryTarget Target = GpuDriverInventoryTarget::Windows);
     std::vector<HostNetworkInfo> EnumerateHostNetworks();
     HostNetworkInfo QueryHostNetwork(winrt::guid const& Id);
     winrt::hstring BuildManagedNetworkSettings(winrt::hstring const& Name, bool Firewall,
@@ -237,6 +240,8 @@ namespace NanaBox
     void CreateManagedNetwork(winrt::hstring const& Name, bool Firewall,
         winrt::hstring const& CustomSettings);
     void DeleteManagedNetwork(winrt::guid const& Id);
+    std::string QueryVirtualPciHostAssignableDevices(std::vector<std::string> const& Paths);
+
     winrt::hstring RunHostManagement(winrt::hstring const& Action, winrt::hstring const& Arguments);
     bool HostManagementSelfTest();
     void ConfigureOwnedEndpointPort(winrt::guid const& EndpointId, std::string const& Owner,

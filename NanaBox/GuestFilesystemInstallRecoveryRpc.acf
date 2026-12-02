@@ -1,0 +1,4 @@
+interface NanaBoxGuestInstallRecoveryRpc
+{
+    [async] MaintainInstall();
+}

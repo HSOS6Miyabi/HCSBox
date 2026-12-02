@@ -1278,4 +1278,16 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="VmmsCompatibilityHelp" xml:space="preserve"><value>更改兼容性前请关闭虚拟机。迁移兼容性限制呈现的处理器功能；旧系统兼容性用于支持旧版客户机。</value></data>
   <data name="VmmsCompatibilityPartial" xml:space="preserve"><value>更改兼容性前请关闭虚拟机。禁用的选项表示主机不支持或无法读取，其值将保持不变。</value></data>
   <data name="VmmsSmartPagingHelp" xml:space="preserve"><value>请选择现有的本地文件夹。使用动态内存的虚拟机重启且物理内存不足时，Hyper-V 临时使用智能分页。</value></data>
+  <data name="HcnLoadBalancerInspectFirst" xml:space="preserve"><value>请先检查此负载均衡器。引导式修改需要 HNS 15.4 或更新版本，以及可用的受管端点。</value></data>
+  <data name="HcnLoadBalancerReplaceConfirm" xml:space="preserve"><value>替换此负载均衡器的设置？引导式编辑保留其他前端、映射、标志和源 VIP；所选端点将替换全部后端成员。专家设置替换所提供的完整配置。修改后将读回实际属性。</value></data>
+  <data name="HcnLoadBalancerEditNote.Text" xml:space="preserve"><value>修改前请先检查。表单编辑首个前端和映射，并保留其他条目、标志和源 VIP。所选端点将替换后端成员。修改需要 HNS 15.4 或更新版本。</value></data>
+  <data name="HcnAdoptionNote.Text" xml:space="preserve"><value>此网络没有 NanaBox 所有权记录。仅当它由你使用旧版 NanaBox 创建时才能接管。接管后可修改和删除，需要管理员权限。系统及其他软件的网络保持只读。</value></data>
+  <data name="HcnAdoptButton.Content" xml:space="preserve"><value>接管我用旧版 NanaBox 创建的网络…</value></data>
+  <data name="HcnAdoptConfirm" xml:space="preserve"><value>此网络是否由你使用旧版 NanaBox 创建？请仅在确认来源属于你时接管。NanaBox 将记录所有权并允许修改和删除，需要管理员权限。如果网络属性在检查后发生变化，将拒绝接管，请重新检查。</value></data>
+  <data name="HcnAdoptInspectFirst" xml:space="preserve"><value>请重新检查当前选中的、符合接管条件的旧版 NanaBox 网络，然后再接管。</value></data>
+  <data name="GuestFilesystemInspectInstall" xml:space="preserve"><value>检查未完成安装</value></data>
+  <data name="GuestFilesystemRecoverInstall" xml:space="preserve"><value>恢复未完成安装</value></data>
+  <data name="GuestFilesystemAbortInstall" xml:space="preserve"><value>中止未完成安装</value></data>
+  <data name="GuestFilesystemRecoverInstallConfirm" xml:space="preserve"><value>是否恢复受保护的原待安装包？其他程序的登录启动项和网络提供程序注册会保留。尚未解决的冲突会继续保留待安装状态。</value></data>
+  <data name="GuestFilesystemAbortInstallConfirm" xml:space="preserve"><value>是否恢复已保存的安装基线？中止操作要求完整的受保护恢复记录及精确归属检查。缺少基线的历史操作、其他程序注册项和未知变更会保留待处理日志。</value></data>
 </root>

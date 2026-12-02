@@ -17,6 +17,12 @@ struct LinuxProjectionTestAccess
     {return std::unique_ptr<Store>(new Store(Fd(::fcntl(root,F_DUPFD_CLOEXEC,3)),Fd(::fcntl(packages,F_DUPFD_CLOEXEC,3))));}
     static void ProjectAt(Store& store,std::string const& id,int root){store.ProjectAt(id,root);}
     static void RetireProjectionAt(Store& store,std::string const& id,int root){store.RetireProjectionAt(id,root);}
+    static void SetActive(Store& store,std::string const& id)
+    {Store::Atomic(store.Directory.Value,"active.json",nlohmann::json{{"Version",1},{"PackageId",id}}.dump()+"\n");}
+    static void SetPending(Store& store)
+    {Store::Atomic(store.Directory.Value,"journal.json","{}\n");}
+    static void ClearPending(Store& store)
+    {if(::unlinkat(store.Directory.Value,"journal.json",0))throw std::runtime_error("clear fixture journal failed");}
     static nlohmann::json Receipt(Store& store,std::string const& id)
     {auto package=Store::Child(store.Packages.Value,id);return nlohmann::json::parse(Store::Read(package.Value,"projection.json"));}
     static void WriteReceipt(Store& store,std::string const& id,nlohmann::json const& receipt)
@@ -118,6 +124,28 @@ namespace
         f.Retire(PackageA);Check(!Fs::exists(output)&&!Fs::exists(f.Package(PackageA)/"projection.json"),"retirement removes only receipt-owned link and commits receipt removal");
         Check(Fs::exists(f.Package(PackageA)/"linux/drivers/vendor/a.ko"),"retirement leaves authenticated package files intact");
     }
+    void TestActiveAndPendingRetirementFailClosed()
+    {
+        Fixture f;auto content=Elf(GuestMachine()=="aarch64"?183:62);
+        f.AddPackage(PackageA,{{"linux/drivers/vendor/owned.ko",content}});f.Project(PackageA);
+        auto output=f.Output("vendor/owned.ko"),receipt=f.Package(PackageA)/"projection.json";
+        auto identity=Identity(output);auto receiptBefore=f.Receipt(PackageA).dump();
+        NanaBox::GpuDeployment::LinuxProjectionTestAccess::SetActive(*f.Store,PackageA);
+        Check(Rejects([&]{f.Retire(PackageA);}),"active package generation cannot retire its owned projection");
+        Check(Fs::is_symlink(output)&&Identity(output).Inode==identity.Inode&&f.Receipt(PackageA).dump()==receiptBefore,
+            "active-generation guard preserves exact owned link identity and durable receipt");
+
+        NanaBox::GpuDeployment::LinuxProjectionTestAccess::SetActive(*f.Store,PackageB);
+        NanaBox::GpuDeployment::LinuxProjectionTestAccess::SetPending(*f.Store);
+        Check(Rejects([&]{f.Retire(PackageA);}),"pending registration journal blocks inactive projection retirement");
+        Check(Fs::is_symlink(output)&&Identity(output).Inode==identity.Inode&&f.Receipt(PackageA).dump()==receiptBefore,
+            "pending-journal guard fails closed without changing the link, receipt or package");
+
+        NanaBox::GpuDeployment::LinuxProjectionTestAccess::ClearPending(*f.Store);
+        f.Retire(PackageA);
+        Check(!Fs::exists(output)&&!Fs::exists(receipt)&&Fs::exists(f.Package(PackageA)/"linux/drivers/vendor/owned.ko"),
+            "inactive generation retires only its receipt-owned projection and retains package payload");
+    }
     void TestForeignAndCrossPackageNoOverwrite()
     {
         auto contentA=Elf(GuestMachine()=="aarch64"?183:62),contentB=contentA;contentB[30]='B';
@@ -197,7 +225,7 @@ int main()
 {
     try
     {
-        TestProjectReceiptRecoveryRetire();TestForeignAndCrossPackageNoOverwrite();
+        TestProjectReceiptRecoveryRetire();TestActiveAndPendingRetirementFailClosed();TestForeignAndCrossPackageNoOverwrite();
         TestPartialRecoveryAndWrongHash();TestIdentityRollbackAndParentReplacement();
     }
     catch(std::exception const& error){++Failures;std::cerr<<"UNCAUGHT: "<<error.what()<<'\n';}

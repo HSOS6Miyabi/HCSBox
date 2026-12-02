@@ -51,6 +51,16 @@ namespace NanaBox
             if(TokenValue.empty())throw std::logic_error("There is no confirmed freeze token");
             auto settings=FreezeSettings();settings["Token"]=TokenValue;return settings;
         }
+        bool ConfirmsNotFrozen(nlohmann::json const& reply)const
+        {
+            // Only a well-typed, exact-binding negative acknowledgement proves
+            // no freeze. Transport errors and malformed replies remain unknown.
+            if(!reply.is_object())return false;
+            for(auto key:{"RuntimeEpoch","OperationNonce","Kind"})
+                if(!reply.contains(key)||!reply.at(key).is_string())return false;
+            return reply.contains("Frozen")&&reply.at("Frozen").is_boolean()&&!reply.at("Frozen").get<bool>()&&
+                reply.at("RuntimeEpoch")==EpochValue&&reply.at("OperationNonce")==NonceValue&&reply.at("Kind")==KindValue;
+        }
         void AcceptFreeze(nlohmann::json const& reply,Clock::time_point replyObserved)
         {
             if(!TokenValue.empty())throw std::logic_error("A freeze lease object cannot be reused");

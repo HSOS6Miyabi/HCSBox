@@ -5,6 +5,22 @@
 
 namespace NanaBox
 {
+    inline bool SupportsNativeProductionContinuationCapture(bool savedStateEligible,bool paused)
+    {return savedStateEligible&&!paused;}
+
+    inline void RequireNativeProductionContinuationJournal(nlohmann::json const& operation,
+        std::string const& id,std::string const& expectedConfiguration)
+    {
+        if(!operation.is_object()||operation.at("Id")!=id||operation.at("Kind")!="Create")
+            throw std::invalid_argument("The production continuation operation identity changed.");
+        auto const& payload=operation.at("Payload");
+        for(auto key:{"ContinuationCapture","ContinuationSaved","PausedCutConfirmed"})
+            if(!payload.at(key).is_boolean()||!payload.at(key).get<bool>())
+                throw std::invalid_argument("The production continuation journal does not prove a saved, quiesced pause cut.");
+        if(payload.at("Consistency")!="GuestQuiesced"||payload.at("ExpectedConfigurationContent")!=expectedConfiguration||
+            !payload.at("CreatedDisks").is_array()||!payload.at("CreatedDisks").empty()||payload.contains("NextConfiguration"))
+            throw std::invalid_argument("The production continuation journal cannot begin this storage capture.");
+    }
     // A guest filesystem freeze is not a snapshot of HCS's persistent guest
     // or runtime state. The public SaveOptions expose ToFile and AsTemplate;
     // neither documents an independent, live persistent-state export.

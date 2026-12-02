@@ -71,6 +71,9 @@
     <ClCompile Include="GuestFilesystemHostMaintenanceLaunch.cpp" />
     <ClCompile Include="GuestFilesystemMaintenanceRpcServer.cpp" />
     <ClCompile Include="GuestFilesystemMaintenanceRpcClient.cpp" />
+    <ClCompile Include="GuestFilesystemInstallRecoveryRpcClient.cpp" />
+    <ClCompile Include="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInstallRecovery_s.c"><PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs></ClCompile>
+    <ClCompile Include="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInstallRecovery_c.c"><PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs></ClCompile>
     <ClCompile Include="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemMaintenance_s.c"><PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs></ClCompile>
     <ClCompile Include="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemMaintenance_c.c"><PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs></ClCompile>
     <ClCompile Include="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInventory_s.c"><PrecompiledHeader>NotUsing</PrecompiledHeader><CompileAs>CompileAsC</CompileAs></ClCompile>
@@ -85,6 +88,7 @@
     <ClCompile Include="NativeCheckpointConsolidation.cpp" />
     <ClCompile Include="NativeCheckpointGraph.cpp" />
     <ClCompile Include="VirtualMachineRuntime.Checkpoints.cpp" />
+    <ClCompile Include="VirtualMachineRuntime.ProductionCheckpoint.cpp" />
     <ClCompile Include="VirtualMachineRuntime.Clone.cpp" />
     <ClCompile Include="VirtualMachineRuntime.Migration.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="VirtualMachineRuntime.GuestCrash.cpp" />
@@ -92,6 +96,8 @@
     <ClCompile Include="HcsMigrationTransport.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="HcsMigrationTargetCommand.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RuntimeService.cpp" />
+    <ClCompile Include="HostDhcpLifecycle.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="HostDhcpService.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="HostCompute.cpp" />
     <ClCompile Include="MirroredNetworking.cpp" />
     <ClCompile Include="MainWindow.cpp" />
@@ -246,6 +252,30 @@
     </ClInclude>
     <ClInclude Include="Utils.h" />
     <ClInclude Include="WorkspaceHistory.h" />
+    <ClInclude Include="WorkspaceLaunchAdmission.h" />
+    <ClInclude Include="HcsVirtioSerial.h" />
+    <ClInclude Include="HcsVirtioSerialView.h" />
+    <ClInclude Include="VirtualPMemConfiguration.h" />
+    <ClInclude Include="VirtualPMemPreflight.h" />
+    <ClInclude Include="VirtualPMemView.h" />
+    <ClInclude Include="VirtualPciConfiguration.h" />
+    <ClInclude Include="VirtualPciPreflight.h" />
+    <ClInclude Include="VirtualPciNative.h" />
+    <ClInclude Include="VirtualPciHostQuery.inc" />
+    <ClInclude Include="VirtualPciLiveRequest.h" />
+    <ClInclude Include="VirtualPciView.h" />
+    <ClInclude Include="GpuPackageStorageSelection.h" />
+    <ClInclude Include="HcnNetworkOwnership.h" />
+    <ClInclude Include="NativeProductionSaveSettlement.h" />
+    <ClInclude Include="HcnResourceModification.h" />
+    <ClInclude Include="HostNatDhcpView.h" />
+    <ClInclude Include="HostDhcpLifecycle.h" />
+    <ClInclude Include="HostDhcpService.h" />
+    <ClInclude Include="HostNatManagementScript.h" />
+    <ClInclude Include="HostDhcpProtocol.h" />
+    <ClInclude Include="HostNatDhcpSettings.h" />
+    <ClInclude Include="FailedProductionSaveCleanup.h" />
+    <ClInclude Include="CheckpointArtifactAncestorAcl.h" />
     <ClInclude Include="WorkspaceCatalog.h" />
     <ClInclude Include="ScsiTopology.h" />
     <ClInclude Include="PhysicalDiskPreflight.h" />
@@ -254,6 +284,8 @@
     <ClInclude Include="CheckpointTree.h" />
     <ClInclude Include="CheckpointTreeView.h" />
     <ClInclude Include="NativeCheckpointCoordinator.h" />
+    <ClInclude Include="NativeProductionContinuation.h" />
+    <ClInclude Include="NativeProductionSavedState.h" />
     <ClInclude Include="NativeCheckpointConsolidation.h" />
     <ClInclude Include="NativeCheckpointGraph.h" />
     <ClInclude Include="CheckpointDiskConsolidation.h" />
@@ -323,6 +355,9 @@
     <ClInclude Include="GuestFilesystemHostMaintenance.h" />
     <ClInclude Include="GuestFilesystemMaintenanceRpc.h" />
     <ClInclude Include="GuestFilesystemMaintenanceRpcShared.h" />
+    <ClInclude Include="GuestFilesystemInstallRecovery.h" />
+    <ClInclude Include="GuestFilesystemInstallRecoveryRpc.h" />
+    <ClInclude Include="GuestFilesystemInstallRecoveryRpcShared.h" />
     <ClInclude Include="..\GuestTool\GuestFilesystemWinFspStartupLock.h" />
     <ClInclude Include="..\GuestTool\GuestFilesystemWinFspStartupRemoval.h" />
     <ClInclude Include="GuestFilesystemNamespaceLock.h" />
@@ -424,6 +459,13 @@
     <Exec Command="&quot;$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\x64\midl.exe&quot; /nologo /env $(GuestFilesystemRpcEnvironment) /robust /Oicf /acf &quot;$(MSBuildProjectDirectory)\GuestFilesystemMaintenance.acf&quot; /client stub /server stub /prefix client NbgfmClient_ /prefix server NbgfmServer_ /h NanaBox.GuestFilesystemMaintenance.h /cstub NanaBox.GuestFilesystemMaintenance_c.c /sstub NanaBox.GuestFilesystemMaintenance_s.c /out &quot;$(GuestFilesystemRpcDir).&quot; &quot;$(MSBuildProjectDirectory)\GuestFilesystemMaintenance.idl&quot;" />
     <ItemGroup><FileWrites Include="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemMaintenance.h;$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemMaintenance_s.c;$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemMaintenance_c.c" /></ItemGroup>
   </Target>
+  <Target Name="GenerateGuestFilesystemInstallRecoveryRpc" BeforeTargets="ClCompile"
+    Inputs="$(MSBuildProjectDirectory)\GuestFilesystemInstallRecoveryRpc.idl;$(MSBuildProjectDirectory)\GuestFilesystemInstallRecoveryRpc.acf;$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\x64\midl.exe"
+    Outputs="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInstallRecovery.h;$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInstallRecovery_s.c;$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInstallRecovery_c.c">
+    <MakeDir Directories="$(GuestFilesystemRpcDir)" />
+    <Exec Command="&quot;$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\x64\midl.exe&quot; /nologo /env $(GuestFilesystemRpcEnvironment) /robust /Oicf /acf &quot;$(MSBuildProjectDirectory)\GuestFilesystemInstallRecoveryRpc.acf&quot; /client stub /server stub /prefix client NbgfrClient_ /prefix server NbgfrServer_ /h NanaBox.GuestFilesystemInstallRecovery.h /cstub NanaBox.GuestFilesystemInstallRecovery_c.c /sstub NanaBox.GuestFilesystemInstallRecovery_s.c /out &quot;$(GuestFilesystemRpcDir).&quot; &quot;$(MSBuildProjectDirectory)\GuestFilesystemInstallRecoveryRpc.idl&quot;" />
+    <ItemGroup><FileWrites Include="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInstallRecovery.h;$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInstallRecovery_s.c;$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInstallRecovery_c.c" /></ItemGroup>
+  </Target>
   <Target Name="GenerateGuestFilesystemInventoryRpc" BeforeTargets="ClCompile"
     Inputs="$(MSBuildProjectDirectory)\GuestFilesystemInventory.idl;$(MSBuildProjectDirectory)\GuestFilesystemInventory.acf;$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\x64\midl.exe"
     Outputs="$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInventory.h;$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInventory_s.c;$(GuestFilesystemRpcDir)NanaBox.GuestFilesystemInventory_c.c">
@@ -438,6 +480,8 @@
     <None Include="GuestFilesystemInventory.acf" />
     <None Include="GuestFilesystemMaintenance.idl" />
     <None Include="GuestFilesystemMaintenance.acf" />
+    <None Include="GuestFilesystemInstallRecoveryRpc.idl" />
+    <None Include="GuestFilesystemInstallRecoveryRpc.acf" />
   </ItemGroup>
   <Target Name="BuildGuestFilesystemDesktopHost" BeforeTargets="Link"
     Inputs="$(MSBuildProjectFullPath);$(MSBuildProjectDirectory)\..\GuestTool\GuestFilesystemDesktopHost.c;$(MSBuildProjectDirectory)\..\GuestTool\GuestFilesystemDesktopProtocol.h"
@@ -491,6 +535,8 @@
     <ClInclude Include="HcnDiagnostics.h" />
     <ClInclude Include="HcnDiagnosticManagement.h" />
     <ClInclude Include="HcnDiagnosticView.h" />
+    <ClInclude Include="HcnLoadBalancerSettings.h" />
+    <ClInclude Include="HcnLoadBalancerCapability.h" />
     <ClInclude Include="HcsOperationWorkflow.h" />
     <ClInclude Include="HcsProcessRequest.h" />
     <ClInclude Include="HcsProcessStreams.h" />
@@ -503,6 +549,10 @@
     <ClInclude Include="GpuDriverDeploymentPlan.h" />
     <ClInclude Include="GpuDriverPackageExporter.h" />
     <ClInclude Include="GpuDriverPackageCommand.h" />
+    <ClInclude Include="GpuDriverInventoryWmi.h" />
+    <ClInclude Include="GpuDriverInventoryCim.h" />
+    <ClInclude Include="GpuLinuxElfMetadata.h" />
+    <ClInclude Include="GpuLinuxDriverInventory.h" />
     <ClInclude Include="GpuDeploymentManagement.h" />
     <ClInclude Include="GpuDriverDeploymentView.h" />
     <ClInclude Include="GpuDeploymentMock.h" />
@@ -531,8 +581,8 @@
     <ClInclude Include="HcsCloneRequest.h" />
     <ClInclude Include="HcsOwnedCloneManager.h" />
     <ClInclude Include="..\GuestTool\GuestFilesystemAsyncRpc.h" />
-    <ClInclude Include="HcsMigrationStorageMirror.h" />
     <ClInclude Include="CheckpointArtifactMaintenance.h" />
+    <ClInclude Include="HcsMigrationStorageMirror.h" />
     <ClInclude Include="HcsMigrationCommand.h" />
     <ClInclude Include="HcsMigrationStartFence.h" />
     <ClInclude Include="HcsMigrationStartAdmission.h" />

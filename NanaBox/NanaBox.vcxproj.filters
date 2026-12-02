@@ -1,6 +1,8 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <ClCompile Include="HostDhcpLifecycle.cpp" />
+    <ClCompile Include="HostDhcpService.cpp" />
     <None Include="..\GuestTool\GuestFilesystemDesktopHost.c"><Filter>HostCompute</Filter></None>
   </ItemGroup>
   <ItemGroup>
@@ -43,6 +45,7 @@
       <Filter>HostCompute</Filter>
     </ClCompile>
     <ClCompile Include="VirtualMachineRuntime.Checkpoints.cpp"><Filter>HostCompute</Filter></ClCompile>
+    <ClCompile Include="VirtualMachineRuntime.ProductionCheckpoint.cpp"><Filter>HostCompute</Filter></ClCompile>
     <ClCompile Include="NativeCheckpointCoordinator.cpp"><Filter>HostCompute</Filter></ClCompile>
     <ClCompile Include="NativeCheckpointConsolidation.cpp"><Filter>HostCompute</Filter></ClCompile>
     <ClCompile Include="NativeCheckpointGraph.cpp"><Filter>HostCompute</Filter></ClCompile>
@@ -79,6 +82,30 @@
     <ClInclude Include="pch.h" />
     <ClInclude Include="Utils.h" />
     <ClInclude Include="WorkspaceHistory.h" />
+    <ClInclude Include="WorkspaceLaunchAdmission.h" />
+    <ClInclude Include="HcsVirtioSerial.h" />
+    <ClInclude Include="HcsVirtioSerialView.h" />
+    <ClInclude Include="VirtualPMemConfiguration.h" />
+    <ClInclude Include="VirtualPMemPreflight.h" />
+    <ClInclude Include="VirtualPMemView.h" />
+    <ClInclude Include="GpuPackageStorageSelection.h" />
+    <ClInclude Include="HcnNetworkOwnership.h" />
+    <ClInclude Include="NativeProductionSaveSettlement.h" />
+    <ClInclude Include="HcnResourceModification.h" />
+    <ClInclude Include="HostNatDhcpView.h" />
+    <ClInclude Include="HostDhcpLifecycle.h" />
+    <ClInclude Include="HostDhcpService.h" />
+    <ClInclude Include="HostNatManagementScript.h" />
+    <ClInclude Include="HostDhcpProtocol.h" />
+    <ClInclude Include="HostNatDhcpSettings.h" />
+    <ClInclude Include="FailedProductionSaveCleanup.h" />
+    <ClInclude Include="VirtualPciView.h" />
+    <ClInclude Include="VirtualPciLiveRequest.h" />
+    <ClInclude Include="VirtualPciHostQuery.inc" />
+    <ClInclude Include="VirtualPciNative.h" />
+    <ClInclude Include="VirtualPciPreflight.h" />
+    <ClInclude Include="VirtualPciConfiguration.h" />
+    <ClInclude Include="CheckpointArtifactAncestorAcl.h" />
     <ClInclude Include="WorkspaceCatalog.h" />
     <ClInclude Include="ScsiTopology.h" />
     <ClInclude Include="NetworkPortSettings.h" />
@@ -228,6 +255,8 @@
     <ClInclude Include="KeyboardText.h" />
     <ClInclude Include="CheckpointTreeView.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="NativeCheckpointCoordinator.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="NativeProductionContinuation.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="NativeProductionSavedState.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="NativeCheckpointConsolidation.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="NativeCheckpointGraph.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="CheckpointDiskConsolidation.h"><Filter>HostCompute</Filter></ClInclude>
@@ -303,6 +332,8 @@
     <ClInclude Include="HcnDiagnostics.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcnDiagnosticManagement.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcnDiagnosticView.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcnLoadBalancerSettings.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcnLoadBalancerCapability.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsOperationWorkflow.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsProcessRequest.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsProcessStreams.h"><Filter>HostCompute</Filter></ClInclude>
@@ -315,6 +346,10 @@
     <ClInclude Include="GpuDriverDeploymentPlan.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDriverPackageExporter.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDriverPackageCommand.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GpuDriverInventoryWmi.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GpuDriverInventoryCim.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GpuLinuxElfMetadata.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GpuLinuxDriverInventory.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDeploymentManagement.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDriverDeploymentView.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDeploymentMock.h"><Filter>HostCompute</Filter></ClInclude>
@@ -333,8 +368,8 @@
     <ClCompile Include="HcsMigrationTransport.cpp"><Filter>HostCompute</Filter></ClCompile>
     <ClCompile Include="HcsMigrationTargetCommand.cpp"><Filter>HostCompute</Filter></ClCompile>
     <ClInclude Include="..\GuestTool\GuestFilesystemAsyncRpc.h"><Filter>HostCompute</Filter></ClInclude>
-    <ClInclude Include="HcsMigrationStorageMirror.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="CheckpointArtifactMaintenance.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="HcsMigrationStorageMirror.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsMigrationCommand.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsMigrationStartFence.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HcsMigrationStartAdmission.h"><Filter>HostCompute</Filter></ClInclude>

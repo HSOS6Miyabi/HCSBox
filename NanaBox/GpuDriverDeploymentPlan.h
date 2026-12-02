@@ -100,11 +100,33 @@ inline DriverPlan PlanDriverExport(nlohmann::json const &inventory, std::string 
     result.Package.Id = packageId;
     if (!inventory.is_object() || inventory.dump().size() > 8 * 1024 * 1024)
         throw winrt::hresult_invalid_argument();
+    if (inventory.contains("InventoryTarget") && inventory.at("InventoryTarget") != target)
+        throw winrt::hresult_invalid_argument();
     auto const &packages = inventory.at("Packages");
     auto const &errors = inventory.at("Errors");
     if (!packages.is_array() || packages.empty() || packages.size() > 64 || !errors.is_array() || !errors.empty())
-        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),
-                                   L"Refresh a complete selected GPU driver inventory before exporting it.");
+    {
+        std::wstring detail = L"Refresh a complete selected GPU driver inventory before exporting it.";
+        if (!packages.is_array() || packages.empty() || packages.size() > 64)
+            detail += L" The selected package list is empty or invalid.";
+        if (!errors.is_array()) detail += L" Inventory diagnostics are invalid.";
+        else
+        {
+            // Discovery supplies fixed diagnostic categories, never guest data.
+            // Preserve a bounded explanation instead of hiding the failing stage.
+            size_t shown = 0;
+            for (auto const& error : errors)
+            {
+                if (shown++ == 6) { detail += L" Additional inventory errors were omitted."; break; }
+                if (!error.is_string()) { detail += L" Invalid inventory diagnostic."; continue; }
+                auto text = error.get<std::string>();
+                if (text.size() > 512) text.resize(512);
+                detail += L"\n";
+                detail += winrt::to_hstring(text).c_str();
+            }
+        }
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA), detail);
+    }
     std::set<std::string> selected;
     for (auto const &item : packages)
     {
@@ -185,6 +207,8 @@ inline DriverPlan PlanDriverExport(nlohmann::json const &inventory, std::string 
                                {"GuestDriverActivationVerified", false},
                                {"Registration", "Existing WDDM CopyToVm mapping rules remain authoritative"}};
     }
+    if (target == "Linux" && inventory.contains("LinuxInventory"))
+        result.Observations["LinuxInventory"] = inventory.at("LinuxInventory");
     result.Observations["AssociatedPackagesWithoutVersionMetadata"] = unversioned;
     return result;
 }

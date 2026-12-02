@@ -383,7 +383,7 @@ inline StorageResult ExecuteStoppedCloneStorage(StorageRequest const& request,
     {
         auto code=error.code();journal["LastError"]=static_cast<std::int32_t>(code);
         journal["LastErrorMessage"]=winrt::to_string(error.message());
-        if(code==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||code==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL))
+        if(code==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||code==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)||code==HRESULT_FROM_WIN32(ERROR_DISK_QUOTA_EXCEEDED))
         {persist("WaitingForSpace");return result;}
         if(journal.value("Phase",std::string())!="RejectedUnsupportedResource")persist("RetainedFailure");
         throw;

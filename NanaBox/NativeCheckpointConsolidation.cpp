@@ -109,7 +109,7 @@ namespace
                 }
                 catch(winrt::hresult_error const& error)
                 {
-                    if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL))
+                    if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_DISK_QUOTA_EXCEEDED))
                         (void)store.AdvanceOperation(operation,"WaitingForSpace",payload);
                     throw;
                 }

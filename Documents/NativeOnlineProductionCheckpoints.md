@@ -1,6 +1,12 @@
-﻿# Native online production checkpoints
+# Native online production checkpoints
 
-The native production path now prepares differencing VHDX children before the
+This document describes the live disk-pivot backend. The separate
+[temporary execution-continuation backend](NativeProductionContinuation.md)
+handles supported non-GPU VMs with persistent state by saving and restoring the
+original execution state while keeping RAM out of the production checkpoint.
+Its implementation and integration acceptance are tracked separately.
+
+The live disk-pivot path prepares differencing VHDX children before the
 guest freeze, verifies the guest lease around each disk pivot, and switches SCSI
 attachments while HCS remains Running. It does not save RAM or GPU state. The
 standard checkpoint path still requires supported execution-state capture.

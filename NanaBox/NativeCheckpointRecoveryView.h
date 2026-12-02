@@ -49,6 +49,15 @@ namespace NanaBox
         {result["Status"]="InvalidJournal";result["Reason"]="OperationPayloadMissing";return result;}
         auto const& payload=operation.at("Payload");bool online=flag(payload,"OnlineCapture");
         result["OnlineCapture"]=online;result["CutConfirmed"]=flag(payload,"CutConfirmed");
+        if(flag(payload,"ContinuationCapture"))
+        {
+            result["CanAttemptStoppedRecovery"]=false;
+            result["PendingProductionSave"]=true;
+            result["SourceRuntimeEpoch"]=text(payload,"SourceRuntimeEpoch",38);
+            result["Status"]="OriginalProcessRecoveryRequired";
+            result["Reason"]="OriginalGuestThawCapabilityRequired";
+            return result;
+        }
         if(!online)
         {result["CanAttemptStoppedRecovery"]=true;return result;}
         result["Status"]="ManualEvidenceRequired";

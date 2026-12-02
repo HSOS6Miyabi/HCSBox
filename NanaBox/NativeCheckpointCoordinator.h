@@ -32,7 +32,8 @@ namespace NanaBox
         NativeCheckpointResult CaptureStopped(std::string const& Name,
             CheckpointPolicy const& Policy,NativeCheckpointConsistency Consistency,
             std::optional<std::uint64_t> ExpectedRevision = {},
-            std::optional<std::string> ExpectedConfigurationContent = {});
+            std::optional<std::string> ExpectedConfigurationContent = {},
+            std::string const& ContinuationOperationId = {},std::function<void()> const& CheckDeadline = {});
         // Called only by the live runtime owner, which retains its VM mutex.
         // BeginCut freezes the guest without pausing CPUs; Pivot runs HCS Update
         // synchronously and ConfirmCut validates the original freeze deadline.

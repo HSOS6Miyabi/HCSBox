@@ -3,12 +3,107 @@
   "title": "Typed native HCS VM options",
   "description": "Optional VM creation/device options. The installed host and actual device capabilities decide support.",
   "definitions": {
+    "VirtualPci": {"type": "object", "maxProperties": 256, "description": "HCS 2.3 instance map. Native assignment is blocked without verified host admission.", "propertyNames": {"type": "string", "minLength": 1, "maxLength": 32767, "pattern": "^[^/\\\\%?#\\u0000-\\u001f\\u007f]+$", "not": {"enum": [".", ".."]}}, "additionalProperties": {"$ref": "#/definitions/VirtualPciDevice"}},
+    "VirtualPciDevice": {"type": "object", "additionalProperties": false, "required": ["Functions"], "properties": {"Functions": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/definitions/VirtualPciFunction"}}, "PropagateNumaAffinity": {"type": "boolean", "description": "hcsshim experimental HCS 2.11; no public host-support guarantee."}}},
+    "VirtualPciFunction": {"type": "object", "additionalProperties": false, "required": ["DeviceInstancePath"], "properties": {"DeviceInstancePath": {"type": "string", "minLength": 1, "maxLength": 32767, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}, "VirtualFunction": {"type": "integer", "minimum": 0, "maximum": 65535, "default": 0}, "AllowDirectTranslatedP2P": {"type": "boolean", "description": "HCS 2.4. Omitted and explicit false remain distinct."}}},
     "UInt32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
     "UInt64": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
     "Guid": {
       "type": "string",
       "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\})$",
       "not": {"enum": ["00000000-0000-0000-0000-000000000000", "{00000000-0000-0000-0000-000000000000}"]}
+    },
+    "VirtualPMem": {
+      "title": "Virtual persistent memory controller",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "MaximumCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "MaximumSizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "Backing": {
+          "enum": [
+            "Virtual",
+            "Physical"
+          ]
+        },
+        "Devices": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "not": {
+              "required": [
+                "HostPath",
+                "Mappings"
+              ],
+              "properties": {
+                "HostPath": {
+                  "minLength": 1
+                },
+                "Mappings": {
+                  "minProperties": 1
+                }
+              }
+            },
+            "properties": {
+              "HostPath": {
+                "type": "string"
+              },
+              "ReadOnly": {
+                "type": "boolean"
+              },
+              "ImageFormat": {
+                "enum": [
+                  "Vhdx",
+                  "Vhd1"
+                ]
+              },
+              "SizeBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 18446744073709551615
+              },
+              "Mappings": {
+                "type": "object",
+                "propertyNames": {
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "Canonical uint64 byte offset; parser also enforces UINT64_MAX."
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "HostPath"
+                  ],
+                  "properties": {
+                    "HostPath": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "ImageFormat": {
+                      "enum": [
+                        "Vhdx",
+                        "Vhd1"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "HcsNetworkAdapterOptions": {
       "type": "object", "additionalProperties": false,

@@ -14,7 +14,7 @@ inline HcsNamespaceIdentity ParseHcsNamespaceConfiguration(nlohmann::json const 
         !configuration.at("Version").is_number_integer())
         throw winrt::hresult_invalid_argument(L"A persisted HCS identity requires an explicit configuration version.");
     auto version = configuration.at("Version").get<std::uint64_t>();
-    if (version < 1 || version > 7)
+    if (version < 1 || version > 8)
         throw winrt::hresult_invalid_argument(L"Unsupported HCS identity configuration version.");
     if (!configuration.contains("HcsIdentity"))
     {

@@ -1187,7 +1187,8 @@ void NanaBox::MainWindow::UpdatePowerControls()
     Control->SetToggleState(Control->PauseVirtualMachineButton(), this->m_VirtualMachinePaused);
     Control->PauseVirtualMachineButton().IsEnabled(Enabled);
     Control->RestartAction().IsEnabled(Enabled);
-    Control->NativeCheckpointButton().IsEnabled(!this->m_PowerTransitionPending&&!this->m_VirtualMachineRestarting);
+    // Recovery remains reachable after the manager closes during a pending save.
+    Control->NativeCheckpointButton().IsEnabled(!this->m_VirtualMachineRestarting);
     Control->TypeClipboardTextButton().IsEnabled(Enabled && !this->m_VirtualMachinePaused && !this->m_ClipboardInput.valid());
     // Keep the power menu available while a graceful shutdown is pending.
     Control->PowerMenuButton().IsEnabled(this->m_RuntimeStatusKnown && (this->m_VirtualMachineRunning || this->m_RuntimeCanStart));

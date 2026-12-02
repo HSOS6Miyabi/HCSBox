@@ -1,11 +1,11 @@
 # Native checkpoint guest and runtime state
 
 See the [version and contract ledger](NativeCheckpointStateVersions.md) for the
-specific SDKs reviewed and the unresolved online persistent-state operation.
+specific SDKs reviewed and the unresolved independent live-state export.
 
 Stopped capture copies configured guest state (`.vmgs`), runtime state, and, for Standard checkpoints, saved execution memory into checkpoint-owned files. Restore copies retained files into a new restore directory instead of letting a running VM modify checkpoint files. An explicitly transient guest or runtime state is restored by creating a new empty HCS state file in that directory, rather than reusing the VM's current default state file.
 
-Online production capture requires more than guest filesystem quiescing: the persistent guest/firmware and runtime state must have a consistent capture mechanism. The current backend has no documented independent online capture mechanism for these files. It refuses online production capture when either persistent state path is configured. Normal NanaBox runtimes configure these files during startup. Selecting Standard, or allowing the existing explicit fallback policy, uses the saved-execution-state path; shutting down permits a production checkpoint without retained RAM. ActualMode continues to report which policy was used.
+Running production capture requires more than guest filesystem quiescing: persistent guest/firmware and runtime state need a consistent cut. Supported non-GPU VMs now use [temporary execution continuation](NativeProductionContinuation.md): pause while the guest lease is valid, save RAM solely for the original guest's continuation, close the owner, capture independent guest/runtime files and disk children, then continue the exact saved guest and confirm thaw. The retained production checkpoint contains no RAM. GPU configurations remain rejected because the existing GPU save path resets devices instead of preserving their execution state. The direct live disk-pivot backend still has no documented independent persistent-state export. ActualMode distinguishes production from any explicitly permitted Standard fallback.
 
 Microsoft documents `SaveType: ToFile` as saving memory and device state, and `SaveType: AsTemplate` as saving device state and placing the source in a state from which systems can be cloned. AsTemplate changes the source lifecycle and does not provide a production checkpoint's independent persistent-state export. Copying a live VMGS file, pausing CPUs, or freezing guest filesystems is not treated as proof of such an export.
 

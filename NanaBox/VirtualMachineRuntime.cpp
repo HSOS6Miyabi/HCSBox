@@ -8,12 +8,15 @@
 #include "ScsiReconciliation.h"
 #include "NativeCheckpointCoordinator.h"
 #include "HcsConfigurationOptions.h"
+#include "VirtualPMemPreflight.h"
+#include "VirtualPciNative.h"
 #include "CheckpointArtifactNative.h"
 #include "HcsNamespaceApi.h"
 #include "DisconnectedNetworkStore.h"
 #include "HcsMigrationStartAdmission.h"
 #include "NetworkDeviceAdmission.h"
 #include "HcsWerReport.h"
+#include "NativeProductionSavedState.h"
 #include <map>
 #include <Mile.Helpers.h>
 #include <Shlwapi.h>
@@ -21,6 +24,8 @@
 
 void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<void(char const*)> Progress,RuntimeStartReason Reason)
 {
+    if(Reason==RuntimeStartReason::Normal&&m_PendingProductionState&&m_PendingProductionState->Recovery)
+        throw winrt::hresult_error(E_PENDING,L"Reconcile the retained production save and confirm original guest thaw before normal startup.");
     // A new startup never inherits another VM epoch's report or grace timer.
     // Existing native callbacks retain their own old shared owner until close.
     this->m_WerReport.reset();
@@ -36,6 +41,45 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
 
     this->m_Configuration = NanaBox::DeserializeConfiguration(
         ConfigurationFileContent);
+
+    if(Reason==RuntimeStartReason::CheckpointContinuation)
+    {
+        if(m_Configuration.SaveStateFile.empty())
+            throw winrt::hresult_error(E_PENDING,L"The original saved execution file is missing. Cold boot is refused.");
+        auto statePath=::GetAbsolutePath(winrt::to_hstring(m_Configuration.SaveStateFile).c_str());
+        auto attributes=::GetFileAttributesW(statePath.c_str());
+        if(attributes==INVALID_FILE_ATTRIBUTES||(attributes&FILE_ATTRIBUTE_DIRECTORY))
+            throw winrt::hresult_error(E_PENDING,L"The original saved execution file is unavailable. Cold boot is refused.");
+    }
+
+    // Read-only native catalogue/schema admission precedes host resource changes.
+    NanaBox::RejectVirtualPciExpertSettings(this->m_Configuration.AdditionalHcsSettings);
+    std::optional<NanaBox::VirtualPciPreparedDevices> PreparedPci;
+    this->m_VirtualPciAdmissionLedger = {{"Operation", "NativeReadOnlyAdmission"}, {"Disposition", "Pending"}, {"HostDeviceMutated", false}};
+    try
+    {
+        PreparedPci.emplace(this->m_Configuration.VirtualPci,
+            (std::max)(this->m_Configuration.HcsSchemaMinor, NanaBox::RequiredHcsOptionsSchemaMinor(this->m_Configuration)));
+        this->m_VirtualPciAdmissionLedger = PreparedPci->Ledger();
+    }
+    catch (winrt::hresult_error const& error)
+    {
+        this->m_VirtualPciAdmissionLedger["Disposition"] = "Rejected";
+        this->m_VirtualPciAdmissionLedger["Error"] = winrt::to_string(error.message()); throw;
+    }
+    catch (std::exception const& error)
+    {
+        this->m_VirtualPciAdmissionLedger["Disposition"] = "Rejected";
+        this->m_VirtualPciAdmissionLedger["Error"] = error.what(); throw;
+    }
+
+    // Read-only memory-image admission precedes checkpoint, ACL and network changes.
+    auto PMemWorkingDirectory = NanaBox::CheckpointArtifactWorkingDirectory();
+    std::vector<std::pair<std::string, bool>> PMemExistingBacking;
+    for (auto const& device : this->m_Configuration.ScsiDevices)
+        if (device.Type != NanaBox::ScsiDeviceType::PhysicalDevice && !device.Path.empty())
+            PMemExistingBacking.emplace_back(device.Path, device.Type == NanaBox::ScsiDeviceType::VirtualImage);
+    NanaBox::VirtualPMemPreparedFiles PreparedPMem(this->m_Configuration.VirtualPMem, PMemExistingBacking, PMemWorkingDirectory);
 
     auto kernelId=this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name);
     winrt::hstring HcsVmId = winrt::to_hstring(kernelId);
@@ -62,7 +106,15 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     // checkpoint, storage preparation or native create/start can mutate it.
     HcsMigration::RequireSourceStartAdmission(this->m_Configuration.HcsIdentity.NamespaceId,kernelId);
 
-    if (!NanaBox::NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation").is_null())
+    auto pendingCheckpoint=NanaBox::NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
+    bool retainedContinuation=Reason==RuntimeStartReason::CheckpointContinuation&&
+        m_PendingProductionState&&m_PendingProductionState->Recovery&&
+        m_PendingProductionState->Recovery->SourceReleased&&!m_PendingProductionState->Recovery->Continued&&
+        !pendingCheckpoint.is_null()&&pendingCheckpoint.at("Id")==m_PendingProductionState->Recovery->Journal->Id()&&
+        pendingCheckpoint.at("Phase")=="ContinuationAwaitingThaw"&&
+        pendingCheckpoint.at("Payload").at("AuthorizedContinuationContent")==ConfigurationFileContent&&
+        m_PendingProductionState->Recovery->ContinuationContent==ConfigurationFileContent;
+    if (!pendingCheckpoint.is_null()&&!retainedContinuation)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),
             L"Recover the pending native checkpoint transaction before starting the virtual machine.");
 
@@ -117,6 +169,8 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     {
         NanaBox::ValidateScsiDeviceConfiguration(HcsVmId, ScsiDevice);
     }
+    PreparedPMem.Grant([&](std::wstring const& path)
+    { winrt::check_hresult(::HcsGrantVmAccess(HcsVmId.c_str(), path.c_str())); });
 
     {
         std::wstring GuestStateFile = ::GetAbsolutePath(Mile::ToWideString(
@@ -215,7 +269,9 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     }
 
     Report("Building compute configuration");
-    auto HcsConfiguration = NanaBox::MakeHcsConfiguration(this->m_Configuration);
+    auto HcsCreationConfiguration = this->m_Configuration;
+    HcsCreationConfiguration.VirtualPMem = PreparedPMem.CreationConfiguration(this->m_Configuration.VirtualPMem);
+    auto HcsConfiguration = NanaBox::MakeHcsConfiguration(HcsCreationConfiguration);
     auto HcsDocument = nlohmann::json::parse(HcsConfiguration);
     this->m_ActiveHcsSchemaMinor = HcsDocument.at("SchemaVersion").at("Minor").get<std::uint32_t>();
     this->m_NetworkAdmissionSchemaMinor=0;
@@ -244,6 +300,18 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         artifactRegistry.RegisterDirectoryExposure(winrt::to_hstring(share.at("Path").get<std::string>()).c_str());
     Report("Creating compute system");
     artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,ExistingCheckpointConfigurationReferences(this->m_Configuration,artifactWorkingDirectory));
+    PreparedPMem.Verify();
+    try { PreparedPci->Verify(this->m_Configuration.VirtualPci); }
+    catch (winrt::hresult_error const& error)
+    {
+        this->m_VirtualPciAdmissionLedger["Disposition"] = "RejectedBeforeCreate";
+        this->m_VirtualPciAdmissionLedger["Error"] = winrt::to_string(error.message()); throw;
+    }
+    catch (std::exception const& error)
+    {
+        this->m_VirtualPciAdmissionLedger["Disposition"] = "RejectedBeforeCreate";
+        this->m_VirtualPciAdmissionLedger["Error"] = error.what(); throw;
+    }
     this->m_VirtualMachine = winrt::make_self<NanaBox::ComputeSystem>(
         HcsVmId, winrt::to_hstring(HcsConfiguration),this->m_Configuration.HcsIdentity.NamespaceId);
 
@@ -410,6 +478,7 @@ void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
  }
 void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
 {
+    if(this->m_PowerTransitionPending)throw winrt::hresult_error(E_PENDING,L"The virtual machine has an unresolved power or saved-state transition.");
     if (!Paused && this->m_VirtualMachinePaused)
     {
         auto pending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
@@ -443,7 +512,8 @@ void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
     this->m_Presence.Publish(this->m_ConfigurationFilePath, this->m_Configuration.Name, this->m_VirtualMachineGuid, Paused ? "Paused" : "Running");
 }
 
-void NanaBox::VirtualMachineRuntime::SaveAndStop()
+void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSave,
+    std::function<void(winrt::hstring const&)> SaveOverride,std::function<void()> AfterPublish,std::function<void()> BeforeTerminate,std::function<void()> TerminateAccepted)
 {
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending) return;
     auto Expected = ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
@@ -497,11 +567,17 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop()
     {
         // SaveStateTransaction owns cleanup once it attempts the save. It must
         // retain a published state file if configuration rollback fails.
+        if(BeforeSave)BeforeSave();
         SaveFileTransferred = true;
-        this->m_VirtualMachine->Save(winrt::to_hstring(Options.dump()));
+        if(SaveOverride)SaveOverride(winrt::to_hstring(Options.dump()));
+        else this->m_VirtualMachine->Save(winrt::to_hstring(Options.dump()));
     };
     Operations.Publish = [&]()
     {
+        // Production saves become non-rollbackable when publication begins.
+        // Fence the saved owner before any publication step can throw, including
+        // failures before the persisted configuration is updated or at Terminate.
+        if(SaveOverride)this->m_PowerTransitionPending = true;
         CheckpointArtifactStore::Guard publication;
         RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,Saved,WorkingDirectory);
         ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, SavedContent, &Expected);
@@ -518,10 +594,13 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop()
     };
     Operations.RemoveSave = [&]()
     {
+        // Production owns a captured native target identity. Its callback must
+        // clean that exact failed output before authorizing ordinary rollback.
+        if(SaveOverride)return;
         if (!::DeleteFileW(Path.c_str()) && ::GetLastError() != ERROR_FILE_NOT_FOUND)
             winrt::throw_last_error();
     };
-    Operations.Terminate = [&]() { this->m_VirtualMachine->Terminate(); };
+    Operations.Terminate = [&]() { if(BeforeTerminate)BeforeTerminate();this->m_VirtualMachine->Terminate(TerminateAccepted); };
     Operations.RollbackError = [&](char const* Stage)
     {
         RecoveryErrors += L"\n" + std::wstring(winrt::to_hstring(Stage).c_str()) + L": " +
@@ -531,10 +610,12 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop()
     {
         NanaBox::SaveStateTransaction(InitiallyPaused,
             Original.Gpu.AssignmentMode != NanaBox::GpuAssignmentMode::Disabled,
-            this->m_MirroredNetworking != nullptr, Operations);
+            this->m_MirroredNetworking != nullptr, Operations,static_cast<bool>(SaveOverride));
         this->m_PowerTransitionPending = true;
+        if(AfterPublish)AfterPublish();
     this->m_Presence.Publish(this->m_ConfigurationFilePath, this->m_Configuration.Name, this->m_VirtualMachineGuid, "Stopping");
     }
+    catch (SaveStateNativePending const&){throw;}
     catch (...)
     {
         auto Error = Mile::WinRT::ToHResultError();

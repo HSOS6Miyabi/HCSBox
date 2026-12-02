@@ -1,0 +1,29 @@
+// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+import "wtypes.idl";
+[
+    uuid(562b878e-f309-4d4e-9b89-d6c7c4a6cb57),
+    version(2.0),
+    pointer_default(unique)
+]
+interface NanaBoxGuestInstallRecoveryRpc
+{
+    typedef struct NBGFR_REPLY
+    {
+        unsigned long Version;
+        unsigned long ServiceProcessId;
+        unsigned hyper ServiceCreationTime;
+        [range(3,5)] unsigned long Action;
+        [range(0,1)] unsigned long Success;
+        unsigned long PendingProfiles;
+        unsigned long RemovedPolicyEntries;
+        unsigned long UnexpectedPolicyEntries;
+        [range(0,1)] unsigned long InstalledFilesRetained;
+        [range(0,1)] unsigned long SignOutMayBeRequired;
+        [range(0,1)] unsigned long PendingInstall;
+        [range(0,1)] unsigned long CanAbortInstall;
+        [range(0,7)] unsigned long InstallDiagnostics;
+        unsigned long InstallTargetProof[8];
+        wchar_t Message[513];
+    } NBGFR_REPLY;
+    error_status_t MaintainInstall([in] handle_t Binding,[in,range(3,5)] unsigned long Action,[out] NBGFR_REPLY* Reply);
+}

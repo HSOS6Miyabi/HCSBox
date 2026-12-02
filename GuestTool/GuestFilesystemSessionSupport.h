@@ -242,7 +242,7 @@ namespace NanaBox::GuestFilesystemSession
         auto parent=Open(InstallationParent,true);if(!parent.Value)return {};
         auto text=OptionalRead(parent,PendingInstallationValue);if(!text)return {};
         auto journal=nlohmann::json::parse(winrt::to_string(*text));
-        if(!journal.is_object()||journal.size()!=5||journal.at("Version")!=1||!journal.at("PreviousAgent").is_string()||!journal.at("ProviderPreviouslyPresent").is_boolean()||!journal.at("RecoverableKeys").is_array()||journal.at("RecoverableKeys").size()>6)
+        if(!journal.is_object()||((journal.at("Version")==1&&journal.size()!=5)||(journal.at("Version")==2&&journal.size()!=6)||(journal.at("Version")!=1&&journal.at("Version")!=2))||!journal.at("PreviousAgent").is_string()||!journal.at("ProviderPreviouslyPresent").is_boolean()||!journal.at("RecoverableKeys").is_array()||journal.at("RecoverableKeys").size()>6)
             throw Hosted::Failure("Invalid installation recovery journal");
         (void)ParseInstallation(journal.at("Candidate"));
         wchar_t classText[39]{};if(!::StringFromGUID2(ClassId,classText,ARRAYSIZE(classText)))throw Hosted::Failure("Invalid installation class");

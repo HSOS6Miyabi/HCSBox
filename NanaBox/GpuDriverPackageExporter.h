@@ -3,6 +3,7 @@
 #include "../GuestTool/GpuGuestEnvironment.h"
 #include "CheckpointArtifactFile.h"
 #include "GpuDriverDeploymentPlan.h"
+#include "GpuLinuxElfMetadata.h"
 #include "RuntimeStorageTrust.h"
 #include <ShlObj.h>
 #include <algorithm>
@@ -12,6 +13,26 @@
 
 namespace NanaBox::GpuDeployment
 {
+// Share the inventory parser while retaining the export architecture diagnostic.
+inline bool IsExportableLinuxElf(std::uint64_t size, std::string const &architecture,
+    std::function<std::vector<unsigned char>(std::uint64_t, std::size_t)> const &read)
+{
+    auto header = read(0, static_cast<std::size_t>((std::min)(size, std::uint64_t(20))));
+    if (header.size() != 20 || header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' || header[3] != 'F')
+        return false;
+    auto machine = architecture == "amd64" ? 62u : 183u;
+    auto actualMachine = static_cast<unsigned>(header[18]) | (static_cast<unsigned>(header[19]) << 8);
+    if (header[4] != 2 || header[5] != 1)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT),
+                                   L"A Linux GPU library has the wrong target architecture.");
+    // Classify non-loadable firmware/object payloads before applying the host
+    // architecture policy. NVIDIA GSP firmware is a RISC-V ET_REL object.
+    if (!InspectLinuxElf(size, actualMachine, read).Elf) return false;
+    if (actualMachine != machine)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT),
+                                   L"A Linux GPU library has the wrong target architecture.");
+    return true;
+}
 class DriverPackageExporter
 {
     using Path = std::filesystem::path;
@@ -280,16 +301,17 @@ class DriverPackageExporter
             throw winrt::hresult_access_denied();
         if (elfOnly)
         {
-            BYTE header[20]{};
-            DWORD read = 0;
-            winrt::check_bool(::ReadFile(source.get(), header, sizeof(header), &read, nullptr));
-            if (read != sizeof(header) || header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' || header[3] != 'F')
+            auto read = [&](std::uint64_t offset, std::size_t count) {
+                LARGE_INTEGER position{}; position.QuadPart = static_cast<LONGLONG>(offset);
+                winrt::check_bool(::SetFilePointerEx(source.get(), position, nullptr, FILE_BEGIN));
+                std::vector<unsigned char> data(count);
+                DWORD done = 0;
+                if (count) winrt::check_bool(::ReadFile(source.get(), data.data(), static_cast<DWORD>(count), &done, nullptr));
+                data.resize(done); return data;
+            };
+            if (!IsExportableLinuxElf(static_cast<std::uint64_t>(standard.EndOfFile.QuadPart),
+                                     Plan.Package.Architecture, read))
                 return false;
-            auto machine = static_cast<unsigned>(header[18]) | (static_cast<unsigned>(header[19]) << 8);
-            if (header[4] != 2 || header[5] != 1 ||
-                (Plan.Package.Architecture == "amd64" ? machine != 62 : machine != 183))
-                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT),
-                                           L"A Linux GPU library has the wrong target architecture.");
             LARGE_INTEGER zero{};
             winrt::check_bool(::SetFilePointerEx(source.get(), zero, nullptr, FILE_BEGIN));
             // Utilities such as nvidia-smi share the host lxss/lib directory.
@@ -354,6 +376,19 @@ class DriverPackageExporter
     }
 
   public:
+    // Read-only inventory uses the identical source trust and coherent-runtime
+    // selector as copying. These entry points never create output directories.
+    static Path TrustedInstalledPath(HANDLE file)
+    {
+        TrustedSource(file);
+        return Path(Final(file));
+    }
+    static DriverPlan DescribeLinuxRuntimeSources(DriverPlan plan)
+    {
+        DriverPackageExporter view(std::move(plan), Path{});
+        view.SelectLinuxRuntime();
+        return std::move(view.Plan);
+    }
     DriverPackageExporter(DriverPlan plan, Path output, std::function<void()> beforeManifest = {})
         : Plan(std::move(plan)), Output(std::move(output)), BeforeManifest(std::move(beforeManifest))
     {

@@ -10,6 +10,7 @@
 #include "CheckpointArtifactNative.h"
 #include "NativeCheckpointProcessorRequirements.h"
 #include "NativeCheckpointStateCapability.h"
+#include "NativeProductionSavedState.h"
 #include <Mile.Helpers.h>
 #include <bcrypt.h>
 #include <array>
@@ -121,8 +122,26 @@ namespace
 nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
 {
     auto catalog=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List();
-    auto configuration=DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath));
-    catalog["OnlineProductionStateSupported"]=SupportsNativeOnlineProductionStateCapture(configuration);
+    // The journal may already be safely retired before continuation startup or
+    // thaw fails. Keep the process-only recovery capability discoverable.
+    if(m_PendingProductionState&&m_PendingProductionState->Recovery&&catalog.at("PendingOperation").is_null())
+    {
+        auto const& context=m_PendingProductionState->Recovery;
+        catalog["PendingOperation"]={{"Id",context->Journal->Id()},{"Kind","Create"},
+            {"Phase","AwaitingOriginalGuestThaw"},{"BaseRevision",catalog.at("Revision")},
+            {"Payload",{{"ContinuationCapture",true},{"NativeSavePending",true},
+                {"SourceRuntimeEpoch",m_PendingProductionState->SourceEpoch()}}}};
+    }
+    auto configurationContent=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
+    auto configuration=DeserializeConfiguration(configurationContent);
+    bool continuation=configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&configuration.AdditionalHcsSettings.empty();
+    for(auto const& disk:configuration.ScsiDevices)if(disk.Type==ScsiDeviceType::PhysicalDevice)continuation=false;
+    // This is eligibility for the current online runtime, not a promise about
+    // an inactive VM or configuration changes that have not been applied.
+    bool online=this->m_VirtualMachineRunning&&!this->m_VirtualMachinePaused&&
+        !this->m_PowerTransitionPending&&configurationContent==this->m_PersistedConfigurationContent;
+    catalog["OnlineProductionStateSupported"]=online&&(SupportsNativeOnlineProductionStateCapture(configuration)||
+        SupportsNativeProductionContinuationCapture(continuation,this->m_VirtualMachinePaused));
     catalog["Policy"]=SerializeCheckpointPolicy(configuration.HasCheckpointSettings?configuration.CheckpointSettings:CheckpointPolicy{});return catalog;
 }
 
@@ -155,7 +174,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
     CheckpointStorageLocation storage(this->m_ConfigurationFilePath,policy.Location,metadata.Directory());
     std::string guestKind;
     if(running&&!paused&&this->m_Configuration.AdditionalHcsSettings.empty()&&policy.Mode==CheckpointMode::Production&&
-        SupportsNativeOnlineProductionStateCapture(this->m_Configuration))
+        (SupportsNativeOnlineProductionStateCapture(this->m_Configuration)||SupportsNativeProductionContinuationCapture(capabilities.SavedState,paused)))
     {
         try
         {
@@ -165,13 +184,16 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
                 available.at("Enabled").is_boolean()&&available.at("Enabled").get<bool>()&&
                 available.at("RecoveryConfirmed").is_boolean()&&available.at("RecoveryConfirmed").get<bool>()&&
                 (kind=="LinuxFilesystemFreeze"||kind=="WindowsVssFreeze"))
-            {capabilities.ProductionQuiescing=SupportsNativeOnlineProductionStateCapture(this->m_Configuration);guestKind=std::move(kind);}
+            {capabilities.ProductionQuiescing=true;guestKind=std::move(kind);}
         }
         catch(...){if(!policy.FallbackToStandard)throw;}
     }
-    if(running&&policy.Mode==CheckpointMode::Production&&!policy.FallbackToStandard)
+    if(running&&policy.Mode==CheckpointMode::Production&&!policy.FallbackToStandard&&
+        !SupportsNativeProductionContinuationCapture(capabilities.SavedState,paused))
         RequireNativeOnlineProductionStateCapture(this->m_Configuration);
     auto plan=PlanCheckpointCapture(policy,running,capabilities);
+    if(running&&plan.QuiesceGuest&&!SupportsNativeOnlineProductionStateCapture(this->m_Configuration))
+        return CaptureProductionCheckpointWithContinuation(name,policy,guestKind,std::move(exited),std::move(progress),revision);
     if(running&&plan.CaptureMemory&&!exited)throw winrt::hresult_invalid_argument(L"Recreated runtime exit handling is required.");
     if(running&&plan.CaptureMemory)
     {
@@ -417,6 +439,12 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
         }
         return result;
     }
+    if(request.Action==NativeCheckpointAction::InspectPendingProductionSave)
+        return InspectPendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision);
+    if(request.Action==NativeCheckpointAction::ReconcilePendingProductionSave)
+        return ReconcilePendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision,std::move(exited));
+    if(m_PowerTransitionPending||(m_PendingProductionState&&m_PendingProductionState->Recovery))
+        throw winrt::hresult_error(E_PENDING,L"Only listing and the original pending-save Inspect/Reconcile actions are available during this recovery fence.");
     if(request.Action==NativeCheckpointAction::Create)
     {
         auto configuration=DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath));

@@ -25,17 +25,25 @@ namespace NanaBox
                 if(!instances.emplace(id).second)throw std::invalid_argument("Network device instance IDs must be unique within the VM");
             }
         }
+        ValidateVirtioSerialPorts(value.VirtioSerialPorts);
+        if (!value.VirtioSerialPorts.empty() && minor < 2) minor = 2;
+        if (value.VirtualPMem.Configured) minor = (std::max)(minor, ValidateVirtualPMem(value.VirtualPMem));
+        minor = (std::max)(minor, ValidateVirtualPci(value.VirtualPci));
         return minor;
     }
     template<typename Configuration>
     bool HasHcsConfigurationOptions(Configuration const& value)
     {
-        if(value.ComputeOptions.Configured||value.GuestServices.Configured)return true;
+        if(value.ComputeOptions.Configured||value.GuestServices.Configured||value.VirtualPMem.Configured||value.VirtualPci.Configured||!value.VirtioSerialPorts.empty())return true;
         for(auto const& adapter:value.NetworkAdapters)if(adapter.HcsOptions.Configured)return true;return false;
     }
     template<typename Configuration>
     bool SameRunningHcsCreationOptions(Configuration const& active,Configuration const& desired)
     {
+        if (active.VirtualPMem.Configured != desired.VirtualPMem.Configured ||
+            (active.VirtualPMem.Configured && FromVirtualPMemConfiguration(active.VirtualPMem) != FromVirtualPMemConfiguration(desired.VirtualPMem))) return false;
+        if (active.VirtualPci.Configured != desired.VirtualPci.Configured ||
+            FromVirtualPciConfiguration(active.VirtualPci) != FromVirtualPciConfiguration(desired.VirtualPci)) return false;
         // These properties describe creation of the compute system, not a live
         // update. Compare JSON values so formatting and object key order do not
         // manufacture a pending change; an omitted expert object means {}.
@@ -63,6 +71,7 @@ namespace NanaBox
             FromChipsetInformationConfiguration(active.ChipsetInformation)!=
                 FromChipsetInformationConfiguration(desired.ChipsetInformation))return false;
         if(!SameHcsNamespaceIdentity(active.HcsIdentity,desired.HcsIdentity))return false;
+        if(!SameHcsVirtioSerial(active.VirtioSerialPorts,desired.VirtioSerialPorts))return false;
         if(active.Gpu.EnableHostDriverStore!=desired.Gpu.EnableHostDriverStore||
             active.StorageIopsMaximum!=desired.StorageIopsMaximum||active.StorageBandwidthMaximum!=desired.StorageBandwidthMaximum||
             active.VideoMonitor.HorizontalResolution!=desired.VideoMonitor.HorizontalResolution||

@@ -1,4 +1,4 @@
-﻿{
+{
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "NanaBox configuration file",
   "description": "Schema for NanaBox configuration files (*.7b)",
@@ -8,7 +8,9 @@
       "type": "object",
       "description": "The parent object for all types of NanaBox Configuration File.",
       "required": ["Type", "Version", "GuestType", "Name"],
-      "allOf": [{
+      "allOf": [
+        {"if": {"required": ["VirtualPci"]}, "then": {"properties": {"Version": {"minimum": 8}}, "required": ["HcsIdentity"]}},
+        {"if": {"required": ["VirtualPMem"]}, "then": {"properties": {"Version": {"minimum": 8}}}},{
         "if": {
           "required": ["NetworkAdapters"],
           "properties": {"NetworkAdapters": {"contains": {"required": ["MacAddressMode"]}}}
@@ -45,7 +47,7 @@
           }}}
         },
         "then": {"properties": {"Version": {"minimum": 7}}}
-      }],
+      }, {"if": {"required": ["VirtioSerialPorts"], "properties": {"VirtioSerialPorts": {"minItems": 1}}}, "then": {"properties": {"Version": {"minimum": 8}}, "required": ["HcsIdentity"]}} ],
       "properties": {
         "Type": {
           "type": "string",
@@ -54,8 +56,8 @@
         },
         "Version": {
           "type": "integer",
-          "description": "Configuration version: 1 legacy; 2 explicit SCSI topology; 3 explicit network port policies; 4 explicit MAC address assignment mode; 5 native checkpoint policy and typed HCS creation options; 6 explicit HCS namespace and persistent kernel identity; 7 retained isolated disconnected devices and an explicit object/null HCS identity discriminator.",
-          "enum": [1, 2, 3, 4, 5, 6, 7]
+          "description": "Configuration version: 1 legacy; 2 explicit SCSI topology; 3 explicit network port policies; 4 explicit MAC address assignment mode; 5 native checkpoint policy and typed HCS creation options; 6 explicit HCS namespace and persistent kernel identity; 7 retained isolated disconnected devices and an explicit object/null HCS identity discriminator; 8 typed virtual persistent-memory and Virtio serial creation devices.",
+          "enum": [1, 2, 3, 4, 5, 6, 7, 8]
         },
         "GuestType": {
           "type": "string",
@@ -149,6 +151,7 @@
             }
           }
         },
+        "VirtioSerialPorts": {"type": "array", "maxItems": 256, "description": "HCS 2.2 creation-time channels. Description is local metadata.", "items": {"type": "object", "additionalProperties": false, "required": ["PortId", "NamedPipe"], "properties": {"PortId": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "Name": {"type": "string", "maxLength": 4096}, "NamedPipe": {"type": "string", "maxLength": 4096, "minLength": 10, "pattern": "\\\\\\\\\\.\\\\[pP][iI][pP][eE]\\\\.+"}, "Description": {"type": "string", "maxLength": 16384}}}},
         "ComPorts": {
           "type": "object",
           "description": "The COM ports setting object of virtual machine.",
@@ -216,6 +219,8 @@
         "AdditionalHcsSettings": { "type": "object", "description": "Additional HCS VirtualMachine creation properties; managed settings cannot be overridden." },
         "HcsComputeOptions": {"$ref": "HcsTypedConfiguration.schema.json#/definitions/HcsComputeOptions"},
         "HcsGuestServices": {"$ref": "HcsTypedConfiguration.schema.json#/definitions/HcsGuestServicesOptions"},
+        "VirtualPMem": {"$ref": "HcsTypedConfiguration.schema.json#/definitions/VirtualPMem"},
+        "VirtualPci": {"$ref": "HcsTypedConfiguration.schema.json#/definitions/VirtualPci"},
         "CheckpointSettings": {
           "type": "object", "additionalProperties": false,
           "properties": {

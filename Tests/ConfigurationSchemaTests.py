@@ -2,7 +2,7 @@ import json
 import unittest
 from pathlib import Path
 
-from jsonschema import Draft7Validator
+from jsonschema import Draft7Validator, RefResolver
 
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "Documents" / "ConfigurationSchema.json"
@@ -15,6 +15,13 @@ def vm_config(version=1, **properties):
         "Name": "SchemaTest",
         "GuestType": "Linux",
     }
+    if version == 6:
+        configuration["HcsIdentity"] = {
+            "NamespaceId": "",
+            "KernelId": "12345678-1234-1234-1234-123456789abc",
+        }
+    elif version >= 7:
+        configuration["HcsIdentity"] = None
     configuration.update(properties)
     return {"NanaBox": configuration}
 
@@ -24,8 +31,14 @@ class ConfigurationSchemaTests(unittest.TestCase):
     def setUpClass(cls):
         with SCHEMA_PATH.open(encoding="utf-8-sig") as schema_file:
             cls.schema = json.load(schema_file)
+        with (SCHEMA_PATH.parent / "HcsTypedConfiguration.schema.json").open(encoding="utf-8-sig") as typed_file:
+            cls.typed_schema = json.load(typed_file)
         Draft7Validator.check_schema(cls.schema)
-        cls.validator = Draft7Validator(cls.schema)
+        resolver = RefResolver.from_schema(
+            cls.schema,
+            store={"HcsTypedConfiguration.schema.json": cls.typed_schema},
+        )
+        cls.validator = Draft7Validator(cls.schema, resolver=resolver)
 
     def assert_valid(self, instance):
         self.assertEqual([], list(self.validator.iter_errors(instance)))
@@ -33,13 +46,40 @@ class ConfigurationSchemaTests(unittest.TestCase):
     def assert_invalid(self, instance):
         self.assertTrue(list(self.validator.iter_errors(instance)))
 
-    def test_base_versions_one_through_five_are_supported(self):
-        for version in (1, 2, 3, 4, 5):
+    def test_base_versions_one_through_eight_are_supported(self):
+        for version in range(1, 9):
             with self.subTest(version=version):
                 self.assert_valid(vm_config(version))
 
     def test_future_version_is_rejected(self):
-        self.assert_invalid(vm_config(6))
+        self.assert_invalid(vm_config(9))
+
+    def test_version_eight_accepts_global_and_scoped_identity(self):
+        self.assert_valid(vm_config(8, HcsIdentity=None))
+        self.assert_valid(vm_config(8, HcsIdentity={
+            "NamespaceId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "KernelId": "12345678-1234-1234-1234-123456789abc",
+        }))
+
+    def test_v8_virtual_devices_require_v8_and_coexist(self):
+        ports = [{
+            "PortId": 2,
+            "Name": "control",
+            "NamedPipe": r"\\.\pipe\NanaBox.Control",
+            "Description": "control channel",
+        }]
+        pmem = {
+            "Backing": "Virtual",
+            "MaximumCount": 4,
+            "Devices": {"0": {
+                "HostPath": r"C:\fixture\pmem.vhdx",
+                "ReadOnly": True,
+                "ImageFormat": "Vhdx",
+            }},
+        }
+        self.assert_invalid(vm_config(7, VirtioSerialPorts=ports))
+        self.assert_invalid(vm_config(7, VirtualPMem=pmem))
+        self.assert_valid(vm_config(8, VirtioSerialPorts=ports, VirtualPMem=pmem))
 
     def test_legacy_version_without_checkpoint_policy_remains_valid(self):
         self.assert_valid(vm_config(4))

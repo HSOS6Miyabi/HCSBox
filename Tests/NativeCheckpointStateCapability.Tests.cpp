@@ -1,6 +1,8 @@
 #include "NativeCheckpointStateCapability.h"
+#include "PowerTransition.h"
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -111,6 +113,128 @@ namespace
         Check(!Rejects([&]{NanaBox::RequireNativeLegacyCheckpointStateRestore(frozenCaptured,currentBoth);}),
             "legacy restore permits captured nonempty state paths without requiring identical path strings");
     }
+
+    void TestProductionContinuationCaptureMatrix()
+    {
+        Check(!NanaBox::SupportsNativeProductionContinuationCapture(false,false),
+            "ineligible state capture cannot create production continuation while running");
+        Check(!NanaBox::SupportsNativeProductionContinuationCapture(false,true),
+            "ineligible state capture cannot create production continuation while paused");
+        Check(NanaBox::SupportsNativeProductionContinuationCapture(true,false),
+            "eligible unpaused state capture supports production continuation");
+        Check(!NanaBox::SupportsNativeProductionContinuationCapture(true,true),
+            "eligible but paused state capture does not use production continuation path");
+    }
+
+    Json ContinuationOperation()
+    {
+        return {{"Id","op-1"},{"Kind","Create"},{"Payload",{
+            {"ContinuationCapture",true},{"ContinuationSaved",true},{"PausedCutConfirmed",true},
+            {"Consistency","GuestQuiesced"},{"ExpectedConfigurationContent","exact-config"},
+            {"CreatedDisks",Json::array()}}}};
+    }
+    void TestProductionContinuationJournalGate()
+    {
+        auto operation=ContinuationOperation();
+        Check(!Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(operation,"op-1","exact-config");}),
+            "valid production continuation journal is accepted");
+        for(auto key:{"ContinuationCapture","ContinuationSaved","PausedCutConfirmed"})
+        {
+            auto falseProof=operation;falseProof["Payload"][key]=false;
+            Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(falseProof,"op-1","exact-config");}),
+                "false continuation proof is rejected");
+            auto mistyped=operation;mistyped["Payload"][key]="true";
+            Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(mistyped,"op-1","exact-config");}),
+                "non-boolean continuation proof is rejected");
+        }
+        auto wrongId=operation;
+        Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(wrongId,"other-id","exact-config");}),
+            "operation identity mismatch is rejected");
+        auto wrongKind=operation;wrongKind["Kind"]="Restore";
+        Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(wrongKind,"op-1","exact-config");}),
+            "non-create operation is rejected");
+        auto wrongContent=operation;
+        Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(wrongContent,"op-1","changed-config");}),
+            "configuration content mismatch is rejected");
+        auto wrongConsistency=operation;wrongConsistency["Payload"]["Consistency"]="Offline";
+        Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(wrongConsistency,"op-1","exact-config");}),
+            "non-quiesced consistency is rejected");
+        auto nonempty=operation;nonempty["Payload"]["CreatedDisks"].push_back(Json::object());
+        Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(nonempty,"op-1","exact-config");}),
+            "continuation with preexisting created disks is rejected");
+        auto wrongType=operation;wrongType["Payload"]["CreatedDisks"]="empty";
+        Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(wrongType,"op-1","exact-config");}),
+            "non-array created-disk journal is rejected");
+        auto next=operation;next["Payload"]["NextConfiguration"]=Json::object();
+        Check(Rejects([&]{NanaBox::RequireNativeProductionContinuationJournal(next,"op-1","exact-config");}),
+            "already-published next configuration is rejected");
+    }
+
+    struct TransitionLog
+    {
+        std::vector<std::string> Calls;
+        NanaBox::SaveStateOperations Operations()
+        {
+            NanaBox::SaveStateOperations result;
+            result.ResumeVm=[&]{Calls.emplace_back("Resume");};
+            result.PauseVm=[&]{Calls.emplace_back("Pause");};
+            result.DetachNetwork=[&]{Calls.emplace_back("DetachNetwork");};
+            result.RestoreNetwork=[&]{Calls.emplace_back("RestoreNetwork");};
+            result.DisableGpu=[&]{Calls.emplace_back("DisableGpu");};
+            result.RestoreGpu=[&]{Calls.emplace_back("RestoreGpu");};
+            result.Save=[&]{Calls.emplace_back("Save");};
+            result.Publish=[&]{Calls.emplace_back("Publish");};
+            result.Unpublish=[&]{Calls.emplace_back("Unpublish");};
+            result.RemoveSave=[&]{Calls.emplace_back("RemoveSave");};
+            result.Terminate=[&]{Calls.emplace_back("Terminate");};
+            result.RollbackError=[&](char const*){Calls.emplace_back("RollbackError");};
+            return result;
+        }
+    };
+    bool CallsAre(std::vector<std::string> const& actual,std::initializer_list<char const*> expected)
+    {
+        if(actual.size()!=expected.size())return false;
+        std::size_t index=0;for(auto value:expected)if(actual[index++]!=value)return false;
+        return true;
+    }
+    void TestPublishedProductionContinuationFailurePreservesState()
+    {
+        {
+            TransitionLog log;auto operations=log.Operations();
+            operations.Publish=[&]{log.Calls.emplace_back("Publish");throw std::runtime_error("publish");};
+            Check(Rejects([&]{NanaBox::SaveStateTransaction(false,false,false,operations,true);}),
+                "publish failure is propagated with preservation enabled");
+            Check(CallsAre(log.Calls,{"Pause","Save","Publish"}),
+                "publish failure does not unpublish, remove saved state or resume after preservation gate");
+        }
+        {
+            TransitionLog log;auto operations=log.Operations();
+            operations.Terminate=[&]{log.Calls.emplace_back("Terminate");throw std::runtime_error("terminate");};
+            Check(Rejects([&]{NanaBox::SaveStateTransaction(false,false,false,operations,true);}),
+                "termination failure is propagated with preservation enabled");
+            Check(CallsAre(log.Calls,{"Pause","Save","Publish","Terminate"}),
+                "termination failure keeps published configuration and saved state without rollback");
+        }
+    }
+    void TestSaveFailureStillUsesOriginalReverseRollback()
+    {
+        TransitionLog log;auto operations=log.Operations();
+        operations.Save=[&]{log.Calls.emplace_back("Save");throw std::runtime_error("save");};
+        Check(Rejects([&]{NanaBox::SaveStateTransaction(true,true,true,operations,true);}),
+            "save failure is propagated before publication");
+        Check(CallsAre(log.Calls,{"Resume","DetachNetwork","DisableGpu","Pause","Save","RemoveSave",
+            "Resume","RestoreGpu","RestoreNetwork","Pause"}),
+            "pre-publication save failure retains the original reverse-order rollback");
+    }
+    void TestDefaultPowerTransitionBehaviorRemainsUnchanged()
+    {
+        TransitionLog log;auto operations=log.Operations();
+        operations.Publish=[&]{log.Calls.emplace_back("Publish");throw std::runtime_error("publish");};
+        Check(Rejects([&]{NanaBox::SaveStateTransaction(false,false,false,operations);}),
+            "default transition mode propagates publish failure");
+        Check(CallsAre(log.Calls,{"Pause","Save","Publish","RemoveSave","Resume"}),
+            "default false preserves legacy rollback on publication failure");
+    }
 }
 
 int main()
@@ -119,6 +243,11 @@ int main()
     TestWitnessMatchesFrozenConfiguration();
     TestPendingOnlineCaptureCannotDiscardPersistentState();
     TestLegacyRestoreDoesNotClaimOmittedState();
+    TestProductionContinuationCaptureMatrix();
+    TestProductionContinuationJournalGate();
+    TestPublishedProductionContinuationFailurePreservesState();
+    TestSaveFailureStillUsesOriginalReverseRollback();
+    TestDefaultPowerTransitionBehaviorRemainsUnchanged();
     std::cout<<"Native checkpoint state capability checks: "<<Checks<<" checks, "<<Failures<<" failures\n";
     return Failures?1:0;
 }

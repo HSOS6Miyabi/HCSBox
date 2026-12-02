@@ -12,6 +12,7 @@
 #include "ConfigurationManager.h"
 #include "Utils.h"
 #include "GuestFilesystemApproval.h"
+#include "HostDhcpLifecycle.h"
 #include "GuestFilesystemRuntimeBinding.h"
 #include "GuestFilesystemInventoryModel.h"
 #include "GuestFilesystemInventoryRpc.h"
@@ -685,26 +686,48 @@ namespace
                 for (auto const& Entry : Latest["Machines"])
                     Budget = (std::max)(Budget, Entry.at("Policy").at("StopTimeoutSeconds").get<ULONGLONG>() * 1000);
                 auto Deadline = ::GetTickCount64() + Budget;
-                std::map<std::string, std::future<bool>> Stops;
-                auto ScheduleStops = [&]()
+                struct StopAttempt
+                {
+                    std::future<bool> Result;
+                    ULONGLONG Deadline = 0;
+                    bool Succeeded = false;
+                };
+                std::map<std::string, StopAttempt> Stops;
+                auto ScheduleStops = [&](bool RetryFailed = false)
                 {
                     RecoverOwners(false);
-                    for (auto const& [Id, Vm] : Workers) if (Stops.find(Id) == Stops.end())
+                    for (auto& [Id, Attempt] : Stops)
+                        if (Attempt.Result.valid() && Attempt.Result.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                        {
+                            try { Attempt.Succeeded = Attempt.Result.get(); }
+                            catch (...) { Attempt.Succeeded = false; }
+                        }
+                    for (auto const& [Id, Vm] : Workers)
                     {
+                        auto Found = Stops.find(Id);
+                        if (Found != Stops.end())
+                        {
+                            auto const& Attempt = Found->second;
+                            // Retry only a consumed failure in a fresh stop budget.
+                            // In-flight and successful owners never get duplicate requests.
+                            if (!RetryFailed || Attempt.Result.valid() || Attempt.Succeeded ||
+                                !Alive(Vm) || ::GetTickCount64() < Attempt.Deadline || Deadline <= Attempt.Deadline) continue;
+                        }
                         State.Store.Patch(Id, [&](Json& Data) { Data["WasRunning"] = Alive(Vm); });
-                        Stops.emplace(Id, std::async(std::launch::async, [&Vm, Deadline]() { return Stop(Vm, Deadline); }));
+                        auto Result = std::async(std::launch::async, [&Vm, Deadline]() { return Stop(Vm, Deadline); });
+                        Stops.insert_or_assign(Id, StopAttempt{std::move(Result), Deadline, false});
                     }
                 };
                 for (;;)
                 {
                     ScheduleStops();
                     bool Done = std::all_of(Stops.begin(), Stops.end(), [](auto& Entry)
-                    { return Entry.second.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+                    { return !Entry.second.Result.valid(); });
                     if (Done && (Reconnecting.empty() || ::GetTickCount64() >= Deadline)) break;
                     State.Report(SERVICE_STOP_PENDING); ::Sleep(1000);
                 }
                 bool Stopped = Reconnecting.empty();
-                for (auto& [Id, Result] : Stops) try { Stopped = Result.get() && Stopped; } catch (...) { Stopped = false; }
+                for (auto const& [Id, Attempt] : Stops) Stopped = Attempt.Succeeded && Stopped;
                 for (auto const& [Id, Vm] : Workers) if (!Alive(Vm)) State.Store.Patch(Id, [](Json& Entry)
                 { Entry["ProcessId"] = 0; Entry["Phase"] = "Stopped"; });
                 if (Stopped) return;
@@ -719,7 +742,7 @@ namespace
                         // A pipe may become available after the initial stop budget.
                         // Continue adopting it so late recovery still receives the stop.
                         if (::GetTickCount64() >= Deadline) Deadline = ::GetTickCount64() + Budget;
-                        ScheduleStops();
+                        ScheduleStops(true);
                         bool Any = !Reconnecting.empty() || std::any_of(Workers.begin(), Workers.end(), [](auto const& Entry) { return Alive(Entry.second); });
                         if (!Any) return;
                         State.Report(SERVICE_STOP_PENDING); ::Sleep(1000);
@@ -863,7 +886,13 @@ namespace
                     {"QueuedUnregisterV1",true}};
                 Data["GuestFilesystemDiscovery"]={{"Available",bool(Inventory)}, {"HResult",static_cast<std::uint32_t>(InventoryError)}};
                 Data["GuestFilesystemMaintenance"]={{"Available",bool(Maintenance)},{"HResult",static_cast<std::uint32_t>(MaintenanceError)}};});
-            Supervise(State);Maintenance.reset();Inventory.reset();State.Report(SERVICE_STOPPED);
+            std::unique_ptr<NanaBox::HostNatDhcp::Lifecycle> Dhcp;
+            if (State.Store.Name == L"NanaBox.Runtime" && !::_wcsicmp(State.Store.Root.c_str(), DefaultRoot().c_str()))
+            {
+                CreateProtectedDirectory(State.Store.Root / L"Dhcp");
+                Dhcp = std::make_unique<NanaBox::HostNatDhcp::Lifecycle>(State.Store.Root, State.Stopping.get());
+            }
+            Supervise(State);Dhcp.reset();Maintenance.reset();Inventory.reset();State.Report(SERVICE_STOPPED);
         }
         catch (...) { State.Report(SERVICE_STOPPED, static_cast<DWORD>(Mile::WinRT::ToHResultError().code())); }
     }
@@ -1125,8 +1154,8 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
     {
         for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Operation")throw winrt::hresult_invalid_argument();
         auto operation=Request.at("Operation").get<std::string>();
-        if(operation!="Repair"&&operation!="Uninstall")throw winrt::hresult_invalid_argument();
-        return GuestFilesystemMaintenanceRpc::Request(operation=="Repair"?GuestFilesystemHostMaintenanceAction::Repair:GuestFilesystemHostMaintenanceAction::Uninstall);
+        if(operation!="Repair"&&operation!="Uninstall"&&operation!="InspectInstall"&&operation!="RecoverInstall"&&operation!="AbortInstall")throw winrt::hresult_invalid_argument();
+        return GuestFilesystemMaintenanceRpc::Request(operation=="Repair"?GuestFilesystemHostMaintenanceAction::Repair:operation=="Uninstall"?GuestFilesystemHostMaintenanceAction::Uninstall:operation=="InspectInstall"?GuestFilesystemHostMaintenanceAction::InspectInstall:operation=="RecoverInstall"?GuestFilesystemHostMaintenanceAction::RecoverInstall:GuestFilesystemHostMaintenanceAction::AbortInstall);
     }
     auto Name = winrt::to_hstring(Request.value("ServiceName", "NanaBox.Runtime"));
     auto Root = Request.contains("Root") ? winrt::to_hstring(Request.at("Root").get<std::string>()) : winrt::hstring(DefaultRoot());

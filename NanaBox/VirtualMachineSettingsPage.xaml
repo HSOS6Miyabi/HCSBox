@@ -381,6 +381,7 @@
             </StackPanel>
 <StackPanel x:Name="ScsiControllerPanel" Spacing="4" />
 <StackPanel x:Name="ScsiDevicePanel" Spacing="4" />
+<StackPanel x:Name="VirtualPMemPanel" Spacing="8" Visibility="Collapsed" AutomationProperties.AutomationId="VirtualPMemPanel" />
 <StackPanel x:Name="StorageActionsPanel" Spacing="8">
             <Button x:Name="AddScsiControllerButton" Content="Add SCSI controller" AutomationProperties.AutomationId="AddScsiControllerButton" />
             <Button
@@ -1246,6 +1247,12 @@
               TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
+        <ScrollViewer Grid.Row="1" x:Name="SectionVirtualPci" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="VirtualPciContainer" Padding="24,12,24,20" Spacing="8" MaxWidth="920" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="VirtualPciContainer" />
+        </ScrollViewer>
+        <ScrollViewer Grid.Row="1" x:Name="SectionVirtioSerial" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="VirtioSerialContainer" Padding="24,12,24,20" Spacing="8" MaxWidth="920" HorizontalAlignment="Stretch" />
+        </ScrollViewer>
         <ScrollViewer Grid.Row="1" x:Name="SectionGuestTools" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <StackPanel Padding="24,12,24,20" Spacing="8" MaxWidth="920" HorizontalAlignment="Stretch">
             <StackPanel x:Name="GuestStatusPanel" Spacing="8">
@@ -1349,6 +1356,11 @@
         <Button Tag="Repair" Click="GuestFilesystemMaintenanceActionClick" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="GuestFilesystemHostRepair"><StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE90F;"/><TextBlock x:Name="GuestFilesystemRepairText" Text="Repair host support"/></StackPanel></Button>
         <Button Grid.Column="1" Tag="Uninstall" Click="GuestFilesystemMaintenanceActionClick" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="GuestFilesystemHostUninstall"><StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE74D;"/><TextBlock x:Name="GuestFilesystemUninstallText" Text="Remove host support"/></StackPanel></Button>
       </Grid>
+      <StackPanel Spacing="8">
+        <Button HorizontalAlignment="Stretch" Tag="InspectInstall" Click="GuestFilesystemMaintenanceActionClick" AutomationProperties.AutomationId="GuestFilesystemInspectInstall"><TextBlock x:Name="GuestFilesystemInspectInstallText" Text="Inspect pending installation"/></Button>
+        <Button HorizontalAlignment="Stretch" Tag="RecoverInstall" Click="GuestFilesystemMaintenanceActionClick" AutomationProperties.AutomationId="GuestFilesystemRecoverInstall"><TextBlock x:Name="GuestFilesystemRecoverInstallText" Text="Recover pending installation"/></Button>
+        <Button HorizontalAlignment="Stretch" Tag="AbortInstall" Click="GuestFilesystemMaintenanceActionClick" AutomationProperties.AutomationId="GuestFilesystemAbortInstall"><TextBlock x:Name="GuestFilesystemAbortInstallText" Text="Abort pending installation"/></Button>
+      </StackPanel>
     </StackPanel>
   </ContentControl>
   <ToggleSwitch x:Name="GuestFilesystemAccessEnabled" Header="Request guest filesystem access" Toggled="GuestFilesystemAccessChanged" AutomationProperties.AutomationId="GuestFilesystemAccessEnabled" />
@@ -1872,7 +1884,11 @@
               <ComboBoxItem x:Name="SettingsLabel228" x:Uid="/VirtualMachineSettingsPage/HcnKindLoadBalancer" Content="Load balancer" Tag="LoadBalancer" AutomationProperties.AutomationId="HcnKindLoadBalancer" />
               <ComboBoxItem x:Name="SettingsLabel229" x:Uid="/VirtualMachineSettingsPage/HcnKindRoute" Content="SDN route" Tag="Route" AutomationProperties.AutomationId="HcnKindRoute" />
             </ComboBox>
-            <ComboBox x:Name="HcnResourceComboBox" x:Uid="/VirtualMachineSettingsPage/HcnResource" Header="Resource" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnResourceComboBox" />
+            <ComboBox x:Name="HcnResourceComboBox" x:Uid="/VirtualMachineSettingsPage/HcnResource" Header="Resource" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnResourceComboBox" SelectionChanged="HcnResourceSelectionChanged" />
+            <StackPanel x:Name="HcnAdoptionPanel" Visibility="Collapsed" Spacing="8">
+              <TextBlock x:Name="HcnAdoptionNote" x:Uid="/VirtualMachineSettingsPage/HcnAdoptionNote" Text="This network has no NanaBox ownership record. Only adopt it if you created it with an earlier NanaBox version. Adoption enables modification and deletion. Administrator access is required." TextWrapping="Wrap" />
+              <Button x:Name="HcnAdoptButton" x:Uid="/VirtualMachineSettingsPage/HcnAdoptButton" Content="Adopt my legacy NanaBox network…" Tag="HcnAdoptNetwork" Click="HcnResourceButtonClick" AutomationProperties.AutomationId="HcnAdoptButton" />
+            </StackPanel>
             <Button x:Name="HcnEndpointObservationButton" x:Uid="/VirtualMachineSettingsPage/HcnEndpointObservationButton" Content="Selected endpoint addresses and activity" Tag="Endpoint" Click="HcnObservationClick" HorizontalAlignment="Stretch" ContentTemplate="{StaticResource SettingsActionTextTemplate}" AutomationProperties.AutomationId="HcnEndpointObservationButton" />
             <Button x:Name="HcnPortReservationsButton" x:Uid="/VirtualMachineSettingsPage/HcnPortReservationsButton" Content="Host guest-network port reservations" Tag="Reservations" Click="HcnObservationClick" HorizontalAlignment="Stretch" ContentTemplate="{StaticResource SettingsActionTextTemplate}" AutomationProperties.AutomationId="HcnPortReservationsButton" />
             <Grid ColumnSpacing="8" RowSpacing="8">
@@ -1903,6 +1919,7 @@
                 <ListView x:Name="HcnEndpointReferencesList" SelectionMode="Multiple" MaxHeight="144" AutomationProperties.AutomationId="HcnEndpointReferencesList" />
               </StackPanel>
               <StackPanel x:Name="HcnLoadBalancerPanel" Visibility="Collapsed" Spacing="8">
+                <TextBlock x:Name="HcnLoadBalancerEditNote" x:Uid="/VirtualMachineSettingsPage/HcnLoadBalancerEditNote" Text="Inspect before modifying. The form edits the first frontend and mapping, preserving additional entries, flags and source VIP. Selected endpoints replace the backend membership. Modification requires HNS 15.4 or newer." TextWrapping="Wrap" />
                 <TextBox x:Name="HcnFrontendIpTextBox" x:Uid="/VirtualMachineSettingsPage/HcnFrontendIp" Header="Frontend IPv4 address" PlaceholderText="192.0.2.100" AutomationProperties.AutomationId="HcnFrontendIpTextBox" />
                 <ComboBox x:Name="HcnProtocolComboBox" x:Uid="/VirtualMachineSettingsPage/HcnProtocol" Header="Transport protocol" HorizontalAlignment="Stretch" SelectedIndex="0" AutomationProperties.AutomationId="HcnProtocolComboBox">
                   <ComboBoxItem x:Name="HcnProtocolTcp" x:Uid="/VirtualMachineSettingsPage/HcnProtocolTcp" Content="TCP" Tag="6" AutomationProperties.AutomationId="HcnProtocolTcp" />
@@ -1920,6 +1937,22 @@
             <CheckBox x:Name="HcnExpertCheckBox" x:Uid="/VirtualMachineSettingsPage/HcnExpert" Content="Edit native network resource settings (expert)" AutomationProperties.AutomationId="HcnExpertCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
             <StackPanel x:Name="HcnExpertCheckBoxPanel" Visibility="Collapsed" Spacing="8">
               <TextBlock x:Name="SettingsLabel232" x:Uid="/VirtualMachineSettingsPage/HcnSettingsNote" Text="Use property groups and lists to configure advanced resource settings. Existing guided forms remain available for common operations." TextWrapping="Wrap" Opacity="0.75" />
+              <StackPanel x:Name="HcnModifyControls" Visibility="Collapsed" Spacing="8">
+                <TextBlock Text="Modify an inspected managed Network or Endpoint: select a resource and operation, then edit its typed settings. DNS/Extension use Update. Subnet/IPSubnet require Windows 10 2004 (schema 2.6). Endpoint Port remains read-only until VM and switch-port ownership can be verified; remote and namespace-attached ports cannot be taken over. Creation uses normal resource properties." TextWrapping="Wrap" />
+                <ComboBox x:Name="HcnModifyResourceComboBox" Header="Modification resource" SelectedIndex="0" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnModifyResourceComboBox">
+                  <ComboBoxItem Content="Network / Endpoint: Policy" Tag="Policy" />
+                  <ComboBoxItem Content="Network: DNS" Tag="DNS" />
+                  <ComboBoxItem Content="Network: Extension" Tag="Extension" />
+                  <ComboBoxItem Content="Network: Subnet (schema 2.6)" Tag="Subnet" />
+                  <ComboBoxItem Content="Network: IPSubnet (schema 2.6)" Tag="IPSubnet" />
+                  <ComboBoxItem Content="Endpoint: Port (ownership unavailable)" Tag="Port" />
+                </ComboBox>
+                <ComboBox x:Name="HcnModifyVerbComboBox" Header="Modification operation" SelectedIndex="0" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnModifyVerbComboBox">
+                  <ComboBoxItem Content="Update" Tag="Update" />
+                  <ComboBoxItem Content="Add" Tag="Add" />
+                  <ComboBoxItem Content="Remove" Tag="Remove" />
+                </ComboBox>
+              </StackPanel>
               <TextBlock x:Name="HcnSettingsEditorLabel" x:Uid="/VirtualMachineSettingsPage/HcnProperties" Text="Network resource properties" TextWrapping="Wrap" />
               <ContentControl x:Name="HcnSettingsEditorContainer" HorizontalContentAlignment="Stretch"><StackPanel x:Name="HcnSettingsEditor" Spacing="8" AutomationProperties.AutomationId="HcnSettingsEditor" /></ContentControl>
             </StackPanel>

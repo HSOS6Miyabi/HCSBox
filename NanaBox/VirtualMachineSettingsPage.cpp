@@ -33,12 +33,17 @@
 #include "HcsNamespaceView.h"
 #include "HcsStoppedOwnership.h"
 #include "HcnDiagnosticView.h"
+#include "HcnLoadBalancerSettings.h"
 #include "NativeCheckpointPolicyView.h"
 #include "NativeRuntimeLifecycleView.h"
 #include "HcsVmGroupFileAccessView.h"
 #include "HcsComputeOptionsView.h"
 #include "HcsGuestServicesOptionsView.h"
 #include "HcsNetworkAdapterOptionsView.h"
+#include "HcsVirtioSerialView.h"
+#include "HostNatDhcpView.h"
+#include "VirtualPMemView.h"
+#include "VirtualPciView.h"
 #include "GuestFilesystemSessionClient.h"
 #include <shellapi.h>
 
@@ -1423,6 +1428,14 @@ namespace winrt::NanaBox::implementation
         this->NativeCheckpointPolicyContainer().Children().Clear();
         this->NativeCheckpointPolicyContainer().Children().Append(this->m_NativeCheckpointPolicy->Root);
         this->m_HcsComputeOptions=std::make_shared<::NanaBox::HcsComputeOptionsView>(Configuration.ComputeOptions);
+        this->m_VirtualPMem=std::make_shared<::NanaBox::VirtualPMemView>(Configuration.VirtualPMem);
+        this->VirtualPMemPanel().Children().Clear();
+        this->VirtualPMemPanel().Children().Append(this->m_VirtualPMem->Root);
+        this->m_VirtualPci = std::make_shared<::NanaBox::VirtualPciView>(Configuration.VirtualPci);
+        this->VirtualPciContainer().Children().Clear();
+        this->VirtualPciContainer().Children().Append(this->m_VirtualPci->Root);
+        auto PciWeak = this->get_weak();
+        this->m_VirtualPci->OnChanged = [PciWeak]() { if (auto page = PciWeak.get()) page->RebuildNavigation(); };
         this->m_HcsGuestServices=std::make_shared<::NanaBox::HcsGuestServicesOptionsView>(Configuration.GuestServices);
         this->HcsTypedOptionsContainer().Children().Clear();
         this->HcsTypedOptionsContainer().Children().Append(this->m_HcsComputeOptions->Root);
@@ -1728,6 +1741,23 @@ namespace winrt::NanaBox::implementation
         ::BindVisibility(this->MirroredNetworkingCheckBox(), this->MirroredOptionsPanel());
         ::BindVisibility(this->NetworkExpertCheckBox(), this->NetworkExpertCheckBoxPanel());
         ::BindVisibility(this->HcnExpertCheckBox(), this->HcnExpertCheckBoxPanel());
+        this->HcnModifyResourceComboBox().SelectionChanged([Weak = this->get_weak()](winrt::IInspectable const&, winrt::SelectionChangedEventArgs const&)
+        {
+            if (auto Page = Weak.get())
+            {
+                auto Item = Page->HcnModifyResourceComboBox().SelectedItem().try_as<ComboBoxItem>();
+                if (!Item) return;
+                auto Resource = winrt::to_string(winrt::unbox_value<winrt::hstring>(Item.Tag()));
+                nlohmann::json Template;
+                if (Resource == "DNS") Template = {{"Domain", ""}, {"Search", nlohmann::json::array()}, {"ServerList", nlohmann::json::array()}, {"Options", nlohmann::json::array()}};
+                else if (Resource == "Extension") Template = {{"Id", ""}, {"IsEnabled", true}};
+                else if (Resource == "Subnet") Template = {{"Subnets", nlohmann::json::array({{{"ID", ""}, {"IpAddressPrefix", "192.0.2.0/24"}}})}};
+                else if (Resource == "IPSubnet") Template = {{"SubnetId", ""}, {"IpSubnets", nlohmann::json::array({{{"ID", ""}, {"IpAddressPrefix", "192.0.2.0/24"}}})}};
+                else if (Resource == "Port") Template = {{"PortId", ""}, {"VirtualNicName", ""}, {"VirtualMachineId", ""}};
+                else Template = {{"Policies", nlohmann::json::array()}};
+                Page->m_HcnEditor->Load(Template);
+            }
+        });
         auto UpdateHcnForm = [Weak = this->get_weak()]()
         {
             if (auto Page = Weak.get())
@@ -1737,6 +1767,7 @@ namespace winrt::NanaBox::implementation
                 auto Kind = winrt::unbox_value<winrt::hstring>(Choice.Tag());
                 bool Expert = Page->HcnExpertCheckBox().IsChecked().Value();
                 auto Visible = [](bool Show) { return Show ? winrt::Visibility::Visible : winrt::Visibility::Collapsed; };
+                Page->HcnModifyControls().Visibility(Visible(Expert && (Kind == L"Network" || Kind == L"Endpoint")));
                 Page->HcnGuidedPanel().Visibility(Visible(!Expert));
                 Page->HcnNameTextBox().Visibility(Visible(Expert || Kind == L"Network"));
                 Page->HcnNetworkIdTextBox().Visibility(Visible(Expert));
@@ -1868,7 +1899,7 @@ namespace winrt::NanaBox::implementation
                 this->SectionNetwork(), this->SectionShares(), this->SectionSession(),
                 this->SectionSerial(), this->SectionGuestTools(), this->SectionHostManagement(),
                 this->SectionVmms(), this->SectionHcn(), this->SectionAdvanced(),
-                this->SectionSecurity(), this->SectionFirmware(), this->SectionNativeLifecycle()
+                this->SectionSecurity(), this->SectionFirmware(), this->SectionNativeLifecycle(), this->SectionVirtioSerial(), this->SectionVirtualPci()
             };
             for (auto const& Section : Sections)
                 Section.Visibility(Section == Entry.Section
@@ -1885,18 +1916,23 @@ namespace winrt::NanaBox::implementation
             ShowDevice(this->m_NetworkAdapterSettings);
             ShowDevice(this->m_Plan9ShareSettings);
             ShowDevice(this->m_VirtualSmbShareSettings);
+            if (this->m_VirtioSerial)
+                for (auto const& row : this->m_VirtioSerial->Rows)
+                    row.Container.Visibility(!Entry.Device || row.Container == Entry.Device ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+            if (this->m_VirtualPci) this->m_VirtualPci->Show(Entry.Section == this->SectionVirtualPci() ? Entry.Device : nullptr);
             bool Overview = !Entry.Device;
             for (auto const& Panel : { this->StorageOverviewPanel(), this->StorageActionsPanel(),
                 this->NetworkOverviewPanel(), this->NetworkActionsPanel(),
                 this->Plan9OverviewPanel(), this->Plan9ActionsPanel(),
                 this->SmbOverviewPanel(), this->SmbActionsPanel() })
                 Panel.Visibility(Overview ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
-            for (auto const& Panel : { this->GuestStatusPanel(), this->GuestMountToolsPanel(),
+            for (auto const& Panel : { this->VirtualPMemPanel(), this->GuestStatusPanel(), this->GuestMountToolsPanel(),
                 this->GuestClockToolsPanel(), this->GuestFileToolsPanel(), this->GuestFilesystemAccessPanel(),
                 this->SessionKeyboardPanel(), this->SessionRedirectionPanel(), this->SessionDisplayPanel(),
                 this->HostNetworkToolsPanel(), this->HostSwitchOverviewPanel(), this->HostSwitchToolsPanel(), this->HostNicToolsPanel(), this->HostFirewallToolsPanel() })
                 Panel.Visibility(Panel == Entry.Device
                     ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+            if (this->m_HostNatDhcp) this->m_HostNatDhcp->Root.Visibility(this->m_HostNatDhcp->Root == Entry.Device ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
             this->SelectHostNetworkContext(Entry.Id, ChangingPage);
             this->SectionHeading().Text(winrt::unbox_value<winrt::hstring>(Node.Content()));
             if (ChangingPage) Entry.Section.ChangeView(nullptr, 0.0, nullptr, true);
@@ -2038,6 +2074,14 @@ namespace winrt::NanaBox::implementation
         }
         auto Gpu = Add(L"TabGpu", ::GetSettingsString(L"TabGpu.Content"), this->SectionGpu());
         auto Storage = Add(L"TabStorage", ::GetSettingsString(L"TabStorage.Content"), this->SectionStorage());
+        Add(L"TabVirtualPMem", PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L"虚拟持久内存" : L"Virtual persistent memory", this->SectionStorage(), Storage, this->VirtualPMemPanel());
+        auto Pci = Add(L"TabVirtualPci", PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L"虚拟 PCI 设备" : L"Virtual PCI devices", this->SectionVirtualPci());
+        if (this->m_VirtualPci) for (auto const& row : this->m_VirtualPci->Rows)
+        {
+            if (row->Removed) continue;
+            auto id = L"VirtualPciInstance" + std::to_wstring(row->NavigationId);
+            Add(id.c_str(), row->InstanceId.Text().empty() ? L"PCI" : row->InstanceId.Text(), this->SectionVirtualPci(), Pci, row->Container);
+        }
         auto Network = Add(L"TabNetwork", ::GetSettingsString(L"TabNetwork.Content"), this->SectionNetwork());
         auto Shares = Add(L"TabShares", ::GetSettingsString(L"TabShares.Content"), this->SectionShares());
         auto Devices = [&](auto const& Rows, TreeViewNode const& Parent, ScrollViewer const& Section,
@@ -2083,7 +2127,10 @@ namespace winrt::NanaBox::implementation
             this->SectionSession(), Session, this->SessionRedirectionPanel());
         Add(L"TabSessionDisplay", ::GetSettingsString(L"VideoMonitorTitle.Text"),
             this->SectionSession(), Session, this->SessionDisplayPanel());
-        Add(L"TabSerial", ::GetSettingsString(L"TabSerial.Content"), this->SectionSerial());
+        auto Serial = Add(L"TabSerial", ::GetSettingsString(L"TabSerial.Content"), this->SectionSerial());
+        Add(L"TabVirtioSerial", PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L"Virtio 串行通道" : L"Virtio serial channels", this->SectionVirtioSerial(), Serial);
+        if (this->m_VirtioSerial) Devices(this->m_VirtioSerial->Rows, Serial, this->SectionVirtioSerial(), L"DeviceVirtioSerial",
+            [](auto const& row) { return row.Name.Text().empty() ? row.PortId.Text() : row.Name.Text(); });
         Add(L"TabGuestMounts", ::GetSettingsString(L"GuestPlan9Title.Text"),
             this->SectionGuestTools(), Shares, this->GuestMountToolsPanel());
         auto GuestTools = Add(L"TabGuestTools", ::GetSettingsString(L"TabGuestTools.Content"),
@@ -2096,6 +2143,7 @@ namespace winrt::NanaBox::implementation
             this->SectionGuestTools(), GuestTools, this->GuestFilesystemAccessPanel());
         auto Host = Add(L"TabHostManagement", ::GetSettingsString(L"TabHostManagement.Content"),
             this->SectionHostManagement(), nullptr, this->HostNetworkToolsPanel());
+        if (this->m_HostNatDhcp) Add(L"TabHostNatDhcp", PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L"WinNAT 和 DHCP" : L"WinNAT and DHCP", this->SectionHostManagement(), this->m_HostOnly ? TreeViewNode{nullptr} : Host, this->m_HostNatDhcp->Root);
         auto Switches = Add(L"TabHostSwitches", ::GetSettingsString(L"ManagedSwitchTitle.Text"),
             this->SectionHostManagement(), this->m_HostOnly ? TreeViewNode{nullptr} : Host, this->HostSwitchOverviewPanel());
         Add(L"HostSwitchCreate", ::GetSettingsString(L"HostSwitchNewTitle"), this->SectionHostManagement(), Switches, this->HostSwitchToolsPanel());
@@ -2180,6 +2228,21 @@ namespace winrt::NanaBox::implementation
     {
         this->m_PopulatingControls = true;
         auto ResetPopulating = Mile::ScopeExitTaskHandler([this]() { this->m_PopulatingControls = false; });
+        if (!this->m_HostNatDhcp)
+        {
+            this->m_HostNatDhcp = std::make_shared<::NanaBox::HostNatDhcpView>(this->m_HostOperations->Manage);
+            this->m_HostNatDhcp->Root.Visibility(winrt::Visibility::Collapsed);
+            this->SectionHostManagement().Content().as<winrt::StackPanel>().Children().Append(this->m_HostNatDhcp->Root);
+            this->m_HostNatDhcp->Initialize();
+        }
+        if (!this->m_VirtioSerial)
+        {
+            this->m_VirtioSerial = std::make_shared<::NanaBox::HcsVirtioSerialView>();
+            auto weak = get_weak();
+            this->m_VirtioSerial->OnChanged = [weak]() { if (auto page = weak.get()) page->RebuildNavigation(); };
+            this->VirtioSerialContainer().Children().Append(this->m_VirtioSerial->Root);
+        }
+        this->m_VirtioSerial->Load(this->m_Configuration.VirtioSerialPorts);
         this->UpdateWindowTitle();
         this->ReloadButton().IsEnabled(!this->m_ConfigurationFilePath.empty());
         this->OpenButton().IsEnabled(!this->m_ConfigurationFilePath.empty());
@@ -2521,7 +2584,10 @@ namespace winrt::NanaBox::implementation
         NanaBox::VirtualMachineConfiguration Result = this->m_Configuration;
         if(this->m_NativeCheckpointPolicy)
         {auto policy=this->m_NativeCheckpointPolicy->Read();Result.HasCheckpointSettings=policy.first;Result.CheckpointSettings=std::move(policy.second);}
+        if(this->m_VirtioSerial)Result.VirtioSerialPorts=this->m_VirtioSerial->Read();
         if(this->m_HcsComputeOptions)Result.ComputeOptions=this->m_HcsComputeOptions->Read();
+        if(this->m_VirtualPMem)Result.VirtualPMem=this->m_VirtualPMem->Read();
+        if(this->m_VirtualPci)Result.VirtualPci=this->m_VirtualPci->Read();
         if(this->m_HcsGuestServices)Result.GuestServices=this->m_HcsGuestServices->Read();
 
         Result.GuestFilesystemAccess.Enabled = this->GuestFilesystemAccessEnabled().IsOn();
@@ -4049,15 +4115,20 @@ namespace winrt::NanaBox::implementation
         try
         {
             auto action=winrt::to_string(winrt::unbox_value<winrt::hstring>(sender.as<winrt::Windows::UI::Xaml::Controls::Button>().Tag()));
-            if(action!="Repair"&&action!="Uninstall")throw winrt::hresult_invalid_argument();
+            if(action!="Repair"&&action!="Uninstall"&&action!="InspectInstall"&&action!="RecoverInstall"&&action!="AbortInstall")throw winrt::hresult_invalid_argument();
             namespace Controls=winrt::Windows::UI::Xaml::Controls;
+            if(action!="InspectInstall")
+            {
+            auto confirm=action=="Repair"?L"GuestFilesystemRepairConfirm":action=="Uninstall"?L"GuestFilesystemUninstallConfirm":action=="RecoverInstall"?L"GuestFilesystemRecoverInstallConfirm":L"GuestFilesystemAbortInstallConfirm";
+            auto label=action=="Repair"?L"GuestFilesystemRepair":action=="Uninstall"?L"GuestFilesystemUninstall":action=="RecoverInstall"?L"GuestFilesystemRecoverInstall":L"GuestFilesystemAbortInstall";
             Controls::ContentDialog dialog;dialog.XamlRoot(this->XamlRoot());dialog.Title(winrt::box_value(::GetSettingsString(L"GuestFilesystemMaintenanceTitle")));
-            Controls::TextBlock content;content.Text(::GetSettingsString(action=="Repair"?L"GuestFilesystemRepairConfirm":L"GuestFilesystemUninstallConfirm"));
+            Controls::TextBlock content;content.Text(::GetSettingsString(confirm));
             content.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);content.MaxWidth(560);dialog.Content(content);
-            dialog.PrimaryButtonText(::GetSettingsString(action=="Repair"?L"GuestFilesystemRepair":L"GuestFilesystemUninstall"));
+            dialog.PrimaryButtonText(::GetSettingsString(label));
             dialog.CloseButtonText(::GetSettingsString(L"GuestFilesystemMaintenanceCancel"));dialog.DefaultButton(Controls::ContentDialogButton::Close);
             winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(dialog,L"GuestFilesystemMaintenanceConfirm");
             if(co_await dialog.ShowAsync()!=Controls::ContentDialogResult::Primary)co_return;
+            }
             if(this->m_GuestFilesystemHostRunning)co_return;
             desktopEnabled=this->GuestFilesystemDesktopControls().IsEnabled();
             this->m_GuestFilesystemHostRunning=true;entered=true;this->GuestFilesystemHostControls().IsEnabled(false);
@@ -4068,7 +4139,8 @@ namespace winrt::NanaBox::implementation
             co_await winrt::resume_background();
             auto result=operations->GuestFilesystemMaintenance?nlohmann::json::parse(operations->GuestFilesystemMaintenance(action)):
                 ::NanaBox::LaunchGuestFilesystemHostMaintenance(action=="Repair"?::NanaBox::GuestFilesystemHostMaintenanceAction::Repair:
-                    ::NanaBox::GuestFilesystemHostMaintenanceAction::Uninstall,owner);
+                    action=="Uninstall"?::NanaBox::GuestFilesystemHostMaintenanceAction::Uninstall:action=="InspectInstall"?::NanaBox::GuestFilesystemHostMaintenanceAction::InspectInstall:
+                    action=="RecoverInstall"?::NanaBox::GuestFilesystemHostMaintenanceAction::RecoverInstall: ::NanaBox::GuestFilesystemHostMaintenanceAction::AbortInstall,owner);
             text=result.dump(2);
         }
         catch(...){auto error=Mile::WinRT::ToHResultError();text=nlohmann::json{{"Success",false},{"Error",winrt::to_string(error.message())}}.dump(2);}
@@ -4840,9 +4912,23 @@ namespace winrt::NanaBox::implementation
     }
 
 
+    void VirtualMachineSettingsPage::HcnResourceSelectionChanged(winrt::IInspectable const&,
+        winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
+    {
+        this->m_HcnModifyId.clear();
+        this->m_HcnModifyKind.clear();
+        this->m_HcnModifyProperties.clear();
+        this->m_HcnAdoptionId.clear();
+        this->m_HcnAdoptionProperties.clear();
+        if (auto Panel = this->HcnAdoptionPanel()) Panel.Visibility(winrt::Visibility::Collapsed);
+    }
+
     void VirtualMachineSettingsPage::HcnKindChanged(winrt::IInspectable const&,
         winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
     {
+        this->HcnResourceSelectionChanged(nullptr, nullptr);
+        this->m_HcnLoadBalancerId.clear();
+        this->m_HcnLoadBalancerProperties.clear();
         if (auto Box = this->HcnResourceComboBox())
         {
             Box.Items().Clear();
@@ -4871,8 +4957,38 @@ namespace winrt::NanaBox::implementation
             auto Action = winrt::unbox_value<winrt::hstring>(
                 Sender.as<winrt::Windows::UI::Xaml::Controls::Button>().Tag());
             Json Data = {{"Kind", Selected(this->HcnKindComboBox())}};
+            if (Data.at("Kind") == "LoadBalancer" && (Action == L"HcnList" || Action == L"HcnInspect"))
+            {
+                this->m_HcnLoadBalancerId.clear();
+                this->m_HcnLoadBalancerProperties.clear();
+            }
             if (Action != L"HcnList" && Action != L"HcnCreate")
                 Data["Id"] = Selected(this->HcnResourceComboBox());
+            if (Action == L"HcnAdoptNetwork")
+            {
+                if (Data.at("Kind") != "Network" || this->m_HcnAdoptionId != Data.at("Id").get<std::string>() ||
+                    this->m_HcnAdoptionProperties.empty())
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnAdoptInspectFirst"));
+                auto Id = this->m_HcnAdoptionId;
+                auto Baseline = this->m_HcnAdoptionProperties;
+                if ((co_await ::ShowModernMessageBoxAsync(this->m_WindowHandle,
+                    ::GetSettingsString(L"HcnAdoptConfirm").c_str(), L"NanaBox",
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2)) != IDYES) co_return;
+                if (Selected(this->HcnKindComboBox()) != "Network" || Selected(this->HcnResourceComboBox()) != Id ||
+                    this->m_HcnAdoptionId != Id || this->m_HcnAdoptionProperties != Baseline)
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnAdoptInspectFirst"));
+                Data["ExpectedProperties"] = Json::parse(Baseline);
+                Data["Confirmed"] = true;
+                Data["LegacyOwnershipConfirmed"] = true;
+            }
+            if (Action == L"HcnModify" && (Data.at("Kind") == "Network" || Data.at("Kind") == "Endpoint"))
+            {
+                if (this->m_HcnModifyId != Data.at("Id").get<std::string>() ||
+                    this->m_HcnModifyKind != Data.at("Kind").get<std::string>() || this->m_HcnModifyProperties.empty())
+                    throw winrt::hresult_invalid_argument(L"Inspect the managed resource before modifying it.");
+                Data["ExpectedProperties"] = Json::parse(this->m_HcnModifyProperties);
+            }
+            this->HcnResourceSelectionChanged(nullptr, nullptr);
             if (Action == L"HcnCreate")
             {
                 Data["Name"] = winrt::to_string(this->HcnNameTextBox().Text());
@@ -4881,7 +4997,12 @@ namespace winrt::NanaBox::implementation
             if (Action == L"HcnCreate" || Action == L"HcnModify")
             {
                 if (this->HcnExpertCheckBox().IsChecked().Value())
+                {
                     Data["Settings"] = this->m_HcnEditor->Read();
+                    if (Action == L"HcnModify" && (Data.at("Kind") == "Network" || Data.at("Kind") == "Endpoint"))
+                        Data["Settings"] = {{"ResourceType", Selected(this->HcnModifyResourceComboBox())},
+                            {"RequestType", Selected(this->HcnModifyVerbComboBox())}, {"Settings", Data.at("Settings")}};
+                }
                 else
                 {
                     auto Kind = Data.at("Kind").get<std::string>();
@@ -4934,6 +5055,18 @@ namespace winrt::NanaBox::implementation
                         Settings = {{"ResourceType", "Endpoint"}, {"RequestType", Selected(this->HcnNamespaceActionComboBox())},
                             {"Settings", {{"EndpointId", Ids[0]}}}};
                     }
+                    else if (Kind == "LoadBalancer" && Action == L"HcnModify")
+                    {
+                        if (this->m_HcnLoadBalancerId != Data.at("Id").get<std::string>() ||
+                            this->m_HcnLoadBalancerProperties.empty())
+                            throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnLoadBalancerInspectFirst"));
+                        auto Baseline = Json::parse(this->m_HcnLoadBalancerProperties);
+                        Settings = ::NanaBox::HcnLoadBalancerSettings::BuildGuided(Baseline, References(),
+                            Address(this->HcnFrontendIpTextBox()),
+                            this->HcnProtocolComboBox().SelectedIndex() == 1 ? 17 : 6,
+                            Port(this->HcnExternalPortTextBox()), Port(this->HcnInternalPortTextBox()));
+                        Data["ExpectedSettings"] = ::NanaBox::HcnLoadBalancerSettings::Writable(Baseline);
+                    }
                     else if (Kind == "LoadBalancer")
                     {
                         Settings["HostComputeEndpoints"] = References();
@@ -4965,11 +5098,17 @@ namespace winrt::NanaBox::implementation
                     Data["Settings"] = std::move(Settings);
                 }
             }
+            if (Action == L"HcnModify" && Data.at("Kind") == "LoadBalancer" &&
+                (co_await ::ShowModernMessageBoxAsync(this->m_WindowHandle,
+                    ::GetSettingsString(L"HcnLoadBalancerReplaceConfirm").c_str(),
+                    L"NanaBox", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2)) != IDYES) co_return;
             if ((Action == L"HcnModify" || Action == L"HcnDelete") &&
+                !(Action == L"HcnModify" && Data.at("Kind") == "LoadBalancer") &&
                 (co_await ::ShowModernMessageBoxAsync(this->m_WindowHandle, ::GetSettingsString(L"HostManagementConfirm").c_str(),
                     L"NanaBox", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2)) != IDYES) co_return;
             this->m_HcnResourceRunning = true;
             this->HcnKindComboBox().IsEnabled(false);
+            this->HcnResourceComboBox().IsEnabled(false);
             this->SetOperationResult(L"HcnResultTextBox", ::GetSettingsString(L"DiskOperationRunning"));
             this->RunHcnResourceOperation(Action, Data.dump());
         }
@@ -4977,6 +5116,7 @@ namespace winrt::NanaBox::implementation
         {
             this->m_HcnResourceRunning = false;
             this->HcnKindComboBox().IsEnabled(true);
+            this->HcnResourceComboBox().IsEnabled(true);
             this->SetOperationResult(L"HcnResultTextBox", Mile::WinRT::ToHResultError().message());
         }
     }
@@ -4998,6 +5138,19 @@ namespace winrt::NanaBox::implementation
                 return Json::parse(winrt::to_string(Operations->Manage(Command, winrt::to_hstring(Request.dump()))));
             };
             Result = Run(Action, Data);
+            // Inspect also refreshes the membership choices before selecting the
+            // actual endpoints. A missing managed member must never be dropped.
+            if (Data.at("Kind") == "LoadBalancer" && Action == L"HcnInspect")
+            {
+                try { EndpointReferences = Run(L"HcnList", Json{{"Kind", "Endpoint"}}).at("Items"); }
+                catch (...)
+                {
+                    // Preserve the inspected properties, but leave no selectable
+                    // membership from an older successful refresh.
+                    EndpointReferences = Json::array();
+                    Result["ReferenceRefreshError"] = winrt::to_string(Mile::WinRT::ToHResultError().message());
+                }
+            }
             if (Action == L"HcnList")
             {
                 Items = Result.at("Items");
@@ -5021,6 +5174,7 @@ namespace winrt::NanaBox::implementation
         co_await Foreground;
         this->m_HcnResourceRunning = false;
         this->HcnKindComboBox().IsEnabled(true);
+        this->HcnResourceComboBox().IsEnabled(true);
         try
         {
             if (!ErrorText.empty())
@@ -5072,6 +5226,67 @@ namespace winrt::NanaBox::implementation
                     else if (Box.Items().Size()) Box.SelectedIndex(0);
                     Box.PlaceholderText(Box.Items().Size() ? winrt::hstring()
                         : ::GetSettingsString(L"HcnResourcesEmpty"));
+                }
+                if (Action == L"HcnInspect" && Result.value("Managed", false) &&
+                    (Result.value("Kind", std::string()) == "Network" || Result.value("Kind", std::string()) == "Endpoint"))
+                {
+                    this->m_HcnModifyId = Result.at("Id").get<std::string>();
+                    this->m_HcnModifyKind = Result.at("Kind").get<std::string>();
+                    this->m_HcnModifyProperties = Result.at("Properties").dump();
+                }
+                if (Action == L"HcnInspect" && Result.value("Kind", std::string()) == "Network" &&
+                    Result.value("AdoptionCandidate", false) && !Result.value("Managed", false))
+                {
+                    this->m_HcnAdoptionId = Result.at("Id").get<std::string>();
+                    this->m_HcnAdoptionProperties = Result.at("Properties").dump();
+                    this->HcnAdoptionPanel().Visibility(winrt::Visibility::Visible);
+                }
+                if ((Action == L"HcnInspect" || Action == L"HcnModify") &&
+                    Result.value("Kind", std::string()) == "LoadBalancer")
+                {
+                    this->m_HcnLoadBalancerId.clear();
+                    this->m_HcnLoadBalancerProperties.clear();
+                    if (Result.contains("Properties"))
+                    {
+                        auto const& Properties = Result.at("Properties");
+                        this->m_HcnEditor->Load(::NanaBox::HcnLoadBalancerSettings::Writable(Properties));
+                        try
+                        {
+                            auto Fields = ::NanaBox::HcnLoadBalancerSettings::ReadGuided(Properties);
+                            std::uint32_t ParsedAddress = 0;
+                            if (!::ParseIpv4(Fields.Frontend, ParsedAddress))
+                                throw std::invalid_argument("Use expert settings for an IPv6 frontend.");
+                            this->HcnFrontendIpTextBox().Text(winrt::to_hstring(Fields.Frontend));
+                            this->HcnProtocolComboBox().SelectedIndex(Fields.Protocol == 17 ? 1 : 0);
+                            this->HcnExternalPortTextBox().Text(winrt::to_hstring(Fields.ExternalPort));
+                            this->HcnInternalPortTextBox().Text(winrt::to_hstring(Fields.InternalPort));
+                            auto References = this->HcnEndpointReferencesList();
+                            References.SelectedItems().Clear();
+                            for (auto const& Endpoint : Properties.at("HostComputeEndpoints"))
+                            {
+                                bool Found = false;
+                                for (auto const& Entry : References.Items())
+                                {
+                                    auto Item = Entry.as<winrt::Windows::UI::Xaml::Controls::ListViewItem>();
+                                    auto ReferenceId = winrt::unbox_value<winrt::hstring>(Item.Tag());
+                                    if (winrt::guid(ReferenceId) == winrt::guid(Endpoint.get<std::string>()))
+                                    {
+                                        References.SelectedItems().Append(Entry);
+                                        Found = true;
+                                        break;
+                                    }
+                                }
+                                if (!Found) throw std::invalid_argument("A backend endpoint is not available in the managed list.");
+                            }
+                            auto Capability = Result.value("ModificationCapability", Json::object());
+                            if (Result.value("Managed", false) && Capability.value("Supported", false))
+                            {
+                                this->m_HcnLoadBalancerId = Result.at("Id").get<std::string>();
+                                this->m_HcnLoadBalancerProperties = Properties.dump();
+                            }
+                        }
+                        catch (std::exception const& Error) { Result["GuidedEditError"] = Error.what(); }
+                    }
                 }
             }
             Result["Operation"] = winrt::to_string(Action);

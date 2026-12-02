@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "CheckpointTree.h"
+#include "CheckpointConfirmation.h"
 #include "NativeCheckpointRequest.h"
 #include "NativeCheckpointRecoveryView.h"
 #include <winrt/Windows.Foundation.h>
@@ -42,7 +43,7 @@ namespace NanaBox
             Controls::Border EmptyCard;
             Controls::Button RunButton,CloseButton;
             Xaml::FrameworkElement Root{nullptr};
-            Controls::ContentDialog Confirmation{nullptr};
+            Controls::Flyout Confirmation{nullptr};
             std::function<void()> CloseWindow;
             bool Standalone=false;
             Json Catalog=Json::object();
@@ -60,7 +61,7 @@ namespace NanaBox
                 if(!Catalog.contains("PendingOperation")||Catalog.at("PendingOperation").is_null())return nullptr;
                 auto const& pending=Catalog.at("PendingOperation");
                 if(pending.contains("Recovery"))return pending.at("Recovery");
-                if(pending.contains("Payload")&&pending.at("Payload").is_object()&&pending.at("Payload").value("OnlineCapture",false))
+                if(pending.contains("Payload")&&pending.at("Payload").is_object()&&(pending.at("Payload").value("OnlineCapture",false)||pending.at("Payload").value("ContinuationCapture",false)))
                     return BuildNativeCheckpointPendingRecovery(pending);
                 return nullptr;
             }
@@ -71,6 +72,12 @@ namespace NanaBox
                 auto const& pending=Catalog.at("PendingOperation");
                 std::wstring report=Text(L"Pending operation: ",L"未完成操作：")+std::wstring(winrt::to_hstring(pending.at("Id").get<std::string>()).c_str());
                 report+=Text(L"\nLast journal phase: ",L"\n日志最后阶段：")+std::wstring(winrt::to_hstring(recovery.value("LastPhase",std::string())).c_str());
+                if(recovery.value("PendingProductionSave",false))
+                {
+                    report+=Text(L"\nThe accepted native save needs reconciliation in its original host process. Select Inspect pending production save, then Continue original guest execution. Pending or unknown native results keep the guest fenced. Recovery resumes the original execution and confirms guest thaw; it does not create a new checkpoint. Keep this process open. If its original token is lost, automatic recovery is refused.",
+                        L"\n已接受的原生保存需要在原宿主进程中协调。请选择“检查待完成生产保存”，再选择“继续原客体执行”。原生结果仍待完成或未知时，客体继续保持隔离。恢复会继续原执行并确认客体解冻，不会创建新的检查点。请保持此进程运行；原令牌丢失后将拒绝自动恢复。");
+                    RecoveryDetails.Text(report);return;
+                }
                 report+=L"\nCutConfirmed: "+Text(recovery.value("CutConfirmed",false)?L"recorded":L"not recorded",recovery.value("CutConfirmed",false)?L"已记录":L"未记录");
                 auto state=recovery.value("Status",std::string());
                 report+=L"\n"+Text(L"Recovery status: ",L"恢复状态：")+std::wstring(winrt::to_hstring(state).c_str());
@@ -109,13 +116,17 @@ namespace NanaBox
                 bool selected=!Selected.empty();bool pending=Catalog.contains("PendingOperation")&&!Catalog.at("PendingOperation").is_null();
                 bool enabled=!Catalog.contains("Policy")||ParseCheckpointPolicy(Catalog.at("Policy")).Enabled;
                 auto recovery=Recovery();bool recoverable=recovery.is_null()||recovery.value("CanAttemptStoppedRecovery",false);
-                Dialog.IsPrimaryButtonEnabled((action!="Recover"||recoverable)&&!Busy&&(inspect?selected:action=="Refresh"||action=="Recover"?action=="Refresh"||pending:!pending&&((create&&enabled)||(!create&&selected))));
+                bool pendingSave=action=="InspectPendingProductionSave"||action=="ReconcilePendingProductionSave";
+                bool hasPendingSave=!recovery.is_null()&&recovery.value("PendingProductionSave",false)&&!recovery.value("SourceRuntimeEpoch",std::string()).empty();
+                Dialog.IsPrimaryButtonEnabled(pendingSave?!Busy&&hasPendingSave:(action!="Recover"||recoverable)&&!Busy&&(inspect?selected:action=="Refresh"||action=="Recover"?action=="Refresh"||pending:!pending&&((create&&enabled)||(!create&&selected))));
+                if(hasPendingSave&&!pendingSave&&action!="Refresh")Dialog.IsPrimaryButtonEnabled(false);
                 RunButton.IsEnabled(Dialog.IsPrimaryButtonEnabled());
-                auto label=inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
+                auto label=action=="InspectPendingProductionSave"?Text(L"Inspect pending production save",L"检查待完成生产保存"):
+                    action=="ReconcilePendingProductionSave"?Text(L"Continue original guest execution",L"继续原客体执行"):inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
                     action=="Delete"?Text(L"Delete selected checkpoint",L"删除所选检查点"):action=="DeleteSubtree"?Text(L"Delete selected subtree",L"删除所选子树"):
                     action=="DeleteCurrentLeaf"?Text(L"Delete and consolidate",L"删除并整理"):action=="Recover"?Text(L"Recover operation",L"恢复未完成操作"):Text(L"Refresh",L"刷新");
-                Dialog.PrimaryButtonText(label);RunButton.Content(winrt::box_value(label));ShowRecovery();
-                Description.Text(inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
+                RunButton.Content(winrt::box_value(label));ShowRecovery();
+                Description.Text(pendingSave?Text(L"Use the original host process to inspect or reconcile the accepted native save. Continue only the exact original execution and confirm guest thaw. A pending or unknown result keeps the recovery fence. No new checkpoint is created.",L"使用原宿主进程检查或协调已接受的原生保存。仅继续精确的原执行并确认客体解冻。结果待完成或未知时保持恢复隔离，不创建新检查点。"):inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
                     action=="Restore"?Text(L"Shut down the VM first. Restoring replaces its current disk and saved execution state. The VM remains stopped until you start it.",L"请先关闭虚拟机。还原会替换其当前磁盘和保存的执行状态，之后虚拟机保持关闭，直到你主动启动。"):
                     action=="Delete"?Text(L"Shut down the VM first. Remove only the selected restore point and preserve its descendants. Current contents are preserved. Cold disks are copied into independent files; RAM checkpoints retain their exact original bindings. Extra space is required, and original files are retained.",L"请先关闭虚拟机。仅删除所选还原点，其后代和当前内容均保留。冷磁盘复制到独立文件，含内存的检查点保留原有精确绑定。需要额外空间，原文件保留。"):
                     action=="DeleteSubtree"?Text(L"Shut down the VM first. Remove the selected restore point and ALL descendant restore points. The active VM's current contents remain intact even when its logical parent is removed. This requires extra copy space and does not immediately reclaim original files.",L"请先关闭虚拟机。删除所选还原点及其全部后代还原点。即使当前逻辑父节点被移除，虚拟机当前内容仍保留。操作需要额外复制空间，不会立即回收原文件。"):
@@ -176,6 +187,8 @@ namespace NanaBox
             {L"Restore",Chinese?L"还原检查点":L"Restore checkpoint"},
             {L"Delete",Chinese?L"删除所选检查点（保留后代）":L"Delete selected checkpoint (preserve descendants)"},
             {L"DeleteSubtree",Chinese?L"删除所选检查点及全部后代":L"Delete selected checkpoint and all descendants"},
+            {L"InspectPendingProductionSave",Chinese?L"检查待完成生产保存":L"Inspect pending production save"},
+            {L"ReconcilePendingProductionSave",Chinese?L"继续原客体执行":L"Continue original guest execution"},
             {L"Recover",Chinese?L"恢复未完成操作":L"Recover pending operation"},
             {L"ProcessorRequirements",Chinese?L"检查运行时 CPU 要求":L"Inspect runtime CPU requirements"},
             {L"MemoryProcessorRequirements",Chinese?L"检查保存内存的 CPU 要求":L"Inspect saved-memory CPU requirements"},{L"Refresh",Chinese?L"刷新":L"Refresh"}})
@@ -228,7 +241,15 @@ namespace NanaBox
             resized=Anchor.SizeChanged(winrt::auto_revoke,[Weak](auto const&,Xaml::SizeChangedEventArgs const& Args)
             {if(auto state=Weak.lock())state->Tree.MaxHeight((std::max)(100.0,Args.NewSize().Height*0.35));});
         }
-        else Current->Dialog.Content(Scroll);
+        else
+        {
+            // Keep a real button inside the dialog so confirmation has a loaded
+            // anchor and never opens a second ContentDialog on the same root.
+            Content.Children().Append(Current->RunButton);
+            Current->RunButton.HorizontalAlignment(Xaml::HorizontalAlignment::Right);
+            Xaml::Automation::AutomationProperties::SetAutomationId(Current->RunButton,L"NativeCheckpointRun");
+            Current->Dialog.Content(Scroll);
+        }
         Current->Tree.ItemInvoked([Weak](auto const&,Controls::TreeViewItemInvokedEventArgs const& args)
         {if(auto state=Weak.lock())if(auto node=args.InvokedItem().try_as<Controls::TreeViewNode>())
             {state->Selected=winrt::to_string(winrt::unbox_value<winrt::hstring>(node.Content().as<Controls::StackPanel>().Tag()));state->Form();}});
@@ -239,12 +260,15 @@ namespace NanaBox
             auto ui=winrt::apartment_context();state->Busy=true;::ResetEvent(state->WorkFinished.get());
             auto finished=Mile::ScopeExitTaskHandler([state](){::SetEvent(state->WorkFinished.get());});
             state->Form();state->Action.IsEnabled(false);state->Tree.IsEnabled(false);
+            state->Name.IsEnabled(false);state->Mode.IsEnabled(false);state->Fallback.IsEnabled(false);
             winrt::hresult failure{S_OK};
             winrt::hstring failureMessage;
             try
             {
                 auto action=state->ActionName();Json request={{"Version",1},{"Action",action},{"ExpectedRevision",state->Revision}};
                 if(action=="DeleteSubtree"){request["Action"]="Delete";request["IncludeDescendants"]=true;}
+                if(action=="InspectPendingProductionSave"||action=="ReconcilePendingProductionSave")
+                    request["ExpectedRuntimeEpoch"]=state->Recovery().at("SourceRuntimeEpoch");
                 if(action=="ProcessorRequirements"||action=="MemoryProcessorRequirements")
                 {request["Action"]="ProcessorRequirements";request["SavedMemory"]=action=="MemoryProcessorRequirements";request["Id"]=state->Selected;}
                 if(action=="Create")
@@ -255,20 +279,22 @@ namespace NanaBox
                 }
                 else if(action=="Restore"||action=="DeleteCurrentLeaf"||action=="Delete"||action=="DeleteSubtree")request["Id"]=state->Selected;
                 if(action!="Refresh")(void)ParseNativeCheckpointRequest(request);
-                if(state->Standalone&&action!="Refresh"&&action!="ProcessorRequirements"&&action!="MemoryProcessorRequirements")
+                if(action!="Refresh"&&action!="ProcessorRequirements"&&action!="MemoryProcessorRequirements"&&action!="InspectPendingProductionSave")
                 {
-                    Controls::ContentDialog confirm;
-                    state->Confirmation=confirm;confirm.XamlRoot(state->Root.XamlRoot());
-                    confirm.Title(winrt::box_value(state->Text(L"Confirm checkpoint operation",L"确认检查点操作")));
-                    Controls::TextBlock warning;warning.Text(state->Description.Text());warning.TextWrapping(Xaml::TextWrapping::Wrap);
-                    Controls::ScrollViewer warningScroll;warningScroll.MaxHeight(260);warningScroll.Content(warning);
-                    confirm.Content(warningScroll);confirm.PrimaryButtonText(state->Dialog.PrimaryButtonText());
-                    confirm.CloseButtonText(state->Text(L"Cancel",L"取消"));confirm.DefaultButton(Controls::ContentDialogButton::Close);
-                    auto approved=co_await confirm.ShowAsync();state->Confirmation=nullptr;
-                    if(state->Closed||approved!=Controls::ContentDialogResult::Primary)
+                    state->Confirmation=Controls::Flyout();
+                    bool destructive=action=="Restore"||action=="Delete"||action=="DeleteSubtree"||action=="DeleteCurrentLeaf"||action=="Recover";
+                    auto approved=co_await ConfirmCheckpointAction(state->RunButton,
+                        state->Description.Text(),winrt::unbox_value<winrt::hstring>(state->RunButton.Content()),
+                        destructive,state->Confirmation);
+                    state->Confirmation=nullptr;
+                    if(state->Closed||!approved)
                     {
                         state->Busy=false;
-                        if(!state->Closed){state->Action.IsEnabled(true);state->Tree.IsEnabled(true);state->Form();}
+                        if(!state->Closed)
+                        {
+                            state->Action.IsEnabled(true);state->Tree.IsEnabled(true);
+                            state->Name.IsEnabled(true);state->Mode.IsEnabled(true);state->Fallback.IsEnabled(true);state->Form();
+                        }
                         co_return;
                     }
                 }
@@ -283,7 +309,8 @@ namespace NanaBox
                 if(!state->Closed)
                 {
                     state->Fill(std::move(catalog));
-                    state->Result.Text(result.contains("Requirements")?state->Text(L"Saved processor requirements (this is not a host compatibility test):\n",L"保存的处理器要求（此项不是宿主兼容性测试）：\n")+std::wstring(winrt::to_hstring(result.at("Requirements").dump(2)).c_str()):
+                    state->Result.Text(action=="InspectPendingProductionSave"?state->Text(L"Native save inspection (original execution remains fenced):\n",L"原生保存检查（原执行继续保持隔离）：\n")+std::wstring(winrt::to_hstring(result.dump(2)).c_str()):result.contains("FenceRequired")?state->Text(result.value("FenceRequired",true)?L"Original execution or guest thaw remains unconfirmed. Keep the process open and inspect again.":L"Original guest execution continued and thaw was confirmed. Recovery created no new checkpoint.",result.value("FenceRequired",true)?L"原执行或客体解冻仍未确认。请保持进程运行并再次检查。":L"原客体执行已继续并确认解冻，恢复未创建新检查点。"):
+                        result.contains("Requirements")?state->Text(L"Saved processor requirements (this is not a host compatibility test):\n",L"保存的处理器要求（此项不是宿主兼容性测试）：\n")+std::wstring(winrt::to_hstring(result.at("Requirements").dump(2)).c_str()):
                         result.value("ArtifactMaintenancePending",false)?state->Text(L"The checkpoint operation completed. Storage retirement remains pending verification; review checkpoint storage maintenance.",L"检查点操作已完成。存储退役仍待验证，请审查检查点存储维护。"):
                         result.value("FellBackToStandard",false)?state->Text(L"Created using Standard fallback; RAM was captured.",L"已回退为标准检查点，并保存了内存。"):
                         action=="Refresh"?state->Text(state->Catalog.at("Checkpoints").empty()?L"No checkpoints yet.":L"Checkpoint list loaded.",state->Catalog.at("Checkpoints").empty()?L"还没有检查点。":L"检查点列表已加载。"):
@@ -306,19 +333,15 @@ namespace NanaBox
                 if(failedCatalog.is_object()&&failedCatalog.contains("Checkpoints"))state->Fill(std::move(failedCatalog));
                 state->Result.Text(failureMessage.empty()?winrt::hresult_error(failure).message():failureMessage);
             }
-            state->Busy=false;if(!state->Closed){state->Action.IsEnabled(true);state->Tree.IsEnabled(true);state->Form();}
+            state->Busy=false;if(!state->Closed){state->Action.IsEnabled(true);state->Tree.IsEnabled(true);
+                state->Name.IsEnabled(true);state->Mode.IsEnabled(true);state->Fallback.IsEnabled(true);state->Form();}
         };
-        Current->Dialog.PrimaryButtonClick([Weak,Execute](auto const&,Controls::ContentDialogButtonClickEventArgs args)->winrt::fire_and_forget
-        {
-            args.Cancel(true);auto deferral=args.GetDeferral();
-            co_await Execute(Weak.lock());deferral.Complete();
-        });
         Current->RunButton.Click([Weak,Execute](auto const&,auto const&)->winrt::fire_and_forget{co_await Execute(Weak.lock());});
         Current->CloseButton.Click([Weak](auto const&,auto const&)
         {
             if(auto state=Weak.lock())
             {
-                state->Closed=true;::SetEvent(state->WindowClosed.get());
+                state->Closed=true;if(state->Confirmation)state->Confirmation.Hide();::SetEvent(state->WindowClosed.get());
                 if(state->CloseWindow)state->CloseWindow();
             }
         });
@@ -343,6 +366,7 @@ namespace NanaBox
         }
         catch(...){Current->Closed=true;failure=std::current_exception();}
         Current->Closed=true;
+        if(Current->Confirmation)Current->Confirmation.Hide();
         // Closing the window cancels only its UI subscription. Keep the bound
         // operation callbacks and caller's duplicate-dialog guard alive until
         // an already submitted native operation reaches its terminal result.

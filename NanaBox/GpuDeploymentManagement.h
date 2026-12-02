@@ -3,6 +3,7 @@
 #include "GpuDriverPackageExporter.h"
 #include "HostCompute.h"
 #include "HostComputeCpuGroups.h"
+#include "GpuPackageStorageSelection.h"
 #include <functional>
 
 namespace NanaBox::GpuDeployment
@@ -89,7 +90,10 @@ inline nlohmann::json ExecuteGpuDeployment(nlohmann::json const &request)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
                                        L"A selected host GPU is no longer present; refresh the adapter list.");
     }
-    auto inventory = Json::parse(winrt::to_string(EnumerateGpuDriverMappings(selected, all)));
+    auto target = request.at("TargetOs").get<std::string>();
+    if (target != "Linux" && target != "Windows") throw winrt::hresult_invalid_argument();
+    auto inventoryTarget = target == "Linux" ? GpuDriverInventoryTarget::Linux : GpuDriverInventoryTarget::Windows;
+    auto inventory = Json::parse(winrt::to_string(EnumerateGpuDriverMappings(selected, all, inventoryTarget)));
     auto fingerprint = InventoryFingerprint(inventory);
     wchar_t windows[32768]{};
     auto length = ::GetWindowsDirectoryW(windows, ARRAYSIZE(windows));
@@ -104,7 +108,7 @@ inline nlohmann::json ExecuteGpuDeployment(nlohmann::json const &request)
         architecture = "arm64";
     else
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
-    auto plan = PlanDriverExport(inventory, request.at("TargetOs").get<std::string>(), architecture,
+    auto plan = PlanDriverExport(inventory, target, architecture,
                                  std::filesystem::path(windows), NewPackageId());
     if (!exporting)
     {
@@ -129,17 +133,43 @@ inline nlohmann::json ExecuteGpuDeployment(nlohmann::json const &request)
         throw winrt::hresult_error(
             HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
             L"Installed GPU drivers changed since inspection; review the new inventory before exporting.");
-    PWSTR raw = nullptr;
-    winrt::check_hresult(::SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT, nullptr, &raw));
-    struct Free
-    {
-        PWSTR Value;
-        ~Free()
+    std::filesystem::path root;
+    std::vector<winrt::handle> parents;
+    winrt::handle existing;
+    auto selectedStorage = SelectPackageStorage([&](PackageStorageCandidate candidate) {
+        PWSTR raw = nullptr;
+        winrt::check_hresult(::SHGetKnownFolderPath(candidate == PackageStorageCandidate::ProgramData ?
+            FOLDERID_ProgramData : FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &raw));
+        struct Free { PWSTR Value; ~Free() { ::CoTaskMemFree(Value); } } free{raw};
+        auto proposed = std::filesystem::path(raw) / L"NanaBox.GpuPackages";
+        try
         {
-            ::CoTaskMemFree(Value);
+            auto pins = CheckpointArtifacts::PinAncestors(proposed);
+            winrt::handle owned;
+            auto attributes = ::GetFileAttributesW(proposed.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+            {
+                auto error = ::GetLastError();
+                if (error != ERROR_FILE_NOT_FOUND) winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+            }
+            else
+            {
+                if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+                owned = RuntimeStorage::RequireProtectedStorage(proposed);
+            }
+            root = std::move(proposed);
+            parents = std::move(pins);
+            existing = std::move(owned);
+            return true;
         }
-    } free{raw};
-    auto root = std::filesystem::path(raw) / L"NanaBox.GpuPackages";
+        catch (winrt::hresult_error const &error)
+        {
+            if (error.code() != E_ACCESSDENIED) throw;
+            return false;
+        }
+    });
+    if (!selectedStorage)
+        throw winrt::hresult_access_denied(L"Neither fixed GPU package storage location has a trusted directory chain.");
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     winrt::check_bool(::ConvertStringSecurityDescriptorToSecurityDescriptorW(
         L"O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr));
@@ -152,19 +182,21 @@ inline nlohmann::json ExecuteGpuDeployment(nlohmann::json const &request)
         }
     } local{descriptor};
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
-    auto parents = CheckpointArtifacts::PinAncestors(root);
     if (!::CreateDirectoryW(root.c_str(), &attributes) && ::GetLastError() != ERROR_ALREADY_EXISTS)
         winrt::throw_last_error();
     auto owned = RuntimeStorage::RequireProtectedStorage(root);
     auto output = root / winrt::to_hstring(plan.Package.Id).c_str();
-    return DriverPackageExporter(std::move(plan), output,
-                                 [selected, all, expected]() {
+    auto result = DriverPackageExporter(std::move(plan), output,
+                                 [selected, all, expected, inventoryTarget]() {
                                      if (InventoryFingerprint(Json::parse(
-                                             winrt::to_string(EnumerateGpuDriverMappings(selected, all)))) != expected)
+                                             winrt::to_string(EnumerateGpuDriverMappings(selected, all, inventoryTarget)))) != expected)
                                          throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
                                                                     L"GPU driver inventory changed during export; the "
                                                                     L"incomplete directory has no complete manifest.");
                                  })
         .Export();
+    result["StorageRoot"] = winrt::to_string(root.wstring());
+    result["StorageLocation"] = *selectedStorage == PackageStorageCandidate::ProgramData ? "ProgramData" : "ProgramFiles";
+    return result;
 }
 } // namespace NanaBox::GpuDeployment

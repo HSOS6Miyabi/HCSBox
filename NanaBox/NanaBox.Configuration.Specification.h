@@ -30,6 +30,9 @@
 #include "HcsComputeOptions.h"
 #include "HcsGuestServicesOptions.h"
 #include "HcsNamespaceIdentity.h"
+#include "VirtualPMemConfiguration.h"
+#include "VirtualPciConfiguration.h"
+#include "HcsVirtioSerial.h"
 
 namespace NanaBox
 {
@@ -246,6 +249,7 @@ namespace NanaBox
         std::uint64_t StorageIopsMaximum = 0;
         std::uint64_t StorageBandwidthMaximum = 0;
         ComPortsConfiguration ComPorts;
+        std::vector<VirtioSerialPortConfiguration> VirtioSerialPorts;
         GpuConfiguration Gpu;
         std::vector<NetworkAdapterConfiguration> NetworkAdapters;
         bool MirroredNetworking = false;
@@ -280,6 +284,8 @@ namespace NanaBox
         CheckpointPolicy CheckpointSettings;
         HcsComputeOptions ComputeOptions;
         HcsGuestServicesOptions GuestServices;
+        VirtualPMemConfiguration VirtualPMem;
+        VirtualPciConfiguration VirtualPci;
     };
 }
 

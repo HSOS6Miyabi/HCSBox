@@ -40,6 +40,7 @@
 #include "GuestFilesystemInventoryRpc.h"
 #include "GuestFilesystemHostRegistration.h"
 #include "GuestFilesystemMaintenanceRpc.h"
+#include "../GuestTool/GuestFilesystemSessionSupport.h"
 #include "PowerTransition.h"
 #include "Plan9Reconciliation.h"
 #include "CheckpointTree.h"
@@ -222,7 +223,7 @@ int WINAPI wWinMain(
             }
             catch(...){return static_cast<int>(Mile::WinRT::ToHResultError().code());}
         }
-        if(Count>1&&(0==::_wcsicmp(Arguments[1],L"--guest-files-repair-support")||0==::_wcsicmp(Arguments[1],L"--guest-files-uninstall-support")))
+        if(Count>1&&(0==::_wcsicmp(Arguments[1],L"--guest-files-repair-support")||0==::_wcsicmp(Arguments[1],L"--guest-files-uninstall-support")||0==::_wcsicmp(Arguments[1],L"--guest-files-inspect-install")||0==::_wcsicmp(Arguments[1],L"--guest-files-recover-install")||0==::_wcsicmp(Arguments[1],L"--guest-files-abort-install")))
         {
             if(Count!=2)return ERROR_INVALID_PARAMETER;
             try
@@ -230,8 +231,20 @@ int WINAPI wWinMain(
                 winrt::init_apartment(winrt::apartment_type::multi_threaded);
                 auto uninitialize=Mile::ScopeExitTaskHandler([](){winrt::uninit_apartment();});
                 auto action=0==::_wcsicmp(Arguments[1],L"--guest-files-repair-support")?::NanaBox::GuestFilesystemHostMaintenanceAction::Repair:
-                    ::NanaBox::GuestFilesystemHostMaintenanceAction::Uninstall;
-                auto result=::NanaBox::GuestFilesystemMaintenanceRpc::Request(action);auto text=result.dump(2)+"\n";
+                    0==::_wcsicmp(Arguments[1],L"--guest-files-uninstall-support")?::NanaBox::GuestFilesystemHostMaintenanceAction::Uninstall:
+                    0==::_wcsicmp(Arguments[1],L"--guest-files-inspect-install")?::NanaBox::GuestFilesystemHostMaintenanceAction::InspectInstall:
+                    0==::_wcsicmp(Arguments[1],L"--guest-files-recover-install")?::NanaBox::GuestFilesystemHostMaintenanceAction::RecoverInstall: ::NanaBox::GuestFilesystemHostMaintenanceAction::AbortInstall;
+                nlohmann::json result;
+                if(action==::NanaBox::GuestFilesystemHostMaintenanceAction::InspectInstall||
+                    (action==::NanaBox::GuestFilesystemHostMaintenanceAction::AbortInstall&&!::NanaBox::GuestFilesystemSession::PendingInstallation()))
+                    result=::NanaBox::LaunchGuestFilesystemHostMaintenance(action,nullptr);
+                else
+                {
+                    auto selected=::NanaBox::GuestFilesystemSession::Installed(true,true);
+                    auto exactHost=::NanaBox::GuestFilesystemSession::Equal(::NanaBox::GuestFilesystemHosted::Image(::GetCurrentProcess()),selected.Host);
+                    result=exactHost?::NanaBox::GuestFilesystemMaintenanceRpc::Request(action): ::NanaBox::LaunchGuestFilesystemHostMaintenance(action,nullptr);
+                }
+                auto text=result.dump(2)+"\n";
                 DWORD written=0;auto output=::GetStdHandle(STD_OUTPUT_HANDLE);
                 if(output&&output!=INVALID_HANDLE_VALUE)(void)::WriteFile(output,text.data(),static_cast<DWORD>(text.size()),&written,nullptr);
                 return result.value("Success",false)?ERROR_SUCCESS:ERROR_BUSY;

@@ -1,6 +1,7 @@
 ﻿#include "pch.h"
 #include "GuestFilesystemHostRegistration.h"
 #include "GuestFilesystemNamespaceLock.h"
+#include "GuestFilesystemInstallRecovery.h"
 #include "../GuestTool/GuestFilesystemWinFspStartupAccess.h"
 #include "../GuestTool/GuestFilesystemSessionSupport.h"
 #include <ShlObj.h>
@@ -117,7 +118,34 @@ namespace
             throw winrt::hresult_access_denied();
         return {value.data(),bytes/sizeof(wchar_t)-1};
     }
-    bool NamespaceProvider(std::filesystem::path const& directory,bool resumeNewProvider)
+    void VerifyStartup(Session::Key const& startup,std::wstring const& command,std::wstring const& previousAgent)
+    {
+        DWORD existingType=0,existingSize=0;
+        auto status=::RegQueryValueExW(startup.Value,L"NanaBoxGuestFilesystemSession",nullptr,&existingType,nullptr,&existingSize);
+        if(status==ERROR_SUCCESS)
+        {
+            auto existing=Session::Read(startup,L"NanaBoxGuestFilesystemSession");
+            if(existing!=command&&(previousAgent.empty()||existing!=L"\""+previousAgent+L"\" --serve"))
+                throw winrt::hresult_access_denied(L"Another installation owns the guest filesystem sign-in entry.");
+        }
+        else if(status!=ERROR_FILE_NOT_FOUND)winrt::throw_hresult(HRESULT_FROM_WIN32(status));
+    }
+    void VerifyProviderChildren(Session::Key const& key,bool service)
+    {
+        if(!key.Value)return;
+        for(DWORD index=0;;++index)
+        {
+            wchar_t name[256]{};DWORD count=ARRAYSIZE(name);
+            auto code=::RegEnumKeyExW(key.Value,index,name,&count,nullptr,nullptr,nullptr,nullptr);
+            if(code==ERROR_NO_MORE_ITEMS)return;
+            if(code)winrt::throw_hresult(HRESULT_FROM_WIN32(code));
+            // Match maintenance's removable branch: only NetworkProvider is a
+            // service child, and the provider itself must remain a leaf.
+            if(!service||!Session::Equal(std::wstring(name,count),L"NetworkProvider"))
+                throw winrt::hresult_access_denied(L"An unexpected provider child was retained.");
+        }
+    }
+    bool NamespaceProvider(std::filesystem::path const& directory,bool resumeNewProvider,bool preflight=false)
     {
         constexpr wchar_t servicePath[]=L"SYSTEM\\CurrentControlSet\\Services\\NanaBox.GuestFilesystem.Namespace";
         auto childPath=std::wstring(servicePath)+L"\\NetworkProvider";
@@ -134,6 +162,8 @@ namespace
         if(service.Value&&Session::Read(service,L"NanaBoxOwner")!=Session::MappingOwner)throw winrt::hresult_access_denied();
         if(existing.Value&&(!service.Value||Session::Read(existing,L"NanaBoxOwner")!=Session::MappingOwner))
             throw winrt::hresult_access_denied(L"A foreign namespace provider registration was retained.");
+        VerifyProviderChildren(service,true);
+        VerifyProviderChildren(existing,false);
         auto dll=(directory/L"NanaBox.GuestFilesystem.NetworkProvider.dll").wstring();
         auto attributes=::GetFileAttributesW(dll.c_str());bool packaged=attributes!=INVALID_FILE_ATTRIBUTES;
         // An existing provider can be loaded by Explorer or live in its own
@@ -170,6 +200,18 @@ namespace
         }
         else if(collision!=ERROR_NO_NETWORK)winrt::throw_hresult(HRESULT_FROM_WIN32(collision));
         if(!packaged)return true;
+        // Validate shared discovery metadata before creating provider keys.
+        auto order=Open(L"SYSTEM\\CurrentControlSet\\Control\\NetworkProvider\\Order",false,KEY_READ|KEY_SET_VALUE|READ_CONTROL);
+        auto previous=Session::Read(order,L"ProviderOrder");std::wstring updated=L"NanaBox.GuestFilesystem.Namespace";
+        size_t offset=0;
+        while(offset<=previous.size())
+        {
+            auto next=previous.find(L',',offset);auto entry=previous.substr(offset,next==previous.npos?previous.size()-offset:next-offset);
+            if(!entry.empty()&&!Session::Equal(entry,L"NanaBox.GuestFilesystem.Namespace"))updated+=L","+entry;
+            if(next==previous.npos)break;offset=next+1;
+        }
+        if(updated.size()>32766)throw winrt::hresult_invalid_argument(L"Installation metadata exceeds its bound.");
+        if(preflight)return true;
         // Both keys carry the same markers used by the script installer and
         // native maintenance. No trusted-but-foreign child is adopted.
         auto parent=Create(servicePath,true,Session::MappingOwner);
@@ -181,15 +223,8 @@ namespace
         if(code)winrt::throw_hresult(HRESULT_FROM_WIN32(code));
         code=::RegSetValueExW(key.Value,L"NanaBoxNetworkType",0,REG_DWORD,reinterpret_cast<BYTE const*>(&type),sizeof(type));
         if(code)winrt::throw_hresult(HRESULT_FROM_WIN32(code));
-        auto order=Open(L"SYSTEM\\CurrentControlSet\\Control\\NetworkProvider\\Order",false,KEY_READ|KEY_SET_VALUE|READ_CONTROL);
-        auto previous=Session::Read(order,L"ProviderOrder");std::wstring updated=L"NanaBox.GuestFilesystem.Namespace";
-        size_t offset=0;
-        while(offset<=previous.size())
-        {
-            auto next=previous.find(L',',offset);auto entry=previous.substr(offset,next==previous.npos?previous.size()-offset:next-offset);
-            if(!entry.empty()&&!Session::Equal(entry,L"NanaBox.GuestFilesystem.Namespace"))updated+=L","+entry;
-            if(next==previous.npos)break;offset=next+1;
-        }
+        if(Session::Read(order,L"ProviderOrder")!=previous)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_RETRY));
         Write(order,L"ProviderOrder",updated);winrt::check_win32(::RegFlushKey(order.Value));return true;
     }
 }
@@ -276,7 +311,15 @@ void NanaBox::EnsureGuestFilesystemHostRegistration(bool repair)
             else if(Session::Read(key,L"NanaBoxOwner")!=owner)throw winrt::hresult_access_denied(L"A foreign installation key was retained.");
         }
     }
+    auto command=L"\""+agent+L"\" --serve";
+    auto startup=Open(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",false,KEY_READ|KEY_SET_VALUE|READ_CONTROL);
+    VerifyStartup(startup,command,previousAgent);
+    // Refuse known discovery conflicts before recording a fresh durable intent.
+    // Existing pending operations retain their journal and crash-recovery path.
+    if(!pending)(void)NamespaceProvider(directory,false,true);
     nlohmann::json journal{{"Version",1},{"Candidate",candidate},{"PreviousAgent",winrt::to_string(previousAgent)},{"ProviderPreviouslyPresent",providerPreviouslyPresent},{"RecoverableKeys",recoverable}};
+    if(pending)journal=*pending;
+    else {journal["Version"]=2;journal["Recovery"]=GuestFilesystemInstallRecovery::Baseline(previousAgent);}
     // One bounded intent is durable before any externally visible root changes.
     // A crash retains it. Readers reject pending state; normal repair replays
     // only this fully manifest-verified candidate, with the same ownership checks.
@@ -290,17 +333,14 @@ void NanaBox::EnsureGuestFilesystemHostRegistration(bool repair)
     auto configuration=Create(Session::InstallationRoot,true);
     if(repair)GuestFilesystemRpc::EnsureWinFspStartupAccess(Session::WinFspModule());
     auto type=Create(classPath,true);auto server=Create(classPath+L"\\LocalServer32",true);auto application=Create(applicationPath,true);
-    auto command=L"\""+agent+L"\" --serve";
     Write(server,nullptr,command);Write(type,L"AppID",classText);
     Write(application,L"RunAs",L"Interactive User");Permission(application,L"AccessPermission");Permission(application,L"LaunchPermission");
-    auto startup=Open(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",false,KEY_READ|KEY_SET_VALUE|READ_CONTROL);
-    DWORD existingType=0,existingSize=0;auto status=::RegQueryValueExW(startup.Value,L"NanaBoxGuestFilesystemSession",nullptr,&existingType,nullptr,&existingSize);
-    if(status==ERROR_SUCCESS&&(Session::Read(startup,L"NanaBoxGuestFilesystemSession")!=command&&
-        (previousAgent.empty()||Session::Read(startup,L"NanaBoxGuestFilesystemSession")!=L"\""+previousAgent+L"\" --serve")))
-        throw winrt::hresult_access_denied(L"Another installation owns the guest filesystem sign-in entry.");
-    if(status!=ERROR_SUCCESS&&status!=ERROR_FILE_NOT_FOUND)winrt::throw_hresult(HRESULT_FROM_WIN32(status));
+    GuestFilesystemInstallRecovery::Checkpoint(parent,journal,"COMWritten");
+    VerifyStartup(startup,command,previousAgent);
     Write(startup,L"NanaBoxGuestFilesystemSession",command);
+    GuestFilesystemInstallRecovery::Checkpoint(parent,journal,"DiscoveryWritten");
     auto namespaceInstalled=NamespaceProvider(directory,packagedProvider&&!providerPreviouslyPresent);
+    GuestFilesystemInstallRecovery::Checkpoint(parent,journal,"ProviderWritten");
     if(Session::Read(server,nullptr)!=command||Session::Read(type,L"AppID")!=classText||
         Session::Read(application,L"RunAs")!=L"Interactive User"||Session::Read(startup,L"NanaBoxGuestFilesystemSession")!=command)
         throw winrt::hresult_access_denied(L"The prepared discovery roots changed before commit.");
@@ -311,6 +351,7 @@ void NanaBox::EnsureGuestFilesystemHostRegistration(bool repair)
         REG_DWORD,reinterpret_cast<BYTE const*>(&discovery),sizeof(discovery)));
     Write(configuration,L"ActiveInstallation",std::wstring(winrt::to_hstring(candidate.dump())));
     winrt::check_win32(::RegFlushKey(configuration.Value));
+    GuestFilesystemInstallRecovery::Checkpoint(parent,journal,"Committed");
     winrt::check_win32(::RegDeleteValueW(parent.Value,Session::PendingInstallationValue));
     winrt::check_win32(::RegFlushKey(parent.Value));
     Verify(configuration);

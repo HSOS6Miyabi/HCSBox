@@ -14,6 +14,7 @@ struct LinuxPackageMaintenanceTestAccess
 {
     using Json = nlohmann::json;
     using Observer = std::function<GpuReferenceReport(std::set<GpuFileIdentity>, std::set<int>)>;
+    static std::string ControlRevision(int root) { return LinuxPackageMaintenance::Revision(root); }
     static Json CensusAt(int packages, std::string const &id, std::string const &revision, unsigned budget,
                          Observer const &observe)
     {
@@ -106,7 +107,7 @@ struct Fixture
 {
     char Name[64] = "/tmp/nanabox-gpu-census.XXXXXX";
     Fs::path Base, Packages, Package, File, Manifest, Active, Projection, Foreign;
-    int PackagesFd = -1;
+    int RootFd = -1, PackagesFd = -1;
     std::string Content = Elf();
     Json ManifestValue;
     std::string Revision;
@@ -147,18 +148,36 @@ struct Fixture
         Write(Active, "{\"Version\":1,\"PackageId\":\"" + std::string(PackageId) + "\"}\n");
         Write(Projection, "{\"Version\":1,\"PackageId\":\"" + std::string(PackageId) + "\",\"Entries\":[]}\n");
         Write(Foreign, "preserve this unrelated file\n");
+        RootFd = ::open(Base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
         PackagesFd = ::open(Packages.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-        if (PackagesFd < 0)
+        if (RootFd < 0 || PackagesFd < 0)
             throw std::runtime_error("open packages directory failed");
     }
     ~Fixture()
     {
-        if (PackagesFd >= 0)
-            ::close(PackagesFd);
+        for (auto fd : {PackagesFd, RootFd})
+            if (fd >= 0)
+                ::close(fd);
         std::error_code error;
         Fs::remove_all(Base, error);
     }
 };
+void TestControlRevisionBindsActiveGenerationAndPendingState()
+{
+    Fixture fixture;
+    auto revision = NanaBox::GpuDeployment::LinuxPackageMaintenanceTestAccess::ControlRevision(fixture.RootFd);
+    Write(fixture.Active, "{\"Version\":1,\"PackageId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}\n");
+    auto activeChanged = NanaBox::GpuDeployment::LinuxPackageMaintenanceTestAccess::ControlRevision(fixture.RootFd);
+    Check(activeChanged != revision, "control revision changes when the active package generation changes");
+    Write(fixture.Base / "journal.json",
+          "{\"Version\":1,\"OldId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
+          "\"NewId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"Phase\":\"Prepared\"}\n");
+    auto pendingChanged = NanaBox::GpuDeployment::LinuxPackageMaintenanceTestAccess::ControlRevision(fixture.RootFd);
+    Check(pendingChanged != activeChanged, "pending registration journal changes the control revision");
+    Write(fixture.Base / "control-revision", "fixture-control-revision\n");
+    auto controlChanged = NanaBox::GpuDeployment::LinuxPackageMaintenanceTestAccess::ControlRevision(fixture.RootFd);
+    Check(controlChanged != pendingChanged, "published control nonce changes the control revision");
+}
 void TestValidBusyObservationAndNoMutation()
 {
     Fixture fixture;
@@ -238,6 +257,21 @@ void TestStaleRevisionAndBadHashFailBeforeObserver()
               "package bytes that no longer match the manifest are rejected");
         Check(!called, "hash failure does not invoke the reference observer");
     }
+    {
+        Fixture fixture;
+        bool called = false;
+        Check(Rejects([&] {
+                  NanaBox::GpuDeployment::LinuxPackageMaintenanceTestAccess::CensusAt(
+                      fixture.PackagesFd, PackageId, fixture.Revision, 15000,
+                      [&](auto, auto) {
+                          called = true;
+                          Write(fixture.Manifest, "{}\n");
+                          return NanaBox::GpuDeployment::GpuReferenceReport{};
+                      });
+              }),
+              "manifest revision change during reference observation fails closed");
+        Check(called, "manifest race is detected after the injected reference observation");
+    }
 }
 void TestBoundsAndIdentityValidation()
 {
@@ -265,6 +299,7 @@ int main()
 {
     try
     {
+        TestControlRevisionBindsActiveGenerationAndPendingState();
         TestValidBusyObservationAndNoMutation();
         TestStaleRevisionAndBadHashFailBeforeObserver();
         TestBoundsAndIdentityValidation();

@@ -9,6 +9,8 @@
  */
 
 #include "HostCompute.h"
+#include "HostNatDhcpSettings.h"
+#include "HostNatManagementScript.h"
 
 #pragma comment(lib, "computecore.lib")
 #pragma comment(lib, "computenetwork.lib")
@@ -22,13 +24,18 @@
 #include "HostComputeCpuGroupManagement.h"
 #include "HcsVmGroupFileAccessManagement.h"
 #include "HcnDiagnosticManagement.h"
+#include "HcnLoadBalancerCapability.h"
 #include "Utils.h"
 #include "../GuestTool/WddmMapping.h"
 #include "GpuDeploymentManagement.h"
+#include "GpuDriverInventoryCim.h"
+#include "GpuLinuxDriverInventory.h"
 #include "HcsNamespaceManagement.h"
 #include "HcsLayerManagement.h"
 #include "HcsContainerManagement.h"
 #include "ProtectedMachineMutex.h"
+#include "HcnNetworkOwnership.h"
+#include "HcnResourceModification.h"
 #include <functional>
 #include <wbemidl.h>
 #include <oleauto.h>
@@ -234,12 +241,14 @@ void NanaBox::ComputeSystem::Shutdown()
         this->m_Operation);
 }
 
-void NanaBox::ComputeSystem::Terminate()
+void NanaBox::ComputeSystem::Terminate(std::function<void()> Accepted)
 {
     winrt::check_hresult(::HcsTerminateComputeSystem(
         this->m_ComputeSystem.get(),
         this->m_Operation.get(),
         nullptr));
+
+    if(Accepted)Accepted();
 
     ::WaitForOperationResult(
         this->m_Operation);
@@ -499,6 +508,10 @@ winrt::hstring NanaBox::HcnQueryEndpointProperties(
 
 namespace
 {
+    bool OwnedNetwork(GUID const& Id, nlohmann::json const& Properties);
+    void RecordNetwork(GUID const& Id, nlohmann::json const& Properties);
+    void ForgetResource(GUID const& Id);
+    void CreateOwnedNetwork(winrt::guid const& Id, winrt::hstring const& Settings);
     constexpr wchar_t ManagedNetworkPrefix[] = L"NanaBox.Managed.";
     constexpr GUID GpuInterfaceClass =
         {0x064092b3, 0x625e, 0x43bf, {0x9e, 0xb5, 0xdc, 0x84, 0x58, 0x97, 0xdd, 0x59}};
@@ -655,16 +668,6 @@ namespace
     }
 
 
-    struct WmiString
-    {
-        BSTR Value;
-        explicit WmiString(wchar_t const* ValueText) : Value(::SysAllocString(ValueText))
-        { if (!Value) throw std::bad_alloc(); }
-        ~WmiString() { ::SysFreeString(Value); }
-        WmiString(WmiString const&) = delete;
-        WmiString& operator=(WmiString const&) = delete;
-    };
-
     struct WmiApartment
     {
         HRESULT Status = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -681,51 +684,34 @@ namespace
         return Id;
     }
 
-    std::vector<std::wstring> AssociatedDriverFiles(IWbemServices* Services, std::wstring const& Id)
-    {
-        std::wstring Escaped;
-        for (auto Ch : Id)
-        {
-            if (Ch == L'\\' || Ch == L'"') Escaped += L'\\';
-            Escaped += Ch;
-        }
-        std::wstring Query = L"ASSOCIATORS OF {Win32_PNPSignedDriver.DeviceID=\"" + Escaped +
-            L"\"} WHERE AssocClass=Win32_PNPSignedDriverCIMDataFile ResultClass=CIM_DataFile";
-        WmiString Language(L"WQL"), QueryText(Query.c_str());
-        winrt::com_ptr<IEnumWbemClassObject> Items;
-        winrt::check_hresult(Services->ExecQuery(Language.Value, QueryText.Value,
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, Items.put()));
-        std::vector<std::wstring> Result;
-        while (Result.size() < 4096)
-        {
-            winrt::com_ptr<IWbemClassObject> Item;
-            ULONG Count = 0;
-            HRESULT Status = Items->Next(2000, 1, Item.put(), &Count);
-            if (Status == WBEM_S_TIMEDOUT) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
-            winrt::check_hresult(Status);
-            if (!Count) break;
-            VARIANT Value;
-            ::VariantInit(&Value);
-            struct ClearVariant { VARIANT& Value; ~ClearVariant() { ::VariantClear(&Value); } } Clear{Value};
-            if (SUCCEEDED(Item->Get(L"Name", 0, &Value, nullptr, nullptr)) &&
-                Value.vt == VT_BSTR && Value.bstrVal) Result.emplace_back(Value.bstrVal);
-        }
-        if (Result.size() == 4096) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW));
-        return Result;
-    }
+    std::string RunHostScript(std::wstring const &Script, DWORD Timeout, bool BoundLifetime, DWORD CaptureLimit);
 
-    winrt::com_ptr<IWbemServices> ConnectDriverWmi()
+    std::vector<std::wstring> AssociatedDriverFiles(std::wstring const &Id)
     {
-        winrt::com_ptr<IWbemLocator> Locator;
-        winrt::check_hresult(::CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER,
-            __uuidof(IWbemLocator), Locator.put_void()));
-        WmiString Namespace(L"ROOT\\CIMV2");
-        winrt::com_ptr<IWbemServices> Services;
-        winrt::check_hresult(Locator->ConnectServer(Namespace.Value, nullptr, nullptr, nullptr,
-            WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, Services.put()));
-        winrt::check_hresult(::CoSetProxyBlanket(Services.get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE,
-            nullptr, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE));
-        return Services;
+        wchar_t const *Stage = L"fixed CIM script construction";
+        try
+        {
+            auto script = NanaBox::GpuInventoryWmi::AssociationScript(Id);
+            Stage = L"fixed CIM query process";
+            auto text = RunHostScript(script, 45000, true, 2 * 1024 * 1024);
+            Stage = L"typed CIM result validation";
+            return NanaBox::GpuInventoryWmi::FilesFromCimResult(text, Id);
+        }
+        catch (winrt::hresult_error const &error)
+        {
+            std::wstring detail = L"Cannot enumerate associated GPU driver files: ";
+            detail += Stage;
+            detail += L"; HRESULT=" + std::to_wstring(static_cast<std::uint32_t>(error.code()));
+            auto message = winrt::to_string(error.message());
+            if (message.rfind("GPU inventory ", 0) == 0 || message.rfind("GPU file reference: ", 0) == 0)
+                detail += L"; " + std::wstring(error.message().c_str());
+            throw winrt::hresult_error(error.code(), detail);
+        }
+        catch (std::exception const &)
+        {
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),
+                std::wstring(L"Cannot enumerate associated GPU driver files: ") + Stage + L" failed.");
+        }
     }
 
     std::string ExtraShareName(std::wstring const& Path, std::set<std::wstring> const& Files)
@@ -876,22 +862,34 @@ namespace
     }
 }
 
-winrt::hstring NanaBox::EnumerateGpuDriverMappings(std::vector<std::string> const& Selected, bool All)
+winrt::hstring NanaBox::EnumerateGpuDriverMappings(std::vector<std::string> const& Selected, bool All, GpuDriverInventoryTarget Target)
 {
     using Json = nlohmann::json;
+    if (Target != GpuDriverInventoryTarget::Windows && Target != GpuDriverInventoryTarget::Linux)
+        throw winrt::hresult_invalid_argument();
+    bool linux = Target == GpuDriverInventoryTarget::Linux;
     Json Result = {{"Packages", Json::array()}, {"Files", Json::array()}, {"Errors", Json::array()},
         {"ExtraShares", Json::array()}, {"DriverVersions", Json::array()}};
+    if (linux) { Result["InventoryTarget"] = "Linux"; Result["LinuxAdapterPackages"] = Json::array(); }
     if (!All && Selected.empty()) return winrt::to_hstring(Result.dump());
     std::set<std::wstring> Packages;
     std::map<std::wstring, std::set<std::wstring>> Extras;
-    WmiApartment Apartment;
-    winrt::com_ptr<IWbemServices> Wmi;
-    try { Wmi = ConnectDriverWmi(); }
-    catch (...) { Result["Errors"].push_back("Cannot connect to installed GPU driver file inventory"); }
+    std::vector<bool> VisitedSelected(Selected.size(), false);
+    std::optional<WmiApartment> Apartment;
+    if (!linux) Apartment.emplace();
     VisitPartitionableGpus([&](HDEVINFO Set, SP_DEVINFO_DATA& Device, std::wstring const& Path)
     {
-        if (!All && std::none_of(Selected.begin(), Selected.end(), [&](std::string const& Id)
-            { return ::_wcsicmp(winrt::to_hstring(Id).c_str(), Path.c_str()) == 0; })) return;
+        if (!All)
+        {
+            bool Matched = false;
+            for (size_t Index = 0; Index < Selected.size(); ++Index)
+                if (::_wcsicmp(winrt::to_hstring(Selected[Index]).c_str(), Path.c_str()) == 0)
+                {
+                    VisitedSelected[Index] = true;
+                    Matched = true;
+                }
+            if (!Matched) return;
+        }
         DriverRegistryKey Key;
         Key.Value = ::SetupDiOpenDevRegKey(Set, &Device, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_READ);
         if (Key.Value == INVALID_HANDLE_VALUE)
@@ -910,32 +908,98 @@ winrt::hstring NanaBox::EnumerateGpuDriverMappings(std::vector<std::string> cons
         Result["DriverVersions"].push_back({{"Device", winrt::to_string(Path)},
             {"Package", winrt::to_string(Package)}, {"Version", winrt::to_string(RegistryText(Key.Value, L"DriverVersion"))},
             {"Date", winrt::to_string(RegistryText(Key.Value, L"DriverDate"))}});
-        ReadCopyRules(Key.Value, Package, Result);
-        if (Wmi)
+        if (!linux) ReadCopyRules(Key.Value, Package, Result);
+        if (!linux)
         {
             auto Id = DriverDeviceId(Set, Device);
             if (!Id.empty())
             {
-                try { AddAssociatedFiles(AssociatedDriverFiles(Wmi.get(), Id), Packages, Extras, Result); }
+                try { AddAssociatedFiles(AssociatedDriverFiles(Id), Packages, Extras, Result); }
+                catch (winrt::hresult_error const &error)
+                {
+                    auto message = winrt::to_string(error.message());
+                    if (message.rfind("Cannot enumerate associated GPU driver files: ", 0) != 0)
+                        message = "Associated GPU file policy validation failed; HRESULT=" +
+                            std::to_string(static_cast<std::uint32_t>(error.code()));
+                    Result["Errors"].push_back(message);
+                }
                 catch (...) { Result["Errors"].push_back("Cannot enumerate associated GPU driver files"); }
             }
             else Result["Errors"].push_back("Cannot resolve GPU device instance ID");
         }
         auto Service = AdapterService(Set, Device);
-        if (!Wddm::SafeComponent(Service)) return;
+        if (!Wddm::SafeComponent(Service))
+        {
+            if (linux) Result["Errors"].push_back("Cannot resolve the selected GPU service identity");
+            return;
+        }
+        std::string servicePackage;
         auto Image = ServiceDriverImage(Service);
         if (!Image.empty())
         {
-            try { AddAssociatedFiles({Image}, Packages, Extras, Result); }
+            try
+            {
+                AddAssociatedFiles({Image}, Packages, Extras, Result);
+                if (linux)
+                {
+                    wchar_t systemDirectory[MAX_PATH]{};
+                    auto size = ::GetSystemDirectoryW(systemDirectory, ARRAYSIZE(systemDirectory));
+                    if (!size || size >= ARRAYSIZE(systemDirectory)) winrt::throw_last_error();
+                    auto prefix = std::wstring(systemDirectory) + L"\\DriverStore\\FileRepository\\";
+                    if (Image.size() > prefix.size() && !::_wcsnicmp(Image.c_str(), prefix.c_str(), prefix.size()))
+                    {
+                        auto end = Image.find(L'\\', prefix.size());
+                        if (end != Image.npos) servicePackage = winrt::to_string(Image.substr(prefix.size(), end - prefix.size()));
+                    }
+                }
+            }
             catch (...) { Result["Errors"].push_back("Cannot resolve GPU service driver package"); }
         }
-        DriverRegistryKey ServiceKey;
-        if (::RegOpenKeyExW(Key.Value, Service.c_str(), 0, KEY_READ, &ServiceKey.Value) == ERROR_SUCCESS)
-            ReadCopyRules(ServiceKey.Value, Package, Result);
+        if (linux)
+        {
+            if (Image.empty()) Result["Errors"].push_back("Cannot resolve the selected GPU service image");
+            Result["LinuxAdapterPackages"].push_back({{"Device", winrt::to_string(Path)},
+                                                     {"PrimaryPackage", winrt::to_string(Package)},
+                                                     {"ServicePackage", servicePackage}});
+        }
+        else
+        {
+            DriverRegistryKey ServiceKey;
+            if (::RegOpenKeyExW(Key.Value, Service.c_str(), 0, KEY_READ, &ServiceKey.Value) == ERROR_SUCCESS)
+                ReadCopyRules(ServiceKey.Value, Package, Result);
+        }
     });
+    if (!All)
+        for (size_t Index = 0; Index < Selected.size(); ++Index)
+            if (!VisitedSelected[Index])
+                Result["Errors"].push_back("Selected GPU was not found during driver inventory; refresh the adapter list: " +
+                    Selected[Index]);
     wchar_t Windows[MAX_PATH]{};
     auto Length = ::GetWindowsDirectoryW(Windows, ARRAYSIZE(Windows));
     if (!Length || Length >= ARRAYSIZE(Windows)) winrt::throw_last_error();
+    if (linux)
+    {
+        try
+        {
+            SYSTEM_INFO system{};
+            ::GetNativeSystemInfo(&system);
+            auto architecture = system.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? "amd64" :
+                system.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64 ? "arm64" : "";
+            if (!*architecture) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+            if (Result["Errors"].empty() && !Result["Packages"].empty())
+                Result["LinuxInventory"] = GpuDeployment::LinuxDriverInventory(Windows,
+                    system.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? 62 : 183)
+                    .Collect(Result, Windows, architecture);
+        }
+        catch (winrt::hresult_error const &error)
+        {
+            Result["Errors"].push_back("Linux DriverStore/runtime inventory failed; HRESULT=" +
+                std::to_string(static_cast<std::uint32_t>(error.code())) + "; " + winrt::to_string(error.message()));
+        }
+        catch (std::exception const &)
+        { Result["Errors"].push_back("Linux DriverStore/runtime ELF enumeration is invalid or incomplete"); }
+        return winrt::to_hstring(Result.dump());
+    }
     if (Extras.size() > 64)
     {
         Result["Errors"].push_back("Too many supplemental GPU directories");
@@ -1042,13 +1106,13 @@ void NanaBox::CreateManagedNetwork(winrt::hstring const& Name, bool Firewall,
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), L"Network name already exists.");
     GUID Id{};
     winrt::check_hresult(::CoCreateGuid(&Id));
-    NanaBox::HcnCreateNetwork(Id, Settings);
+    CreateOwnedNetwork(Id, Settings);
 }
 
 void NanaBox::DeleteManagedNetwork(winrt::guid const& Id)
 {
     auto Info = QueryHostNetwork(Id);
-    if (std::wstring_view(Info.Name.c_str()).find(ManagedNetworkPrefix) != 0)
+    if (!OwnedNetwork(Id, nlohmann::json::parse(winrt::to_string(Info.Properties))))
         throw winrt::hresult_error(E_ACCESSDENIED, L"Only NanaBox-managed networks can be deleted here.");
     for (auto const& Entry : ReadHcnIds(false))
     {
@@ -1067,6 +1131,7 @@ void NanaBox::DeleteManagedNetwork(winrt::guid const& Id)
     winrt::cotaskmem_string Error;
     HRESULT Status = ::HcnDeleteNetwork(Id, Error.put());
     ::CheckHcnCall(Status, Error);
+    ForgetResource(Id);
 }
 
 
@@ -1178,12 +1243,20 @@ function RepairExternalHostPath($snapshot) {
         Set-NetAdapterBinding -InputObject $record[0] -Enabled ([bool]$binding.Enabled) -Confirm:$false
     }
     foreach ($ip in $snapshot.Addresses) {
-        $exists = @(Get-NetIPAddress -InterfaceIndex $target[0].ifIndex -ErrorAction SilentlyContinue | Where-Object IPAddress -eq $ip.IPAddress)
+        $exists = @(Get-NetIPAddress -InterfaceIndex $target[0].ifIndex -ErrorAction Stop | Where-Object IPAddress -eq $ip.IPAddress)
+        if ($exists.Count -gt 1) { throw 'Ambiguous recovery IP address.' }
         if (-not $exists.Count) { New-NetIPAddress -InterfaceIndex $target[0].ifIndex -IPAddress $ip.IPAddress -PrefixLength $ip.PrefixLength -SkipAsSource ([bool]$ip.SkipAsSource) | Out-Null }
+        elseif ($exists[0].PrefixLength -ne $ip.PrefixLength -or [bool]$exists[0].SkipAsSource -ne [bool]$ip.SkipAsSource) {
+            Set-NetIPAddress -InputObject $exists[0] -PrefixLength $ip.PrefixLength -SkipAsSource ([bool]$ip.SkipAsSource) -ErrorAction Stop
+        }
     }
     foreach ($route in $snapshot.Routes) {
-        if (-not @(Get-NetRoute -InterfaceIndex $target[0].ifIndex -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -eq $route.DestinationPrefix -and $_.NextHop -eq $route.NextHop }).Count) {
+        $existingRoute = @(Get-NetRoute -InterfaceIndex $target[0].ifIndex -ErrorAction Stop | Where-Object { $_.DestinationPrefix -eq $route.DestinationPrefix -and $_.NextHop -eq $route.NextHop })
+        if ($existingRoute.Count -gt 1) { throw 'Ambiguous recovery route.' }
+        if (-not $existingRoute.Count) {
             New-NetRoute -InterfaceIndex $target[0].ifIndex -DestinationPrefix $route.DestinationPrefix -NextHop $route.NextHop -RouteMetric $route.RouteMetric | Out-Null
+        } elseif ($existingRoute[0].RouteMetric -ne $route.RouteMetric) {
+            Set-NetRoute -InputObject $existingRoute[0] -RouteMetric $route.RouteMetric -ErrorAction Stop
         }
     }
     foreach ($family in $snapshot.Families) {
@@ -1210,6 +1283,49 @@ function ReadExternalAdapterSnapshot($name, $adapter) {
         })
     }
     return $snapshot
+}
+)PS"
+LR"PS(
+# Receipts contain status only, never the recovery snapshot or guest data. Each
+# transaction owns a fresh protected directory; actor files avoid writer races.
+function NewNetworkRecoveryReceipt {
+    $id = [guid]::NewGuid().ToString('N')
+    $root = [IO.DirectoryInfo]::new([Environment]::GetFolderPath('CommonApplicationData'))
+    for ($ancestor = $root; $null -ne $ancestor; $ancestor = $ancestor.Parent) {
+        if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Invalid recovery receipt root.' }
+    }
+    $path = Join-Path $root.FullName ('NanaBox.NetworkRecovery.' + $id)
+    if (Test-Path -LiteralPath $path) { throw 'Recovery receipt identity collision.' }
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
+        $identity = [Security.Principal.SecurityIdentifier]::new($sid)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    $directory = [IO.Directory]::CreateDirectory($path,$acl)
+    if (($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Invalid recovery receipt directory.' }
+    return $path
+}
+function WriteNetworkRecoveryReceipt($path, $actor, $status) {
+    $temporary = Join-Path $path ($actor + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $destination = Join-Path $path ($actor + '.json')
+    $json = @{Version=1;Status=$status;Actor=$actor;UpdatedUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Compress
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($json)
+    $stream = [IO.FileStream]::new($temporary,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    # NullString preserves a CLR null string through the PowerShell method
+    # binder; ordinary $null can become an invalid empty backup path.
+    if ([IO.File]::Exists($destination)) { [IO.File]::Replace($temporary,$destination,[System.Management.Automation.Language.NullString]::Value) }
+    else { [IO.File]::Move($temporary,$destination) }
+}
+function CloseNetworkRecoveryWatchdog($watch) {
+    if (-not $watch) { return }
+    if ($watch.Process.HasExited) {
+        # Drain both redirected streams; recovery status is recorded separately.
+        $null = $watch.Output.GetAwaiter().GetResult()
+        $null = $watch.Error.GetAwaiter().GetResult()
+    }
+    $watch.Process.Dispose()
 }
 function StartNetworkRecoveryWatchdog($script) {
     $bootstrap = '$ErrorActionPreference="Stop";$source=[Console]::In.ReadToEnd();& ([ScriptBlock]::Create($source))'
@@ -1251,26 +1367,37 @@ function InvokeProtectedProtocolMutation([scriptblock]$operation) {
             [pscustomobject]@{InterfaceGuid=[string]$adapter[0].InterfaceGuid;ComponentID=$binding.ComponentID;Enabled=[bool]$binding.Enabled}
         })
     if (!$snapshot.Count -or $snapshot.Count -gt 4096) { throw 'A bounded host protocol recovery snapshot is required.' }
+    $receipt = NewNetworkRecoveryReceipt
+    WriteNetworkRecoveryReceipt $receipt 'caller' 'prepared'
     $token = 'Local\NanaBox.ProtocolRecovery.' + [guid]::NewGuid().ToString('N')
     $done = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token)
     $ready = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token+'.Ready')
     $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $snapshot -Depth 4 -Compress)))
-    $watchdog = '$ErrorActionPreference="Stop";function RestoreProtocolBindings {' + ${function:RestoreProtocolBindings}.ToString() + '};' +
+    $watchdog = '$ErrorActionPreference="Stop";function WriteNetworkRecoveryReceipt {' + ${function:WriteNetworkRecoveryReceipt}.ToString() + '};$receipt="'+$receipt+'";function RestoreProtocolBindings {' + ${function:RestoreProtocolBindings}.ToString() + '};' +
         '$snapshot=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("'+$payload+'")));' +
         '$done=[Threading.EventWaitHandle]::OpenExisting("'+$token+'");$ready=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Ready");' +
-        '$null=$ready.Set();try{if(-not $done.WaitOne(20000)){for($i=0;$i -lt 6;$i++){try{RestoreProtocolBindings $snapshot;break}catch{Start-Sleep -Seconds 5}}}}finally{$ready.Dispose();$done.Dispose()}'
+        'WriteNetworkRecoveryReceipt $receipt watchdog prepared;$null=$ready.Set();try{if(-not $done.WaitOne(20000)){WriteNetworkRecoveryReceipt $receipt watchdog pending;$recovered=$false;for($i=0;$i -lt 6;$i++){try{RestoreProtocolBindings $snapshot;$recovered=$true;break}catch{WriteNetworkRecoveryReceipt $receipt watchdog unresolved;if($i -lt 5){Start-Sleep -Seconds 5}}};if($recovered){WriteNetworkRecoveryReceipt $receipt watchdog recovered}}else{WriteNetworkRecoveryReceipt $receipt watchdog acknowledged}}finally{$ready.Dispose();$done.Dispose()}'
     $watch = $null
     try {
         $watch = StartNetworkRecoveryWatchdog $watchdog
         if (-not $ready.WaitOne(10000)) { throw 'Protocol recovery watchdog did not start; no network was created.' }
-        try { & $operation }
+        try {
+            WriteNetworkRecoveryReceipt $receipt 'caller' 'pending'
+            & $operation
+        }
         finally {
             # Signal only after successful recovery; on failure the independent
             # watchdog retains its retry responsibility after this process exits.
-            RestoreProtocolBindings $snapshot
-            $null = $done.Set()
+            try {
+                RestoreProtocolBindings $snapshot
+                WriteNetworkRecoveryReceipt $receipt 'caller' 'recovered'
+                $null = $done.Set()
+            } catch {
+                WriteNetworkRecoveryReceipt $receipt 'caller' 'unresolved'
+                throw ('Host network recovery is unresolved. Recovery receipt: ' + $receipt)
+            }
         }
-    } finally { $ready.Dispose();$done.Dispose();if ($watch) { $watch.Process.Dispose() } }
+    } finally { $ready.Dispose();$done.Dispose();CloseNetworkRecoveryWatchdog $watch }
 }
 )PS"
 LR"PS(
@@ -1283,29 +1410,38 @@ function NewProtectedExternalSwitch($name, $adapters) {
     $snapshot = @{} + (ReadExternalAdapterSnapshot $name $primary)
     $snapshot.Members = $members
     $snapshot.Descriptions = @($adapters | ForEach-Object InterfaceDescription)
+    $receipt = NewNetworkRecoveryReceipt
+    WriteNetworkRecoveryReceipt $receipt 'caller' 'prepared'
     $token = 'Local\NanaBox.NetworkRecovery.' + [guid]::NewGuid().ToString('N')
     $done = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token)
     $ready = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token+'.Ready')
     $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $snapshot -Depth 8 -Compress)))
-    $watchdog = '$ErrorActionPreference="Stop";function RepairExternalHostPath {' + ${function:RepairExternalHostPath}.ToString() + '};' +
+    $watchdog = '$ErrorActionPreference="Stop";function WriteNetworkRecoveryReceipt {' + ${function:WriteNetworkRecoveryReceipt}.ToString() + '};$receipt="'+$receipt+'";function RepairExternalHostPath {' + ${function:RepairExternalHostPath}.ToString() + '};' +
         '$snapshot=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("'+$payload+'")));' +
         '$done=[Threading.EventWaitHandle]::OpenExisting("'+$token+'");$ready=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Ready");' +
-        '$null=$ready.Set();try{if(-not $done.WaitOne(20000)){for($i=0;$i -lt 6;$i++){try{RepairExternalHostPath $snapshot;break}catch{Start-Sleep -Seconds 5}}}}finally{$ready.Dispose();$done.Dispose()}'
+        'WriteNetworkRecoveryReceipt $receipt watchdog prepared;$null=$ready.Set();try{if(-not $done.WaitOne(20000)){WriteNetworkRecoveryReceipt $receipt watchdog pending;$recovered=$false;for($i=0;$i -lt 6;$i++){try{RepairExternalHostPath $snapshot;$recovered=$true;break}catch{WriteNetworkRecoveryReceipt $receipt watchdog unresolved;if($i -lt 5){Start-Sleep -Seconds 5}}};if($recovered){WriteNetworkRecoveryReceipt $receipt watchdog recovered}}else{WriteNetworkRecoveryReceipt $receipt watchdog acknowledged}}finally{$ready.Dispose();$done.Dispose()}'
     $watch = $null
     try {
         # The watchdog must be running before any binding changes are attempted.
         $watch = StartNetworkRecoveryWatchdog $watchdog
         if (-not $ready.WaitOne(10000)) { throw 'Network recovery watchdog did not start; no switch was created.' }
         try {
+            WriteNetworkRecoveryReceipt $receipt 'caller' 'pending'
             $parameters = @{Name=$name;NetAdapterName=@($adapters | ForEach-Object Name);AllowManagementOS=$true}
             if ($adapters.Count -gt 1) { $parameters.EnableEmbeddedTeaming = $true }
             New-VMSwitch @parameters | Out-Null
         }
         finally {
-            RepairExternalHostPath $snapshot
-            $null = $done.Set()
+            try {
+                RepairExternalHostPath $snapshot
+                WriteNetworkRecoveryReceipt $receipt 'caller' 'recovered'
+                $null = $done.Set()
+            } catch {
+                WriteNetworkRecoveryReceipt $receipt 'caller' 'unresolved'
+                throw ('Host network recovery is unresolved. Recovery receipt: ' + $receipt)
+            }
         }
-    } finally { $ready.Dispose(); $done.Dispose(); if ($watch) { $watch.Process.Dispose() } }
+    } finally { $ready.Dispose(); $done.Dispose(); CloseNetworkRecoveryWatchdog $watch }
 }
 
 
@@ -1435,6 +1571,7 @@ LR"PS(            if ($name -eq 'NanaBox.Managed.' -or $a.Name.Length -gt 100) {
                 if ($port -notmatch '^\d{1,5}$' -or [int]$port -lt 1 -or [int]$port -gt 65535) { throw 'Invalid port.' }
             }
             $name = 'NanaBox.Managed.' + [guid]::NewGuid().ToString()
+            WriteNetworkRecoveryReceipt $receipt 'caller' 'pending'
             $parameters = @{Name=$name; DisplayName=$a.Name; VMCreatorId=$id; Direction=$a.Direction; Action=$a.RuleAction; Protocol=$a.Protocol}
             if ($a.Direction -eq 'Inbound') { $parameters.LocalPorts=$ports } else { $parameters.RemotePorts=$ports }
             New-NetFirewallHyperVRule @parameters | Out-Null
@@ -2237,8 +2374,10 @@ try {
 
 namespace
 {
-    std::string RunHostScript(std::wstring const& Script, DWORD Timeout, bool BoundLifetime = false)
+    std::string RunHostScript(std::wstring const& Script, DWORD Timeout, bool BoundLifetime = false, DWORD CaptureLimit = 0)
     {
+        if (CaptureLimit && (!BoundLifetime || CaptureLimit > 4 * 1024 * 1024))
+            throw winrt::hresult_invalid_argument();
         auto Encoded = EncodeHostCommand(Script.data(), Script.size() * sizeof(wchar_t));
         constexpr wchar_t Bootstrap[] =
             L"$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';$WarningPreference='SilentlyContinue';"
@@ -2321,14 +2460,36 @@ namespace
         winrt::check_bool(::CreateProcessW(Exe.c_str(), Command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
             nullptr, nullptr, &Startup.StartupInfo, &Process));
         winrt::handle Child(Process.hProcess), Thread(Process.hThread);
-        DWORD Wait = ::WaitForSingleObject(Child.get(), Timeout);
-        if (Wait == WAIT_TIMEOUT)
-        {
-            ::TerminateProcess(Child.get(), ERROR_TIMEOUT);
+        auto StopChild = [&]() {
+            if (Job) ::TerminateJobObject(Job.get(), ERROR_OPERATION_ABORTED);
+            else ::TerminateProcess(Child.get(), ERROR_OPERATION_ABORTED);
             ::WaitForSingleObject(Child.get(), 5000);
-            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT), L"Host management timed out. Refresh the affected resources before retrying.");
+        };
+        try
+        {
+            auto Deadline = ::GetTickCount64() + Timeout;
+            for (;;)
+            {
+                auto Wait = ::WaitForSingleObject(Child.get(), CaptureLimit ? 100 : Timeout);
+                if (Wait != WAIT_OBJECT_0 && Wait != WAIT_TIMEOUT) winrt::throw_last_error();
+                if (CaptureLimit)
+                {
+                    LARGE_INTEGER OutSize{}, ErrorSize{};
+                    winrt::check_bool(::GetFileSizeEx(Output.get(), &OutSize));
+                    winrt::check_bool(::GetFileSizeEx(ErrorOutput.get(), &ErrorSize));
+                    if (OutSize.QuadPart < 0 || ErrorSize.QuadPart < 0 ||
+                        OutSize.QuadPart > CaptureLimit || ErrorSize.QuadPart > CaptureLimit ||
+                        OutSize.QuadPart + ErrorSize.QuadPart > CaptureLimit)
+                        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW),
+                            L"GPU inventory capture exceeded its output limit.");
+                }
+                if (Wait == WAIT_OBJECT_0) break;
+                if (::GetTickCount64() >= Deadline)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+                        L"Host management timed out. Refresh the affected resources before retrying.");
+            }
         }
-        if (Wait != WAIT_OBJECT_0) winrt::throw_last_error();
+        catch (...) { StopChild(); throw; }
         DWORD Exit = 0;
         winrt::check_bool(::GetExitCodeProcess(Child.get(), &Exit));
         auto ReadOutput = [](HANDLE FileHandle)
@@ -2587,10 +2748,86 @@ namespace
         if (Status != ERROR_FILE_NOT_FOUND) winrt::check_win32(Status);
     }
 
+    // Network records are versioned JSON, unlike legacy Kind-only resource values.
+    // Malformed, absent and legacy records fail closed; registry access errors propagate.
+    bool OwnedNetwork(GUID const& Id, HcnJson const& Properties)
+    {
+        DWORD Bytes = 0;
+        auto Name = HcnGuidName(Id);
+        auto Status = ::RegGetValueW(HKEY_LOCAL_MACHINE, ResourceRegistry, Name.c_str(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, nullptr, &Bytes);
+        if (Status == ERROR_FILE_NOT_FOUND || Status == ERROR_PATH_NOT_FOUND) return false;
+        winrt::check_win32(Status);
+        if (!Bytes || Bytes > 64 * 1024 || Bytes % sizeof(wchar_t)) return false;
+        std::vector<wchar_t> Buffer(Bytes / sizeof(wchar_t) + 1, 0);
+        Status = ::RegGetValueW(HKEY_LOCAL_MACHINE, ResourceRegistry, Name.c_str(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, Buffer.data(), &Bytes);
+        winrt::check_win32(Status);
+        auto Record = HcnJson::parse(winrt::to_string(winrt::hstring(Buffer.data())), nullptr, false);
+        return NanaBox::HcnNetworkOwnership::Matches(Record,
+            winrt::to_string(winrt::hstring(Name)), Properties);
+    }
+
+    bool HasResourceRecord(GUID const& Id)
+    {
+        DWORD Bytes = 0;
+        auto Status = ::RegGetValueW(HKEY_LOCAL_MACHINE, ResourceRegistry, HcnGuidName(Id).c_str(),
+            RRF_RT_ANY | RRF_SUBKEY_WOW6464KEY, nullptr, nullptr, &Bytes);
+        if (Status == ERROR_FILE_NOT_FOUND || Status == ERROR_PATH_NOT_FOUND) return false;
+        winrt::check_win32(Status);
+        return true;
+    }
+
+    void RecordNetwork(GUID const& Id, HcnJson const& Properties)
+    {
+        auto Name = HcnGuidName(Id);
+        auto Record = NanaBox::HcnNetworkOwnership::MakeRecord(
+            winrt::to_string(winrt::hstring(Name)), Properties);
+        if (Record.is_null()) throw winrt::hresult_error(E_UNEXPECTED, L"Network identity readback is invalid.");
+        RegistryKey Key;
+        winrt::check_win32(::RegCreateKeyExW(HKEY_LOCAL_MACHINE, ResourceRegistry, 0, nullptr, 0,
+            KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &Key.Value, nullptr));
+        auto Value = winrt::to_hstring(Record.dump());
+        winrt::check_win32(::RegSetValueExW(Key.Value, Name.c_str(), 0, REG_SZ,
+            reinterpret_cast<BYTE const*>(Value.c_str()), static_cast<DWORD>((Value.size() + 1) * sizeof(wchar_t))));
+    }
+
+    void CreateOwnedNetwork(winrt::guid const& Id, winrt::hstring const& Settings)
+    {
+        auto Created = NanaBox::HcnCreateNetwork(Id, Settings);
+        Created.close();
+        try
+        {
+            auto Properties = HcnJson::parse(winrt::to_string(NanaBox::QueryHostNetwork(Id).Properties));
+            auto Requested = HcnJson::parse(winrt::to_string(Settings));
+            if (Properties.at("Name") != Requested.at("Name") || Properties.at("Type") != Requested.at("Type"))
+                throw winrt::hresult_error(E_UNEXPECTED, L"Created network identity differs from requested settings.");
+            RecordNetwork(Id, Properties);
+        }
+        catch (...)
+        {
+            // Never roll back a missing/replaced/mismatched object after readback failure.
+            // A failed cleanup leaves an unregistered read-only network for explicit recovery.
+            try
+            {
+                auto Live = HcnJson::parse(winrt::to_string(NanaBox::QueryHostNetwork(Id).Properties));
+                auto Requested = HcnJson::parse(winrt::to_string(Settings));
+                if (Live.at("Name") == Requested.at("Name") && Live.at("Type") == Requested.at("Type") &&
+                    winrt::guid(Live.at("ID").get<std::string>()) == Id)
+                {
+                    winrt::cotaskmem_string Error;
+                    ::HcnDeleteNetwork(Id, Error.put());
+                }
+            }
+            catch (...) {}
+            throw;
+        }
+    }
+
     void RequireManagedNetwork(winrt::guid const& Id)
     {
         auto Network = NanaBox::QueryHostNetwork(Id);
-        if (!std::wstring_view(Network.Name.c_str()).starts_with(ManagedNetworkPrefix) ||
+        if (!OwnedNetwork(Id, HcnJson::parse(winrt::to_string(Network.Properties))) ||
             (Network.Flags & NanaBox::HcnNetworkFlags::EnableFlowSteering))
             throw winrt::hresult_error(E_ACCESSDENIED, L"Select a NanaBox-managed non-mirrored network.");
     }
@@ -2734,6 +2971,15 @@ namespace
                 throw winrt::hresult_error(E_ACCESSDENIED, L"Referenced endpoint is not managed by NanaBox.");
     }
 
+    unsigned long HcnHostBuild()
+    {
+        using VersionQuery = LONG (WINAPI*)(OSVERSIONINFOW*);
+        auto Query = reinterpret_cast<VersionQuery>(::GetProcAddress(
+            ::GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+        OSVERSIONINFOW Version{}; Version.dwOSVersionInfoSize=sizeof(Version);
+        return Query && Query(&Version) >= 0 ? Version.dwBuildNumber : 0;
+    }
+
     HcnJson HcnManagement(std::string const& Action, HcnJson const& Arguments)
     {
         auto Kind = Arguments.at("Kind").get<std::string>();
@@ -2751,7 +2997,7 @@ namespace
                     auto Properties = Api.Properties(Id);
                     auto Name = Properties.value("Name", Kind);
                     bool Managed = Kind == "Network"
-                        ? std::wstring_view(winrt::to_hstring(Name).c_str()).starts_with(ManagedNetworkPrefix)
+                        ? OwnedNetwork(Id, Properties)
                         : RegisteredResource(Kind, Id);
                     Item["Managed"] = Managed;
                     Item["Name"] = Name + (Managed ? " [managed]" : " [read-only]");
@@ -2783,7 +3029,7 @@ namespace
                 for (auto const& Network : NanaBox::EnumerateHostNetworks())
                     if (_wcsicmp(Network.Name.c_str(), FullName.c_str()) == 0)
                         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), L"Network name already exists.");
-                NanaBox::HcnCreateNetwork(Id, Settings);
+                CreateOwnedNetwork(Id, Settings);
             }
             else
             {
@@ -2836,9 +3082,37 @@ namespace
         {
             auto Properties = Api.Properties(Id);
             bool Managed = Kind == "Network"
-                ? std::wstring_view(winrt::to_hstring(Properties.value("Name", std::string())).c_str()).starts_with(ManagedNetworkPrefix)
+                ? OwnedNetwork(Id, Properties)
                 : RegisteredResource(Kind, Id);
-            return {{"Id", IdText}, {"Kind", Kind}, {"Managed", Managed}, {"Properties", std::move(Properties)}};
+            HcnJson Result = {{"Id", IdText}, {"Kind", Kind}, {"Managed", Managed}, {"Properties", std::move(Properties)}};
+            if (Kind == "Network")
+                Result["AdoptionCandidate"] = !HasResourceRecord(Id) &&
+                    NanaBox::HcnNetworkOwnership::LegacyCandidate(IdText, Result.at("Properties"));
+            if (Kind == "Network" || Kind == "Endpoint")
+                Result["ModificationResources"] = NanaBox::HcnResourceModification::Capabilities(Kind, HcnHostBuild());
+            if (Kind == "LoadBalancer")
+                Result["ModificationCapability"] = NanaBox::QueryHcnLoadBalancerModificationCapability();
+            return Result;
+        }
+        if (Action == "HcnAdoptNetwork")
+        {
+            if (Kind != "Network" || !Arguments.value("Confirmed", false) ||
+                !Arguments.value("LegacyOwnershipConfirmed", false))
+                throw winrt::hresult_invalid_argument(L"Explicit network adoption confirmation is required.");
+            winrt::handle Token;
+            winrt::check_bool(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, Token.put()));
+            TOKEN_ELEVATION Elevation{};
+            DWORD Bytes = 0;
+            winrt::check_bool(::GetTokenInformation(Token.get(), TokenElevation, &Elevation, sizeof(Elevation), &Bytes));
+            if (!Elevation.TokenIsElevated) throw winrt::hresult_error(E_ACCESSDENIED);
+            auto Properties = Api.Properties(Id);
+            if (!Arguments.contains("ExpectedProperties") || Properties != Arguments.at("ExpectedProperties"))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                    L"Inspect and confirm the exact current network properties before adoption.");
+            if (HasResourceRecord(Id) || !NanaBox::HcnNetworkOwnership::LegacyCandidate(IdText, Properties))
+                throw winrt::hresult_error(E_ACCESSDENIED, L"Only unregistered legacy NanaBox default networks can be adopted.");
+            RecordNetwork(Id, Properties);
+            return {{"Id", IdText}, {"Kind", Kind}, {"Managed", true}, {"Adopted", true}};
         }
         if (Kind == "Network") RequireManagedNetwork(Id);
         else if (!RegisteredResource(Kind, Id))
@@ -2860,7 +3134,50 @@ namespace
             CheckResourceSettings(Data);
             if (Kind == "Route")
                 throw winrt::hresult_error(E_NOTIMPL, L"HCN SDN routes must be deleted and recreated to change their settings.");
-            if (Kind == "LoadBalancer") CheckEndpointReferences(Data);
+            if (Kind == "LoadBalancer")
+            {
+                CheckEndpointReferences(Data);
+                auto Capability = NanaBox::QueryHcnLoadBalancerModificationCapability();
+                if (!Capability.at("Supported").get<bool>())
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                        winrt::to_hstring("Load balancer modification requires verified HNS 15.4 or newer. " + Capability.dump()));
+                if (Arguments.contains("ExpectedSettings") &&
+                    NanaBox::HcnLoadBalancerSettings::Writable(Api.Properties(Id)) !=
+                        NanaBox::HcnLoadBalancerSettings::Writable(Arguments.at("ExpectedSettings")))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                        L"The load balancer changed after inspection. Inspect again before modifying it.");
+                Api.Apply(Id, Data);
+                HcnJson Result = {{"Id", IdText}, {"Kind", Kind}, {"Managed", true},
+                    {"Applied", true}, {"ReadbackSucceeded", false}, {"ModificationCapability", std::move(Capability)}};
+                // A query failure after a successful modify is not a failed
+                // mutation and must not invite an automatic repeat submission.
+                try
+                {
+                    Result["Properties"] = Api.Properties(Id);
+                    Result["ReadbackSucceeded"] = true;
+                }
+                catch (winrt::hresult_error const& Error)
+                {
+                    Result["ReadbackError"] = winrt::to_string(Error.message());
+                    Result["ReadbackHResult"] = static_cast<std::int32_t>(Error.code());
+                }
+                catch (std::exception const& Error) { Result["ReadbackError"] = Error.what(); }
+                catch (...) { Result["ReadbackError"] = "Property query failed after successful modification."; }
+                return Result;
+            }
+            else if (Kind == "Network" || Kind == "Endpoint")
+            {
+                auto Build = HcnHostBuild();
+                if (!Build)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), L"Cannot verify the host HCN schema version.");
+                if (!Arguments.contains("ExpectedProperties"))
+                    throw winrt::hresult_invalid_argument(L"Inspect this resource before modifying it.");
+                auto Result = NanaBox::HcnResourceModification::Execute(Kind, Data, Build,
+                    Arguments.at("ExpectedProperties"), [&]() { return Api.Properties(Id); },
+                    [&](HcnJson const& Payload) { Api.Apply(Id, Payload); });
+                Result["Id"] = IdText; Result["Kind"] = Kind; Result["Managed"] = true;
+                return Result;
+            }
             else
             {
                 auto Resource = Data.at("ResourceType").get<std::string>();
@@ -2888,18 +3205,47 @@ namespace
     }
 }
 
+#include "VirtualPciHostQuery.inc"
+
 winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::hstring const& Arguments)
 {
     auto Data = nlohmann::json::parse(winrt::to_string(Arguments));
     if (!Data.is_object()) throw winrt::hresult_invalid_argument();
     auto lower = std::wstring(Action.c_str(), Action.size());
     ::CharLowerBuffW(lower.data(), static_cast<DWORD>(lower.size()));
-    bool networkMutation = lower == L"disconnectednetworkcreate" || lower == L"switchcreate" || lower == L"switchdelete" ||
+    bool hostNat = std::wstring_view(Action.c_str()).starts_with(L"HostNatDhcp");
+    bool hostNatRead = Action == L"HostNatDhcpCapabilities" || Action == L"HostNatDhcpList" || Action == L"HostNatDhcpInspect";
+    bool networkMutation = (hostNat && !hostNatRead) || lower == L"disconnectednetworkcreate" || lower == L"switchcreate" || lower == L"switchdelete" ||
         lower.starts_with(L"hostswitch") || (lower.starts_with(L"hostnic") && lower != L"hostniclist") ||
-        lower == L"hcncreate" || lower == L"hcnmodify" || lower == L"hcndelete";
+        lower == L"hcncreate" || lower == L"hcnmodify" || lower == L"hcndelete" || lower == L"hcnadoptnetwork";
     std::unique_ptr<ProtectedMachineMutex> networkLock;
     if (networkMutation) networkLock = std::make_unique<ProtectedMachineMutex>(L"Global\\NanaBox.HostNetwork.Mutation.v1");
     Data["Action"] = winrt::to_string(Action);
+    if (hostNat)
+    {
+        bool create = Action == L"HostNatDhcpCreate";
+        bool read = Action == L"HostNatDhcpCapabilities" || Action == L"HostNatDhcpList";
+        bool generation = Action == L"HostNatDhcpAuthorize" || Action == L"HostNatDhcpRevoke";
+        bool requireRevision = generation || Action == L"HostNatDhcpDelete";
+        bool allowRevision = requireRevision || Action == L"HostNatDhcpInspect";
+        if (!create && !read && !generation && Action != L"HostNatDhcpInspect" && Action != L"HostNatDhcpDelete")
+            throw winrt::hresult_invalid_argument();
+        for (auto const& [key, value] : Data.items())
+            if (key != "Action" && !(create && key == "Settings") && !(!create && !read && key == "Id") && !(allowRevision && key == "ExpectedRevision"))
+                throw winrt::hresult_invalid_argument(L"Unexpected native NAT management argument.");
+        if (create) (void)HostNatDhcp::Settings::Parse(Data.at("Settings"));
+        if (!create && !read)
+        {
+            auto id = Data.at("Id").get<std::string>();
+            if (winrt::guid(id) == winrt::guid{} || id.size() != 36) throw winrt::hresult_invalid_argument();
+        }
+        if (requireRevision && !Data.contains("ExpectedRevision")) throw winrt::hresult_invalid_argument();
+        if (Data.contains("ExpectedRevision"))
+        {
+            auto revision = Data.at("ExpectedRevision").get<std::string>();
+            if (revision.size() != 36 || winrt::guid(revision) == winrt::guid{}) throw winrt::hresult_invalid_argument();
+        }
+    }
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsVmGroupFileAccess") ||
         Action==L"HcsGrantVmGroupAccess" || Action==L"HcsRevokeVmGroupAccess")
         return winrt::to_hstring(ExecuteHcsVmGroupFileAccessManagement(Data).dump());
@@ -3078,9 +3424,9 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
     Script += EncodeHostCommand(Payload.data(), Payload.size());
     Script += L"')));";
     bool HostNetwork = std::wstring_view(Action.c_str()).starts_with(L"HostNic") || Action == L"HostSwitchRename" || Action == L"SwitchDelete" || Action == L"HostSwitchUplinks";
-    if (!Vmms) Script += NetworkSelectionScript;
+    if (!Vmms && !hostNat) Script += NetworkSelectionScript;
     if(Vmms)Script+=CheckpointVmmsReferenceFunctions;
-    Script += Vmms ? VmmsManagementScript : HostNetwork ? HostNetworkScript : ManagementScript;
+    Script += hostNat ? HostNatDhcp::ManagementScript : Vmms ? VmmsManagementScript : HostNetwork ? HostNetworkScript : ManagementScript;
     return winrt::to_hstring(nlohmann::json::parse(RunHostScript(Script, Vmms ? 30u * 60u * 1000u :
         (Action == L"SwitchCreate" || Action == L"HostSwitchUplinks" || Action == L"DisconnectedNetworkCreate") ? 180000u : 60000u)).dump());
 }

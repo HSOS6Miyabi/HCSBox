@@ -61,7 +61,7 @@ namespace
         Check(ThirtyThreeLast.at("Complete").get<bool>() && ThirtyThreeLast.at("NextOffset") == 33 &&
             ThirtyThreeLast.at("Catalog").at("Checkpoints").size() == 1, "last page contains the remaining entry");
         Check(Rejects([&] { (void)NanaBox::BuildNativeCheckpointManagementPage(Catalog(33), 0, 18); }),
-            "changed expected revision is rejected");
+            "stale expected catalog revision is rejected");
         Check(Rejects([&] { (void)NanaBox::BuildNativeCheckpointManagementPage(Catalog(33), 34); }),
             "offset past total is rejected");
         Check(Rejects([&] { (void)NanaBox::BuildNativeCheckpointManagementPage(Catalog(4097), 0); }),
@@ -166,6 +166,15 @@ namespace
             Find(SubtreeEntries, E) == Find(CatalogValue.at("Checkpoints"), E) &&
             Find(SubtreeEntries, F) == Find(CatalogValue.at("Checkpoints"), F),
             "subtree removal retains unrelated branches and moves current parent to surviving ancestor");
+
+        auto CurrentLeaf = NanaBox::PlanNativeCheckpointGraphRemoval(CatalogValue, D, false);
+        auto CurrentLeafEntries = CurrentLeaf.Catalog.at("Checkpoints");
+        Check(CurrentLeaf.Removed == std::vector<std::string>{D} && CurrentLeafEntries.size() == 5 &&
+            CurrentLeaf.Catalog.at("CurrentParentId") == B &&
+            Find(CurrentLeafEntries, B).at("ParentId") == A &&
+            Find(CurrentLeafEntries, C) == Find(CatalogValue.at("Checkpoints"), C),
+            "removing the active leaf moves current parent to its surviving parent and keeps its sibling");
+
         Check(Rejects([&] { (void)NanaBox::PlanNativeCheckpointGraphRemoval(CatalogValue, "missing", false); }),
             "graph removal rejects a missing checkpoint identity");
         Check(Rejects([&]

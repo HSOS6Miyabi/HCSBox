@@ -27,7 +27,7 @@ namespace NanaBox
             auto const& operation=catalog.at("PendingOperation");pending={{"Id",operation.at("Id")},{"Kind",operation.at("Kind")},
                 {"Phase",operation.at("Phase")},{"BaseRevision",operation.at("BaseRevision")}};
             if(operation.contains("Payload")&&operation.at("Payload").is_object()&&
-                operation.at("Payload").value("OnlineCapture",false))
+                (operation.at("Payload").value("OnlineCapture",false)||operation.at("Payload").value("ContinuationCapture",false)))
                 pending["Recovery"]=BuildNativeCheckpointPendingRecovery(operation);
         }
         auto policy=catalog.contains("Policy")?ParseCheckpointPolicy(catalog.at("Policy")):CheckpointPolicy{};policy.Location.clear();

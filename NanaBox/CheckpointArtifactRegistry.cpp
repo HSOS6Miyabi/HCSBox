@@ -99,7 +99,7 @@ std::string NanaBox::CheckpointArtifactRegistry::BeginCreation(std::wstring cons
     bool retainUnpublishedOutput)
 {
     auto op=CanonicalNativeCheckpointId(operation);auto root=Files::Canonical(winrt::to_string(storageRoot)),path=Files::Canonical(winrt::to_string(target));
-    if(!Files::Below(path,root))throw winrt::hresult_access_denied();auto ancestors=Files::PinAncestors(root);
+    if(!Files::Below(path,root))throw winrt::hresult_access_denied();auto ancestors=Files::PinAncestors(path,true);
     auto rootPin=RuntimeStorage::RequireProtectedStorage(root);auto parentPin=RuntimeStorage::RequireProtectedStorage(std::filesystem::path(path).parent_path());
     CheckpointArtifactStore::Guard guard;auto snapshot=Store.Read(guard);auto references=References(sourceFiles);AllowReferences(snapshot.Value,references);
     CheckpointMaintenance::RequireFileAllowed(path);
@@ -691,3 +691,34 @@ Json Reservation::ReleaseUnsubmitted(std::uint64_t expected)
     auto committed=store.Commit(guard,snapshot,std::move(next));Value->Released=true;return Find(committed.Value,Value->Id);
 }
 } // namespace NanaBox::CheckpointMaintenance
+
+void NanaBox::CheckpointArtifactRegistry::UpdateFailedSaveReference(std::string const& requested,
+    std::string const& expectedRuntimeEpoch,std::string const& identity,bool release,bool allowAlreadyReleased)
+{
+    auto id=CanonicalNativeCheckpointId(requested),epoch=CanonicalNativeCheckpointId(expectedRuntimeEpoch);
+    if(identity.empty()||identity.size()>128)throw winrt::hresult_invalid_argument();
+    CheckpointArtifactStore::Guard guard;auto snapshot=Store.Read(guard);auto next=snapshot.Value;
+    for(auto& lease:next.at("ReferenceLeases"))if(lease.at("Id").get<std::string>()==id)
+    {
+        if(lease.at("Role")!="Runtime"||lease.at("ProcessId").get<DWORD>()!=::GetCurrentProcessId()||
+            lease.at("ProcessCreationTime").get<std::uint64_t>()!=ProcessCreation()||
+            !lease.at("RuntimeId").is_string()||CanonicalNativeCheckpointId(lease.at("RuntimeId").get<std::string>())!=epoch)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        if(!release)
+        {
+            for(auto const& other:next.at("ReferenceLeases"))if(other.at("Id")!=lease.at("Id"))
+                for(auto const& reference:other.at("References"))if(reference==identity)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"Another retained owner references the failed save target.");
+            for(auto const& artifact:next.at("Artifacts"))if(artifact.at("BackingIdentity")==identity&&artifact.at("State")!="Deleted")
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The failed save target has another catalog ownership record.");
+        }
+        auto& references=lease.at("References");bool found=false;
+        for(auto at=references.begin();at!=references.end();++at)if(at->get<std::string>()==identity)
+        {
+            found=true;if(release)references.erase(at);break;
+        }
+        if(!found&&!release&&!allowAlreadyReleased)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The failed native save target is not the exact retained runtime reference.");
+        if(next!=snapshot.Value)(void)Store.Commit(guard,snapshot,std::move(next));return;
+    }
+    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+}

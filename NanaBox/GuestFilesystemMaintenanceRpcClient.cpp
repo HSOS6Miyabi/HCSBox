@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #include "pch.h"
 #include "GuestFilesystemMaintenanceRpcShared.h"
+#include "GuestFilesystemInstallRecoveryRpc.h"
 #include <ShlObj.h>
 #include "../GuestTool/GuestFilesystemAsyncRpc.h"
 
@@ -28,6 +29,7 @@ namespace
 
 nlohmann::json NanaBox::GuestFilesystemMaintenanceRpc::Request(GuestFilesystemHostMaintenanceAction action)
 {
+    if(static_cast<int>(action)>=3)return GuestFilesystemInstallRecoveryRpc::Request(action);
     if(!::IsUserAnAdmin()||(action!=GuestFilesystemHostMaintenanceAction::Repair&&action!=GuestFilesystemHostMaintenanceAction::Uninstall))throw winrt::hresult_access_denied();
     auto installed=InstalledHost();auto pin=WinFsp::GuestProfiles(nullptr,installed).PinExecutable();
     if(!GuestFilesystemSession::Equal(Hosted::Image(::GetCurrentProcess()),pin.Path()))

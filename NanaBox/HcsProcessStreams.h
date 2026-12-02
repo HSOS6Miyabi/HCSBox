@@ -28,6 +28,13 @@ namespace NanaBox::HcsWorkflows
     // returned by GetOperationResultAndProcessInfo. No output is persisted.
     class ProcessStreams
     {
+#ifdef NANABOX_TEST
+    public:
+        // Fault injection after the worker owns the handle, before thread start.
+        // Tests set/reset this only while no Adopt call is running.
+        inline static void (*BeforeWorkerThreadForTest)(bool writer)=nullptr;
+    private:
+#endif
         struct Pipe
         {
             HANDLE Handle=nullptr;std::mutex Gate;std::condition_variable Wake;
@@ -66,6 +73,9 @@ namespace NanaBox::HcsWorkflows
                 std::shared_ptr<Pipe> state;
                 try{state=std::make_shared<Pipe>();}catch(...){::CloseHandle(handle);throw;}
                 state->Handle=handle;state->Writer=writer;State=state;
+#ifdef NANABOX_TEST
+                if(BeforeWorkerThreadForTest)BeforeWorkerThreadForTest(writer);
+#endif
                 Thread=std::thread([state]
                 {
                     for(;;)
@@ -119,9 +129,19 @@ namespace NanaBox::HcsWorkflows
         {
             // Clear each transferred handle before starting the next worker.
             // The caller closes any handles that remain on partial failure.
-            auto input=information.StdInput;information.StdInput=nullptr;Input.Start(input,true);
-            auto output=information.StdOutput;information.StdOutput=nullptr;Output.Start(output,false);
-            auto error=information.StdError;information.StdError=nullptr;Error.Start(error,false);
+            try
+            {
+                auto input=information.StdInput;information.StdInput=nullptr;Input.Start(input,true);
+                auto output=information.StdOutput;information.StdOutput=nullptr;Output.Start(output,false);
+                auto error=information.StdError;information.StdError=nullptr;Error.Start(error,false);
+            }
+            catch(...)
+            {
+                // Settle transferred handles even when a later worker fails.
+                // Stop uses bounded cancellation; stuck workers retain shared
+                // pipe state rather than blocking or reusing their handles.
+                Stop();throw;
+            }
         }
         nlohmann::json Read(std::uint64_t stdoutOffset,std::uint64_t stderrOffset)
         {

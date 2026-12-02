@@ -5,7 +5,7 @@ a documented contract, the presence of a host implementation, and successful
 integration acceptance. A newer SDK or Windows build alone does not establish
 that online production checkpoints can capture persistent guest/runtime state.
 
-## Required operation
+## Required independent live export operation
 
 The outstanding operation must capture the current persistent guest state
 (`.vmgs`) and runtime state (`.vmrs`) at the same guest-quiesced multi-disk cut,
@@ -14,7 +14,10 @@ the guest, or allowing the guest to modify the retained checkpoint state. It
 must provide durable output and completion evidence usable after a process
 crash. The current `SupportsNativeOnlineProductionStateCapture` accepts only
 configurations without persistent state paths; it does not implement this
-outstanding operation for persistent-state VMs.
+outstanding independent live-export operation for persistent-state VMs. The
+[production continuation backend](NativeProductionContinuation.md) instead uses
+supported RAM save/restore as temporary material for non-GPU VMs; it does not
+need independent live export and does not retain RAM in the checkpoint.
 
 ## Version evidence
 

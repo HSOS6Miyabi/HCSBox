@@ -18,6 +18,7 @@
 
 namespace NanaBox
 {
+    class NativeProductionSavedState;
     enum class RuntimeStartReason { Normal, CheckpointContinuation };
     // The runtime owns HCS handles and only its own endpoints. A frontend
     // marshals exit notifications to its owner thread before cleaning up.
@@ -34,7 +35,9 @@ namespace NanaBox
 
         void Start(ExitCallback Exited, std::function<void(char const*)> Progress = {},RuntimeStartReason Reason = RuntimeStartReason::Normal);
         void SetPaused(bool Paused);
-        void SaveAndStop();
+        void SaveAndStop(std::function<void()> BeforeSave = {},
+            std::function<void(winrt::hstring const&)> SaveOverride = {},std::function<void()> AfterPublish = {},
+            std::function<void()> BeforeTerminate = {},std::function<void()> TerminateAccepted = {});
         void ReloadConfiguration();
         void RequestShutdown();
         void ForcePowerOff();
@@ -47,6 +50,8 @@ namespace NanaBox
         nlohmann::json RemoveNativeCheckpointLeaf(std::string const& Id,std::optional<std::uint64_t> ExpectedRevision = {});
         nlohmann::json ExecuteNativeCheckpointRequest(nlohmann::json const& Request,ExitCallback Exited,
             std::function<void(char const*)> Progress = {});
+        nlohmann::json InspectPendingProductionSave(std::string const& ExpectedRuntimeEpoch,std::uint64_t ExpectedRevision);
+        nlohmann::json ReconcilePendingProductionSave(std::string const& ExpectedRuntimeEpoch,std::uint64_t ExpectedRevision,ExitCallback Exited);
         bool AcceptExit(UINT_PTR Generation);
         bool CompleteRetainedExit();
         nlohmann::json ExecuteGuestProcessRequest(nlohmann::json const& Request);
@@ -59,6 +64,8 @@ namespace NanaBox
         bool HasCommittedMigrationTarget() const noexcept { return m_MigrationManager&&m_MigrationManager->HasCommittedTarget(); }
         bool HasRetainedWerReport() const noexcept { return m_WerReport&&m_WerReport->HasRetainedReport(); }
 
+        nlohmann::json const& VirtualPciAdmissionLedger() const noexcept { return m_VirtualPciAdmissionLedger; }
+
         bool IsRunning() const noexcept { return m_VirtualMachineRunning; }
         bool IsPaused() const noexcept { return m_VirtualMachinePaused; }
         bool IsNetworkDevicePresent(std::string const& Id) const { return m_NetworkDeviceIds.count(Id) != 0; }
@@ -70,6 +77,10 @@ namespace NanaBox
         UINT_PTR Generation() const noexcept { return m_VirtualMachineGeneration; }
 
     protected:
+        nlohmann::json CaptureProductionCheckpointWithContinuation(std::string const& Name,
+            CheckpointPolicy const& Policy,std::string const& GuestKind,ExitCallback Exited,
+            std::function<void(char const*)> Progress,std::optional<std::uint64_t> ExpectedRevision);
+        void CleanupFailedProductionSaveTarget();
         void ApplyDeviceConfiguration(VirtualMachineConfiguration& Configuration, std::wstring& Errors);
         void PublishPlan9Inventory();
         void AttachNetworkAdapter(NetworkAdapterConfiguration& Adapter);
@@ -87,11 +98,13 @@ namespace NanaBox
         std::unique_ptr<HcsMigration::OwnedMigrationManager> m_MigrationManager;
         std::unique_ptr<HcsGuestCrash::OwnedManager> m_GuestCrashManager;
         std::shared_ptr<HcsWerReports::OwnerReport> m_WerReport;
+        std::shared_ptr<NativeProductionSavedState> m_PendingProductionState;
         bool m_HcsTemplateTransition = false;
         bool m_HcsMigrationTransition = false;
         nlohmann::json m_Plan9Builtins = nlohmann::json::array();
         nlohmann::json m_VirtualSmbManifest = nlohmann::json::array();
         std::string m_VirtualMachineGuid;
+        nlohmann::json m_VirtualPciAdmissionLedger;
         bool m_VirtualMachineRunning = false;
         bool m_VirtualMachinePaused = false;
         bool m_PowerTransitionPending = false;

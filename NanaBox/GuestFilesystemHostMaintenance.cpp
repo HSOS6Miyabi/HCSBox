@@ -2,6 +2,7 @@
 #include "pch.h"
 #include "GuestFilesystemHostMaintenance.h"
 #include "GuestFilesystemNamespaceLock.h"
+#include "GuestFilesystemInstallRecovery.h"
 #include "GuestFilesystemUsers.h"
 #include "../GuestTool/GuestFilesystemSessionSupport.h"
 #include "../GuestTool/GuestFilesystemWinFspStartupRemoval.h"
@@ -230,7 +231,15 @@ nlohmann::json NanaBox::MaintainGuestFilesystemHostSupport(GuestFilesystemHostMa
     std::function<void()> const& repairRegistration)
 {
     Hosted::RequireSystem();
-    if(action==GuestFilesystemHostMaintenanceAction::Repair)
+    if(action==GuestFilesystemHostMaintenanceAction::InspectInstall||action==GuestFilesystemHostMaintenanceAction::AbortInstall)
+    {
+        GuestFilesystemNamespaceLock lock;auto pending=Session::PendingInstallation();
+        if(!pending)return {{"Version",1},{"Success",true},{"Action",GuestFilesystemHostMaintenanceActionName(action)},{"PendingInstall",false}};
+        if(action==GuestFilesystemHostMaintenanceAction::InspectInstall)return GuestFilesystemInstallRecovery::Inspect(*pending);
+        auto parent=Session::Open(Session::InstallationParent,false,KEY_READ|KEY_WRITE|READ_CONTROL);
+        return GuestFilesystemInstallRecovery::Abort(parent,*pending);
+    }
+    if(action==GuestFilesystemHostMaintenanceAction::Repair||action==GuestFilesystemHostMaintenanceAction::RecoverInstall)
     {
         {
             GuestFilesystemNamespaceLock lock;
@@ -239,7 +248,7 @@ nlohmann::json NanaBox::MaintainGuestFilesystemHostSupport(GuestFilesystemHostMa
         if(!repairRegistration)throw winrt::hresult_illegal_method_call(L"The protected repair registration handler is unavailable.");
         // The callback may launch the candidate installer. Do not retain this
         // cross-process lock while waiting for that child to acquire it.
-        repairRegistration();return {{"Version",1},{"Success",true},{"Action","Repair"},{"GuestApprovalsChanged",false}};
+        repairRegistration();return {{"Version",1},{"Success",true},{"Action",GuestFilesystemHostMaintenanceActionName(action)},{"GuestApprovalsChanged",false}};
     }
     GuestFilesystemNamespaceLock lock;
     auto activeInstallation=Session::Installed(false,true);

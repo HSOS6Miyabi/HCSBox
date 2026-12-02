@@ -1,12 +1,14 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #include "pch.h"
 #include "GuestFilesystemMaintenanceRpcShared.h"
+#include "GuestFilesystemInstallRecoveryRpcShared.h"
 #include <mutex>
 #include <optional>
 
 namespace
 {
     namespace Api=NanaBox::GuestFilesystemMaintenanceRpc;
+    namespace RecoveryApi=NanaBox::GuestFilesystemInstallRecoveryRpc;
     namespace Session=NanaBox::GuestFilesystemSession;
     namespace Hosted=NanaBox::GuestFilesystemHosted;
     namespace WinFsp=NanaBox::WinFsp;
@@ -83,7 +85,7 @@ namespace NanaBox::GuestFilesystemMaintenanceRpc
     struct Server::State
     {
         std::shared_ptr<Target> Handler;SECURITY_DESCRIPTOR Security{};std::vector<BYTE> Dacl,Owner,Group;
-        bool Reserved=false,Registered=false;
+        bool Reserved=false,Registered=false,RecoveryRegistered=false;
         explicit State(std::function<void()> repair):Handler(std::make_shared<Target>(Target{std::move(repair)}))
         {
             Hosted::RequireSystem();DWORD session=0;winrt::check_bool(::ProcessIdToSessionId(::GetCurrentProcessId(),&session));if(session)throw winrt::hresult_access_denied();
@@ -104,10 +106,16 @@ namespace NanaBox::GuestFilesystemMaintenanceRpc
                 Check(::RpcServerRegisterAuthInfoW(nullptr,RPC_C_AUTHN_WINNT,nullptr,nullptr));
                 Check(::RpcServerRegisterIf3(NbgfmServer_NanaBoxGuestMaintenanceRpc_v1_0_s_ifspec,nullptr,nullptr,
                     RPC_IF_AUTOLISTEN|RPC_IF_ALLOW_LOCAL_ONLY|RPC_IF_ALLOW_SECURE_ONLY|RPC_IF_SEC_NO_CACHE,1,16384,Authenticate,&Security));Registered=true;
+                Check(::RpcServerUseProtseqEpW(reinterpret_cast<RPC_WSTR>(const_cast<wchar_t*>(L"ncalrpc")),RPC_C_PROTSEQ_MAX_REQS_DEFAULT,
+                    reinterpret_cast<RPC_WSTR>(const_cast<wchar_t*>(RecoveryApi::Endpoint)),&Security));
+                Check(::RpcServerRegisterIf3(NbgfrServer_NanaBoxGuestInstallRecoveryRpc_v2_0_s_ifspec,nullptr,nullptr,
+                    RPC_IF_AUTOLISTEN|RPC_IF_ALLOW_LOCAL_ONLY|RPC_IF_ALLOW_SECURE_ONLY|RPC_IF_SEC_NO_CACHE,1,16384,Authenticate,&Security));RecoveryRegistered=true;
             }
-            catch(...){std::lock_guard lock(Gate);Active.reset();Reserved=false;throw;}
+            catch(...){if(RecoveryRegistered)(void)::RpcServerUnregisterIf(NbgfrServer_NanaBoxGuestInstallRecoveryRpc_v2_0_s_ifspec,nullptr,TRUE);
+                if(Registered)(void)::RpcServerUnregisterIf(NbgfmServer_NanaBoxGuestMaintenanceRpc_v1_0_s_ifspec,nullptr,TRUE);
+                std::lock_guard lock(Gate);Active.reset();Reserved=false;throw;}
         }
-        ~State(){if(Registered)(void)::RpcServerUnregisterIf(NbgfmServer_NanaBoxGuestMaintenanceRpc_v1_0_s_ifspec,nullptr,TRUE);if(Reserved){std::lock_guard lock(Gate);Active.reset();}}
+        ~State(){if(RecoveryRegistered)(void)::RpcServerUnregisterIf(NbgfrServer_NanaBoxGuestInstallRecoveryRpc_v2_0_s_ifspec,nullptr,TRUE);if(Registered)(void)::RpcServerUnregisterIf(NbgfmServer_NanaBoxGuestMaintenanceRpc_v1_0_s_ifspec,nullptr,TRUE);if(Reserved){std::lock_guard lock(Gate);Active.reset();}}
     };
     Server::Server(std::function<void()> repair):Value(std::make_unique<State>(std::move(repair))){}
     Server::~Server()=default;
@@ -130,6 +138,43 @@ extern "C" error_status_t NbgfmServer_Maintain(PRPC_ASYNC_STATE async,handle_t b
         std::wstring message=reply->Success?L"Host support maintenance completed. Installed files were retained.":
             reply->UnexpectedPolicyEntries?L"Unexpected startup capability policies were retained. Resolve their ownership before retrying maintenance.":
             L"Maintenance is pending. Close guest file handles and retry; the protected journal and unknown profiles were retained.";
+        std::copy_n(message.begin(),(std::min)(message.size(),std::size_t(512)),reply->Message);
+    }
+    catch(winrt::hresult_error const& error){auto value=static_cast<HRESULT>(error.code());code=HRESULT_FACILITY(value)==FACILITY_WIN32?HRESULT_CODE(value):RPC_S_CALL_FAILED;}
+    catch(std::bad_alloc const&){code=RPC_S_OUT_OF_MEMORY;}catch(...){code=RPC_S_CALL_FAILED;}
+    if(code!=RPC_S_OK&&reply)*reply={};(void)::RpcAsyncCompleteCall(async,&code);return RPC_S_OK;
+}
+
+extern "C" error_status_t NbgfrServer_MaintainInstall(PRPC_ASYNC_STATE async,handle_t binding,unsigned long action,NBGFR_REPLY* reply)
+{
+    RPC_STATUS code=RPC_S_OK;if(reply)*reply={};
+    try
+    {
+        if(!reply||(action<3||action>5))throw winrt::hresult_invalid_argument();
+        std::shared_ptr<Target> handler;{std::lock_guard lock(Gate);handler=Active;}if(!handler)Api::Check(RPC_S_SERVER_UNAVAILABLE);
+        auto caller=Caller(binding);PinCaller(caller);
+        auto result=NanaBox::MaintainGuestFilesystemHostSupport(static_cast<NanaBox::GuestFilesystemHostMaintenanceAction>(action),handler->Repair);
+        reply->Version=2;reply->ServiceProcessId=::GetCurrentProcessId();reply->ServiceCreationTime=Api::Creation(::GetCurrentProcess());
+        reply->Action=action;reply->Success=result.value("Success",false);reply->PendingProfiles=static_cast<ULONG>(result.value("Pending",nlohmann::json::array()).size());
+        reply->InstalledFilesRetained=result.value("InstalledFilesRetained",true);reply->SignOutMayBeRequired=result.value("SignOutMayBeRequired",false);
+        reply->PendingInstall=result.value("PendingInstall",false);reply->CanAbortInstall=result.value("CanAbort",false);
+        for(auto const& diagnostic:result.value("Diagnostics",nlohmann::json::array()))
+            reply->InstallDiagnostics|=diagnostic=="MissingRecoveryBaseline"?1u:diagnostic=="UncheckpointedOrForeignChangesRetained"?2u:4u;
+        auto targets=result.value("Targets",nlohmann::json::array());
+        if(targets.size()>8)throw winrt::hresult_invalid_argument();
+        for(std::size_t index=0;index<targets.size();++index)
+        {
+            if(targets[index].at("Target")!=RecoveryApi::InstallTargets[index])throw winrt::hresult_invalid_argument();
+            auto proof=targets[index].at("Proof").get<std::string>();bool found=false;
+            for(ULONG value=0;value<10;++value)if(proof==RecoveryApi::InstallProofs[value]){reply->InstallTargetProof[index]=value;found=true;break;}
+            if(!found)throw winrt::hresult_invalid_argument();
+        }
+        for(auto const& policy:result.value("Policies",nlohmann::json::array()))
+        {reply->RemovedPolicyEntries+=policy.at("Removed").get<ULONG>();reply->UnexpectedPolicyEntries+=policy.at("UnexpectedRetained").get<ULONG>();}
+        std::wstring message=reply->Success?L"Host support maintenance completed. Installed files were retained.":
+            reply->UnexpectedPolicyEntries?L"Unexpected startup capability policies were retained. Resolve their ownership before retrying maintenance.":
+            L"Maintenance is pending. Close guest file handles and retry; the protected journal and unknown profiles were retained.";
+        if(result.contains("Message"))message=std::wstring(winrt::to_hstring(result.at("Message").get<std::string>()));
         std::copy_n(message.begin(),(std::min)(message.size(),std::size_t(512)),reply->Message);
     }
     catch(winrt::hresult_error const& error){auto value=static_cast<HRESULT>(error.code());code=HRESULT_FACILITY(value)==FACILITY_WIN32?HRESULT_CODE(value):RPC_S_CALL_FAILED;}

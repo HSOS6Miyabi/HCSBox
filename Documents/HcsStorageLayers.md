@@ -90,8 +90,9 @@ prove successful attachment or container operation.
 
 Owned formatted scratch overlay leases now have a separate typed workflow; see
 [HcsOverlayLeases.md](HcsOverlayLeases.md). Native mount, overlay attachment and
-failure recovery remain unverified on this host. Legacy writable mount ownership
-and remaining container-layer recovery cases still need their product workflows. No actual container-layer
+failure recovery remain unverified on this host. Legacy writable ownership and
+recovery have a typed workflow described in [HcsLegacyWritableLeases.md](HcsLegacyWritableLeases.md).
+Managed base-OS setup and layer-VHD mount workflows remain incomplete. No actual container-layer
 import, initialization, export or destruction has been verified on the
 development host.
 

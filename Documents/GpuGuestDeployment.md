@@ -1,4 +1,4 @@
-﻿# GPU-PV guest deployment
+# GPU-PV guest deployment
 
 GPU assignment, guest kernel support, user-mode libraries and a successful GPU
 workload are separate requirements. The GPU settings page exposes the existing
@@ -126,7 +126,17 @@ nanabox-guest-tool --recover-gpu-install
 nanabox-guest-tool --deactivate-gpu-package
 nanabox-guest-tool --gpu-package-status
 nanabox-guest-tool --verify-active-gpu-package
+nanabox-guest-tool --gpu-package-reference-census PACKAGE_ID MANIFEST_REVISION
 ```
+
+Read `PackageId` and `ManifestRevision` from the current package status before
+requesting a reference census. The same read-only operation is available as
+`GuestGpuDeployment` action `Census` with `ExpectedBootId`, `PackageId` and
+`ManifestRevision`, and in the installed-package dialog. It verifies and pins
+package files, then reports mapped, descriptor and directory references in the
+observed PID namespace. Incomplete or busy observations remain visible. It does
+not modify registration or projections, does not require the mutation opt-in,
+and does not establish vendor ABI compatibility or a successful GPU workload.
 
 The path above is a placeholder, not an installation-specific guest path.
 Inspection validates manifest structure, ELF architecture, protected file
@@ -238,3 +248,22 @@ the managed login environment and skips the optional loader cache refresh.
 Its status reports an empty GpuLoaderCacheTool; this does not prove that vendor
 libraries load or that a GPU workload succeeds. A present tool that fails still
 produces an error with its exit status.
+
+## Linux inventory and dependency evidence
+
+Linux package inspection resolves selected adapters through their installed INF
+and service packages directly. It does not require Windows CIM associated-file
+queries or initialize that Windows-only COM backend. Each selected adapter must
+have a loadable, matching-architecture ELF payload in its own installed package;
+a complete Microsoft runtime alone is not evidence of vendor GPU support.
+Selecting all adapters preserves failures for any selected adapter rather than
+silently exporting a different selection.
+
+Inspection reads bounded ELF headers and dynamic metadata without executing
+vendor code. It resolves declared dependencies within trusted DriverStore roots,
+including exact `/usr/lib/wsl/drivers/<package>/<file>` references. Missing or
+ambiguous package candidates fail inspection. Guest system-library dependencies
+are reported separately as unverified; dynamically loaded dependencies and a
+successful GPU workload remain unverified. Export rechecks the same target-aware
+inventory fingerprint before copying. This inventory work does not by itself
+validate the live Plan 9 mount path or install a guest kernel GPU driver.

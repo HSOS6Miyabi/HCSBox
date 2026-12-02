@@ -2,6 +2,7 @@
 #pragma once
 #ifndef _WIN32
 #include "GuestLinuxGpuPackage.h"
+#include "GuestGpuReferenceCensus.h"
 #include <algorithm>
 
 namespace NanaBox::GpuDeployment
@@ -218,15 +219,47 @@ class LinuxPackageMaintenance
                 {"ProtocolReadinessVerified", false},
                 {"GpuWorkloadTested", false}};
     }
-    static Json Change(std::string const &action, std::string const &expectedRevision)
+    static Json Change(std::string const &action, std::string const &expectedRevision, std::string const &packageId = {})
     {
-        if ((action != "Recover" && action != "Deactivate") || expectedRevision.size() != 64 ||
+        if ((action != "Recover" && action != "Deactivate" && action != "Rollback" && action != "RetireProjection") ||
+            (action == "RetireProjection" ? !Id(packageId) : !packageId.empty()) || expectedRevision.size() != 64 ||
             expectedRevision.find_first_not_of("0123456789abcdef") != expectedRevision.npos)
             throw std::runtime_error("Refresh GPU package maintenance before changing registration");
         Store store(false);
         if (Revision(store.Directory.Value) != expectedRevision)
             throw std::runtime_error("GPU registration changed; refresh before maintenance");
-        auto result = action == "Recover" ? store.Recover() : store.Deactivate();
+        Json result;
+        if (action == "RetireProjection")
+        {
+            EnvironmentLock registration;
+            if (store.Active() == packageId || Store::Exists(store.Directory.Value, "journal.json"))
+                throw std::runtime_error("Deactivate this package and resolve pending registration before projection retirement");
+            auto directory = Store::Child(store.Packages.Value, packageId);
+            auto manifest = Store::ReadManifest(directory.Value);
+            if (manifest.Id != packageId)
+                throw std::runtime_error("Projection retirement package identity changed");
+            std::set<GpuFileIdentity> identities;
+            std::set<int> pins;
+            std::vector<Fd> files;
+            for (auto const &file : manifest.Files)
+            {
+                Store::Transfer(directory.Value, -1, file, false);
+                auto parent = Store::RelativeParent(directory.Value, file.Name, false);
+                auto opened = Store::FileAt(parent.Value, file.Name.substr(file.Name.find_last_of('/') + 1));
+                identities.insert(GpuFileIdentity::From(Store::Protected(opened.Value, false)));
+                pins.insert(opened.Value);
+                files.push_back(std::move(opened));
+            }
+            auto observed = GpuReferenceCensus(std::move(identities), std::move(pins)).Collect();
+            if (!observed.Unreferenced())
+                return {{"Success", false}, {"Busy", true}, {"FilesRetained", true},
+                        {"ReferenceObservation", observed.Describe()}};
+            store.RetireProjection(packageId);
+            result = {{"Success", true}, {"ProjectionRetired", true}, {"PackageId", packageId},
+                      {"ReferenceObservation", observed.Describe()}, {"PackageFilesRetained", true}};
+        }
+        else
+            result = action == "Recover" ? store.Recover() : action == "Rollback" ? store.Rollback() : store.Deactivate();
         result["ControlRevision"] = Revision(store.Directory.Value);
         result["PackageFilesDeleted"] = false;
         return result;

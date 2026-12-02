@@ -305,6 +305,7 @@ class LinuxPackageStore
         if (write && (::fsync(destination.Value) || ::fsync(destinationParent.Value)))
             Fail("Cannot flush GPU package file");
     }
+#include "GuestLinuxGpuProjection.inl"
     static Manifest ReadManifest(int root)
     {
         return Manifest::Parse(Json::parse(Read(root, "gpu-package.json")));
@@ -413,6 +414,7 @@ class LinuxPackageStore
         if (!newId.empty())
         {
             ActivationPreflight();
+            Project(newId);
         }
         // Check both files before writing either. The durable journal also
         // accepts exact old/new contents after a partial publication.
@@ -587,6 +589,33 @@ class LinuxPackageStore
         if (::unlinkat(Directory.Value, "journal.json", 0) || ::fsync(Directory.Value))
             Fail("Cannot finish GPU recovery");
         return {{"Success", true}, {"Recovered", true}, {"ActivePackageId", next}, {"LoaderCacheRefreshed", true}};
+    }
+    Json Rollback()
+    {
+        if (!Exists(Directory.Value, "journal.json"))
+            throw std::runtime_error("No pending GPU registration transaction to roll back");
+        auto journal = Json::parse(Read(Directory.Value, "journal.json", 4096));
+        auto old = journal.at("OldId").get<std::string>(), next = journal.at("NewId").get<std::string>();
+        for (auto const &id : {old, next})
+            if (!id.empty() && (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != id.npos))
+                throw std::runtime_error("Invalid GPU rollback identity");
+        if (journal.at("Version") != 1 || journal.at("Phase") != "Prepared" ||
+            (Active() != old && Active() != next))
+            throw std::runtime_error("GPU rollback journal diverged from the registered environment");
+        // Reversing the durable desired state makes interrupted rollback use
+        // the same explicit recovery path. Projections remain until a separate
+        // reference-checked retirement so running processes retain lazy loads.
+        if (!journal.value("Rollback", false))
+        {
+            journal["OldId"] = next;
+            journal["NewId"] = old;
+            journal["Rollback"] = true;
+            Atomic(Directory.Value, "journal.json", journal.dump() + "\n");
+        }
+        auto result = Recover();
+        result["RolledBack"] = true;
+        result["ProjectionFilesRetained"] = true;
+        return result;
     }
     Json Deactivate()
     {

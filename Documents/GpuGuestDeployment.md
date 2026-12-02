@@ -90,6 +90,31 @@ refreshes the loader cache and retains package generations because running
 processes can still map them. It never kills GPU workloads or deletes a vendor's
 system driver files.
 
+Activation also projects authenticated `linux/drivers/<package>/...` files at
+their exact `/usr/lib/wsl/drivers/<package>/...` paths. WSL vendor libraries can
+open dependencies by absolute DriverStore path, bypassing `LD_LIBRARY_PATH`.
+Projection adds root-owned symlinks to the protected owned package; it never
+replaces an existing entry and never projects into `/usr/lib/wsl/lib` or replaces
+its Microsoft library set. Existing protected regular files are accepted only
+after exact ELF, architecture, size and SHA-256 verification and remain foreign.
+A different existing file or symlink stops activation and remains untouched.
+Each owned link has a durable publication receipt recording the authenticated
+target/hash and parent/link device and inode. Interrupted publication resumes
+only with those exact identities; conflicts retain the transaction for review.
+
+**Roll back pending registration** reverses the retained registration journal;
+interrupted rollback continues through recovery. Projection links and package
+files remain available to existing processes. After deactivation, **Retire
+selected inactive DriverStore projection** removes only exact receipt-owned
+links after a complete idle process-reference observation; changed identities,
+active packages, pending transactions, busy references and incomplete process
+visibility preserve the links. Retirement journals its intent before removal
+and can resume after interruption. It retains package payloads and directories.
+Reference observation is a bounded snapshot in the observed PID namespace;
+operators must keep workloads stopped throughout retirement.
+NVIDIA documents PTX JIT loading directly from the Driver Store in its
+[CUDA on WSL performance preview](https://developer.nvidia.com/blog/preview-for-cuda-on-wsl-updated-for-performance/).
+
 Live Plan 9 and offline registration use the same protected cross-process guest
 environment lock. Each refuses activation while the other's registration owns
 the environment. Disable the live host-driver sharing policy and let managed
@@ -105,7 +130,7 @@ the selected immutable manifest revision and a bounded control-channel budget;
 an interrupted verification never reports complete hashes. Local root can use
 `--verify-active-gpu-package` without entering a package identifier.
 
-Remote recovery and deactivation require `AllowGpuManagement` in the protected
+Remote recovery, rollback, deactivation and projection retirement require `AllowGpuManagement` in the protected
 installation profile (or the explicit guest service `--allow-gpu-management`
 option), disabled by default. They bind to the current guest boot and exact
 registration revision and reject active/unconfirmed checkpoint quiescing. The

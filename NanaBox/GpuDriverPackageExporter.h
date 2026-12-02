@@ -5,6 +5,7 @@
 #include "GpuDriverDeploymentPlan.h"
 #include "RuntimeStorageTrust.h"
 #include <ShlObj.h>
+#include <algorithm>
 #include <bcrypt.h>
 #include <functional>
 #pragma comment(lib, "bcrypt.lib")
@@ -177,6 +178,62 @@ class DriverPackageExporter
                 throw winrt::hresult_access_denied(L"An installed GPU source permits untrusted modification.");
         }
     }
+    static bool BridgeName(Path const &path)
+    {
+        auto name = Fold(winrt::to_string(path.filename().wstring()));
+        return name == "libd3d12.so" || name == "libd3d12core.so" || name == "libdxcore.so";
+    }
+    // WSL packages these bridge libraries together; never merge bridge roots.
+    // https://github.com/microsoft/WSL/blob/master/UserConfig.cmake.sample
+    void SelectLinuxRuntime()
+    {
+        if (Plan.Package.Target != "Linux") return;
+        auto inbox = std::find_if(Plan.Roots.begin(), Plan.Roots.end(), [](auto const &root) {
+            return root.Role == "LinuxLibrary" && root.Destination == "linux/lib";
+        });
+        if (inbox == Plan.Roots.end() || Plan.RuntimeSource != LinuxRuntimeSource::Automatic)
+            throw winrt::hresult_invalid_argument();
+        auto system = inbox->Path;
+        PWSTR programFiles = nullptr;
+        winrt::check_hresult(::SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &programFiles));
+        struct Free { PWSTR Value; ~Free() { ::CoTaskMemFree(Value); } } free{programFiles};
+        auto installed = Path(programFiles) / L"WSL" / L"lib";
+        LinuxRuntimeAccess access;
+        access.Exists = [](Path const &path) {
+            auto attributes = ::GetFileAttributesW(path.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+            {
+                auto error = ::GetLastError();
+                if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return false;
+                winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+            }
+            if (attributes & FILE_ATTRIBUTE_DIRECTORY) throw winrt::hresult_access_denied();
+            return true;
+        };
+        access.PinRoot = [&](Path const &root) {
+            auto parents = CheckpointArtifacts::PinAncestors(root / L"runtime-pin");
+            for (auto &parent : parents) Pins.push_back(std::move(parent));
+        };
+        access.InspectAndPin = [&](Path const &path) {
+            // Retain read-only pins with no write/delete sharing through manifest publication.
+            winrt::handle file(::CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
+                nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+            if (file.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+            TrustedSource(file.get());
+            LinuxRuntimeEvidence evidence;
+            evidence.Trusted = true;
+            evidence.Canonical = Final(file.get());
+            evidence.Header.resize(20);
+            DWORD read = 0;
+            winrt::check_bool(::ReadFile(file.get(), evidence.Header.data(),
+                static_cast<DWORD>(evidence.Header.size()), &read, nullptr));
+            evidence.Header.resize(read);
+            Pins.push_back(std::move(file));
+            return evidence;
+        };
+        SelectLinuxRuntimeSources(Plan, installed, system, access);
+    }
+
     void Parents(std::string const &relative)
     {
         Path current = Output;
@@ -310,6 +367,7 @@ class DriverPackageExporter
         auto parents = CheckpointArtifacts::PinAncestors(Output);
         if (::GetFileAttributesW(Output.c_str()) != INVALID_FILE_ATTRIBUTES)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS));
+        SelectLinuxRuntime();
         Directory(Output);
         for (auto const &root : Plan.Roots)
         {
@@ -354,6 +412,8 @@ class DriverPackageExporter
                         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW));
                     if (item.is_directory())
                         continue;
+                    if (root.Role == "LinuxLibrary" && BridgeName(item.path()))
+                        continue;
                     Copy(item.path(), root.Destination + "/" + winrt::to_string(item.path().filename().wstring()),
                          root.Role, root.ElfOnly);
                 }
@@ -361,7 +421,7 @@ class DriverPackageExporter
         }
         if (Plan.Package.Target == "Linux")
         {
-            for (auto required : {"linux/lib/libdxcore.so", "linux/lib/libd3d12.so"})
+            for (auto required : {"linux/lib/libdxcore.so", "linux/lib/libd3d12.so", "linux/lib/libd3d12core.so"})
                 if (!Names.count(required))
                     throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
                                                L"The host has no complete DirectX GPU-PV Linux user-mode library set; "

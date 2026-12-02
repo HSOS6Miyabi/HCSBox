@@ -14,6 +14,8 @@ on:
       - 'GuestTool/GpuGuestEnvironment.h'
       - 'GuestTool/GpuEnvironmentLock.h'
       - 'GuestTool/GuestLinuxGpuPackage.h'
+      - 'GuestTool/GuestLinuxGpuProjection.inl'
+      - 'GuestTool/GuestGpuReferenceCensus.h'
       - 'GuestTool/GuestLinuxGpuMaintenance.h'
       - 'GuestTool/GuestLinuxServiceIdentity.h'
       - 'GuestTool/GuestLinuxInstallationOptions.h'

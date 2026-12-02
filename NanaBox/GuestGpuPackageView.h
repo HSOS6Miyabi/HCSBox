@@ -53,6 +53,9 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestGpuPackages(winrt::Wind
             bool available = action == "Query" || action == "Next" && !Catalog.value("Complete", true) ||
                              action == "Verify" && Packages.SelectedIndex() >= 0 ||
                              action == "Recover" && enabled && pending ||
+                             action == "Rollback" && enabled && pending ||
+                             action == "RetireProjection" && enabled && !pending && Packages.SelectedIndex() >= 0 &&
+                                 !SelectedPackage().value("Active", false) ||
                              action == "Deactivate" && enabled && !pending &&
                                  !Catalog.value("ActivePackageId", std::string()).empty();
             Dialog.IsPrimaryButtonEnabled(!Busy && available);
@@ -92,6 +95,8 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestGpuPackages(winrt::Wind
              {"Next", {L"Next package page", L"下一页部署包"}},
              {"Verify", {L"Verify selected files (read-only)", L"验证所选文件（只读）"}},
              {"Recover", {L"Recover pending registration", L"恢复未完成注册"}},
+             {"Rollback", {L"Roll back pending registration", L"回滚未完成注册"}},
+             {"RetireProjection", {L"Retire selected inactive DriverStore projection", L"移除所选非活动部署包的 DriverStore 投影"}},
              {"Deactivate", {L"Deactivate owned GPU environment", L"停用本应用 GPU 环境"}}})
     {
         Controls::ComboBoxItem item;
@@ -104,12 +109,13 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestGpuPackages(winrt::Wind
     state->Note.Text(state->Text(
         L"Status and file verification are read-only. Recovery and deactivation require AllowGpuManagement in the "
         L"protected guest installation profile; the default is disabled. These actions change only owned GPU "
-        L"environment registration and retain package files. Existing mapped GPU libraries are preserved. Hash "
+        L"environment registration and retain package files. DriverStore retirement removes only receipt-owned links "
+        L"after a complete idle reference observation; changed or foreign files are retained. Existing mapped GPU libraries are preserved. Hash "
         L"verification does not verify vendor ABI or a working GPU workload. No GPU process, service or VM is forcibly "
         L"stopped.",
         L"状态和文件验证为只读操作。恢复与停用需要在受保护的客体安装 profile 中允许 "
         L"AllowGpuManagement，默认关闭。操作仅修改本应用拥有的 GPU 环境注册，并保留部署包文件；现有 GPU "
-        L"库映射不受删除影响。哈希验证不证明厂商 ABI 或 GPU 工作负载可用，不会强行停止 GPU 进程、服务或虚拟机。"));
+        L"库映射不受删除影响。DriverStore 投影移除需要完整的空闲引用观测，仅删除收据标记的链接，保留已变更或其他来源文件。哈希验证不证明厂商 ABI 或 GPU 工作负载可用，不会强行停止 GPU 进程、服务或虚拟机。"));
     state->Note.TextWrapping(Xaml::TextWrapping::Wrap);
     state->Result.TextWrapping(Xaml::TextWrapping::Wrap);
     state->Result.IsTextSelectionEnabled(true);
@@ -166,6 +172,8 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestGpuPackages(winrt::Wind
                     else
                     {
                         settings["ExpectedControlRevision"] = state->Catalog.at("ControlRevision");
+                        if (action == "RetireProjection")
+                            settings["PackageId"] = state->SelectedPackage().at("PackageId");
                         GUID id{};
                         winrt::check_hresult(::CoCreateGuid(&id));
                         wchar_t value[40]{};

@@ -782,15 +782,16 @@ namespace
                             Fields(settings,{"ExpectedBootId","PackageId","ManifestRevision"});
                             result=NanaBox::GpuDeployment::LinuxPackageMaintenance::Verify(settings.at("PackageId").get<std::string>(),settings.at("ManifestRevision").get<std::string>());
                         }
-                        else if(action=="Recover"||action=="Deactivate")
+                        else if(action=="Recover"||action=="Deactivate"||action=="Rollback"||action=="RetireProjection")
                         {
-                            Fields(settings,{"ExpectedBootId","ExpectedControlRevision","OperationNonce"});
+                            if(action=="RetireProjection")Fields(settings,{"ExpectedBootId","ExpectedControlRevision","OperationNonce","PackageId"});
+                            else Fields(settings,{"ExpectedBootId","ExpectedControlRevision","OperationNonce"});
                             if(!GpuManagement)GuestFail("Guest GPU package maintenance is disabled");
                             auto nonce=settings.at("OperationNonce").get<std::string>();
                             if(!NanaBox::GpuDeployment::LinuxPackageMaintenance::OperationNonce(nonce))GuestFail("A nonzero GPU maintenance operation nonce is required");
                             auto quiesce=Checkpoint.Query();
                             if(quiesce.value("Active",false)||quiesce.value("RecoveryPending",false)||!quiesce.value("RecoveryConfirmed",false))GuestFail("Confirm checkpoint thaw before GPU registration maintenance");
-                            result=NanaBox::GpuDeployment::LinuxPackageMaintenance::Change(action,settings.at("ExpectedControlRevision").get<std::string>());
+                            result=NanaBox::GpuDeployment::LinuxPackageMaintenance::Change(action,settings.at("ExpectedControlRevision").get<std::string>(),action=="RetireProjection"?settings.at("PackageId").get<std::string>():std::string());
                             result["OperationNonce"]=nonce;
                         }
                         else GuestFail("Unsupported GPU package maintenance action");

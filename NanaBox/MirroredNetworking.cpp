@@ -2006,7 +2006,7 @@ nlohmann::json NanaBox::RequestGuestGpuMaintenance(winrt::guid const& runtime,st
         allowed={"Offset"};if(settings.contains("Offset"))
         {auto const& offset=settings.at("Offset");if(!offset.is_number_integer()||(!offset.is_number_unsigned()&&offset.get<std::int64_t>()<0)||offset.get<std::uint64_t>()>4096)throw winrt::hresult_invalid_argument();}
     }
-    else if(action=="Verify"||action=="Recover"||action=="Deactivate")
+    else if(action=="Verify"||action=="Recover"||action=="Deactivate"||action=="Rollback"||action=="RetireProjection")
     {
         auto boot=settings.at("ExpectedBootId").get<std::string>();if(CanonicalNativeCheckpointId(boot)!=boot)throw winrt::hresult_invalid_argument();
         if(action=="Verify")
@@ -2017,6 +2017,11 @@ nlohmann::json NanaBox::RequestGuestGpuMaintenance(winrt::guid const& runtime,st
         else
         {
             allowed={"ExpectedBootId","ExpectedControlRevision","OperationNonce"};auto revision=settings.at("ExpectedControlRevision").get<std::string>(),nonce=settings.at("OperationNonce").get<std::string>();
+            if(action=="RetireProjection")
+            {
+                allowed.insert("PackageId");auto id=settings.at("PackageId").get<std::string>();
+                if(id.size()!=32||id.find_first_not_of("0123456789abcdef")!=id.npos)throw winrt::hresult_invalid_argument();
+            }
             if(revision.size()!=64||revision.find_first_not_of("0123456789abcdef")!=revision.npos||CanonicalNativeCheckpointId(nonce)!=nonce)throw winrt::hresult_invalid_argument();
         }
     }
@@ -2026,7 +2031,7 @@ nlohmann::json NanaBox::RequestGuestGpuMaintenance(winrt::guid const& runtime,st
     auto cleanup=Mile::ScopeExitTaskHandler([](){::WSACleanup();});std::atomic<bool> stop{false};
     auto result=GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestGpuDeployment"},{"RequestType",action},{"Settings",settings}},stop,action=="Query"?8:30,GuestToolServiceId);
     if(action!="Query"&&result.at("BootId")!=settings.at("ExpectedBootId"))throw winrt::hresult_access_denied(L"The guest boot changed during GPU package maintenance.");
-    if((action=="Recover"||action=="Deactivate")&&result.at("OperationNonce")!=settings.at("OperationNonce"))throw winrt::hresult_access_denied();
+    if((action=="Recover"||action=="Deactivate"||action=="Rollback"||action=="RetireProjection")&&result.at("OperationNonce")!=settings.at("OperationNonce"))throw winrt::hresult_access_denied();
     return result;
 }
 

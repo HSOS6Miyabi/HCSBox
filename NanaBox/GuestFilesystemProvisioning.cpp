@@ -45,10 +45,8 @@ namespace
     struct Installation {std::wstring Frontend,Host,Root;};
     Installation Installed()
     {
-        auto key=Session::Open(Session::InstallationRoot);
-        if(Session::Read(key,L"NanaBoxOwner")!=Session::InstallationOwner)throw winrt::hresult_access_denied();
-        auto service=Session::Read(key,L"RuntimeService");if(service!=L"NanaBox.Runtime")throw winrt::hresult_access_denied();
-        return {Session::Read(key,L"Frontend"),Session::Read(key,L"Host"),Session::Read(key,L"RuntimeRoot")};
+        auto value=Session::Installed();
+        return {value.Frontend,value.Host,value.Root};
     }
     void VerifyProfile(Installation const& installation,std::wstring const& managed,std::wstring const& user,Session::Mapping const& mapping)
     {

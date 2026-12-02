@@ -59,11 +59,9 @@ namespace
     struct Installation
     {
         std::wstring Host,Frontend,Agent,Root;
-        explicit Installation(Session::Key const& key)
-        {
-            if(Session::Read(key,L"NanaBoxOwner")!=Session::InstallationOwner||Session::Read(key,L"RuntimeService")!=L"NanaBox.Runtime")throw winrt::hresult_access_denied();
-            Host=Session::Read(key,L"Host");Frontend=Session::Read(key,L"Frontend");Agent=Session::Read(key,L"SessionAgent");Root=Session::Read(key,L"RuntimeRoot");
-        }
+        explicit Installation(Session::Installation const& value):
+            Host(value.Host),Frontend(value.Frontend),Agent(value.Agent),Root(value.Root){}
+
     };
     struct Profile {std::wstring User,Managed,Id,Instance;};
     void Verify(Installation const& installation,Profile const& profile)
@@ -231,19 +229,31 @@ namespace
 nlohmann::json NanaBox::MaintainGuestFilesystemHostSupport(GuestFilesystemHostMaintenanceAction action,
     std::function<void()> const& repairRegistration)
 {
-    Hosted::RequireSystem();GuestFilesystemNamespaceLock lock;
-    auto installationKey=Session::Open(Session::InstallationRoot,false,KEY_READ|KEY_WRITE|READ_CONTROL);Installation installation(installationKey);
+    Hosted::RequireSystem();
     if(action==GuestFilesystemHostMaintenanceAction::Repair)
     {
-        if(auto pending=Session::Open(Journal,true);pending.Value)throw winrt::hresult_illegal_method_call(L"Finish the pending uninstall before reinstalling host support.");
+        {
+            GuestFilesystemNamespaceLock lock;
+            if(auto pending=Session::Open(Journal,true);pending.Value)throw winrt::hresult_illegal_method_call(L"Finish the pending uninstall before reinstalling host support.");
+        }
         if(!repairRegistration)throw winrt::hresult_illegal_method_call(L"The protected repair registration handler is unavailable.");
+        // The callback may launch the candidate installer. Do not retain this
+        // cross-process lock while waiting for that child to acquire it.
         repairRegistration();return {{"Version",1},{"Success",true},{"Action","Repair"},{"GuestApprovalsChanged",false}};
     }
+    GuestFilesystemNamespaceLock lock;
+    auto activeInstallation=Session::Installed(false,true);
+    auto installationKey=Session::Open(Session::InstallationRoot,false,KEY_READ|KEY_WRITE|READ_CONTROL);Installation installation(activeInstallation);
     if(action!=GuestFilesystemHostMaintenanceAction::Uninstall)throw winrt::hresult_invalid_argument();
     // Retain image guards for the entire administrative transaction.
     auto hostPin=WinFsp::GuestProfiles(nullptr,installation.Host).PinExecutable();
     auto frontendPin=WinFsp::GuestProfiles(nullptr,installation.Frontend).PinExecutable();
     auto agentPin=WinFsp::GuestProfiles(nullptr,installation.Agent).PinExecutable();
+    // Keep the removal gate until the installation root itself is deleted.
+    // It survives the final window between deleting the child journal and root.
+    DWORD removing=1;winrt::check_win32(::RegSetValueExW(installationKey.Value,L"Uninstalling",0,REG_DWORD,
+        reinterpret_cast<BYTE const*>(&removing),sizeof(removing)));
+    winrt::check_win32(::RegFlushKey(installationKey.Value));
     auto journal=Create(Journal);std::set<std::wstring> known,complete;
     for(auto const& id:Children(journal))
     {auto canonical=Hosted::Guid(id);auto record=Session::Open(std::wstring(Journal)+L"\\"+canonical);if(Ready(record))complete.emplace(canonical);known.emplace(canonical);}

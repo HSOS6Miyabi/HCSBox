@@ -8,9 +8,14 @@ nlohmann::json NanaBox::LaunchGuestFilesystemHostMaintenance(GuestFilesystemHost
 {
     if(action!=GuestFilesystemHostMaintenanceAction::Repair&&action!=GuestFilesystemHostMaintenanceAction::Uninstall)throw winrt::hresult_invalid_argument();
     namespace Session=GuestFilesystemSession;namespace Hosted=GuestFilesystemHosted;
-    auto installation=Session::Open(Session::InstallationRoot);
-    if(Session::Read(installation,L"NanaBoxOwner")!=Session::InstallationOwner||Session::Read(installation,L"RuntimeService")!=L"NanaBox.Runtime")throw winrt::hresult_access_denied();
-    auto executable=action==GuestFilesystemHostMaintenanceAction::Repair?Hosted::Image(::GetCurrentProcess()):Session::Read(installation,L"Host");auto pin=WinFsp::GuestProfiles(nullptr,executable).PinExecutable();
+    auto installation=Session::Installed(action==GuestFilesystemHostMaintenanceAction::Repair,action==GuestFilesystemHostMaintenanceAction::Uninstall);
+    auto executable=installation.Host;auto pin=WinFsp::GuestProfiles(nullptr,executable).PinExecutable();
+    std::optional<Session::Package> package;
+    if(!installation.Manifest.empty())
+    {
+        package.emplace(std::filesystem::path(pin.Path()).parent_path());
+        if(package->ManifestDigest!=winrt::to_string(installation.Manifest))throw winrt::hresult_access_denied();
+    }
     auto directory=std::filesystem::path(pin.Path()).parent_path().wstring();
     SHELLEXECUTEINFOW info{};info.cbSize=sizeof(info);info.hwnd=owner;
     info.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;info.lpVerb=L"runas";

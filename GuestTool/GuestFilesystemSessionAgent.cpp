@@ -129,6 +129,7 @@ namespace
             Session::OrdinaryDesktop();
             try
             {
+                Session::RequireActiveAgent();
                 auto inventory=NanaBox::GuestFilesystemInventoryRpc::RequestAll(L"NanaBox.Runtime");
                 std::lock_guard lock(Gate);DiscoveryError.clear();Reconcile(inventory);
                 return true;
@@ -139,7 +140,7 @@ namespace
         }
         Json Command(Json const& request)
         {
-            Session::OrdinaryDesktop();
+            Session::OrdinaryDesktop();Session::RequireActiveAgent();
             if(!request.is_object()||!request.at("Version").is_number_integer()||request.at("Version")!=1||!request.at("Action").is_string())throw Hosted::Failure("Invalid desktop filesystem request",ERROR_INVALID_PARAMETER);
             auto action=request.at("Action").get<std::string>();
             if(action!="List"&&action!="Status"&&action!="Mount"&&action!="Unmount"&&action!="Open")throw Hosted::Failure("Unsupported desktop filesystem action",ERROR_INVALID_PARAMETER);
@@ -244,7 +245,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
         int count=0;Hosted::Local arguments;arguments.Value=::CommandLineToArgvW(::GetCommandLineW(),&count);
         if(!arguments.Value)return ERROR_INVALID_PARAMETER;auto values=static_cast<wchar_t**>(arguments.Value);
         for(int i=1;i<count;++i)if(std::wstring_view(values[i])!=L"--serve"&&std::wstring_view(values[i])!=L"-Embedding"&&std::wstring_view(values[i])!=L"/Embedding")return ERROR_INVALID_PARAMETER;
-        Session::OrdinaryDesktop();Owner=Session::Account();
+        Session::OrdinaryDesktop();Session::RequireActiveAgent();Owner=Session::Account();
         if(!::ProcessIdToSessionId(::GetCurrentProcessId(),&SessionId)||!SessionId)return ERROR_ACCESS_DENIED;
         auto mutexName=L"Local\\NanaBox.GuestFilesystem.Session."+Owner;
         Hosted::Handle singleton(::CreateMutexW(nullptr,TRUE,mutexName.c_str()));auto mutexStatus=::GetLastError();

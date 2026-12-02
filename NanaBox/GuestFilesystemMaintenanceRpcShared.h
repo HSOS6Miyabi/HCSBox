@@ -16,9 +16,8 @@ namespace NanaBox::GuestFilesystemMaintenanceRpc
     {FILETIME created{},exited{},kernel{},user{};winrt::check_bool(::GetProcessTimes(process,&created,&exited,&kernel,&user));return(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime;}
     inline std::wstring InstalledHost()
     {
-        auto key=GuestFilesystemSession::Open(GuestFilesystemSession::InstallationRoot);
-        if(GuestFilesystemSession::Read(key,L"NanaBoxOwner")!=GuestFilesystemSession::InstallationOwner||
-            GuestFilesystemSession::Read(key,L"RuntimeService")!=L"NanaBox.Runtime")throw winrt::hresult_access_denied();
-        return GuestFilesystemSession::Read(key,L"Host");
+        // Repair may authenticate only the protected pending candidate. The
+        // installer independently verifies its entire manifest before execution.
+        return GuestFilesystemSession::Installed(true,true).Host;
     }
 }

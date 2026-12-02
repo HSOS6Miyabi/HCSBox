@@ -73,3 +73,33 @@ References: [RPC call attributes](https://learn.microsoft.com/en-us/windows/win3
 [RPC impersonation](https://learn.microsoft.com/en-us/windows/win32/api/rpcdce/nf-rpcdce-rpcimpersonateclient),
 [service enumeration](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-enumservicesstatusexw),
 [security-information updates](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo).
+## Recoverable installation publication
+
+Installation does not require transactional registry support. It verifies and
+pins the complete content-addressed host package, then writes and flushes a
+bounded `PendingGuestFilesystemInstall` intent under the protected product key.
+The intent identifies one exact candidate package and the fixed external
+registration keys that were absent before the operation. Existing foreign keys
+are retained; recovery cannot adopt arbitrary keys or execute a caller-selected
+program.
+
+The installer serializes writers, publishes the owned COM, sign-in and provider
+entries idempotently, and verifies the resulting discovery records. It flushes
+the affected hives before writing and flushing one complete `ActiveInstallation`
+value as the logical commit record. It clears and flushes the pending intent
+last. These steps provide recoverable publication, not a physical transaction
+across the SOFTWARE and SYSTEM hives.
+
+New consumers refuse pending, changing or uninstalling installations. The
+session agent also checks that its image belongs to the active package. Normal
+Repair revalidates the complete candidate package and resumes the pending
+publication. An interrupted operation can temporarily leave support unavailable;
+do not remove its intent or edit individual registration values to force it
+active. Existing legacy metadata is retained for compatibility, and an already
+running older desktop agent may require sign-out before it is replaced.
+
+Uninstall keeps a flushed root-level `Uninstalling` gate until the installation
+root is removed, including the final interval after deleting its child journal.
+Repair does not bypass that gate. These source-level recovery paths require
+separate installed-package and interruption acceptance; a clean build does not
+prove power-loss recovery.

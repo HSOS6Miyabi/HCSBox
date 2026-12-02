@@ -60,6 +60,14 @@ jobs:
       - name: Install pinned WinFsp SDK
         shell: pwsh
         run: .\Tests\InstallWinFspSdk.ps1
+      - name: Test native WinFsp callbacks without mounting
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'WinFspPlan9NativeCallbacks'
+          .\Tests\BuildWinFspPlan9CallbackTest.ps1 -OutputDirectory $output -Source (Join-Path $PWD 'Tests\WinFspPlan9NativeCallbacks.Tests.cpp') -ExecutableName 'WinFspPlan9NativeCallbacks.Tests.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python Tests/WinFspPlan9NativeCallbacks.Tests.py (Join-Path $output 'WinFspPlan9NativeCallbacks.Tests.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test native Windows 9P filesystem
         shell: pwsh
         run: |

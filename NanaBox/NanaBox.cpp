@@ -27,6 +27,7 @@
 #include "RuntimeService.h"
 #include "HeadlessGuestQuery.h"
 #include "HcsLayerCommand.h"
+#include "GpuDriverPackageCommand.h"
 #include "HcsContainerCommand.h"
 #include "HcsCloneCommand.h"
 #include "HcsMigrationCommand.h"
@@ -148,6 +149,17 @@ int WINAPI wWinMain(
         {
             if(Count!=4)return ERROR_INVALID_PARAMETER;
             return NanaBox::RunConfigurationCheck(Arguments[2],Arguments[3]);
+        }
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--gpu-driver-package-action"))
+        {
+            if(Count!=4)
+            {
+                std::fprintf(stderr,"%s\n",nlohmann::json{{"Version",1},{"Success",false},
+                    {"HResult",static_cast<std::uint32_t>(E_INVALIDARG)},
+                    {"Error","Use --gpu-driver-package-action <absolute request.json> <absolute new-response.json>"}}.dump().c_str());
+                return ERROR_INVALID_PARAMETER;
+            }
+            return NanaBox::RunGpuDriverPackageCommand(Arguments[2],Arguments[3]);
         }
         if(Count>1&&0==::_wcsicmp(Arguments[1],L"--manage-storage"))
         {

@@ -314,6 +314,7 @@
     <ClInclude Include="GuestLinuxLifecycleManagement.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDriverDeploymentPlan.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDriverPackageExporter.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GpuDriverPackageCommand.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDeploymentManagement.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDriverDeploymentView.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDeploymentMock.h"><Filter>HostCompute</Filter></ClInclude>

@@ -502,6 +502,7 @@
     <ClInclude Include="GuestLinuxLifecycleManagement.h" />
     <ClInclude Include="GpuDriverDeploymentPlan.h" />
     <ClInclude Include="GpuDriverPackageExporter.h" />
+    <ClInclude Include="GpuDriverPackageCommand.h" />
     <ClInclude Include="GpuDeploymentManagement.h" />
     <ClInclude Include="GpuDriverDeploymentView.h" />
     <ClInclude Include="GpuDeploymentMock.h" />

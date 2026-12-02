@@ -1,4 +1,4 @@
-# GPU-PV guest deployment
+﻿# GPU-PV guest deployment
 
 GPU assignment, guest kernel support, user-mode libraries and a successful GPU
 workload are separate requirements. The GPU settings page exposes the existing
@@ -47,11 +47,71 @@ sharing a package. No proprietary driver binary is included in this repository.
 
 A Linux export contains matching ELF user-mode files from selected driver
 packages and the host's Linux GPU-PV library directory. A complete common
-`libdxcore.so`/`libd3d12.so` set is required. It does not convert a Windows kernel
+`libdxcore.so`/`libd3d12.so`/`libd3d12core.so` set is required. The complete
+installed WSL bridge set is preferred; otherwise a complete system inbox set is
+used. The three bridge files always come from one protected source directory;
+partial sets are never merged. Vendor shims and tools remain sourced from the
+system inbox alongside full selected DriverStore ELF packages. It does not convert a Windows kernel
 driver into a Linux driver or add `dxgkrnl` to an appliance kernel. A Windows
 export preserves installed driver package data for inspection/offline handling;
 it does not claim to perform guest PnP installation. The existing verified Windows
 live integration remains the supported automatic mapping path.
+
+## Administrative command line
+
+An elevated command prompt can use the same adapter inventory, inspection and
+export operations as the dialog:
+
+```text
+NanaBox.exe --gpu-driver-package-action <absolute-request.json> <absolute-new-response.json>
+```
+
+Both paths must be ordinary local fixed-volume files under existing directories,
+with no directory reparse points. The request is held read-only during the action.
+The response must have a `.json` extension and must not already exist; files with
+reparse points or hard links are rejected. File ownership and write access must
+meet the existing administrative CLI trust checks. This command does not elevate
+itself or start a guest.
+
+Requests are UTF-8 JSON objects, limited to 64 KiB and 16 nesting levels. Integer
+`Version: 1` is mandatory. Unknown fields and duplicate JSON keys are rejected.
+The only actions are the following case-sensitive names:
+
+```json
+{"Version":1,"Action":"Adapters"}
+```
+
+```json
+{"Version":1,"Action":"Inspect","TargetOs":"Linux","Selection":{"All":true,"Devices":[]}}
+```
+
+```json
+{"Version":1,"Action":"Export","TargetOs":"Linux","Selection":{"All":true,"Devices":[]},"ExpectedInventory":"<Fingerprint from the matching Inspect response>"}
+```
+
+The fingerprint placeholder must be replaced with the exact 64 lowercase hex
+characters returned by inspection. `TargetOs` accepts `Linux` or `Windows`.
+For selected adapters, use `"All":false` and a nonempty `Devices` array containing
+`DeviceInterface` values returned by `Adapters` (at most 64 entries). `All:true`
+requires an empty array. Use the same target and selection for inspection and
+export. A stale fingerprint rejects export; the inventory is checked again before
+manifest publication.
+
+Responses use `Version:1` and `Success`. Successful operations retain the existing
+UI dispatcher result fields: `Adapters` lists available adapters, `Inspect`
+returns `Fingerprint`, and `Export` returns the new package `Directory`, counts
+and observations. Exit status is zero only on success. Failures return
+`Success:false`, `HResult` and `Error`, with a nonzero exit status. If the response
+cannot be safely created or written, a structured error is written to standard
+error instead. Keep response files private: adapter responses contain local
+device-interface identities and export responses contain local output paths.
+
+Export always creates a fresh package under the protected common application
+data `NanaBox.GpuPackages` directory. Requests cannot supply an output root, a
+source path, an executable or a guest deployment operation. Failure can retain an
+incomplete package without a manifest; inspect it before retrying. The command
+uses the production administrator/capability checks, inventory fingerprint,
+planner and exporter through the same `RunHostManagement` actions as the UI.
 
 ## Linux package installation
 

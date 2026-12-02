@@ -48,6 +48,7 @@ namespace NanaBox
             ConfirmedForceRestart = 0x1017,
             ConfirmedPowerOff = 0x1018,
             NativeCheckpoints = 0x1019,
+            StartVirtualMachine = 0x101A,
         };
     }
 }

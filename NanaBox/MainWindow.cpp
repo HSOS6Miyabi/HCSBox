@@ -27,6 +27,8 @@
 #include "NativeCheckpointListing.h"
 #include "CheckpointArtifactNative.h"
 #include "RuntimeControl.h"
+#include "RuntimeService.h"
+#include "WorkspaceHistory.h"
 
 #include <map>
 #include <optional>
@@ -169,6 +171,22 @@ void NanaBox::MainWindow::OnCommand(
         using namespace NanaBox::MainWindowCommands;
         switch (nID)
         {
+        case StartVirtualMachine:
+            try
+            {
+                this->RefreshConnectedRuntime();
+                if (!this->m_RuntimeStatusKnown || !this->m_RuntimeCanStart)
+                    throw winrt::hresult_error(E_PENDING, L"Refresh the stopped runtime before starting it.");
+                auto service = this->FindConnectedService();
+                if (service.is_null()) throw winrt::hresult_error(E_PENDING);
+                (void)ExecuteRuntimeServiceAction({{"Action", "Start"}, {"Root", service.at("Root")},
+                    {"ServiceName", service.at("ServiceName")}, {"Id", service.at("Id")}});
+                this->m_RuntimeCanStart = false;
+                this->m_RuntimeStatusKnown = false;
+                this->UpdatePowerControls();
+            }
+            catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Mile::WinRT::ToHResultError()); }
+            return;
         case PauseVirtualMachine: command = "Pause"; break;
         case ResumeVirtualMachine: command = "Resume"; break;
         case RestartVirtualMachine: command = "Restart"; break;
@@ -181,7 +199,12 @@ void NanaBox::MainWindow::OnCommand(
         }
         if (!command.empty())
         {
-            try { this->ConnectedRequest(command); this->RefreshConnectedRuntime(); }
+            try
+            {
+                this->RefreshConnectedRuntime();
+                if (!this->m_RuntimeStatusKnown) throw winrt::hresult_error(E_PENDING, L"The runtime status is unavailable.");
+                this->ConnectedRequest(command); this->RefreshConnectedRuntime();
+            }
             catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Mile::WinRT::ToHResultError()); }
             return;
         }
@@ -624,7 +647,7 @@ void NanaBox::MainWindow::OnTimer(
     if (nIDEvent == 4 && this->m_ConnectedRuntime)
     {
         try { this->RefreshConnectedRuntime(); }
-        catch (...) { this->m_VirtualMachineRunning = false; this->UpdatePowerControls(); }
+        catch (...) { this->m_RuntimeStatusKnown = false; this->m_RuntimeCanStart = false; this->UpdatePowerControls(); }
         return;
     }
     if (nIDEvent == NanaBox::MainWindowTimerEvents::ClipboardInput)
@@ -661,6 +684,7 @@ void NanaBox::MainWindow::OnTimer(
     if (nIDEvent == NanaBox::MainWindowTimerEvents::SyncDisplaySettings)
     {
         if (!this->m_RdpClient || !this->m_Configuration.VideoMonitor.EnableContentResizing ||
+            this->IsIconic() || !this->m_RdpClient->Connected() ||
             this->m_RdpClientMode != RdpClientMode::EnhancedVideoSyncedSession)
         {
             return;
@@ -688,8 +712,11 @@ void NanaBox::MainWindow::OnTimer(
             this->m_RdpClient->UpdateSessionDisplaySettings(
                 DisplayResolution.cx,
                 DisplayResolution.cy,
-                DisplayResolution.cx,
-                DisplayResolution.cy,
+                // Physical dimensions are millimeters, not desktop pixels.
+                (std::max)(10, ::MulDiv(DisplayResolution.cx, 2540,
+                    USER_DEFAULT_SCREEN_DPI * static_cast<int>(this->m_RecommendedZoomLevel))),
+                (std::max)(10, ::MulDiv(DisplayResolution.cy, 2540,
+                    USER_DEFAULT_SCREEN_DPI * static_cast<int>(this->m_RecommendedZoomLevel))),
                 0,
                 this->m_RecommendedZoomLevel,
                 100);
@@ -726,6 +753,7 @@ void NanaBox::MainWindow::OnSize(
     }
 
     UINT DpiValue = ::GetDpiForWindow(this->m_hWnd);
+    const auto PreviousZoomLevel = this->m_RecommendedZoomLevel;
 
     this->m_RecommendedZoomLevel = NanaBox::EffectiveDisplayScale(this->m_Configuration.VideoMonitor,
         static_cast<std::uint32_t>(::MulDiv(100, DpiValue, USER_DEFAULT_SCREEN_DPI)),
@@ -748,10 +776,16 @@ void NanaBox::MainWindow::OnSize(
 
     RdpClientRect.top = (std::min)(RdpClientRect.top, RdpClientRect.bottom);
     if (this->m_RdpClientWindow.IsWindow())
+    {
         this->m_RdpClientWindow.SetWindowPos(
             nullptr,
             &RdpClientRect,
             SWP_NOZORDER | SWP_NOACTIVATE);
+        // The ActiveX host can keep the same size across restore/reconnect.
+        // Invalidate its rendering children even when SetWindowPos changes nothing.
+        ::RedrawWindow(this->m_RdpClientWindow.m_hWnd, nullptr, nullptr,
+            RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
 
     winrt::com_ptr<IDesktopWindowXamlSourceNative> XamlSourceNative =
         XamlSource.as<IDesktopWindowXamlSourceNative>();
@@ -768,9 +802,16 @@ void NanaBox::MainWindow::OnSize(
         MainWindowControlScaledHeight,
         SWP_SHOWWINDOW);
 
-    this->m_RecommendedDisplayResolution = CSize(
+    const CSize DisplayResolution(
         RdpClientRect.right - RdpClientRect.left,
         RdpClientRect.bottom - RdpClientRect.top);
+    if (this->m_RecommendedDisplayResolution != DisplayResolution ||
+        PreviousZoomLevel != this->m_RecommendedZoomLevel)
+    {
+        this->m_RecommendedDisplayResolution = DisplayResolution;
+        // Wait until the viewport settles before replacing the remote surface.
+        this->m_SyncDisplaySettingsCheckPoint = ::GetTickCount64() + 200;
+    }
 
     if (this->m_RdpClient && this->m_RdpClient->Connected() &&
         RdpClientMode::BasicSession == this->m_RdpClientMode)
@@ -863,14 +904,17 @@ void NanaBox::MainWindow::UpdatePowerControls()
 {
     if (!this->m_MainWindowControl) return;
     auto Control = winrt::get_self<winrt::NanaBox::implementation::MainWindowControl>(this->m_MainWindowControl);
-    bool Enabled = this->m_VirtualMachineRunning && !this->m_PowerTransitionPending;
+    bool Enabled = this->m_RuntimeStatusKnown && this->m_VirtualMachineRunning && !this->m_PowerTransitionPending;
     Control->SetToggleState(Control->PauseVirtualMachineButton(), this->m_VirtualMachinePaused);
     Control->PauseVirtualMachineButton().IsEnabled(Enabled);
     Control->RestartAction().IsEnabled(Enabled);
     Control->NativeCheckpointButton().IsEnabled(!this->m_PowerTransitionPending&&!this->m_VirtualMachineRestarting);
     Control->TypeClipboardTextButton().IsEnabled(Enabled && !this->m_VirtualMachinePaused && !this->m_ClipboardInput.valid());
     // Keep the power menu available while a graceful shutdown is pending.
-    Control->PowerMenuButton().IsEnabled(this->m_VirtualMachineRunning);
+    Control->PowerMenuButton().IsEnabled(this->m_RuntimeStatusKnown && (this->m_VirtualMachineRunning || this->m_RuntimeCanStart));
+    Control->StartAction().IsEnabled(this->m_RuntimeStatusKnown && this->m_RuntimeCanStart);
+    Control->ForceRestartAction().IsEnabled(this->m_RuntimeStatusKnown && this->m_VirtualMachineRunning);
+    Control->PowerOffAction().IsEnabled(this->m_RuntimeStatusKnown && this->m_VirtualMachineRunning);
     Control->ShutdownAction().IsEnabled(Enabled);
     Control->SetNetworkAdapters(this->m_Configuration.NetworkAdapters, Enabled && !this->m_VirtualMachinePaused &&
         (!this->m_ConnectedRuntime || this->m_RuntimeNetworkIdentitySupported),
@@ -1045,15 +1089,65 @@ nlohmann::json NanaBox::MainWindow::ConnectedRequest(std::string const& Command,
     return response;
 }
 
+nlohmann::json NanaBox::MainWindow::FindConnectedService()
+{
+    auto inventory = DiscoverRuntimeServiceMachines();
+    nlohmann::json found;
+    for (auto const& service : inventory.at("Machines"))
+    {
+        auto path = winrt::to_hstring(service.at("SnapshotPath").get<std::string>());
+        if (!WorkspaceHistory::SamePath(this->m_ConfigurationFilePath, path.c_str())) continue;
+        if (!this->m_ConnectedService.is_null() &&
+            (service.at("Id") != this->m_ConnectedService.at("Id") ||
+             service.at("Root") != this->m_ConnectedService.at("Root") ||
+             service.at("ServiceName") != this->m_ConnectedService.at("ServiceName"))) continue;
+        if (!found.is_null()) throw winrt::hresult_error(E_UNEXPECTED, L"Ambiguous runtime service registration.");
+        found = service;
+    }
+    if (!found.is_null()) this->m_ConnectedService = found;
+    return found;
+}
+
 void NanaBox::MainWindow::RefreshConnectedRuntime()
 {
-    auto status = RequestRuntimeControlFromOwner(this->m_ConfigurationFilePath, {{"Version", 1}, {"Command", "Status"}},
-        {this->m_ConnectedInstance.at("ProcessId").get<DWORD>(), this->m_ConnectedInstance.at("ProcessCreationTime").get<std::uint64_t>()}, 500);
+    nlohmann::json status;
+    try
+    {
+        status = RequestRuntimeControlFromOwner(this->m_ConfigurationFilePath, {{"Version", 1}, {"Command", "Status"}},
+            {this->m_ConnectedInstance.at("ProcessId").get<DWORD>(), this->m_ConnectedInstance.at("ProcessCreationTime").get<std::uint64_t>()}, 500);
+    }
+    catch (...)
+    {
+        this->m_RuntimeStatusKnown = false;
+        this->m_RuntimeCanStart = false;
+        auto service = this->FindConnectedService();
+        if (!service.is_null() && service.at("State") == "Stopped" && service.value("PendingAction", std::string()).empty())
+        {
+            this->m_VirtualMachineRunning = false;
+            this->m_VirtualMachinePaused = false;
+            this->m_PowerTransitionPending = false;
+            this->m_RuntimeStatusKnown = true;
+            this->m_RuntimeCanStart = true;
+            if (this->m_RdpClient) this->RdpClientUninitialize();
+            this->SetConsoleState(L"ConsoleDisconnected");
+            this->UpdatePowerControls();
+            return;
+        }
+        // Only a verified registration may replace its exited worker. A status
+        // request is read-only; validate its kernel and instance before binding.
+        if (service.is_null()) throw;
+        status = RequestRuntimeControl(this->m_ConfigurationFilePath, {{"Version", 1}, {"Command", "Status"}}, 500);
+    }
     if (!status.value("Success", false)) throw winrt::hresult_error(E_FAIL, L"The runtime status is unavailable.");
     if (status.at("KernelId") != this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name))
         throw winrt::hresult_access_denied();
     auto state = status.at("State").get<std::string>();
     auto previous = this->m_VirtualMachineGuid;
+    bool wasRunning = this->m_VirtualMachineRunning;
+    auto previousOwner = this->m_ConnectedInstance;
+    auto instance = RuntimeInstanceFromStatus(status);
+    this->m_RuntimeStatusKnown = true;
+    this->m_RuntimeCanStart = false;
     auto previousGeneration = this->m_VirtualMachineGeneration;
     this->m_VirtualMachineGeneration = status.at("Generation").get<UINT_PTR>();
     this->m_VirtualMachineRestarting = status.value("RestartPending", false);
@@ -1063,7 +1157,7 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
     this->m_NetworkAdmissionSchemaMinor = status.value("NetworkAdmissionSchemaMinor", 0u);
     this->m_PowerTransitionPending = state == "Stopping";
     this->m_VirtualMachineGuid = status.value("RuntimeId", std::string());
-    if (this->m_VirtualMachineRunning) this->m_ConnectedInstance = RuntimeInstanceFromStatus(status);
+    if (this->m_VirtualMachineRunning) this->m_ConnectedInstance = std::move(instance);
     this->m_RuntimeNetworkIdentitySupported=status.value("SupportsNetworkEndpointIdentity",false);
     std::vector<NetworkAdapterConfiguration> adapters;
     for (auto const& item : status.at("NetworkAdapters"))
@@ -1087,13 +1181,22 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
     }
     this->m_Configuration.NetworkAdapters=std::move(adapters);
     this->UpdatePowerControls();
-    if (previous != this->m_VirtualMachineGuid || previousGeneration != this->m_VirtualMachineGeneration)
+    if (previous != this->m_VirtualMachineGuid || previousGeneration != this->m_VirtualMachineGeneration ||
+        previousOwner != this->m_ConnectedInstance || wasRunning != this->m_VirtualMachineRunning ||
+        (this->m_VirtualMachineRunning && (!this->m_RdpClient || this->m_RdpReconnectPending)))
     {
+        this->m_RdpReconnectPending = this->m_VirtualMachineRunning;
         if (this->m_ClipboardInputStop) this->m_ClipboardInputStop->store(true);
         if (this->m_PlatformContext)
         {
             if (this->m_RdpClient) this->RdpClientUninitialize();
-            if (this->m_VirtualMachineRunning) this->RdpClientInitialize();
+            this->m_RdpReconnectPending = false;
+            this->m_NeedRdpClientModeChange = false;
+            if (this->m_VirtualMachineRunning)
+            {
+                try { this->RdpClientInitialize(); }
+                catch (...) { this->m_RdpReconnectPending = true; throw; }
+            }
         }
     }
 }
@@ -1108,6 +1211,7 @@ void NanaBox::MainWindow::InitializeVirtualMachine()
         if (!status.value("Success", false) || (status.value("State", std::string()) != "Running" && status.value("State", std::string()) != "Paused"))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY), L"The selected virtual machine is not ready to connect.");
         this->m_ConnectedInstance = RuntimeInstanceFromStatus(status);
+        try { (void)this->FindConnectedService(); } catch (...) {}
         this->RefreshConnectedRuntime();
         this->SetTimer(4, 2000);
     }
@@ -1295,6 +1399,7 @@ void NanaBox::MainWindow::RdpClientOnConnectorFailure(HRESULT Error)
 void NanaBox::MainWindow::RdpClientOnLoginComplete()
 {
     this->SetConsoleState(L"ConsoleConnected");
+    this->m_RdpReconnectPending = false;
     this->m_LastConnectorFailure = S_OK;
     RecordConsoleEvent(EVENTLOG_INFORMATION_TYPE, L"Console connected; process " + std::to_wstring(::GetCurrentProcessId()) +
         L"; runtime " + std::wstring(winrt::to_hstring(this->m_VirtualMachineGuid).c_str()));
@@ -1330,6 +1435,15 @@ void NanaBox::MainWindow::RdpClientOnDisconnected(
     if (this->m_RdpClientMode == RdpClientMode::EnhancedVideoSyncedSession)
     {
         this->m_RdpClientMode = RdpClientMode::EnhancedSession;
+    }
+
+    if (this->m_ConnectedRuntime)
+    {
+        // The owner may still be starting or replacing its named pipe. Retry
+        // after the next authoritative status poll, not recursively from the
+        // failure callback, and never recreate certificates or stop its VM.
+        this->m_RdpReconnectPending = true;
+        return;
     }
 
     if (this->m_VirtualMachineRunning && !this->m_PowerTransitionPending)

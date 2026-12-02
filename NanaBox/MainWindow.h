@@ -80,7 +80,12 @@ namespace NanaBox
 
         bool m_ConnectedRuntime = false;
         bool m_RuntimeNetworkIdentitySupported = false;
+        bool m_RuntimeStatusKnown = true;
+        bool m_RuntimeCanStart = false;
+        bool m_RdpReconnectPending = false;
         nlohmann::json m_ConnectedInstance;
+        nlohmann::json m_ConnectedService;
+        nlohmann::json FindConnectedService();
         nlohmann::json ConnectedRequest(std::string const& Command, nlohmann::json Extra = nlohmann::json::object());
         void RefreshConnectedRuntime();
         void SetConsoleState(wchar_t const* Key);

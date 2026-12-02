@@ -259,4 +259,7 @@
   <data name="ConsoleConnected" xml:space="preserve"><value>Console connected</value></data>
   <data name="ConsoleDisconnected" xml:space="preserve"><value>Console disconnected</value></data>
   <data name="ConnectRequiresStoppedGuest" xml:space="preserve"><value>Connect (apply while stopped)</value></data>
+  <data name="StartAction.Text" xml:space="preserve">
+    <value>Start</value>
+  </data>
 </root>

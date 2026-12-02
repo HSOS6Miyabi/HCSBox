@@ -58,6 +58,9 @@
         <AppBarButton.Icon><FontIcon Glyph="&#xE7E8;" /></AppBarButton.Icon>
         <AppBarButton.Flyout>
           <MenuFlyout>
+            <MenuFlyoutItem x:Name="StartAction" x:Uid="/MainWindow/StartAction" Text="Start" Tag="Start" Click="PowerActionClick" AutomationProperties.AutomationId="StartAction">
+              <MenuFlyoutItem.Icon><SymbolIcon Symbol="Play" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
             <MenuFlyoutItem x:Name="RestartAction" x:Uid="/MainWindow/RestartAction" Text="Restart" Tag="Restart" Click="PowerActionClick" AutomationProperties.AutomationId="RestartAction">
               <MenuFlyoutItem.Icon><SymbolIcon Symbol="Refresh" /></MenuFlyoutItem.Icon>
             </MenuFlyoutItem>
@@ -68,7 +71,7 @@
             <MenuFlyoutItem x:Name="ForceRestartAction" Foreground="{ThemeResource SystemFillColorCriticalBrush}" x:Uid="/MainWindow/ForceRestartAction" Text="Force restart" Tag="ForceRestart" Click="PowerActionClick" AutomationProperties.AutomationId="ForceRestartAction">
               <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7BA;" /></MenuFlyoutItem.Icon>
             </MenuFlyoutItem>
-            <MenuFlyoutItem Foreground="{ThemeResource SystemFillColorCriticalBrush}" x:Uid="/MainWindow/PowerOffAction" Text="Force shut down" Tag="PowerOff" Click="PowerActionClick" AutomationProperties.AutomationId="PowerOffAction">
+            <MenuFlyoutItem x:Name="PowerOffAction" Foreground="{ThemeResource SystemFillColorCriticalBrush}" x:Uid="/MainWindow/PowerOffAction" Text="Force shut down" Tag="PowerOff" Click="PowerActionClick" AutomationProperties.AutomationId="PowerOffAction">
               <MenuFlyoutItem.Icon><SymbolIcon Symbol="Stop" /></MenuFlyoutItem.Icon>
             </MenuFlyoutItem>
           </MenuFlyout>

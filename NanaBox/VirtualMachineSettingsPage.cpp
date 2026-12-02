@@ -5597,9 +5597,20 @@ namespace winrt::NanaBox::implementation
                 { this->SerialPipeStatusTextBox().Text(::GetSettingsString(L"SerialLocalPipeOnly")); return; }
                 BOOL Ready = ::WaitNamedPipeW(Pipe.c_str(), 1);
                 DWORD Error = Ready ? ERROR_SUCCESS : ::GetLastError();
-                this->SerialPipeStatusTextBox().Text(Ready ? ::GetSettingsString(L"SerialPipeReady") :
-                    winrt::hstring(std::wstring(::GetSettingsString(L"SerialPipeUnavailable").c_str()) +
-                        L" (" + std::to_wstring(Error) + L")"));
+                // WaitNamedPipe checks for an available instance without opening
+                // the serial stream. A bridge may already hold the only instance;
+                // timeout/busy does not mean the VM's pipe is missing.
+                auto StatusKey = L"SerialPipeCheckFailed";
+                if (Ready)
+                    StatusKey = L"SerialPipeReady";
+                else if (Error == ERROR_SEM_TIMEOUT || Error == ERROR_PIPE_BUSY)
+                    StatusKey = L"SerialPipeBusy";
+                else if (Error == ERROR_FILE_NOT_FOUND || Error == ERROR_PATH_NOT_FOUND)
+                    StatusKey = L"SerialPipeUnavailable";
+                std::wstring Status = ::GetSettingsString(StatusKey).c_str();
+                if (!Ready)
+                    Status += L" (" + std::to_wstring(Error) + L")";
+                this->SerialPipeStatusTextBox().Text(winrt::hstring(Status));
                 return;
             }
             GUID Id{};

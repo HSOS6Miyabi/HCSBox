@@ -141,7 +141,8 @@ namespace winrt::NanaBox::implementation
         auto Action = winrt::unbox_value<winrt::hstring>(
             Sender.as<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem>().Tag());
         unsigned Command = NanaBox::MainWindowCommands::ShutdownVirtualMachine;
-        if (Action == L"PowerOff") Command = NanaBox::MainWindowCommands::PowerOffVirtualMachine;
+        if (Action == L"Start") Command = NanaBox::MainWindowCommands::StartVirtualMachine;
+        else if (Action == L"PowerOff") Command = NanaBox::MainWindowCommands::PowerOffVirtualMachine;
         else if (Action == L"Restart") Command = NanaBox::MainWindowCommands::RestartVirtualMachine;
         else if (Action == L"ForceRestart") Command = NanaBox::MainWindowCommands::ForceRestartVirtualMachine;
         ::PostMessageW(this->m_WindowHandle, WM_COMMAND, MAKEWPARAM(Command, BN_CLICKED), 0);

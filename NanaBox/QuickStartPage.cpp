@@ -491,8 +491,45 @@ namespace winrt::NanaBox::implementation
                 co_return;
             }
             this->m_HistoryPaths = HistoryPaths;
+            auto SameWorkspace = [](Workspace const& Left, Workspace const& Right)
+            {
+                if (Left.Managed != Right.Managed) return false;
+                if (Left.Managed)
+                    return Left.ManagedId == Right.ManagedId && Left.ServiceName == Right.ServiceName &&
+                        ::NanaBox::WorkspaceHistory::SamePath(Left.ServiceRoot, Right.ServiceRoot);
+                return ::NanaBox::WorkspaceHistory::SamePath(Left.Path, Right.Path);
+            };
+            auto SelectedPath = this->SelectedWorkspacePath();
+            auto Selected = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& Entry)
+            { return ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, SelectedPath); });
+            if (Selected != this->m_Workspaces.end())
+            {
+                auto Replacement = std::find_if(Records.begin(), Records.end(), [&](auto const& Entry)
+                { return SameWorkspace(*Selected, Entry); });
+                if (Replacement != Records.end()) SelectedPath = Replacement->Path;
+            }
+            auto StatePriority = [](Workspace const& Entry)
+            {
+                if (Entry.RuntimeState == "Running") return 0;
+                if (Entry.RuntimeState == "Starting" || Entry.RuntimeState == "Stopping" ||
+                    Entry.RuntimeState == "Paused") return 1;
+                return 2;
+            };
+            auto PreviousPosition = [&](Workspace const& Entry)
+            {
+                return std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& Previous)
+                { return SameWorkspace(Previous, Entry); }) - this->m_Workspaces.begin();
+            };
+            // Preserve the relative order of known machines within each state group,
+            // even when runtime discovery returns them in a different order.
+            std::stable_sort(Records.begin(), Records.end(), [&](auto const& Left, auto const& Right)
+            {
+                auto LeftPriority = StatePriority(Left), RightPriority = StatePriority(Right);
+                if (LeftPriority != RightPriority) return LeftPriority < RightPriority;
+                return PreviousPosition(Left) < PreviousPosition(Right);
+            });
             this->m_Workspaces = std::move(Records);
-            this->RenderWorkspaces();
+            this->RenderWorkspaces(SelectedPath);
             if (Discovery.Unavailable) this->WorkspaceEmptyText().Text(::WelcomeText(L"WorkspaceFolderUnavailable"));
             auto Heading = Scope.empty() ? std::wstring(::WelcomeText(L"WorkspaceRecent").c_str()) :
                 std::filesystem::path(Scope).filename().wstring();
@@ -608,12 +645,12 @@ namespace winrt::NanaBox::implementation
         return Item ? std::wstring(winrt::unbox_value<winrt::hstring>(Item.Tag()).c_str()) : std::wstring();
     }
 
-    void QuickStartPage::RenderWorkspaces()
+    void QuickStartPage::RenderWorkspaces(std::wstring const& SelectedPath)
     {
         using namespace winrt::Windows::UI::Xaml::Controls;
         using Automation = winrt::Windows::UI::Xaml::Automation::AutomationProperties;
         if (!this->WorkspaceList() || !this->WorkspaceSearchBox() || !this->WorkspaceEmptyText()) return;
-        auto Previous = this->SelectedWorkspacePath();
+        auto Previous = SelectedPath.empty() ? this->SelectedWorkspacePath() : SelectedPath;
         auto Search = ::Lowercase(this->WorkspaceSearchBox().Text().c_str());
         auto List = this->WorkspaceList();
         List.Items().Clear();

@@ -107,7 +107,7 @@ namespace winrt::NanaBox::implementation
         bool m_Refreshing = false, m_RefreshPending = false;
         ULONGLONG m_LastManagedRefresh = 0;
         winrt::fire_and_forget RefreshWorkspaces(bool Force);
-        void RenderWorkspaces();
+        void RenderWorkspaces(std::wstring const& SelectedPath = {});
         void UpdateWorkspaceActions();
         std::wstring SelectedWorkspacePath();
         std::wstring BrowseWorkspace();

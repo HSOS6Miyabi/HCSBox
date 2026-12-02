@@ -234,19 +234,6 @@ void NanaBox::MainWindow::OnCommand(
     }
     case NanaBox::MainWindowCommands::EnterFullScreen:
     {
-        // If ZoomLevel doesn't equal 100, Basic Session Mode can't enter full
-        // screen.
-        if (this->m_RdpClientMode == NanaBox::RdpClientMode::BasicSession)
-        {
-            this->m_RecommendedZoomLevel = 100;
-            VARIANT RawZoomLevel;
-            RawZoomLevel.vt = VT_UI4;
-            RawZoomLevel.uintVal = this->m_RecommendedZoomLevel;
-            this->m_RdpClient->Property(
-                L"ZoomLevel",
-                RawZoomLevel);
-        }
-
         this->m_RdpClient->FullScreen(true);
 
         break;
@@ -783,10 +770,6 @@ void NanaBox::MainWindow::OnSize(
             nullptr,
             &RdpClientRect,
             SWP_NOZORDER | SWP_NOACTIVATE);
-        // The ActiveX host can keep the same size across restore/reconnect.
-        // Invalidate its rendering children even when SetWindowPos changes nothing.
-        ::RedrawWindow(this->m_RdpClientWindow.m_hWnd, nullptr, nullptr,
-            RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
 
     winrt::com_ptr<IDesktopWindowXamlSourceNative> XamlSourceNative =
@@ -815,19 +798,9 @@ void NanaBox::MainWindow::OnSize(
         this->m_SyncDisplaySettingsCheckPoint = ::GetTickCount64() + 200;
     }
 
-    if (this->m_RdpClient && this->m_RdpClient->Connected() &&
-        RdpClientMode::BasicSession == this->m_RdpClientMode)
-    {
-        VARIANT RawZoomLevel;
-        RawZoomLevel.vt = VT_UI4;
-        RawZoomLevel.uintVal =
-            this->m_Configuration.VideoMonitor.DisableBasicSessionDpiScaling
-            ? 100
-            : this->m_RecommendedZoomLevel;
-        this->m_RdpClient->Property(
-            L"ZoomLevel",
-            RawZoomLevel);
-    }
+    // Basic sessions scale the retained remote image through SmartSizing.
+    // Changing ZoomLevel here replaces the surface, which can lose the last
+    // firmware frame when a guest has stopped producing video updates.
 }
 
 void NanaBox::MainWindow::OnSetFocus(
@@ -1338,15 +1311,6 @@ void NanaBox::MainWindow::RdpClientOnRemoteDesktopSizeChange(
 
         if (this->IsZoomed())
         {
-            VARIANT RawZoomLevel;
-            RawZoomLevel.vt = VT_UI4;
-            RawZoomLevel.uintVal =
-                this->m_Configuration.VideoMonitor.DisableBasicSessionDpiScaling
-                ? 100
-                : this->m_RecommendedZoomLevel;
-            this->m_RdpClient->Property(
-                L"ZoomLevel",
-                RawZoomLevel);
             return;
         }
 
@@ -1638,7 +1602,15 @@ void NanaBox::MainWindow::RdpClientInitialize()
 
     this->m_RdpClient->ConnectionBarText(this->m_WindowTitle.c_str());
     this->m_RdpClient->DisplayConnectionBar(this->m_Configuration.VideoMonitor.ShowFullScreenModeConnectionBar);
-    if (this->m_RdpClientMode == RdpClientMode::EnhancedSession)
+    if (this->m_RdpClientMode == RdpClientMode::BasicSession)
+    {
+        // Select client-side fitting before receiving the first frame. Basic
+        // video may retain a static firmware image indefinitely: no connected
+        // resize/full-screen path may reset it by writing ZoomLevel. The two
+        // scaling mechanisms are mutually exclusive in the ActiveX control.
+        this->m_RdpClient->SmartSizing(true);
+    }
+    else if (this->m_RdpClientMode == RdpClientMode::EnhancedSession)
         this->m_RdpClient->SmartSizing(!this->m_Configuration.VideoMonitor.EnableContentResizing);
 
     this->m_RdpClient->EnableAutoReconnect(false);

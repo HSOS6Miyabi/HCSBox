@@ -9,7 +9,8 @@ param(
     [Parameter(Mandatory)][string]$UserSid,
     [string]$RuntimeRoot = (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'NanaBox\Runtime'),
     [string]$ServiceName = 'NanaBox.Runtime',
-    [guid]$ProfileId = [guid]::NewGuid()
+    [guid]$ProfileId = [guid]::NewGuid(),
+    [switch]$RequireReadOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -132,6 +133,11 @@ function Read-ApprovedEntry {
         if ($approval.Access.Enabled -ne $true -or $approval.Revision -le 0 -or
             $UserSid -cnotin @($approval.Access.AuthorizedUserSids)) {
             throw 'This Windows account has no active host approval for the managed virtual machine.'
+        }
+        # This is a constraint on the protected approval, never an override of
+        # its access mode. Apply it on both reads around profile publication.
+        if ($RequireReadOnly -and $approval.Access.ReadOnly -cne $true) {
+            throw 'Read-only profile preparation requires an existing read-only host approval.'
         }
         return $approval
     } finally {

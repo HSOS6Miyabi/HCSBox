@@ -214,6 +214,47 @@ class Server:
             print('9P server last requests:', self.calls[-40:], file=sys.stderr, flush=True)
         finally:self.listener.close()
 
+class SlowDripServer:
+    """Return a valid Tversion frame slowly enough to test the production exchange deadline."""
+    def __init__(self, interval=1.0):
+        self.interval=interval
+        self.request_seen=threading.Event()
+        self.sent=0
+        self.error=None
+        self.listener=socket.socket()
+        self.listener.bind(("127.0.0.1",0))
+        self.listener.listen(1)
+        self.port=self.listener.getsockname()[1]
+        self.listener.settimeout(20)
+        self.thread=threading.Thread(target=self.serve,daemon=True)
+        self.thread.start()
+    def serve(self):
+        try:
+            with self.listener.accept()[0] as connection:
+                connection.settimeout(20)
+                header=Server.receive(connection,4)
+                if header is None:raise RuntimeError("Client disconnected before Tversion")
+                size=struct.unpack("<I",header)[0]
+                request=Server.receive(connection,size-4)
+                if request is None or len(request)<3:
+                    raise RuntimeError("Client sent a truncated Tversion request")
+                typ,tag=struct.unpack_from("<BH",request)
+                if typ!=100:raise AssertionError(f"Expected Tversion, got message {typ}")
+                body=P("I",8192)+S("9P2000.L")
+                connection.sendall(P("I",7+len(body)))
+                self.request_seen.set()
+                for byte in bytes((101,))+P("H",tag)+body:
+                    connection.sendall(bytes((byte,)))
+                    self.sent+=1
+                    time.sleep(self.interval)
+        except (BrokenPipeError,ConnectionResetError,OSError) as error:
+            # Closing the stream on the client's deadline is the expected outcome.
+            if not self.request_seen.is_set():self.error=error
+        except Exception as error:
+            self.error=error
+            traceback.print_exc()
+        finally:self.listener.close()
+
 kernel=ctypes.WinDLL("kernel32",use_last_error=True)
 kernel.GetLogicalDrives.restype=ctypes.c_uint32
 kernel.CreateEventW.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_wchar_p]
@@ -881,6 +922,53 @@ def run_invalid_ready_event(exe):
             raise AssertionError(f"Invalid readiness event did not clean up before 9P mount: {server.error!r}; calls={server.calls}")
     print("Invalid readiness event exited without 9P initialization or mount")
 
+def run_slow_drip_exchange_deadline(exe):
+    """Require the real loopback client to bound one slowly progressing 9P exchange."""
+    server=SlowDripServer(interval=1.0)
+    event_name="Local\\NanaBox.Plan9.SlowDrip.Ready."+uuid.uuid4().hex
+    ready=kernel.CreateEventW(None,0,0,event_name)
+    if not ready:raise ctypes.WinError(ctypes.get_last_error())
+    process=None
+    try:
+        with tempfile.TemporaryDirectory(prefix="NanaBox9P-slow-drip-") as temp:
+            mount=pathlib.Path(temp)/"mount"
+            log=pathlib.Path(temp)/"client.log"
+            command=[exe,"--test-loopback",str(server.port),"TestShare",str(mount),
+                     "--ready-event",event_name]
+            started=time.monotonic()
+            with log.open("wb") as output:
+                process=subprocess.Popen(command,stdout=output,stderr=subprocess.STDOUT)
+                if not server.request_seen.wait(10):
+                    raise TimeoutError("Client did not send the Tversion handshake")
+                try:
+                    process.wait(timeout=12)
+                except subprocess.TimeoutExpired as error:
+                    raise AssertionError("Slow-drip Tversion response exceeded the bounded startup window") from error
+            elapsed=time.monotonic()-started
+            details=log.read_text(encoding="utf-8",errors="replace")
+            if process.returncode==0:
+                raise AssertionError(f"Client accepted an incomplete slow-drip Tversion response: {details!r}")
+            if elapsed>=10:
+                raise AssertionError(f"Exchange did not honor the five-second total budget: elapsed={elapsed:.2f}s; log={details!r}")
+            if kernel.WaitForSingleObject(ready,0)!=258:
+                raise AssertionError("Ready event was signaled before the slow-drip 9P handshake completed")
+            if mount.exists():
+                raise AssertionError("Slow-drip handshake created a mount point before initialization")
+            server.thread.join(3)
+            if server.thread.is_alive():
+                raise AssertionError("Slow-drip fixture did not observe client transport teardown")
+            if server.error:
+                raise AssertionError(f"Slow-drip fixture failed before exercising timeout: {server.error!r}")
+            if server.sent>=17:
+                raise AssertionError(f"Client did not stop the partial response early: sent={server.sent}/17 bytes")
+    finally:
+        if process and process.poll() is None:
+            process.kill()
+            process.wait()
+        server.thread.join(3)
+        kernel.CloseHandle(ready)
+    print("Slow-drip 9P response hit the total exchange deadline before mount readiness")
+
 if __name__=="__main__":
     if len(sys.argv)==4 and sys.argv[1]=="--check-broker-ordinary":
         report=pathlib.Path(sys.argv[3])
@@ -913,6 +1001,7 @@ if __name__=="__main__":
     else:
         binary=str(pathlib.Path(sys.argv[1]).resolve())
         run_cli_rejections(binary)
+        run_slow_drip_exchange_deadline(binary)
         run_ready_event(binary)
         run_invalid_ready_event(binary)
         run(binary,False)

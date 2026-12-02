@@ -120,6 +120,7 @@ namespace
         SOCKET Socket=INVALID_SOCKET;
         std::unique_ptr<NanaBox::GuestFilesystemRpc::Connection> BrokerConnection;
         bool Trace=false;
+        bool Broken=false;
         unsigned TraceRecords=0;
         void TraceFrame(char const* direction,Bytes const& frame)
         {
@@ -131,15 +132,22 @@ namespace
                 <<" tag="<<tag<<" bytes="<<frame.size()<<'\n';
             if(TraceRecords==10000)std::cerr<<"9P trace record limit reached\n";
         }
-        void Transfer(void* buffer,std::size_t size,bool writing)
+        void Transfer(void* buffer,std::size_t size,bool writing,ULONGLONG deadline)
         {
             auto bytes=static_cast<char*>(buffer);
             while(size)
             {
+                auto now=::GetTickCount64();
+                if(now>=deadline)throw ProtocolError("9P exchange deadline exceeded");
+                DWORD remaining=static_cast<DWORD>(deadline-now);
+                if(setsockopt(Socket,SOL_SOCKET,writing?SO_SNDTIMEO:SO_RCVTIMEO,
+                    reinterpret_cast<char*>(&remaining),sizeof(remaining)))
+                    throw ProtocolError("Cannot configure 9P exchange deadline");
                 auto n=writing?send(Socket,bytes,static_cast<int>(size),0):recv(Socket,bytes,static_cast<int>(size),0);
                 if(n<=0)throw ProtocolError(std::string(writing?"9P send failed":"9P receive failed")+
                     " (Winsock "+std::to_string(n==0?WSAECONNRESET:WSAGetLastError())+")");
                 bytes+=n;size-=static_cast<std::size_t>(n);
+                if(::GetTickCount64()>=deadline)throw ProtocolError("9P exchange deadline exceeded");
             }
         }
     public:
@@ -211,15 +219,29 @@ namespace
         {if(Trace)std::cerr<<"9P stage "<<stage<<'\n';}
         Bytes Exchange(Bytes const& request,std::uint32_t maximum)
         {
+            if(Broken)throw ProtocolError("The 9P connection is no longer usable");
+            // One budget covers the request, response header and response body.
+            // Progress must not let an untrusted peer extend a callback forever.
+            const auto deadline=::GetTickCount64()+5000;
+            try
+            {
             TraceFrame("request",request);
-            Transfer(const_cast<std::uint8_t*>(request.data()),request.size(),true);
-            Bytes response(4);Transfer(response.data(),4,false);
+            Transfer(const_cast<std::uint8_t*>(request.data()),request.size(),true,deadline);
+            Bytes response(4);Transfer(response.data(),4,false,deadline);
             Reader header(response);
             auto length=header.U32();
             if(length<7||length>maximum)throw ProtocolError("Invalid 9P message length");
-            response.resize(length);Transfer(response.data()+4,length-4,false);
+            response.resize(length);Transfer(response.data()+4,length-4,false,deadline);
             TraceFrame("response",response);
             return response;
+            }
+            catch(...)
+            {
+                // A partial frame cannot be reused as the next response.
+                Broken=true;
+                shutdown(Socket,SD_BOTH);
+                throw;
+            }
         }
     };
 
@@ -434,11 +456,18 @@ namespace
             std::set<std::uint64_t> cookies;
             std::set<std::string> names;
             std::uint64_t cursor=0;
+            const auto deadline=::GetTickCount64()+20000;
+            std::size_t nameBytes=0;
             for(;;)
             {
+                if(::GetTickCount64()>=deadline)throw ProtocolError("Directory enumeration deadline exceeded");
                 auto entries=p9.Readdir(file.Id,cursor);if(entries.empty())break;
                 for(auto const& e:entries)
                 {
+                    if(::GetTickCount64()>=deadline)throw ProtocolError("Directory enumeration deadline exceeded");
+                    if(e.Name.size()>64u*1024u*1024u-nameBytes)
+                        throw ProtocolError("Directory enumeration name budget exceeded");
+                    nameBytes+=e.Name.size();
                     if(!cookies.insert(e.Offset).second||cookies.size()>1000000)throw ProtocolError("Invalid or excessive directory enumeration");
                     cursor=e.Offset;
                     if(e.Name=="."||e.Name=="..")

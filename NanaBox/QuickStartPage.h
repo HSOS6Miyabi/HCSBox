@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "QuickStartPage.g.h"
+#include "WorkspaceLaunchAdmission.h"
 
 #include <Windows.h>
 
@@ -102,6 +103,7 @@ namespace winrt::NanaBox::implementation
         bool m_RebuildingScopes = false;
         void ReloadWorkspaceScopes();
         std::vector<Workspace> m_Workspaces;
+        ::NanaBox::WorkspaceLaunchAdmission m_LaunchAdmission;
         winrt::Windows::UI::Xaml::DispatcherTimer m_Timer{nullptr};
         winrt::handle m_SettingsThread;
         bool m_Refreshing = false, m_RefreshPending = false;

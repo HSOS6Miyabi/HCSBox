@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "RuntimePresence.h"
+#include "RuntimeControl.h"
 #include "QuickStartPage.h"
 #if __has_include("QuickStartPage.g.cpp")
 #include "QuickStartPage.g.cpp"
@@ -811,6 +812,11 @@ namespace winrt::NanaBox::implementation
             winrt::check_bool(::CreateProcessW(image.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child));
             ::CloseHandle(child.hThread); ::CloseHandle(child.hProcess); return;
         }
+        auto identity = ::NanaBox::WorkspaceLaunchAdmission::Identity(Path);
+        if (!this->m_LaunchAdmission.Acquire(identity)) return;
+        bool retainAdmission = false;
+        auto releaseAdmission = Mile::ScopeExitTaskHandler([&]()
+        { if (!retainAdmission) this->m_LaunchAdmission.Release(identity); });
         auto managed = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
             [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, Path); });
         if (managed != this->m_Workspaces.end())
@@ -821,7 +827,7 @@ namespace winrt::NanaBox::implementation
         }
         // Validate again in case the file was moved after refreshing the list.
         auto Configuration = ::NanaBox::DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(Path));
-        UNREFERENCED_PARAMETER(Configuration);
+        auto ownerMutex = ::NanaBox::RuntimeVmMutexName(Configuration.HcsIdentity.KernelName(Configuration.Name));
         ::NanaBox::WorkspaceHistory::TryRemember(Path, this->m_HistoryKey);
         if (this->m_Launcher) this->m_Launcher(Path);
         else
@@ -832,7 +838,9 @@ namespace winrt::NanaBox::implementation
             PROCESS_INFORMATION Child{};
             winrt::check_bool(::CreateProcessW(Image.c_str(), Command.data(), nullptr, nullptr,
                 FALSE, 0, nullptr, nullptr, &Startup, &Child));
-            ::CloseHandle(Child.hThread); ::CloseHandle(Child.hProcess);
+            ::CloseHandle(Child.hThread);
+            this->m_LaunchAdmission.RetainChild(identity, winrt::handle(Child.hProcess), std::move(ownerMutex));
+            retainAdmission = true;
         }
         this->RefreshWorkspaces(true);
     }
@@ -900,6 +908,18 @@ namespace winrt::NanaBox::implementation
             catch (...) { ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError()); this->RefreshWorkspaces(true); }
             co_return;
         }
+        std::wstring identity;
+        try
+        {
+            identity = ::NanaBox::WorkspaceLaunchAdmission::Identity(path);
+            if (!this->m_LaunchAdmission.Acquire(identity)) co_return;
+        }
+        catch (...)
+        {
+            ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError());
+            co_return;
+        }
+        auto releaseAdmission = Mile::ScopeExitTaskHandler([&]() { this->m_LaunchAdmission.Release(identity); });
         auto entry = *found; auto ui = winrt::apartment_context(); winrt::hresult_error error(S_OK);
         this->WorkspaceStartButton().IsEnabled(false);
         try

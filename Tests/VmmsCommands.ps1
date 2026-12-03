@@ -84,7 +84,10 @@ function Get-StorageQosPolicy {
     return $policy
 }
 function Get-VMDvdDrive { param($VM) [pscustomobject]@{Id='dvd1';ControllerType='SCSI';ControllerNumber=0;ControllerLocation=1;Path='C:\test.iso'} }
-function Get-VMNetworkAdapter { param($VM) [pscustomobject]@{Id='nic1';Name='NIC';SwitchName='Test switch';MacAddress='00155D123456'} }
+$script:nic = [pscustomobject]@{Id='nic1';Name='NIC';SwitchName='Test switch';SwitchId='8ef4654f-3c3e-46a3-a05d-002c3e702d72';MacAddress='00155D123456';DynamicMacAddressEnabled=$false;ClusterMonitored=$true;DeviceNaming='Off';DhcpGuard='Off';RouterGuard='Off';MacAddressSpoofing='Off'}
+$script:nicVlan = [pscustomobject]@{OperationMode='Untagged';AccessVlanId=0}
+function Get-VMNetworkAdapter { param($VM) $script:nic }
+function Get-VMNetworkAdapterVlan { [CmdletBinding()] param($VMNetworkAdapter) $script:nicVlan }
 function Get-VMHostPartitionableGpu { if (!$a.MockNoGpu) { [pscustomobject]@{Name='mock-gpu-path';PartitionCount=4;ValidPartitionCounts=@(1,2,4)} } }
 function Get-VMGpuPartitionAdapter { [CmdletBinding()] param($VM) [pscustomobject]@{Id='gpu1';InstancePath='mock-gpu-path';MinPartitionVRAM=100;OptimalPartitionVRAM=200;MaxPartitionVRAM=300} }
 function Add-VMGpuPartitionAdapter { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$InstancePath,[uint64]$MinPartitionVRAM,[uint64]$OptimalPartitionVRAM,[uint64]$MaxPartitionVRAM,[uint64]$MinPartitionEncode,[uint64]$OptimalPartitionEncode,[uint64]$MaxPartitionEncode,[uint64]$MinPartitionDecode,[uint64]$OptimalPartitionDecode,[uint64]$MaxPartitionDecode,[uint64]$MinPartitionCompute,[uint64]$OptimalPartitionCompute,[uint64]$MaxPartitionCompute) Record-Call 'Add-VMGpuPartitionAdapter' $PSBoundParameters }
@@ -102,8 +105,22 @@ function Add-VMNetworkAdapter { [CmdletBinding(SupportsShouldProcess)] param($VM
 function Remove-VMNetworkAdapter { [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter) Record-Call 'Remove-VMNetworkAdapter' $PSBoundParameters }
 function Connect-VMNetworkAdapter { [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter,$VMSwitch) Record-Call 'Connect-VMNetworkAdapter' $PSBoundParameters }
 function Disconnect-VMNetworkAdapter { [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter) Record-Call 'Disconnect-VMNetworkAdapter' $PSBoundParameters }
-function Set-VMNetworkAdapter { [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter,[switch]$DynamicMacAddress,[string]$StaticMacAddress,[string]$DhcpGuard,[string]$RouterGuard,[string]$MacAddressSpoofing) Record-Call 'Set-VMNetworkAdapter' $PSBoundParameters }
-function Set-VMNetworkAdapterVlan { [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter,[switch]$Untagged,[switch]$Access,[int]$VlanId) Record-Call 'Set-VMNetworkAdapterVlan' $PSBoundParameters }
+function Set-VMNetworkAdapter {
+    [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter,[switch]$DynamicMacAddress,[string]$StaticMacAddress,[string]$DhcpGuard,[string]$RouterGuard,[string]$MacAddressSpoofing,[bool]$NotMonitoredInCluster,[string]$DeviceNaming)
+    Record-Call 'Set-VMNetworkAdapter' $PSBoundParameters
+    if ($DynamicMacAddress) { $script:nic.DynamicMacAddressEnabled=$true }
+    if ($PSBoundParameters.ContainsKey('StaticMacAddress')) { $script:nic.DynamicMacAddressEnabled=$false; $script:nic.MacAddress=$StaticMacAddress }
+    foreach ($key in @('DhcpGuard','RouterGuard','MacAddressSpoofing','DeviceNaming')) {
+        if ($PSBoundParameters.ContainsKey($key)) { $script:nic.$key=$PSBoundParameters[$key] }
+    }
+    if ($PSBoundParameters.ContainsKey('NotMonitoredInCluster')) { $script:nic.ClusterMonitored=-not $NotMonitoredInCluster }
+}
+function Set-VMNetworkAdapterVlan {
+    [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter,[switch]$Untagged,[switch]$Access,[int]$VlanId)
+    Record-Call 'Set-VMNetworkAdapterVlan' $PSBoundParameters
+    $script:nicVlan.OperationMode=if ($Untagged) {'Untagged'} else {'Access'}
+    $script:nicVlan.AccessVlanId=if ($Untagged) {0} else {$VlanId}
+}
 function Enable-VMIntegrationService { [CmdletBinding(SupportsShouldProcess)] param($VMIntegrationService) Record-Call 'Enable-VMIntegrationService' $PSBoundParameters }
 function Disable-VMIntegrationService { [CmdletBinding(SupportsShouldProcess)] param($VMIntegrationService) Record-Call 'Disable-VMIntegrationService' $PSBoundParameters }
 function Set-VMFirmware { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$EnableSecureBoot,[string]$SecureBootTemplate) Record-Call 'Set-VMFirmware' $PSBoundParameters }
@@ -184,7 +201,7 @@ try {
     $configuration = Join-Path $temp 'test.vmcx'
     [IO.File]::WriteAllText($configuration,'test')
     $script:count = 0
-    function Test-Command([string]$Action,[hashtable]$Arguments,[string]$Command,[hashtable]$Expected,[bool]$Fails=$false,[bool]$CalledOnFailure=$false) {
+    function Test-Command([string]$Action,[hashtable]$Arguments,[string]$Command,[hashtable]$Expected,[bool]$Fails=$false,[bool]$CalledOnFailure=$false,[string]$ExpectedError='') {
         if ($QoSPolicyOnly -and $Action -notin @('VmmsInspect','VmmsDiskQoS')) { return }
         if ($CpuPagingOnly -and $Action -notin @('VmmsCpuPolicy','VmmsProcessorCompatibility','VmmsSmartPagingPath')) { return }
         $script:count++
@@ -193,11 +210,29 @@ try {
         $stdout = Join-Path $temp "out-$script:count.txt"
         $stderr = Join-Path $temp "err-$script:count.txt"
         $request = @{Action=$Action;Id=$vm;CheckpointExposureDisks=@('C:\test.vhdx')} + $Arguments
+        if ($Action -in @('VmmsNicMac','VmmsNicVlan','VmmsNicGuard','VmmsNicFeatures')) {
+            # Inspect through the real production action in an equally initialized
+            # mock process, then send its actual digest. Never manufacture a revision.
+            $inspectRequest = @{} + $request
+            $inspectRequest.Action = 'VmmsNicInspect'
+            $inspectInput = Join-Path $temp "inspect-input-$script:count.json"
+            $inspectCalls = Join-Path $temp "inspect-calls-$script:count.jsonl"
+            $inspectOut = Join-Path $temp "inspect-out-$script:count.txt"
+            $inspectErr = Join-Path $temp "inspect-err-$script:count.txt"
+            [IO.File]::WriteAllText($inspectInput,(ConvertTo-Json -InputObject $inspectRequest -Depth 8 -Compress),[Text.UTF8Encoding]::new($true))
+            $inspection = Start-Process -FilePath $windowsPowerShell -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $child + '"'),('"' + $inspectInput + '"'),('"' + $inspectCalls + '"')) -RedirectStandardOutput $inspectOut -RedirectStandardError $inspectErr -Wait -PassThru
+            if ($inspection.ExitCode -ne 0) { throw "NIC pre-inspection failed: $([IO.File]::ReadAllText($inspectErr))" }
+            $inspected = ConvertFrom-Json ([IO.File]::ReadAllText($inspectOut))
+            if (!$inspected.Success -or $inspected.NicState.Id -ne $Arguments.DeviceId -or $inspected.NicState.Revision -cnotmatch '^[0-9a-f]{64}$') { throw 'NIC inspection did not return the selected mock adapter revision.' }
+            if (Test-Path -LiteralPath $inspectCalls) { throw 'Read-only NIC inspection unexpectedly invoked a mutator.' }
+            $request.ExpectedNicRevision = $inspected.NicState.Revision
+        }
         [IO.File]::WriteAllText($inputFile,(ConvertTo-Json -InputObject $request -Depth 8 -Compress),[Text.UTF8Encoding]::new($true))
         $process = Start-Process -FilePath $windowsPowerShell -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $child + '"'),('"' + $inputFile + '"'),('"' + $callFile + '"')) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru
         $output = [IO.File]::ReadAllText($stdout)
         $errorText = [IO.File]::ReadAllText($stderr)
         if (($process.ExitCode -ne 0) -ne $Fails) { throw "$Action unexpected exit $($process.ExitCode): $errorText $output" }
+        if ($Fails -and $ExpectedError -and !$errorText.Contains($ExpectedError)) { throw "$Action failed for the wrong reason: $errorText" }
         $calls = @()
         if (Test-Path -LiteralPath $callFile) { $calls = @(Get-Content -LiteralPath $callFile | ForEach-Object { ConvertFrom-Json $_ }) }
         if (!$Command -or ($Fails -and !$CalledOnFailure)) {
@@ -310,6 +345,7 @@ try {
     Test-Command 'VmmsNicVlan' @{DeviceId='Nic:nic1';Vlan=42} 'Set-VMNetworkAdapterVlan' @{VMNetworkAdapter='nic1';Access=$true;VlanId=42}
     Test-Command 'VmmsNicVlan' @{DeviceId='Nic:nic1';Vlan=0} 'Set-VMNetworkAdapterVlan' @{VMNetworkAdapter='nic1';Untagged=$true}
     Test-Command 'VmmsNicGuard' @{DeviceId='Nic:nic1';DhcpGuard=$true;RouterGuard=$true;Spoofing=$false} 'Set-VMNetworkAdapter' @{VMNetworkAdapter='nic1';DhcpGuard='On';RouterGuard='On';MacAddressSpoofing='Off'}
+    Test-Command 'VmmsNicFeatures' @{DeviceId='Nic:nic1';ProtectedNetwork=$false;GuestDeviceNaming=$true} 'Set-VMNetworkAdapter' @{VMNetworkAdapter='nic1';NotMonitoredInCluster=$true;DeviceNaming='On'}
     Test-Command 'VmmsIntegration' @{DeviceId='Service:Heartbeat';Enabled=$true} 'Enable-VMIntegrationService' @{VMIntegrationService='Heartbeat'}
     Test-Command 'VmmsIntegration' @{DeviceId='Service:Heartbeat';Enabled=$false} 'Disable-VMIntegrationService' @{VMIntegrationService='Heartbeat'}
     Test-Command 'VmmsSecureBoot' @{Enabled=$true;Template='MicrosoftUEFICertificateAuthority'} 'Set-VMFirmware' @{VM=$vm;EnableSecureBoot='On';SecureBootTemplate='MicrosoftUEFICertificateAuthority'}
@@ -330,8 +366,8 @@ try {
     Test-Command 'VmmsTpmDisable' @{MockState='Running'} '' @{} $true
     Test-Command 'VmmsDiskAttach' @{ControllerType='SCSI';ControllerNumber=0;ControllerLocation=0;Path=$disk} '' @{} $true
     Test-Command 'VmmsDiskDetach' @{DeviceId='Nic:nic1'} '' @{} $true
-    Test-Command 'VmmsNicMac' @{DeviceId='Nic:nic1';Mac='010000000000'} '' @{} $true
-    Test-Command 'VmmsNicVlan' @{DeviceId='Nic:nic1';Vlan=4095} '' @{} $true
+    Test-Command 'VmmsNicMac' @{DeviceId='Nic:nic1';Mac='010000000000'} '' @{} $true $false 'Specify a nonzero unicast MAC address.'
+    Test-Command 'VmmsNicVlan' @{DeviceId='Nic:nic1';Vlan=4095} '' @{} $true $false 'Invalid VLAN ID.'
     Test-Command 'VmmsStart' @{MockFailure=$true} 'Start-VM' @{VM=$vm} $true $true
     if ($CpuPagingOnly) {
         Test-Command 'VmmsProcessorCompatibility' @{CompatibilityForMigrationEnabled=$true} 'Set-VMProcessor' @{VM=$vm;CompatibilityForMigrationEnabled=$true}

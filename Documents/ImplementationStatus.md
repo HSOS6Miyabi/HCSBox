@@ -343,6 +343,17 @@ process and runtime identity; unmanaged configurations keep their existing path.
 A static review passed. The actual Native225 source-path UI flow was paused before
 interaction, so it remains unverified.
 
+## Focused guest mount and VMMS command fixtures
+
+`GuestTool/Plan9Tests.cpp` compiled with the CI flags and passed its updated fake
+mount suite for overlay construction, mount identity, ownership, case handling,
+options and path validation. It did not call a native mount API.
+
+`Tests/VmmsCommands.ps1` passed 103 production command cases after extracting
+the embedded VMMS script, including NIC revision-driven operations. It used
+stateful mocks and did not call Hyper-V or other native APIs. The embedded-script
+extractor now recognizes both `PS` and `NBVMNIC` raw-string delimiters.
+
 ## Handoff discipline
 
 Keep public documentation neutral. Do not commit private guest configurations,

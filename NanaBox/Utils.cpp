@@ -211,7 +211,14 @@ void WriteAllTextToUtf8TextFile(
     auto Unlock = Mile::ScopeExitTaskHandler([&]() { ::ReleaseMutex(Mutex.get()); });
 
     auto Target = ::GetAbsolutePath(Path);
-    if (ExpectedContent && ::ReadAllTextFromUtf8TextFile(Target) != *ExpectedContent)
+    auto NativePath = [](std::wstring const& Value)
+    {
+        if (Value.size() < MAX_PATH - 1 || Value.rfind(L"\\\\?\\", 0) == 0) return Value;
+        if (Value.rfind(L"\\\\", 0) == 0) return std::wstring(L"\\\\?\\UNC\\") + Value.substr(2);
+        return std::wstring(L"\\\\?\\") + Value;
+    };
+    auto NativeTarget = NativePath(Target);
+    if (ExpectedContent && ::ReadAllTextFromUtf8TextFile(NativeTarget) != *ExpectedContent)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
             L"The configuration file was changed by another editor. Reload it before saving.");
     if (Content.size() > MAXDWORD - 3)
@@ -219,9 +226,14 @@ void WriteAllTextToUtf8TextFile(
 
     GUID Id{};
     winrt::check_hresult(::CoCreateGuid(&Id));
-    std::wstring Temporary = Target + L"." + ::FromGuid(Id).c_str() + L".tmp";
-    auto Cleanup = Mile::ScopeExitTaskHandler([&]() { ::DeleteFileW(Temporary.c_str()); });
-    winrt::file_handle File(::CreateFileW(Temporary.c_str(), GENERIC_WRITE, 0,
+    // Use a bounded sibling name: appending a GUID to the destination can
+    // exceed MAX_PATH or the filesystem's per-component name limit.
+    auto Separator = Target.find_last_of(L"\\/");
+    if (Separator == std::wstring::npos) throw winrt::hresult_invalid_argument();
+    std::wstring Temporary = Target.substr(0, Separator + 1) + L".NanaBox." + ::FromGuid(Id).c_str() + L".tmp";
+    auto NativeTemporary = NativePath(Temporary);
+    auto Cleanup = Mile::ScopeExitTaskHandler([&]() { ::DeleteFileW(NativeTemporary.c_str()); });
+    winrt::file_handle File(::CreateFileW(NativeTemporary.c_str(), GENERIC_WRITE, 0,
         nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!File) winrt::throw_last_error();
 
@@ -238,17 +250,17 @@ void WriteAllTextToUtf8TextFile(
 
     // ReplaceFile preserves the existing file's security descriptor. The temporary
     // file lives beside the destination, so replacement never crosses volumes.
-    DWORD Attributes = ::GetFileAttributesW(Target.c_str());
+    DWORD Attributes = ::GetFileAttributesW(NativeTarget.c_str());
     if (Attributes != INVALID_FILE_ATTRIBUTES)
     {
-        winrt::check_bool(::ReplaceFileW(Target.c_str(), Temporary.c_str(),
+        winrt::check_bool(::ReplaceFileW(NativeTarget.c_str(), NativeTemporary.c_str(),
             nullptr, 0, nullptr, nullptr));
     }
     else
     {
         DWORD Error = ::GetLastError();
         if (Error != ERROR_FILE_NOT_FOUND) winrt::throw_hresult(HRESULT_FROM_WIN32(Error));
-        winrt::check_bool(::MoveFileExW(Temporary.c_str(), Target.c_str(), MOVEFILE_WRITE_THROUGH));
+        winrt::check_bool(::MoveFileExW(NativeTemporary.c_str(), NativeTarget.c_str(), MOVEFILE_WRITE_THROUGH));
     }
 }
 

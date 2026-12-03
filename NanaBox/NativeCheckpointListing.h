@@ -33,8 +33,8 @@ namespace NanaBox
         auto policy=catalog.contains("Policy")?ParseCheckpointPolicy(catalog.at("Policy")):CheckpointPolicy{};policy.Location.clear();
         Json projected={{"Version",1},{"Revision",revision},{"CurrentParentId",catalog.value("CurrentParentId",std::string())},
             {"Policy",SerializeCheckpointPolicy(policy)},{"PendingOperation",std::move(pending)},{"Checkpoints",Json::array()}};
-        if(catalog.contains("OnlineProductionStateSupported")&&catalog.at("OnlineProductionStateSupported").is_boolean())
-            projected["OnlineProductionStateSupported"]=catalog.at("OnlineProductionStateSupported");
+        for(auto key:{"RuntimeRunning","OnlineStandardStateSupported","OnlineProductionStateSupported"})
+            if(catalog.contains(key)&&catalog.at(key).is_boolean())projected[key]=catalog.at(key);
         Json result={{"Version",1},{"Success",true},{"ListingVersion",1},{"Catalog",std::move(projected)},
             {"Offset",offset},{"NextOffset",offset},{"Total",entries.size()},{"Complete",false}};
         if(result.dump().size()>48*1024)throw std::invalid_argument("Checkpoint recovery diagnostics exceed the management transport budget");
@@ -86,8 +86,13 @@ namespace NanaBox
             else if(revision!=currentRevision||total!=currentTotal||combined.at("CurrentParentId")!=catalog.at("CurrentParentId")||
                 combined.at("PendingOperation")!=catalog.at("PendingOperation")||combined.at("Policy")!=catalog.at("Policy")||instance!=currentInstance)
                 throw std::invalid_argument("The native checkpoint management epoch changed between pages");
-            if(page&&combined.value("OnlineProductionStateSupported",Json(nullptr))!=catalog.value("OnlineProductionStateSupported",Json(nullptr)))
-                throw std::invalid_argument("The native checkpoint state capability changed between pages");
+            for(auto key:{"RuntimeRunning","OnlineStandardStateSupported","OnlineProductionStateSupported"})
+            {
+                if(catalog.contains(key)&&!catalog.at(key).is_boolean())
+                    throw std::invalid_argument("Invalid native checkpoint state capability");
+                if(page&&combined.value(key,Json(nullptr))!=catalog.value(key,Json(nullptr)))
+                    throw std::invalid_argument("The native checkpoint runtime or state capability changed between pages");
+            }
             for(auto const& item:items)combined["Checkpoints"].push_back(item);
             if(response.at("Complete").template get<bool>())
             {

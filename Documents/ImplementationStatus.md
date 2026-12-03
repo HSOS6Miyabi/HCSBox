@@ -130,9 +130,35 @@ and the source integration do not replace native package or live workload eviden
 The first Native219 run was canceled by root's critical patch before a natural
 terminal result. Native219 R2 did not verify the fix: a mid-run build-gate script
 change invalidated its fingerprint, while the prior input timestamps could not
-establish that the intended source revision was rebuilt. Native220 is planned to
-freshen the frozen source inputs before building; no Native220 result is recorded
-here.
+establish that the intended source revision was rebuilt. Native220 later completed
+full native and Go-helper compilation; see the update below for package limits.
+
+## Native220, long-path writer, Intel and ARC220 update
+
+Native220 completed full native and Go-helper compilation. Its 21-entry package
+does not include the OCI executable. PackagingFix1 passed its directed check and
+is awaiting a new build; the OCI-containing package is not complete. HostCompute
+and RuntimeService `.tlog` recompilation was separately confirmed.
+
+The Utils long-path writer's actual MSVC fixture failed on an earlier revision
+and passes on the current revision. The change preserves ACL and CAS behavior.
+This fixture result does not replace package acceptance.
+
+The current checkpoint capture-eligibility change passed its MSVC fixture (23
+cases) and 12 source-contract checks. No dynamic WinRT UI, HCS request, or guest
+checkpoint was exercised. PackagingFix1 passed directed sidecar checks for
+missing, valid, malformed, wrong-architecture, hard-linked, and reparse-point
+inputs, plus PowerShell AST checks. Its `Protect` calls used test stubs, so the
+protected-storage ACL was not verified. A fresh full package build is pending;
+Native220 predates PackagingFix1 and its package omitted the OCI executable.
+
+Intel upgrade 2145 under WSL2 verified DXCore enumeration only. The Python D3D12
+attempt timed out; this is inconclusive and does not establish hardware failure.
+Original-author self-review and an independent ABI review are in progress.
+
+ARC220 service Upgrade succeeded. The subsequent Start stopped with
+`HCS_E_INVALID_JSON`; official DSM was not changed. No successful start or driver
+workload is claimed.
 
 ## Integration after Native197
 

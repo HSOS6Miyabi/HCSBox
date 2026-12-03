@@ -38,8 +38,9 @@ if (-not $MSBuildPath) {
 if (-not $MSBuildPath -or -not (Test-Path -LiteralPath $MSBuildPath -PathType Leaf)) { throw 'MSBuild was not found.' }
 $project = Join-Path $repository 'NanaBox\NanaBox.vcxproj'
 & (Join-Path $PSScriptRoot 'SyncNativeBuildInputs.ps1') -Architecture $Architecture
-$ociBuildArguments = @()
-if ($SkipOciHelper) { $ociBuildArguments += '/p:NanaBoxBuildOCIHelper=false' }
+# Build the optional helper separately into a fresh directory below; never
+# collect a cached helper from the native application's output directory.
+$ociBuildArguments = @('/p:NanaBoxBuildOCIHelper=false')
 & $MSBuildPath $project @ociBuildArguments /restore /t:Build /m:1 /nr:false /p:MultiProcessorCompilation=false /p:Configuration=Release "/p:Platform=$Architecture" /p:PreferredToolArchitecture=x64 /nologo /v:minimal
 if ($LASTEXITCODE -ne 0) { throw "Native host build failed: $LASTEXITCODE" }
 $binaries = Join-Path $repository "Output\Binaries\Release\$Architecture"
@@ -47,6 +48,23 @@ foreach ($file in @('NanaBox.exe', 'NanaBox.DesktopHost.exe', 'NanaBox.pri')) {
     if (-not (Test-Path -LiteralPath (Join-Path $binaries $file) -PathType Leaf)) { throw "Required build output is missing: $file" }
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+if (-not $SkipOciHelper) {
+    # Retain build intermediates outside the flat package, including on failure.
+    $ociBuildDirectory = Join-Path $repository ('Output\Objects\OCI-helper-staging\' + [Guid]::NewGuid().ToString('N'))
+    if ($ociBuildDirectory.StartsWith($OutputDirectory.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Choose a package output directory outside the OCI helper staging tree.'
+    }
+    New-Item -ItemType Directory -Path $ociBuildDirectory -Force | Out-Null
+    $ociOutDir = $ociBuildDirectory.Replace('\','/') + '/'
+    & $MSBuildPath $project /t:BuildNanaBoxOCIImportHelper /m:1 /nr:false /p:Configuration=Release "/p:Platform=$Architecture" /p:NanaBoxBuildOCIHelper=true "/p:OutDir=$ociOutDir" /nologo /v:minimal
+    if ($LASTEXITCODE -ne 0) { throw "OCI helper build failed: $LASTEXITCODE" }
+    $ociOutput = Join-Path $ociBuildDirectory 'NanaBox.OciLayerImport.exe'
+    $ociItem = Get-Item -LiteralPath $ociOutput -Force
+    if ($ociItem.PSIsContainer -or ($ociItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The OCI helper builder did not produce a regular executable.'
+    }
+    Copy-Item -LiteralPath $ociOutput -Destination $OutputDirectory
+}
 # Copy only verified build outputs into the fresh package. The standalone cache
 # uses source, transitive header/search-directory and toolchain content hashes.
 $frontendArguments = @{Architecture=$Architecture.ToLowerInvariant(); OutputDirectory=$OutputDirectory}
@@ -94,6 +112,7 @@ $allowed = @('HostedDeviceProbe.exe','HostedDeviceProbe.package.json','NanaBox.e
 $allowed += @($projectMetadata.SelectNodes("//*[local-name()='PackageReference']") | ForEach-Object {
     if ([string]$_.Include -match '^Mile\.[A-Za-z0-9.]+$') { [string]$_.Include + '.License.md' }
 })
+if (-not $SkipOciHelper) { $allowed += 'NanaBox.OciLayerImport.exe' }
 if ($NetworkType) { $allowed += @('NanaBox.GuestFilesystem.NetworkProvider.dll','GuestFilesystemNamespace.package.json') }
 $packageEntries = @(Get-ChildItem -LiteralPath $OutputDirectory -Force)
 if (@($packageEntries | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count) {

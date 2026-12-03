@@ -301,6 +301,96 @@ namespace
         // kill the owner or replace its executable while that work is pending.
         WaitForServiceState(service.get(),SERVICE_STOPPED,::GetTickCount64()+670000);
     }
+    // Only this fixed, optional host sidecar may be added to the runtime host.
+    // The administrator selects the source through the existing install flow.
+    // Copy the same stable handle inspected here, then protect the destination;
+    // source package directories need not have private runtime-storage ACLs.
+    void CopyOCIHostSidecar(Fs::path const& SourceDirectory, Fs::path const& Host)
+    {
+        auto Input = SourceDirectory / L"NanaBox.OciLayerImport.exe";
+        auto Attributes = ::GetFileAttributesW(Input.c_str());
+        if (Attributes == INVALID_FILE_ATTRIBUTES)
+        {
+            auto Error = ::GetLastError();
+            if (Error == ERROR_FILE_NOT_FOUND) return; // Old packages omit OCI support.
+            winrt::throw_hresult(HRESULT_FROM_WIN32(Error));
+        }
+        // Require an ordinary fixed-volume source with stable, non-link parents.
+        auto Expected = NanaBox::CheckpointArtifacts::Canonical(winrt::to_string(Input.wstring()));
+        std::vector<winrt::handle> SourceParents;
+        for (auto Directory = Input.parent_path(); !Directory.empty();)
+        {
+            winrt::handle Parent(::CreateFileW(Directory.c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            if (Parent.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+            FILE_ATTRIBUTE_TAG_INFO Tag{};
+            winrt::check_bool(::GetFileInformationByHandleEx(Parent.get(), FileAttributeTagInfo, &Tag, sizeof(Tag)));
+            if (!(Tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (Tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                throw winrt::hresult_access_denied();
+            SourceParents.push_back(std::move(Parent));
+            if (SourceParents.size() > 128) throw winrt::hresult_invalid_argument();
+            auto Next = Directory.parent_path(); if (Next == Directory) break; Directory = std::move(Next);
+        }
+        winrt::handle File(::CreateFileW(Input.c_str(), GENERIC_READ | READ_CONTROL | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (File.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+        FILE_STANDARD_INFO Information{};
+        winrt::check_bool(::GetFileInformationByHandleEx(File.get(), FileStandardInfo, &Information, sizeof(Information)));
+        if (Information.Directory || Information.DeletePending || Information.NumberOfLinks != 1)
+            throw winrt::hresult_access_denied();
+        auto SourceStamp = NanaBox::CheckpointArtifacts::Inspect(File.get());
+        std::vector<wchar_t> FinalPath(32768);
+        auto Count = ::GetFinalPathNameByHandleW(File.get(), FinalPath.data(), static_cast<DWORD>(FinalPath.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (!Count || Count >= FinalPath.size()) winrt::throw_last_error();
+        auto Actual = std::wstring(FinalPath.data(), Count);
+        if (Actual.rfind(L"\\\\?\\", 0) == 0) Actual.erase(0, 4);
+        if (::_wcsicmp(Actual.c_str(), Expected.c_str())) throw winrt::hresult_access_denied();
+        auto ReadAt = [&](LONGLONG Offset, void* Buffer, DWORD Bytes)
+        {
+            if (Offset < 0 || Offset > Information.EndOfFile.QuadPart || static_cast<LONGLONG>(Bytes) > Information.EndOfFile.QuadPart - Offset)
+                throw winrt::hresult_invalid_argument(L"The OCI host sidecar has an invalid PE header.");
+            LARGE_INTEGER Position{}; Position.QuadPart = Offset;
+            winrt::check_bool(::SetFilePointerEx(File.get(), Position, nullptr, FILE_BEGIN));
+            DWORD Read = 0; winrt::check_bool(::ReadFile(File.get(), Buffer, Bytes, &Read, nullptr));
+            if (Read != Bytes) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_HANDLE_EOF));
+        };
+        IMAGE_DOS_HEADER Dos{}; ReadAt(0, &Dos, sizeof(Dos));
+        if (Dos.e_magic != IMAGE_DOS_SIGNATURE || Dos.e_lfanew < static_cast<LONG>(sizeof(Dos)) || Dos.e_lfanew > 1024 * 1024)
+            throw winrt::hresult_invalid_argument(L"The OCI host sidecar has an invalid PE header.");
+        DWORD Signature = 0; ReadAt(Dos.e_lfanew, &Signature, sizeof(Signature));
+        IMAGE_FILE_HEADER Header{}; ReadAt(static_cast<LONGLONG>(Dos.e_lfanew) + sizeof(Signature), &Header, sizeof(Header));
+#if defined(_M_ARM64)
+        constexpr WORD Machine = IMAGE_FILE_MACHINE_ARM64;
+#else
+        constexpr WORD Machine = IMAGE_FILE_MACHINE_AMD64;
+#endif
+        if (Signature != IMAGE_NT_SIGNATURE || Header.Machine != Machine ||
+            !(Header.Characteristics & IMAGE_FILE_EXECUTABLE_IMAGE) || (Header.Characteristics & IMAGE_FILE_DLL))
+            throw winrt::hresult_invalid_argument(L"The OCI host sidecar does not match the native host architecture.");
+        LARGE_INTEGER Start{}; winrt::check_bool(::SetFilePointerEx(File.get(), Start, nullptr, FILE_BEGIN));
+        auto Output = Host / L"NanaBox.OciLayerImport.exe";
+        Descriptor Security; auto SecurityAttributes = Security.Attributes();
+        winrt::handle Destination(::CreateFileW(Output.c_str(), GENERIC_WRITE, 0, &SecurityAttributes,
+            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (Destination.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+        BYTE Buffer[65536]; LONGLONG Copied = 0;
+        for (;;)
+        {
+            DWORD Read = 0; winrt::check_bool(::ReadFile(File.get(), Buffer, sizeof(Buffer), &Read, nullptr));
+            if (!Read) break;
+            DWORD Written = 0; winrt::check_bool(::WriteFile(Destination.get(), Buffer, Read, &Written, nullptr));
+            if (Written != Read) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));
+            Copied += Written;
+        }
+        auto After = NanaBox::CheckpointArtifacts::Inspect(File.get());
+        if (Copied != Information.EndOfFile.QuadPart || After.Identity != SourceStamp.Identity ||
+            After.Length != SourceStamp.Length || After.Write != SourceStamp.Write || After.Change != SourceStamp.Change)
+            throw winrt::hresult_access_denied();
+        winrt::check_bool(::FlushFileBuffers(Destination.get())); Destination.close();
+        Protect(Output);
+        auto OutputPin = RequireProtectedStorage(Output);
+    }
     void Install(Catalog const& Store)
     {
         // Inspect an existing registration before creating machine data or
@@ -329,6 +419,7 @@ namespace
             else if (std::wstring_view(Filename) == L"NanaBox.exe" || std::wstring_view(Filename) == L"NanaBox.DesktopHost.exe")
                 throw winrt::hresult_invalid_argument(L"NanaBox.exe and NanaBox.DesktopHost.exe are required to install the service.");
         }
+        CopyOCIHostSidecar(Source.parent_path(), Host);
         auto Command = ::QuoteCommandLineArgument((Host / L"NanaBox.exe").wstring()) + L" --runtime-service " +
             ::QuoteCommandLineArgument(Store.Root.wstring()) + L" " + ::QuoteCommandLineArgument(Store.Name);
         auto Manager = OpenManager(SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT);

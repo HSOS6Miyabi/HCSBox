@@ -13,7 +13,7 @@ $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToS
 if ($manifest.Version -ne 1 -or $manifest.Architecture.ToLowerInvariant() -cne $architecture -or @($manifest.Files).Count -gt 64) {
     throw 'The guest filesystem host package does not match this host architecture.'
 }
-$allowed = @('HostedDeviceProbe.exe','HostedDeviceProbe.package.json','NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.GuestFilesystem.Session.exe','resources.pri','nanabox-plan9-winfsp.exe',
+$allowed = @('NanaBox.OciLayerImport.exe','HostedDeviceProbe.exe','HostedDeviceProbe.package.json','NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.GuestFilesystem.Session.exe','resources.pri','nanabox-plan9-winfsp.exe',
     'Mile.Xaml.Styles.SunValley.xbf','RegisterGuestFilesystemMount.ps1','RegisterGuestFilesystemNamespace.ps1','InstallGuestFilesystemHost.ps1',
     'NanaBox.GuestFilesystem.NetworkProvider.dll','GuestFilesystemNamespace.package.json',
     'GuestFilesystemNamespace.md','GuestFilesystemDesktop.md','GuestFilesystemHostMaintenance.md','GuestFilesystem.md','License.md','GuestFilesystemThirdPartyNotices.md')

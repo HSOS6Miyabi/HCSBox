@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <exception>
+#include <optional>
 #include <Mile.Helpers.h>
 
 namespace NanaBox
@@ -123,10 +124,27 @@ namespace NanaBox
                 Mode.Visibility(Name.Visibility());Fallback.Visibility(Name.Visibility());
                 bool selected=action=="DeleteCurrentLeaf"?!CurrentLeaf.empty():!Selected.empty();bool pending=Catalog.contains("PendingOperation")&&!Catalog.at("PendingOperation").is_null();
                 bool enabled=!Catalog.contains("Policy")||ParseCheckpointPolicy(Catalog.at("Policy")).Enabled;
+                // Missing fields from older peers are unknown, never an
+                // implicit promise of support or a reason to disable all modes.
+                auto capability=[this](char const* Key)->std::optional<bool>
+                {if(!Catalog.contains(Key)||!Catalog.at(Key).is_boolean())return {};return Catalog.at(Key).get<bool>();};
+                auto running=capability("RuntimeRunning"),standard=capability("OnlineStandardStateSupported"),production=capability("OnlineProductionStateSupported");
+                bool onlineRunning=running&&*running;
+                bool standardUnavailable=onlineRunning&&standard&&!*standard;
+                bool productionUnavailable=onlineRunning&&production&&!*production;
+                bool standardMode=Mode.SelectedItem()&&winrt::unbox_value<winrt::hstring>(Mode.SelectedItem().as<Controls::ComboBoxItem>().Tag())==L"Standard";
+                if(standardUnavailable&&Fallback.IsChecked()&&Fallback.IsChecked().Value())Fallback.IsChecked(false);
+                Fallback.IsEnabled(!Busy&&!standardMode&&!standardUnavailable);
+                for(auto const& Item:Mode.Items())
+                    if(winrt::unbox_value<winrt::hstring>(Item.as<Controls::ComboBoxItem>().Tag())==L"Standard")
+                        Item.as<Controls::ComboBoxItem>().IsEnabled(!standardUnavailable);
+                bool allowFallback=Fallback.IsChecked()&&Fallback.IsChecked().Value();
                 auto recovery=Recovery();bool recoverable=recovery.is_null()||recovery.value("CanAttemptStoppedRecovery",false);
                 bool pendingSave=action=="InspectPendingProductionSave"||action=="ReconcilePendingProductionSave";
                 bool hasPendingSave=!recovery.is_null()&&recovery.value("PendingProductionSave",false)&&!recovery.value("SourceRuntimeEpoch",std::string()).empty();
                 Dialog.IsPrimaryButtonEnabled(pendingSave?!Busy&&hasPendingSave:(action!="Recover"||recoverable)&&!Busy&&(inspect?selected:action=="Refresh"||action=="Recover"?action=="Refresh"||pending:!pending&&((create&&enabled)||(!create&&selected))));
+                if(create&&(standardMode?standardUnavailable:productionUnavailable&&(!allowFallback||standardUnavailable)))
+                    Dialog.IsPrimaryButtonEnabled(false);
                 if(hasPendingSave&&!pendingSave&&action!="Refresh")Dialog.IsPrimaryButtonEnabled(false);
                 RunButton.IsEnabled(Dialog.IsPrimaryButtonEnabled());
                 auto label=action=="InspectPendingProductionSave"?Text(L"Inspect pending production save",L"检查待完成生产保存"):
@@ -140,10 +158,21 @@ namespace NanaBox
                     action=="DeleteSubtree"?Text(L"Shut down the VM first. Remove the selected restore point and ALL descendant restore points. The active VM's current contents remain intact even when its logical parent is removed. This requires extra copy space and does not immediately reclaim original files.",L"请先关闭虚拟机。删除所选还原点及其全部后代还原点。即使当前逻辑父节点被移除，虚拟机当前内容仍保留。操作需要额外复制空间，不会立即回收原文件。"):
                     action=="DeleteCurrentLeaf"?Text(L"Shut down the VM first. This acts on the current leaf restore point, regardless of the tree selection, and is available only when the current restore point has no descendants. It is removed after current contents are copied into new standalone disks. Original disks and other branches are retained. Extra free space is required; this does not immediately reclaim the old files.",L"请先关闭虚拟机。此操作针对当前叶还原点，不受树中所选节点影响，仅在当前还原点没有后代时可用。当前内容复制到新的独立磁盘后，当前叶还原点才会移除。原磁盘和其他分支保留，需要额外可用空间，不会立即回收旧文件。"):
                     action=="Recover"?Text(L"Shut down the VM first. Continue or safely retire the exact protected operation journal. Disk files are retained when ownership is uncertain.",L"请先关闭虚拟机。继续或安全结束对应的受保护操作日志；无法确认所有权时保留磁盘文件。"):
-                    action=="Create"?Text(L"Standard captures a running VM's RAM. Production requires real guest quiescing and excludes RAM from the checkpoint. The fallback option permits Standard when production is unavailable.",L"标准检查点会保存运行中虚拟机的内存。生产检查点需要真正冻结客体文件系统，且检查点不包含内存。允许回退时，生产能力不可用会改用标准检查点。"):
+                    action=="Create"?Text(L"For a running VM, Standard saves RAM when its configuration is eligible. Production capture of a running VM requires guest quiescing and excludes RAM. Standard fallback is available only when Standard state capture is eligible. Eligibility is checked again; guest checks and native HCS requests can still fail.",L"对于运行中的虚拟机，配置符合条件时标准检查点保存内存；生产捕获需要客体静默，且不包含内存。只有标准状态捕获符合条件时才能回退。执行时仍会重新验证；客体检查和原生 HCS 请求仍可能失败。"):
                     Text(L"Refresh the checkpoint tree and protected catalog revision.",L"刷新检查点树和受保护目录的修订版本。"));
-                if(create&&Catalog.contains("OnlineProductionStateSupported")&&!Catalog.at("OnlineProductionStateSupported").get<bool>())
-                    Description.Text(Description.Text()+Text(L"\nThis backend cannot consistently capture persistent firmware/runtime state during online production capture. Shut down for a production checkpoint, or select Standard / allow fallback.",L"\n此后端无法在线一致捕获持久固件和运行状态。请关闭虚拟机后创建生产检查点，或选择标准检查点／允许回退。"));
+                if(create)
+                {
+                    if(standardUnavailable&&productionUnavailable)
+                        Description.Text(Description.Text()+Text(L"\nThe current running VM is not eligible for either Standard or Production capture. Shut down and release the VM first; offline checkpoint disk and configuration validation still applies.",L"\n当前运行中的虚拟机不符合标准或生产捕获条件。请先关闭并释放虚拟机；离线检查点仍须通过磁盘和配置验证。"));
+                    else if(standardUnavailable)
+                        Description.Text(Description.Text()+Text(L"\nStandard RAM capture and Standard fallback are unavailable for this running configuration. Production still requires successful guest quiescing and native validation; otherwise shut down first.",L"\n此运行配置无法使用标准内存捕获或标准回退。生产检查点仍须通过客体静默和原生验证；否则请先关闭虚拟机。"));
+                    else if(productionUnavailable&&standard&&*standard)
+                        Description.Text(Description.Text()+Text(L"\nThis runtime is not eligible for online Production capture. Select Standard, allow Standard fallback, or shut down first. Standard eligibility does not guarantee native acceptance.",L"\n此运行实例不符合在线生产捕获条件。可选择标准、允许标准回退，或先关闭虚拟机。符合标准捕获条件不代表原生请求一定会被接受。"));
+                    else if(running&&!*running)
+                        Description.Text(Description.Text()+Text(L"\nThe VM is stopped. Offline capture does not include RAM or require guest quiescing; disk and configuration validation still applies.",L"\n虚拟机已关闭。离线捕获不包含内存，也不需要客体静默；仍须通过磁盘和配置验证。"));
+                    if(!running||(onlineRunning&&(!standard||!production)))
+                        Description.Text(Description.Text()+Text(L"\nThe peer did not report complete current online eligibility. Missing capabilities are unknown; refresh or let native validation determine whether the requested capture is allowed.",L"\n对端未完整报告当前在线捕获条件。缺失能力视为未知；请刷新，或由执行时的原生验证判断所请求的捕获是否允许。"));
+                }
                 if(action=="Restore")Description.Text(Description.Text()+Text(
                     L"\nOlder points without a state-capture witness show Unknown. Restore is refused when omitted firmware/runtime state cannot be proven safe; checkpoint files are retained.",
                     L"\n没有状态捕获凭据的旧检查点标记为未知。无法确认缺失固件／运行状态可安全还原时会拒绝操作，并保留检查点文件。"));
@@ -293,6 +322,9 @@ namespace NanaBox
         Current->Tree.ItemInvoked([Weak](auto const&,Controls::TreeViewItemInvokedEventArgs const& Args)
         {if(auto state=Weak.lock())if(auto Node=Args.InvokedItem().try_as<Controls::TreeViewNode>())state->SelectNode(Node);});
         Current->Action.SelectionChanged([Weak](auto const&,auto const&){if(auto state=Weak.lock())state->Form();});
+        Current->Mode.SelectionChanged([Weak](auto const&,auto const&){if(auto state=Weak.lock())state->Form();});
+        Current->Fallback.Checked([Weak](auto const&,auto const&){if(auto state=Weak.lock())state->Form();});
+        Current->Fallback.Unchecked([Weak](auto const&,auto const&){if(auto state=Weak.lock())state->Form();});
         auto Execute=[](std::shared_ptr<State> state)->winrt::Windows::Foundation::IAsyncAction
         {
             if(!state||state->Closed||state->Busy||!state->RunButton.IsEnabled())co_return;

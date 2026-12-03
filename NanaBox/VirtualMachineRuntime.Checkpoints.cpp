@@ -135,13 +135,19 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
     }
     auto configurationContent=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
     auto configuration=DeserializeConfiguration(configurationContent);
-    bool continuation=configuration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&configuration.AdditionalHcsSettings.empty()&&configuration.VirtualPci.Devices.empty();
-    for(auto const& disk:configuration.ScsiDevices)if(disk.Type==ScsiDeviceType::PhysicalDevice)continuation=false;
+    auto const& captureConfiguration=this->m_VirtualMachineRunning?this->m_Configuration:configuration;
+    bool continuation=captureConfiguration.Gpu.AssignmentMode==GpuAssignmentMode::Disabled&&captureConfiguration.AdditionalHcsSettings.empty()&&captureConfiguration.VirtualPci.Devices.empty();
+    for(auto const& disk:captureConfiguration.ScsiDevices)if(disk.Type==ScsiDeviceType::PhysicalDevice)continuation=false;
     // This is eligibility for the current online runtime, not a promise about
     // an inactive VM or configuration changes that have not been applied.
-    bool online=this->m_VirtualMachineRunning&&!this->m_VirtualMachinePaused&&
-        !this->m_PowerTransitionPending&&configurationContent==this->m_PersistedConfigurationContent;
-    catalog["OnlineProductionStateSupported"]=online&&(SupportsNativeOnlineProductionStateCapture(configuration)||
+    bool runtimeEligible=this->m_VirtualMachineRunning&&!this->m_PowerTransitionPending&&
+        configurationContent==this->m_PersistedConfigurationContent&&SameRunningHcsCreationOptions(this->m_Configuration,configuration);
+    catalog["RuntimeRunning"]=this->m_VirtualMachineRunning;
+    // Standard uses the existing SavedState policy even while paused. Host
+    // eligibility is not a guarantee that a subsequent HCS save is accepted.
+    catalog["OnlineStandardStateSupported"]=runtimeEligible&&continuation;
+    bool online=runtimeEligible&&!this->m_VirtualMachinePaused;
+    catalog["OnlineProductionStateSupported"]=online&&captureConfiguration.AdditionalHcsSettings.empty()&&(SupportsNativeOnlineProductionStateCapture(captureConfiguration)||
         SupportsNativeProductionContinuationCapture(continuation,this->m_VirtualMachinePaused));
     catalog["Policy"]=SerializeCheckpointPolicy(configuration.HasCheckpointSettings?configuration.CheckpointSettings:CheckpointPolicy{});return catalog;
 }

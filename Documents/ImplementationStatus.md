@@ -356,6 +356,27 @@ extractor now recognizes both `PS` and `NBVMNIC` raw-string delimiters.
 
 ## Handoff discipline
 
+### Route inspection compatibility
+
+Route inspection no longer requires a `SupportedActions` object in an older
+backend response. When capability information is absent, the UI displays the
+inspection result and leaves modification disabled. This addresses the settings
+round-trip fixture response that omitted the field; the production backend
+already reports it.
+
+Disk dialog cleanup now verifies the owner thread and registered XAML page
+identity before closing or waiting for a window. A numeric HWND can be reused
+after a dialog closes; cleanup must not close a newly opened successor with that
+handle. This fixes a concrete lifecycle defect that can explain the CI resize
+dialog disappearing after creation. Runtime behavior is not yet confirmed.
+
+Native227 built these changes with exit code 0 in 187,599 ms. All 22 package
+entries passed with no unexpected files; all 614 production input pins matched.
+The build receipt confirms that `Utils.cpp` and
+`VirtualMachineSettingsPage.cpp` recompiled. `NanaBox.exe` SHA256 was
+`985301C6DADEC782828EEE18AF28BDBFC0B2536C9020E7DDF70513B6FDAA6A88`. This
+build result does not establish runtime acceptance for either change.
+
 ### Classic video automatic resolution: bounded opt-in implementation
 
 Classic video now offers manual zoom, aspect-preserving automatic scaling and

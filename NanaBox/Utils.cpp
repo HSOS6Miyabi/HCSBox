@@ -1247,11 +1247,23 @@ namespace
     void ReleaseClosedDiskPage(HWND window, Page& page,
         std::shared_ptr<DiskThreadStageLog> const& diagnostic, char const* dialog)
     {
+        // HWND values can be recycled after the user's close, before this
+        // thread resumes from ShowXamlDialog. Never close or wait on a successor
+        // dialog which happens to receive the same numeric handle.
+        auto ownsWindow = [&]()
+        {
+            if (!::IsWindow(window) ||
+                ::GetWindowThreadProcessId(window, nullptr) != ::GetCurrentThreadId()) return false;
+            auto root = XamlRoots.find(window);
+            auto element = root == XamlRoots.end()
+                ? winrt::Windows::UI::Xaml::FrameworkElement{nullptr} : root->second.get();
+            return element && element.as<IUnknown>().get() == page.template as<IUnknown>().get();
+        };
         if (diagnostic) diagnostic->Record("BeforeCloseDialog", S_OK, dialog);
-        if (::IsWindow(window)) ::SendMessageW(window, WM_CLOSE, 0, 0);
+        if (ownsWindow()) ::SendMessageW(window, WM_CLOSE, 0, 0);
         // A close request need not destroy its window. Retain the page and its
         // owner thread until destruction; never terminate a live XAML island.
-        while (::IsWindow(window))
+        while (ownsWindow())
         {
             if (diagnostic) diagnostic->Record("CloseDidNotDestroy", HRESULT_FROM_WIN32(ERROR_BUSY), dialog);
             MSG message{};
@@ -1266,7 +1278,7 @@ namespace
             {
                 auto quitCode = static_cast<DWORD>(message.wParam);
                 if (diagnostic) diagnostic->Record("QuitReceived", S_OK, dialog, quitCode);
-                if (!::IsWindow(window)) break;
+                if (!ownsWindow()) break;
                 // A terminal quit must not leave this owner waiting forever.
                 // Check both thread and XAML identity before destroying a HWND
                 // that could otherwise have been recycled during message dispatch.

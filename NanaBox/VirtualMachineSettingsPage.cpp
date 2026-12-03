@@ -5324,7 +5324,9 @@ namespace winrt::NanaBox::implementation
                 if (Action == L"HcnCreate" && Json::parse(Arguments).at("Kind") == "Endpoint" && !Result.value("ReadbackSucceeded", false))
                     this->HcnEndpointClassificationText().Text(::GetSettingsString(L"HcnEndpointReadbackUnverified"));
                 if (Action == L"HcnInspect" && Result.value("Kind", std::string()) == "Route")
-                    this->HcnModifyButton().IsEnabled(Result.at("SupportedActions").value("Modify", false));
+                    this->HcnModifyButton().IsEnabled(Result.contains("SupportedActions") &&
+                        Result.at("SupportedActions").is_object() &&
+                        Result.at("SupportedActions").value("Modify", false));
                 if (Action == L"HcnInspect" && Result.value("Managed", false) &&
                     (Result.value("Kind", std::string()) == "Network" || Result.value("Kind", std::string()) == "Endpoint" ||
                         Result.value("Kind", std::string()) == "Route"))

@@ -30,6 +30,7 @@ on:
       - 'Tests/GuestLinuxCloseDescriptors.Tests.sh'
       - 'GuestTool/InstallLinuxGuestPackage.sh'
       - 'Tests/InstallLinuxGuestPackageHelpers.Tests.sh'
+      - 'Tests/InstallLinuxGuestPackageManifest.Tests.sh'
       - 'GuestTool/GuestLinuxRandom.h'
       - 'GuestTool/Plan9.cpp'
       - 'GuestTool/FilesystemServer/**'
@@ -47,6 +48,10 @@ on:
   pull_request:
     paths:
       - 'GuestTool/GuestGpuEnvironmentCompatibility.sh'
+      - 'GuestTool/BuildLinuxGuestPackage.sh'
+      - 'GuestTool/InstallLinuxGuestPackage.sh'
+      - 'Tests/InstallLinuxGuestPackageManifest.Tests.sh'
+      - '.github/workflows/LinuxGuestPackage.yml'
 permissions:
   contents: read
 jobs:
@@ -83,6 +88,12 @@ jobs:
               tar -czf /out/nanabox-linux-guest.tar.gz -C /out/linux-guest .
             '
           test "$(cat "$RUNNER_TEMP/linux-guest-output/linux-guest/architecture.txt")" = '${{ matrix.architecture }}'
+      - name: Verify installer accepts the fresh package manifest
+        shell: bash
+        run: |
+          sh Tests/InstallLinuxGuestPackageManifest.Tests.sh \
+            "$RUNNER_TEMP/linux-guest-output/linux-guest" \
+            "$RUNNER_TEMP/linux-guest-output/linux-guest/SHA256SUMS"
       - uses: actions/upload-artifact@v7
         with:
           name: nanabox-linux-guest-${{ matrix.architecture }}

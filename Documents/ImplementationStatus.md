@@ -356,6 +356,28 @@ extractor now recognizes both `PS` and `NBVMNIC` raw-string delimiters.
 
 ## Handoff discipline
 
+### Linux package manifest compatibility
+
+The package builder includes `GuestFilesystemThirdPartyNotices.md` in its
+checksum manifest. The installer now accepts that exact packaged filename;
+previously it rejected its own generated package before any installation writes.
+Unknown entries and unsafe paths remain rejected. A targeted check extracted the
+production manifest loop and exercised the actual 16-entry generated package:
+the corrected installer accepted it, the previous installer rejected its notice
+entry, and unknown names and traversal paths remained rejected. This script-only
+change does not require rebuilding the native host binaries. Guest upgrade
+acceptance remains pending.
+
+### Guest filesystem ordinary-user acceptance
+
+On an isolated guest, an ordinary non-elevated user successfully connected an
+authorized read-only share through `WNetAddConnection3W` and read a small file
+through its UNC path. The connection returned Win32 success and the file's length
+and SHA-256 were recorded without publishing its contents. This covers one
+explicit network connection and read with the existing installed provider; it
+does not establish authorization revocation, cold Explorer browsing or deployment
+of the newly built provider.
+
 ### Route inspection compatibility
 
 Route inspection no longer requires a `SupportedActions` object in an older

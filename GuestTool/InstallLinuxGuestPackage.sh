@@ -87,7 +87,7 @@ while read -r checksum name; do
     case "$checksum" in *[!a-fA-F0-9]*) echo 'Invalid package digest.' >&2; exit 1 ;; esac
     case "/$name/" in *'/../'*|*'/./'*|*'//'*) echo 'Invalid package path.' >&2; exit 1 ;; esac
     case "$name" in
-        architecture.txt|package.json|License.md|LinuxGuestCompatibility.md|LinuxGuestLifecycle.md|GpuGuestDeployment.md|LinuxGuestInstallation.example.json|InstallLinuxGuestPackage.sh|UninstallLinuxGuestPackage.sh|GuestGpuEnvironmentCompatibility.sh|nanabox-guest-service.sh|bin/nanabox-guest-tool|bin/nanabox-guest-supervisor|bin/nanabox-plan9|bin/nanabox-guest-files) ;;
+        architecture.txt|package.json|License.md|GuestFilesystemThirdPartyNotices.md|LinuxGuestCompatibility.md|LinuxGuestLifecycle.md|GpuGuestDeployment.md|LinuxGuestInstallation.example.json|InstallLinuxGuestPackage.sh|UninstallLinuxGuestPackage.sh|GuestGpuEnvironmentCompatibility.sh|nanabox-guest-service.sh|bin/nanabox-guest-tool|bin/nanabox-guest-supervisor|bin/nanabox-plan9|bin/nanabox-guest-files) ;;
         licenses/*) case "${name#licenses/}" in ''|*/*|*[!A-Za-z0-9._@-]*) echo 'Invalid notice filename.' >&2; exit 1 ;; esac ;;
         *) echo 'The package contains an unexpected manifest entry.' >&2; exit 1 ;;
     esac

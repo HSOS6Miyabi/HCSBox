@@ -461,7 +461,18 @@ void nativeLibraryUnion(const std::vector<fs::path> &lower, const fs::path &targ
     std::string directories;
     for (const auto &path : lower)
     {
-        checkDirectory(path);
+        // The manager has already matched each lower to its owned read-only
+        // share mount. Windows-backed 9P roots can legitimately report mode
+        // 0777: the mount's read-only flag, rather than those synthetic write
+        // bits, determines whether the lower can be modified by this guest.
+        Fd directory(open(path.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (directory.n < 0) sysfail("open library union lower directory");
+        struct stat metadata{};
+        if (fstat(directory, &metadata)) sysfail("inspect library union lower directory");
+        if (!S_ISDIR(metadata.st_mode)) fail("Library union lower is not a directory");
+        struct statvfs lowerFlags{};
+        if (fstatvfs(directory, &lowerFlags)) sysfail("inspect library union lower mount");
+        if (!(lowerFlags.f_flag & ST_RDONLY)) fail("Library union lower mount is not read-only");
         if (path.string().find_first_of(":,\\") != std::string::npos) fail("Unsafe overlay lower directory");
         if (!directories.empty()) directories += ':';
         directories += path.string();

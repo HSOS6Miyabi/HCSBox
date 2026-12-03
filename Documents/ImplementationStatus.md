@@ -356,6 +356,16 @@ extractor now recognizes both `PS` and `NBVMNIC` raw-string delimiters.
 
 ## Handoff discipline
 
+### Read-only GPU library union
+
+The native library-union builder now opens its lower directories without following
+the final symlink and checks the actual mount's read-only flag. Managed Windows
+9P roots can expose synthetic mode 0777 even on a read-only mount; applying the
+local writable-directory rule to those roots prevented the library union from
+becoming ready after a successful guest package installation. The manager's
+existing share identity and mount checks remain in place. A new guest binary and
+normal mount/workload verification are pending.
+
 ### Linux package manifest compatibility
 
 The package builder includes `GuestFilesystemThirdPartyNotices.md` in its

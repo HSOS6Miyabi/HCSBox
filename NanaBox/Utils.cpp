@@ -17,6 +17,9 @@
 #include <memory>
 #include <set>
 #include <deque>
+#include <cstdio>
+#include <filesystem>
+#include <string_view>
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Core.h>
 #pragma comment(lib, "Shlwapi.lib")
@@ -1151,37 +1154,111 @@ winrt::handle ShowVirtualMachineSettingsWindow(
     }));
 }
 
+namespace
+{
+    struct DiskThreadStageLog
+    {
+        winrt::file_handle File;
+
+        void Record(char const* stage, HRESULT status = S_OK) noexcept
+        {
+            char text[256]{};
+            auto length = ::sprintf_s(text, sizeof(text),
+                "Stage=%s ProcessId=%lu ThreadId=%lu HRESULT=0x%08lX\r\n",
+                stage, ::GetCurrentProcessId(), ::GetCurrentThreadId(), static_cast<unsigned long>(status));
+            if (length <= 0) return;
+            DWORD written = 0;
+            ::WriteFile(File.get(), text, static_cast<DWORD>(length), &written, nullptr);
+            ::FlushFileBuffers(File.get());
+        }
+
+        static std::shared_ptr<DiskThreadStageLog> Open()
+        {
+            wchar_t path[32768]{};
+            auto length = ::GetEnvironmentVariableW(L"NANABOX_TEST_DISK_THREAD_LOG", path, ARRAYSIZE(path));
+            if (!length || length >= ARRAYSIZE(path) || !std::filesystem::path(path).is_absolute()) return {};
+            int count = 0;
+            auto arguments = ::CommandLineToArgvW(::GetCommandLineW(), &count);
+            if (!arguments) return {};
+            auto freeArguments = Mile::ScopeExitTaskHandler([&]() { ::LocalFree(arguments); });
+            if ((count != 4 && count != 5) || std::wstring_view(arguments[1]) != L"--test-quickstart" ||
+                (count == 5 && std::wstring_view(arguments[4]) != L"create-disk") ||
+                !std::filesystem::path(arguments[3]).is_absolute()) return {};
+            std::wstring_view token(arguments[2]);
+            if (token.size() != 32 || std::any_of(token.begin(), token.end(), [](wchar_t character)
+            { return !((character >= L'0' && character <= L'9') || (character >= L'a' && character <= L'f') ||
+                (character >= L'A' && character <= L'F')); })) return {};
+            auto key = std::wstring(L"Software\\NanaBox\\WorkspaceHistoryTests\\") + std::wstring(token);
+            HKEY history = nullptr;
+            if (::RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_QUERY_VALUE, &history) != ERROR_SUCCESS) return {};
+            ::RegCloseKey(history);
+            auto log = std::make_shared<DiskThreadStageLog>();
+            log->File.attach(::CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            if (!log->File) return {};
+            return log;
+        }
+    };
+}
+
 winrt::handle ShowNewVirtualHardDiskDialog(
     _In_ HWND ParentWindowHandle)
 {
+    auto diagnostic = DiskThreadStageLog::Open();
+    if (diagnostic) diagnostic->Record("ThreadQueued");
     return winrt::handle(Mile::CreateThread([=]()
     {
-        winrt::check_hresult(::MileXamlThreadInitialize());
-
-        HWND WindowHandle = ::CreateXamlDialog(ParentWindowHandle);
-        if (!WindowHandle)
+        char const* stage = "ThreadStarted";
+        if (diagnostic) diagnostic->Record(stage);
+        try
         {
-            return;
+            stage = "BeforeInitialize";
+            if (diagnostic) diagnostic->Record(stage);
+            auto initialized = ::MileXamlThreadInitialize();
+            if (diagnostic) diagnostic->Record("AfterInitialize", initialized);
+            winrt::check_hresult(initialized);
+
+            stage = "BeforeCreateXamlDialog";
+            if (diagnostic) diagnostic->Record(stage);
+            HWND WindowHandle = ::CreateXamlDialog(ParentWindowHandle);
+            auto created = WindowHandle ? S_OK : HRESULT_FROM_WIN32(::GetLastError());
+            if (diagnostic) diagnostic->Record("AfterCreateXamlDialog", created);
+            if (!WindowHandle)
+            {
+                return;
+            }
+
+            using InstanceType =
+                winrt::NanaBox::NewVirtualHardDiskPage;
+            using ImplementationType =
+                winrt::NanaBox::implementation::NewVirtualHardDiskPage;
+            stage = "BeforeMakeNewPage";
+            if (diagnostic) diagnostic->Record(stage);
+            InstanceType Window = winrt::make<ImplementationType>(WindowHandle);
+            if (diagnostic) diagnostic->Record("AfterMakeNewPage");
+            stage = "BeforeShowXamlDialog";
+            if (diagnostic) diagnostic->Record(stage);
+            auto shown = ::ShowXamlDialog(
+                WindowHandle,
+                480,
+                400,
+                winrt::get_abi(Window),
+                ParentWindowHandle);
+            if (diagnostic) diagnostic->Record("AfterShowXamlDialog", shown < 0 ? E_FAIL : S_OK);
+
+            // Do not call MileXamlThreadUninitialize instead, because it will cause
+            // second time uninitialization in some Windows releases, which will
+            // lead to a crash.
+            {
+                ::SendMessageW(WindowHandle, WM_CLOSE, 0, 0);
+                if (diagnostic) diagnostic->Record("BeforeTerminateThread");
+                ::TerminateThread(::GetCurrentThread(), 0);
+            }
         }
-
-        using InstanceType =
-            winrt::NanaBox::NewVirtualHardDiskPage;
-        using ImplementationType =
-            winrt::NanaBox::implementation::NewVirtualHardDiskPage;
-        InstanceType Window = winrt::make<ImplementationType>(WindowHandle);
-        ::ShowXamlDialog(
-            WindowHandle,
-            480,
-            400,
-            winrt::get_abi(Window),
-            ParentWindowHandle);
-
-        // Do not call MileXamlThreadUninitialize instead, because it will cause
-        // second time uninitialization in some Windows releases, which will
-        // lead to a crash.
+        catch (...)
         {
-            ::SendMessageW(WindowHandle, WM_CLOSE, 0, 0);
-            ::TerminateThread(::GetCurrentThread(), 0);
+            if (diagnostic) diagnostic->Record(stage, winrt::to_hresult());
+            throw; // Preserve the original failure; this is diagnostic only.
         }
     }));
 }

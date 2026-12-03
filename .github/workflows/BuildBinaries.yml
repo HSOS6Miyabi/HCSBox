@@ -219,6 +219,7 @@ jobs:
       timeout-minutes: 10
       run: |
         $env:NANABOX_XAML_DIAGNOSTIC_LOG = Join-Path "$env:RUNNER_TEMP\NanaBox-UI\Welcome" ('xaml-unhandled-' + [guid]::NewGuid().ToString('N') + '.log')
+        $env:NANABOX_TEST_DISK_THREAD_LOG = Join-Path "$env:RUNNER_TEMP\NanaBox-UI\Welcome" ('disk-thread-stages-' + [guid]::NewGuid().ToString('N') + '.log')
         & .\Tests\QuickStartUI.ps1 -Executable (Join-Path $env:RUNNER_TEMP 'NanaBox-Test\NanaBox.exe') -OutputDirectory "$env:RUNNER_TEMP\NanaBox-UI\Welcome"
     - name: Verify dialog button actions
       if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}

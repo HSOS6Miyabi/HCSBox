@@ -52,6 +52,18 @@ completion only to list the already-compiled reconnect header. The other 32
 production pins remain unchanged. This package supports the next welcome-dialog
 crash investigation; that investigation and real console recovery are not yet
 accepted.
+Native209 compiled successfully (exit 0, 237500 ms): all 19 package entries and
+two changed production inputs matched their recorded hashes. Executable SHA256:
+`4C93F8E1151354870999ED754EEDCA3BEADE17669FE1EFDCAC13592BAE19BCD3`.
+Actual WGC screenshots verified current-leaf selection, the complete confirmation
+and Cancel returning to an idle/enabled manager, without native checkpoint calls.
+The preceding manager/refresh/scroll captures belong to Native208; they are not
+mislabelled as six captures from one build. The single-selection container was
+visibly highlighted and selected even though its SelectedNodes diagnostic vector
+reported zero. Native209 also adds bounded test-only secondary-thread stage logs
+for the still-unexplained CI welcome-dialog exception; that exception is not
+claimed fixed by local dialog success.
+
 ## Integration after Native197
 
 The next source candidate now includes managed Container Credential Guard and

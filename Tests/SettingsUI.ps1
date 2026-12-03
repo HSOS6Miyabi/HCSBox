@@ -530,6 +530,62 @@ function Select-ByName([string]$id,[string]$prefix,[switch]$Optional) {
     if ($Optional) { return $false }
     throw "ComboBox item unavailable: $id / $prefix"
 }
+function Find-UniqueAutomationIdItem([object[]]$items,[string]$controlId,[guid]$resourceGuid) {
+    $prefix = $controlId + '_'
+    $matches = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $items) {
+        $automationId = [string]$item.Current.AutomationId
+        if (-not $automationId.StartsWith($prefix,[StringComparison]::Ordinal)) { continue }
+        $suffix = $automationId.Substring($prefix.Length)
+        $candidate = [guid]::Empty
+        if (-not [guid]::TryParse($suffix,[ref]$candidate) -or $candidate -ne $resourceGuid) { continue }
+        if (-not [string]::Equals($suffix,$candidate.ToString('D'),[StringComparison]::OrdinalIgnoreCase) -and
+            -not [string]::Equals($suffix,$candidate.ToString('B'),[StringComparison]::OrdinalIgnoreCase)) { continue }
+        $matches.Add($item)
+    }
+    if ($matches.Count -gt 1) { throw "Ambiguous resource GUID in $controlId : $($resourceGuid.ToString('D'))" }
+    if ($matches.Count -eq 1) { return $matches[0] }
+    return $null
+}
+function Select-ByGuidSuffix([string]$id,[string]$resourceId,[switch]$Optional) {
+    $guid = [guid]::Empty
+    if (-not [guid]::TryParse($resourceId,[ref]$guid) -or $guid -eq [guid]::Empty) {
+        throw "Resource ID is not a nonzero GUID: $resourceId"
+    }
+    $expectedAutomationId = $id + '_' + $guid.ToString('D')
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    $p = $null
+    $type = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    do {
+        try {
+            $e = Find-Control $id
+            Scroll $e
+            $p = Pattern $e ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+            if ($p.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Expanded) { $p.Expand() }
+            $items = [System.Collections.Generic.List[System.Windows.Automation.AutomationElement]]::new()
+            foreach ($w in $root.FindAll($children,$pidCondition)) {
+                foreach ($item in $w.FindAll($desc,$type)) {
+                    $items.Add($item)
+                }
+            }
+            $item = Find-UniqueAutomationIdItem $items.ToArray() $id $guid
+            if ($null -ne $item) {
+                Scroll $item
+                (Pattern $item ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
+                if ($p.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $p.Collapse() }
+                return $true
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # ComboBox popups can rebuild their virtualized list items during enumeration.
+        }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $until)
+    if ($null -ne $p -and $p.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $p.Collapse() }
+    if ($Optional) { return $false }
+    throw "ComboBox item unavailable or ambiguous: $id / $expectedAutomationId"
+}
 function Confirm-Change([string]$id) {
     Invoke-ModalAction $process.Id $id { Invoke-NativeDialogButton $process.Id 6 }
 }
@@ -2142,7 +2198,7 @@ try {
         Select-Choice 'HcnKindComboBox' 'HcnKindEndpoint'
         Invoke-Control 'HcnList'
         $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnList' -and $v.Items[0].Kind -eq 'Endpoint'}
-        $null = Select-ByName 'HcnResourceComboBox' ('Endpoint [managed] ('+$guidedEndpoint.Id)
+        $null = Select-ByGuidSuffix 'HcnResourceComboBox' $guidedEndpoint.Id
         Confirm-Change 'HcnDelete'
         $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnDelete'}
         Select-Choice 'HcnKindComboBox' 'HcnKindNetwork'

@@ -379,9 +379,18 @@ namespace NanaBox
             {
                 auto state=Weak.lock();if(!state)co_return;
                 auto Ui=winrt::apartment_context();
-                auto Snapshot=[state,Scroll]()
+                std::string Step="open-manager";
+                Controls::TreeViewNode VisualLeaf{nullptr};Controls::TreeViewItem LeafContainer{nullptr};
+                std::vector<std::string> VisitedNodeIds;
+                // Fixed mock-only continuation: recreate Refresh + scroll but
+                // retain already-captured phases 01-03 from the previous package.
+                wchar_t StartAt[32]{};auto StartLength=::GetEnvironmentVariableW(L"NANABOX_TEST_NATIVE_CHECKPOINT_SEQUENCE_START",StartAt,ARRAYSIZE(StartAt));
+                bool AfterScroll=StartLength&&StartLength<ARRAYSIZE(StartAt)&&!::_wcsicmp(StartAt,L"after-scroll");
+                auto Snapshot=[state,Scroll,&Step,&VisualLeaf,&LeafContainer,&VisitedNodeIds]()
                 {return Json{{"Action",state->ActionName()},{"Selected",state->Selected},{"CurrentLeaf",state->CurrentLeaf},
-                    {"SelectedNodeCount",state->Tree.SelectedNodes().Size()},
+                    {"SelectedNodeCount",state->Tree.SelectedNodes().Size()},{"Step",Step},
+                    {"LeafFound",static_cast<bool>(VisualLeaf)},{"LeafContainerRealized",static_cast<bool>(LeafContainer)},
+                    {"LeafContainerSelected",LeafContainer&&LeafContainer.IsSelected()},{"VisitedNodeIds",VisitedNodeIds},
                     {"Busy",state->Busy},{"RunEnabled",state->RunButton.IsEnabled()},
                     {"VerticalOffset",Scroll.VerticalOffset()},{"ScrollableHeight",Scroll.ScrollableHeight()},
                     {"Revision",state->Revision},{"CheckpointCount",state->Catalog.at("Checkpoints").size()}};};
@@ -392,53 +401,71 @@ namespace NanaBox
                         {state->Action.SelectedItem(Item);return;}
                     throw winrt::hresult_error(E_FAIL,L"The fixed visual sequence action is missing.");
                 };
-                winrt::hresult Failure{S_OK};
+                winrt::hresult Failure{S_OK};winrt::hstring FailureMessage;
                 try
                 {
-                    co_await Sequence->Pause(L"01-manager",Snapshot);if(state->Closed)co_return;
-                    SelectAction(L"Refresh");co_await Execute(state);co_await Ui;
-                    co_await Sequence->Pause(L"02-refreshed",Snapshot);if(state->Closed)co_return;
-                    Scroll.UpdateLayout();Scroll.ChangeView(nullptr,Scroll.ScrollableHeight(),nullptr,true);
-                    co_await Sequence->Pause(L"03-scrolled",Snapshot);if(state->Closed)co_return;
-                    Controls::TreeViewNode Leaf{nullptr};std::vector<Controls::TreeViewNode> Nodes;
+                    if(!AfterScroll)co_await Sequence->Pause(L"01-manager",Snapshot);if(state->Closed)co_return;
+                    Step="refresh";SelectAction(L"Refresh");co_await Execute(state);co_await Ui;
+                    if(!AfterScroll)co_await Sequence->Pause(L"02-refreshed",Snapshot);if(state->Closed)co_return;
+                    Step="scroll-end";Scroll.UpdateLayout();Scroll.ChangeView(nullptr,Scroll.ScrollableHeight(),nullptr,true);
+                    if(!AfterScroll)co_await Sequence->Pause(L"03-scrolled",Snapshot);if(state->Closed)co_return;
+                    Step="find-current-leaf";
+                    std::vector<Controls::TreeViewNode> Nodes;
                     for(auto const& Node:state->Tree.RootNodes())Nodes.push_back(Node);
                     for(std::size_t Index=0;Index<Nodes.size();++Index)
                     {
                         auto Node=Nodes[Index];
-                        if(winrt::to_string(winrt::unbox_value<winrt::hstring>(Node.Content().as<Controls::StackPanel>().Tag()))==state->CurrentLeaf)Leaf=Node;
+                        auto Id=winrt::to_string(winrt::unbox_value<winrt::hstring>(Node.Content().as<Controls::StackPanel>().Tag()));
+                        VisitedNodeIds.push_back(Id);if(Id==state->CurrentLeaf)VisualLeaf=Node;
                         for(auto const& Child:Node.Children())Nodes.push_back(Child);
                     }
-                    if(!Leaf)throw winrt::hresult_error(E_FAIL,L"The fixed visual sequence requires the branched current-leaf fixture.");
-                    // UWP ITreeView exposes the mutable SelectedNodes vector;
-                    // SelectedNode and TreeView.SelectionChanged are WinUI APIs.
-                    auto Selection=state->Tree.SelectedNodes();Selection.Clear();Selection.Append(Leaf);
-                    if(Selection.Size()!=1||Selection.GetAt(0)!=Leaf)
-                        throw winrt::hresult_error(E_FAIL,L"The real UWP tree did not select the current leaf.");
-                    state->SelectNode(Leaf);SelectAction(L"DeleteCurrentLeaf");
+                    if(!VisualLeaf)throw winrt::hresult_error(E_FAIL,L"The synthetic current-leaf node was not found in the real tree.");
+                    Step="realize-current-leaf-container";
+                    for(unsigned Wait=0;Wait<100&&!LeafContainer;++Wait)
+                    {
+                        state->Tree.UpdateLayout();LeafContainer=state->Tree.ContainerFromNode(VisualLeaf).try_as<Controls::TreeViewItem>();
+                        if(!LeafContainer){co_await winrt::resume_after(std::chrono::milliseconds(50));co_await Ui;if(state->Closed)co_return;}
+                    }
+                    if(!LeafContainer)throw winrt::hresult_error(E_FAIL,L"The real UWP current-leaf container was not realized.");
+                    Step="select-current-leaf-container";
+                    // In Single mode select the actual ListViewItem-derived
+                    // container, rather than assuming SelectedNodes is writable
+                    // with the same semantics as multi-selection on this OS.
+                    LeafContainer.IsSelected(true);state->Tree.UpdateLayout();
+                    Step="verify-current-leaf-container";
+                    if(!LeafContainer.IsSelected()||state->Tree.NodeFromContainer(LeafContainer)!=VisualLeaf)
+                        throw winrt::hresult_error(E_FAIL,L"The real UWP current-leaf container did not retain selection or identity.");
+                    Step="set-current-leaf-action";state->SelectNode(VisualLeaf);SelectAction(L"DeleteCurrentLeaf");
                     co_await Sequence->Pause(L"04-current-leaf",Snapshot);if(state->Closed)co_return;
-                    auto Pending=Execute(state); // Actual confirmation; never approve.
+                    Step="open-confirmation";auto Pending=Execute(state); // Actual confirmation; never approve.
                     for(unsigned Wait=0;Wait<100&&(!state->Confirmation||!state->Confirmation.Content().as<Xaml::FrameworkElement>().IsLoaded());++Wait)
                     {co_await winrt::resume_after(std::chrono::milliseconds(50));co_await Ui;if(state->Closed)co_return;}
                     if(!state->Confirmation)throw winrt::hresult_error(E_FAIL,L"The real checkpoint confirmation did not open.");
-                    co_await Sequence->Pause(L"05-confirmation",Snapshot);if(state->Closed)co_return;
+                    Step="capture-confirmation";co_await Sequence->Pause(L"05-confirmation",Snapshot);if(state->Closed)co_return;
                     // Known app-owned content: invoke only first (Cancel)
                     // button via its actual automation peer and Click handler.
                     auto Panel=state->Confirmation.Content().as<Controls::StackPanel>();
                     auto Buttons=Panel.Children().GetAt(Panel.Children().Size()-1).as<Controls::StackPanel>();
                     auto Cancel=Buttons.Children().GetAt(0).as<Controls::Button>();
-                    CheckpointVisualSequence::InvokeCancel(Cancel);
+                    Step="invoke-real-cancel";CheckpointVisualSequence::InvokeCancel(Cancel);
                     co_await Pending;co_await Ui;
+                    Step="verify-cancelled-form";
                     if(state->Busy||state->Confirmation||!state->RunButton.IsEnabled())
                         throw winrt::hresult_error(E_FAIL,L"Cancel did not restore the real checkpoint form.");
                     co_await Sequence->Pause(L"06-cancelled",Snapshot);
                     Sequence->Emit(L"complete",Snapshot());
                 }
-                catch(...){Failure=winrt::to_hresult();}
+                catch(winrt::hresult_error const& Error){Failure=Error.code();FailureMessage=Error.message();}
+                catch(std::exception const& Error){Failure=winrt::to_hresult();FailureMessage=winrt::to_hstring(std::string(Error.what()).substr(0,1024));}
+                catch(...){Failure=winrt::to_hresult();FailureMessage=L"Unknown exception in the fixed synthetic visual sequence.";}
                 if(FAILED(Failure))
                 {
                     co_await Ui;
                     if(state->Confirmation)state->Confirmation.Hide();
                     auto Result=Snapshot();Result["HResult"]=static_cast<std::uint32_t>(Failure);
+                    // Test callback is supplied only by the fixed synthetic
+                    // fixture. Bound messages, never dump requests or catalogs.
+                    Result["Message"]=winrt::to_string(std::wstring(FailureMessage.c_str(),FailureMessage.size()).substr(0,2048));
                     Sequence->Emit(L"failed",std::move(Result));
                 }
             };

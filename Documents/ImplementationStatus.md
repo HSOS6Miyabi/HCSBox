@@ -292,6 +292,27 @@ create; retain the native-modify restriction until a supported request contract
 is established. See the [HCSShim route implementation](https://github.com/microsoft/hcsshim/blob/main/hcn/hcnroute.go)
 and [HCN schema](https://learn.microsoft.com/en-us/virtualization/api/hcn/hns_schema).
 
+## Native221 candidate follow-up
+
+The RuntimeService worker monitor now records a generic `LastError` when a worker
+exits nonzero and no more specific control error exists. An MSVC-extracted fake
+fixture passed; this is not a live worker or VM result.
+
+Three compute `Basic` property queries now use the default query form. HostCompute
+event 11001 confirmed that the previous `PropertyTypes` selection was rejected as
+an unknown enum. The edit is based on that native failure evidence and the
+documented default query shape; no post-fix native query/build result is claimed.
+
+The guest GPU profile-v3 shell fixture passed under WSL. It covered managed
+read-only 9p/overlay acceptance, writable and unmanaged-profile rejection,
+idempotent v1/v2 migration, byte-preserving removal, and an unchanged host
+`/etc/profile` hash. This fixture did not install the profile in a production
+guest.
+
+A separate CurrentLeaf run observed Create A/B/C, Delete C and persisted markers.
+Its fixture asserted the wrong parent location, so Restore was not verified.
+Native221 has not yet been built from the current source.
+
 ## Handoff discipline
 
 Keep public documentation neutral. Do not commit private guest configurations,

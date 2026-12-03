@@ -73,9 +73,9 @@ real_profile_before=$(sha256sum /etc/profile | awk '{print $1}')
 # Live 9p compatibility: only the mounted WSL library path is exported and it
 # appears once even when a login profile is sourced repeatedly.
 reset_fixture
-: > "$test_root/etc/profile.d/nanabox-gpu.sh"
+printf '# Managed by NanaBox GuestTool\n' > "$test_root/etc/profile.d/nanabox-gpu.sh"
 chmod 0644 "$test_root/etc/profile.d/nanabox-gpu.sh"
-printf 'none /usr/lib/wsl/lib 9p rw 0 0\n' > "$test_root/proc/mounts"
+printf 'none /usr/lib/wsl/lib 9p ro 0 0\n' > "$test_root/proc/mounts"
 nanabox_gpu_compat_block profile > "$test_root/etc/profile"
 PATH=/usr/bin; LD_LIBRARY_PATH=; LIBRARY_PATH=; export PATH LD_LIBRARY_PATH LIBRARY_PATH
 . "$test_root/etc/profile"
@@ -86,6 +86,44 @@ assert_eq "$(printf '%s' "$PATH" | awk -F: '{n=0;for(i=1;i<=NF;i++)if($i=="/usr/
 assert_eq "$(printf '%s' "$LD_LIBRARY_PATH" | awk -F: '{n=0;for(i=1;i<=NF;i++)if($i=="/usr/lib/wsl/lib")n++;print n}')" 1 'live loader duplication'
 ok 'live Plan9 environment and repeated login'
 
+
+# Managed read-only mount policy: v3 accepts only exactly one RO 9p/overlay
+# mount at the WSL library path and a root-owned managed profile marker.
+for mount_type in 9p overlay; do
+    reset_fixture
+    printf '# Managed by NanaBox GuestTool\n' > "$test_root/etc/profile.d/nanabox-gpu.sh"
+    chmod 0644 "$test_root/etc/profile.d/nanabox-gpu.sh"
+    printf 'none /usr/lib/wsl/lib %s ro 0 0\n' "$mount_type" > "$test_root/proc/mounts"
+    nanabox_gpu_compat_block profile > "$test_root/etc/profile"
+    PATH=/usr/bin; LD_LIBRARY_PATH=; LIBRARY_PATH=; export PATH LD_LIBRARY_PATH LIBRARY_PATH
+    . "$test_root/etc/profile"
+    case ":$PATH:" in *:/usr/lib/wsl/lib:*) ;; *) fail "managed RO $mount_type PATH export missing" ;; esac
+    case ":$LD_LIBRARY_PATH:" in *:/usr/lib/wsl/lib:*) ;; *) fail "managed RO $mount_type loader export missing" ;; esac
+done
+ok 'managed RO 9p and overlay accepted'
+
+for mount_line in \
+    'none /usr/lib/wsl/lib 9p rw 0 0' \
+    'none /usr/lib/wsl/lib overlay rw 0 0'; do
+    reset_fixture
+    printf '# Managed by NanaBox GuestTool\n' > "$test_root/etc/profile.d/nanabox-gpu.sh"
+    chmod 0644 "$test_root/etc/profile.d/nanabox-gpu.sh"
+    printf '%s\n' "$mount_line" > "$test_root/proc/mounts"
+    nanabox_gpu_compat_block profile > "$test_root/etc/profile"
+    PATH=/usr/bin; LD_LIBRARY_PATH=; LIBRARY_PATH=; export PATH LD_LIBRARY_PATH LIBRARY_PATH
+    . "$test_root/etc/profile"
+    assert_eq "$PATH" /usr/bin 'writable GPU mount changed PATH'
+    assert_eq "$LD_LIBRARY_PATH" '' 'writable GPU mount changed loader path'
+done
+reset_fixture
+printf '# Foreign profile\n' > "$test_root/etc/profile.d/nanabox-gpu.sh"
+chmod 0644 "$test_root/etc/profile.d/nanabox-gpu.sh"
+printf 'none /usr/lib/wsl/lib 9p ro 0 0\n' > "$test_root/proc/mounts"
+nanabox_gpu_compat_block profile > "$test_root/etc/profile"
+PATH=/usr/bin; LD_LIBRARY_PATH=; LIBRARY_PATH=; export PATH LD_LIBRARY_PATH LIBRARY_PATH
+. "$test_root/etc/profile"
+assert_eq "$LD_LIBRARY_PATH" '' 'unmanaged profile marker enabled live GPU path'
+ok 'writable mounts and unmanaged profile rejected'
 # The offline config contains bounded directory data, never executable shell.
 reset_fixture
 package_id=0123456789abcdef0123456789abcdef
@@ -111,19 +149,32 @@ nanabox_gpu_compat_enable
 cp "$test_root/etc/profile" "$test_root/tmp/once"
 nanabox_gpu_compat_enable
 cmp -s "$test_root/tmp/once" "$test_root/etc/profile" || fail 'enable was not idempotent'
-grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v2' "$test_root/etc/profile" || fail 'v2 block missing'
+grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v3' "$test_root/etc/profile" || fail 'v3 block missing'
 grep -Fqx 'before' "$test_root/etc/profile" && grep -Fqx 'after' "$test_root/etc/profile" || fail 'surrounding content lost'
 reset_fixture
 printf 'before\n' > "$test_root/etc/profile"
 nanabox_gpu_compat_block profile-v1 >> "$test_root/etc/profile"
 printf 'after\n' >> "$test_root/etc/profile"
 nanabox_gpu_compat_file "$test_root/etc/profile" profile true
-grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v2' "$test_root/etc/profile" || fail 'v1 was not migrated'
+grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v3' "$test_root/etc/profile" || fail 'v1 was not migrated to v3'
 ! grep -Fq 'compatibility v1' "$test_root/etc/profile" || fail 'v1 marker remains after migration'
 nanabox_gpu_compat_file "$test_root/etc/profile" profile false
 grep -Fqx before "$test_root/etc/profile" && grep -Fqx after "$test_root/etc/profile" || fail 'disable removed surrounding text'
 ! grep -Fq 'NanaBox GuestTool GPU profile compatibility' "$test_root/etc/profile" || fail 'disable left owned block'
+printf 'before\nafter\n' > "$test_root/tmp/expected-v1-surrounding"
+cmp -s "$test_root/tmp/expected-v1-surrounding" "$test_root/etc/profile" || fail 'v1 migration/uninstall changed surrounding bytes'
 ok 'idempotent install, exact v1 migration, and owned removal'
+reset_fixture
+printf 'before\n' > "$test_root/etc/profile"
+nanabox_gpu_compat_block profile-v2 >> "$test_root/etc/profile"
+printf 'after\n' >> "$test_root/etc/profile"
+nanabox_gpu_compat_file "$test_root/etc/profile" profile true
+grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v3' "$test_root/etc/profile" || fail 'v2 was not migrated to v3'
+! grep -Fq 'compatibility v2' "$test_root/etc/profile" || fail 'v2 marker remains after migration'
+nanabox_gpu_compat_file "$test_root/etc/profile" profile false
+printf 'before\nafter\n' > "$test_root/tmp/expected-v2-surrounding"
+cmp -s "$test_root/tmp/expected-v2-surrounding" "$test_root/etc/profile" || fail 'v2 migration/uninstall changed surrounding bytes'
+ok 'exact v2 migration to v3 and uninstall byte preservation'
 
 # Reject edited, duplicate/mixed, unknown-version, and dangerous offline data.
 reset_fixture
@@ -148,7 +199,7 @@ reset_fixture
 package_id=0123456789abcdef0123456789abcdef
 other_id=abcdef0123456789abcdef0123456789
 config="$test_root/etc/ld.so.conf.d/90-nanabox-gpu-package.conf"
-: > "$test_root/etc/profile.d/nanabox-gpu.sh"; chmod 0644 "$test_root/etc/profile.d/nanabox-gpu.sh"
+printf '# Managed by NanaBox GuestTool\n' > "$test_root/etc/profile.d/nanabox-gpu.sh"; chmod 0644 "$test_root/etc/profile.d/nanabox-gpu.sh"
 printf '# Managed by NanaBox GPU Deployment v1\n/var/lib/nanabox-gpu/packages/%s/linux/lib\n/var/lib/nanabox-gpu/packages/%s/linux/lib\n' "$package_id" "$other_id" > "$config"
 chmod 0644 "$config"
 nanabox_gpu_compat_block profile > "$test_root/etc/profile"

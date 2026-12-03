@@ -14,7 +14,7 @@ fi
 # END NanaBox GuestTool GPU profile compatibility v1
 NANABOX_PROFILE
         ;;
-    profile) cat <<'NANABOX_PROFILE'
+    profile-v2) cat <<'NANABOX_PROFILE'
 # BEGIN NanaBox GuestTool GPU profile compatibility v2
 if [ -r /etc/profile.d/nanabox-gpu.sh ] && awk '$2=="/usr/lib/wsl/lib" && $3=="9p" {found=1} END {exit !found}' /proc/mounts; then
     case ":${PATH-}:" in *:/usr/lib/wsl/lib:*) ;; *) export PATH="/usr/lib/wsl/lib${PATH:+:$PATH}" ;; esac
@@ -47,6 +47,47 @@ elif [ -f /etc/ld.so.conf.d/90-nanabox-gpu-package.conf ] && [ ! -L /etc/ld.so.c
     fi
 fi
 # END NanaBox GuestTool GPU profile compatibility v2
+NANABOX_PROFILE
+        ;;
+    profile|profile-v3) cat <<'NANABOX_PROFILE'
+# BEGIN NanaBox GuestTool GPU profile compatibility v3
+if [ -f /etc/profile.d/nanabox-gpu.sh ] && [ ! -L /etc/profile.d/nanabox-gpu.sh ] &&
+   stat -c '%u:%a' /etc/profile.d/nanabox-gpu.sh 2>/dev/null | grep -Eq '^0:[0-7]{1,2}[0145][0145]$' &&
+   head -n 1 /etc/profile.d/nanabox-gpu.sh | grep -Fqx '# Managed by NanaBox GuestTool' &&
+   awk '$2=="/usr/lib/wsl/lib" {
+       count++
+       if (($3=="9p" || $3=="overlay") && ("," $4 ",") ~ /,ro,/) found=1
+   } END {exit !(count==1 && found)}' /proc/mounts; then
+    case ":${PATH-}:" in *:/usr/lib/wsl/lib:*) ;; *) export PATH="/usr/lib/wsl/lib${PATH:+:$PATH}" ;; esac
+    case ":${LD_LIBRARY_PATH-}:" in *:/usr/lib/wsl/lib:*) ;; *) export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;; esac
+    case ":${LIBRARY_PATH-}:" in *:/usr/lib/wsl/lib:*) ;; *) export LIBRARY_PATH="/usr/lib/wsl/lib${LIBRARY_PATH:+:$LIBRARY_PATH}" ;; esac
+elif [ -f /etc/ld.so.conf.d/90-nanabox-gpu-package.conf ] && [ ! -L /etc/ld.so.conf.d/90-nanabox-gpu-package.conf ]; then
+    # Parse bounded directory data. Never source an installed package profile.
+    if stat -c '%u:%a' /etc/ld.so.conf.d/90-nanabox-gpu-package.conf 2>/dev/null |
+       grep -Eq '^0:[0-7]{1,2}[0145][0145]$'; then
+        nanabox_gpu_dirs=$(awk '
+            NR==1 {if ($0!="# Managed by NanaBox GPU Deployment v1") exit 1; next}
+            NR>513 || length($0)>4096 {exit 1}
+            {
+                if ($0 !~ /^\/var\/lib\/nanabox-gpu\/packages\/[a-f0-9]+\/linux\/[A-Za-z0-9\/._+@-]+$/ ||
+                    $0 ~ /\/\.\.?\/|\/\// || $0 ~ /\/\.\.?$/) exit 1
+                split($0, parts, "/")
+                if (length(parts[6])!=32 || (id!="" && id!=parts[6])) exit 1
+                id=parts[6]; value=value (value=="" ? "" : ":") $0
+            }
+            END {if (NR<2 || NR>513 || id=="") exit 1; print value}
+        ' /etc/ld.so.conf.d/90-nanabox-gpu-package.conf) && {
+            case ":${LD_LIBRARY_PATH-}:" in *:"$nanabox_gpu_dirs":*) ;; *) export LD_LIBRARY_PATH="$nanabox_gpu_dirs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;; esac
+            case ":${LIBRARY_PATH-}:" in *:"$nanabox_gpu_dirs":*) ;; *) export LIBRARY_PATH="$nanabox_gpu_dirs${LIBRARY_PATH:+:$LIBRARY_PATH}" ;; esac
+            nanabox_gpu_bin=${nanabox_gpu_dirs%%/linux/*}/linux/bin
+            if [ -d "$nanabox_gpu_bin" ]; then
+                case ":${PATH-}:" in *:"$nanabox_gpu_bin":*) ;; *) export PATH="$nanabox_gpu_bin${PATH:+:$PATH}" ;; esac
+            fi
+        }
+        unset nanabox_gpu_dirs nanabox_gpu_bin
+    fi
+fi
+# END NanaBox GuestTool GPU profile compatibility v3
 NANABOX_PROFILE
         ;;
     loader) cat <<'NANABOX_LOADER'
@@ -84,7 +125,9 @@ nanabox_gpu_compat_file() (
         [ "$ng_markers" = 0 ] || [ "$ng_markers" = 2 ] || { echo 'Ambiguous GPU profile compatibility versions; configuration retained.' >&2; exit 1; }
         if grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v1' "$ng_file"; then
             nanabox_gpu_compat_block profile-v1 > "$ng_expected"
-        elif [ "$ng_markers" != 0 ] && ! grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v2' "$ng_file"; then
+        elif grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v2' "$ng_file"; then
+            nanabox_gpu_compat_block profile-v2 > "$ng_expected"
+        elif [ "$ng_markers" != 0 ] && ! grep -Fqx '# BEGIN NanaBox GuestTool GPU profile compatibility v3' "$ng_file"; then
             echo 'Unknown GPU profile compatibility version; configuration retained.' >&2; exit 1
         fi
     fi

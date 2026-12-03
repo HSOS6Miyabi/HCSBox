@@ -112,7 +112,7 @@ public:
 private:
     Json BasicNative()const
     {
-        auto basic=Json::parse(winrt::to_string(Vm->GetProperties(L"{\"PropertyTypes\":[\"Basic\"]}")));
+        auto basic=Json::parse(winrt::to_string(Vm->GetProperties(L"{}")));
         if(basic.at("Id")!=Kernel||basic.at("Owner")!=Exact.at("Owner")||
             basic.at("SystemType")!="VirtualMachine")throw winrt::hresult_access_denied();
         return basic;

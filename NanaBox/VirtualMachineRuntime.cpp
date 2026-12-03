@@ -86,7 +86,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         m_VirtualMachine->SystemExited.add([Exited=std::move(Exited),generation](winrt::hstring const&){if(Exited)Exited(generation);});
         // Retain the exact native owner even on an uncertain Start/Publish.
         // Never retry in this runtime generation or release owned asset pins.
-        auto basic=nlohmann::json::parse(winrt::to_string(m_VirtualMachine->GetProperties(L"{\"PropertyTypes\":[\"Basic\"]}")));
+        auto basic=nlohmann::json::parse(winrt::to_string(m_VirtualMachine->GetProperties()));
         m_VirtualMachineGuid=CanonicalNativeCheckpointId(basic.at("RuntimeId").get<std::string>());
         m_OwnsVmResources=true;m_VirtualMachineRunning=true;m_PowerTransitionPending=true;
         m_Presence.Publish(m_ConfigurationFilePath,m_Configuration.Name,m_VirtualMachineGuid,"Starting");

@@ -32,7 +32,7 @@ public:
 inline nlohmann::json Basic(HCS_SYSTEM system)
 {
     HcsWorkflows::Operation operation;
-    winrt::check_hresult(::HcsGetComputeSystemProperties(system,operation.get(),L"{\"PropertyTypes\":[\"Basic\"]}"));
+    winrt::check_hresult(::HcsGetComputeSystemProperties(system,operation.get(),nullptr));
     operation.MarkSubmitted();HcsWorkflows::Document result;
     winrt::check_hresult(operation.Wait(10000,result));return result.Parse();
 }

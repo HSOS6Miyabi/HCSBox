@@ -892,8 +892,19 @@ namespace
                 }
                 if (Found != Workers.end() && !Alive(Found->second))
                 {
-                    DWORD Exit = 0; ::GetExitCodeProcess(Found->second.Process.get(), &Exit);
-                    State.Store.Patch(Id, [&](Json& Vm) { Vm["ProcessId"] = 0; Vm["Phase"] = "Stopped"; Vm["ExitCode"] = Exit; Vm["WasRunning"] = false; });
+                    DWORD Exit = 0; auto ExitKnown = ::GetExitCodeProcess(Found->second.Process.get(), &Exit);
+                    State.Store.Patch(Id, [&](Json& Vm)
+                    {
+                        Vm["ProcessId"] = 0; Vm["Phase"] = "Stopped"; Vm["ExitCode"] = Exit; Vm["WasRunning"] = false;
+                        // Publish a verified failure without parsing arbitrary worker output.
+                        // Keep a more specific control error if one was already recorded.
+                        if (ExitKnown && Exit != 0 && Vm.value("LastError", std::string()).empty())
+                        {
+                            char Message[128]{};
+                            ::sprintf_s(Message, "The virtual machine runtime exited with code 0x%08lX. Inspect its worker log for details.", Exit);
+                            Vm["LastError"] = Message;
+                        }
+                    });
                     Workers.erase(Found); Found = Workers.end();
                 }
                 if (Found != Workers.end()) Found->second.Profile["Policy"] = Profile.at("Policy");

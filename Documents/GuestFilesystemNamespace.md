@@ -76,13 +76,16 @@ NetworkProvider registry records and provider order. Existing unrelated entries
 are retained. Before publication, the installer queries `WNetGetProviderNameW`
 for a locally loaded provider claiming the selected type. A different provider
 or unexpected query failure is refused. An existing NanaBox provider is accepted
-only when its protected ownership marker, binary path and recorded type match.
+only when its protected ownership marker, provider name and recorded type match.
 This check cannot establish global type allocation or find every unloaded
 provider. Older NanaBox registrations without the type witness must be removed
 with `UninstallProvider` before reinstalling.
-Updating a loaded DLL requires unregistering, signing out and
-replacing the old binary through a reviewed installation step. Explorer refresh
-requires signing out and back in. No host adapter, virtual switch, bridge, IP
+An update with the same provider identity installs a new content-addressed DLL
+and changes the registered path without overwriting the loaded binary. New
+client processes load the new version; an existing Explorer process may keep
+using the previous version until it restarts or the user signs out. Changing the
+provider name or network type still requires uninstalling the old registration.
+No host adapter, virtual switch, bridge, IP
 address, route, network service logon or credential is modified.
 
 ## Protected profile publication

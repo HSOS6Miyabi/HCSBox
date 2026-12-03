@@ -486,8 +486,10 @@ if ($typeResult -eq 0) {
     Require-Owned $service
     Require-Owned $providerKey
     $existingProvider = Get-ItemProperty -LiteralPath $providerKey
-    if ($existingProvider.ProviderPath -ine (Join-Path $installRoot $package.Name) -or
-        $existingProvider.NanaBoxNetworkType -ne [uint32]$package.NetworkType) {
+    # A new content-addressed binary is a version update, not a different
+    # provider identity. Existing processes may retain the old DLL while new
+    # processes load the new registration; no loaded file is overwritten.
+    if ($existingProvider.NanaBoxNetworkType -ne [uint32]$package.NetworkType) {
         throw 'The loaded network type does not match this owned provider registration.'
     }
 } elseif ($typeResult -ne 1222) { # ERROR_NO_NETWORK: no provider for this type.
@@ -501,8 +503,7 @@ if (Test-Path -LiteralPath $providerKey) {
     Require-Owned $providerKey
     if (-not (Test-Path -LiteralPath $service)) { throw 'A provider child without its owned service cannot be replaced.' }
     $registered = Get-ItemProperty -LiteralPath $providerKey
-    if ($registered.ProviderPath -ine (Join-Path $installRoot $package.Name) -or
-        $registered.NanaBoxNetworkType -ne [uint32]$package.NetworkType -or
+    if ($registered.NanaBoxNetworkType -ne [uint32]$package.NetworkType -or
         $registered.Name -cne 'NanaBox Guest Files') {
         throw 'Unregister the existing owned provider before changing its identity.'
     }

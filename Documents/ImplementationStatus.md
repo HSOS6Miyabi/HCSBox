@@ -356,6 +356,23 @@ extractor now recognizes both `PS` and `NBVMNIC` raw-string delimiters.
 
 ## Handoff discipline
 
+### Namespace provider version updates
+
+The provider installer now accepts a new content-addressed DLL version for the
+same owned provider name and network type. Previously it compared the old path
+with the new version's hash directory and rejected normal upgrades. Each version
+keeps its own immutable file; fresh client processes can load the new version
+without requiring host sign-out. Normal registration and UNC readback with this
+script change are pending.
+
+### Normal runtime lifecycle acceptance
+
+An isolated guest completed a configured `Shutdown` stop with exit code 0,
+runtime phase `Stopped`, worker PID 0 and no pending action. Its runtime service
+then completed the normal Native227 upgrade successfully. This verifies the
+graceful stop and service upgrade paths for that guest; subsequent restart and
+deployment of the GPU library-union fix are still being checked.
+
 ### Read-only GPU library union
 
 The native library-union builder now opens its lower directories without following

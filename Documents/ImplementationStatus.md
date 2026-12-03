@@ -311,7 +311,19 @@ guest.
 
 A separate CurrentLeaf run observed Create A/B/C, Delete C and persisted markers.
 Its fixture asserted the wrong parent location, so Restore was not verified.
-Native221 has not yet been built from the current source.
+Native221 completed from source base `56dfba1` with exit code 0 in 463,442 ms.
+Its package manifest had 22 entries with no failures, including the OCI helper;
+all 614 production input pins matched. The build tlog confirms `HostCompute.cpp`
+and `RuntimeService.cpp` were recompiled. `NanaBox.exe` SHA256 was
+`1614FA385B4AEC540ADE2859C735140B0F10F7B6610D8593CE48CFADE69E2836`. This is a
+native package build result, not live guest, GPU, or checkpoint restore acceptance.
+
+The NativeAppend Go tests passed on Windows and Ubuntu/WSL2. Its Windows native
+callback fixture passed against a temporary loopback guest-filesystem server;
+this was not a mounted volume or live guest. The existing GuestFilesystem
+workflow already runs `go test ./...`; the WinFsp workflow now includes and runs
+the public callback fixture. The Linux guest package workflow now triggers on
+the profile compatibility script so its CI artifact can be refreshed.
 
 ## Handoff discipline
 

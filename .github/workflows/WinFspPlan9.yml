@@ -23,6 +23,8 @@ on:
       - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.cpp'
       - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.py'
       - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.ps1'
+      - 'Tests/WinFspPlan9NativeAppendCallbacks.Tests.cpp'
+      - 'Tests/WinFspPlan9NativeAppendCallbacks.Tests.ps1'
       - 'Tests/WinFspLauncherTests.cpp'
       - 'Tests/WinFspLauncherFake.cpp'
       - 'Tests/WinFspLauncherTests.ps1'
@@ -50,6 +52,8 @@ on:
       - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.cpp'
       - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.py'
       - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.ps1'
+      - 'Tests/WinFspPlan9NativeAppendCallbacks.Tests.cpp'
+      - 'Tests/WinFspPlan9NativeAppendCallbacks.Tests.ps1'
       - 'Tests/WinFspLauncherTests.cpp'
       - 'Tests/WinFspLauncherTests.ps1'
       - 'Tests/WinFspLauncherFake.cpp'
@@ -84,6 +88,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $readonlyOutput = Join-Path $env:RUNNER_TEMP 'WinFspPlan9NativeReadOnlyCallbacks'
           .\Tests\WinFspPlan9NativeReadOnlyCallbacks.Tests.ps1 -OutputDirectory $readonlyOutput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $appendOutput = Join-Path $env:RUNNER_TEMP 'WinFspPlan9NativeAppendCallbacks'
+          .\Tests\WinFspPlan9NativeAppendCallbacks.Tests.ps1 -OutputDirectory $appendOutput
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test native Windows 9P filesystem
         shell: pwsh

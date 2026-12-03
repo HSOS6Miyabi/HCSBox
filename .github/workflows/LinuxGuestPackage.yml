@@ -15,6 +15,7 @@ on:
       - 'GuestTool/GpuDeploymentManifest.h'
       - 'GuestTool/GpuGuestEnvironment.h'
       - 'GuestTool/GpuEnvironmentLock.h'
+      - 'GuestTool/GuestGpuEnvironmentCompatibility.sh'
       - 'GuestTool/GuestLinuxGpuPackage.h'
       - 'GuestTool/GuestLinuxGpuProjection.inl'
       - 'GuestTool/GuestGpuReferenceCensus.h'
@@ -43,6 +44,9 @@ on:
       - 'Tests/GuestLinuxRandom.Tests.sh'
       - 'License.md'
       - '.github/workflows/LinuxGuestPackage.yml'
+  pull_request:
+    paths:
+      - 'GuestTool/GuestGpuEnvironmentCompatibility.sh'
 permissions:
   contents: read
 jobs:

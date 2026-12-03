@@ -159,13 +159,22 @@ namespace NanaBox::RuntimeControlDetail
         bool Pci = Command == "VirtualPci";
         if (!Network && !Checkpoint && !Process && !Clone && !Migration && !Crash && !Wer && !Pci && Command != "Status" && Command != "Pause" && Command != "Resume" &&
             Command != "Shutdown" && Command != "Restart" && Command != "ForcePowerOff" &&
-            Command != "ForceRestart" && Command != "Save" && Command != "Reload")
+            Command != "ForceRestart" && Command != "Save" && Command != "Reload" && Command != "SaveConfigurationAndReload")
             throw winrt::hresult_invalid_argument(L"Unknown runtime operation.");
         for (auto It = Request.begin(); It != Request.end(); ++It)
             if (It.key() != "Version" && It.key() != "Command" && It.key() != "ExpectedInstance" &&
+                !((Command == "Reload" || Command == "SaveConfigurationAndReload") && It.key() == "ExpectedConfigurationContent") &&
+                !(Command == "SaveConfigurationAndReload" && It.key() == "DesiredConfiguration") &&
                 !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process||Clone||Migration||Crash||Wer||Pci) && It.key() == "Request"))
                 throw winrt::hresult_invalid_argument(L"Unexpected runtime control argument.");
         if (Request.contains("ExpectedInstance")) ValidateInstance(Request.at("ExpectedInstance"));
+        if (Request.contains("ExpectedConfigurationContent") &&
+            (!Request.at("ExpectedConfigurationContent").is_string() || !Request.contains("ExpectedInstance")))
+            throw winrt::hresult_invalid_argument(L"A revision-fenced reload requires configuration bytes and the exact runtime instance.");
+        if(Command == "SaveConfigurationAndReload" &&
+            (!Request.contains("ExpectedInstance") || !Request.contains("ExpectedConfigurationContent") ||
+             !Request.at("ExpectedConfigurationContent").is_string() || !Request.at("DesiredConfiguration").is_object()))
+            throw winrt::hresult_invalid_argument(L"Saving live settings requires the selected instance, exact previous bytes and a configuration object.");
         if(Pci)
         {
             if(!Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument(L"Virtual PCI requires the exact runtime owner instance.");

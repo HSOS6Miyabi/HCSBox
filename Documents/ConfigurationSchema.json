@@ -194,6 +194,12 @@
               "type": "boolean",
               "description": "Set it true if you want to enable readonly Plan 9 and Virtual SMB shares for several GPU-PV (paravirtualization) related folders from the Host OS. You cannot suspend the virtual machine properly if this option is enabled. All these shares are transported with Hyper-V Socket. Available starting with NanaBox 1.2. Read NanaBox Configuration File Reference for more information."
             },
+            "LiveShareSource": {
+              "type": "string",
+              "enum": [ "Auto", "InstalledWSL", "InboxWSL" ],
+              "default": "Auto",
+              "description": "Selects the trusted read-only Linux GPU bridge library share. Auto prefers complete installed WSL, then inbox WSL. Explicit selections fail if unavailable. Requires EnableHostDriverStore; does not enable file exchange."
+            },
             "SelectedDevices": {
               "type": "array",
               "description": "The string or object array of selected GPUs used for virtual machine. Set as the object with \"DeviceInterface\" and \"PartitionId\" for the specific GPU instance if you want to use GPU-P (partitioning) mode, or set as the string which contains \"DeviceInterface\" for using GPU-PV (paravirtualization) mode. Only valid in \"List\" GPU paravirtualization assignment mode. Reference: https://docs.microsoft.com/en-us/windows/win32/hyperv_v2/msvm-partitionablegpu",

@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "RuntimeBuildIdentity.h"
 #include "RuntimePresence.h"
 #include "RuntimeControl.h"
 #include "QuickStartPage.h"
@@ -428,6 +429,7 @@ namespace winrt::NanaBox::implementation
                         entry.Name = winrt::to_hstring(runtime.at("Name").get<std::string>()).c_str();
                         entry.Exists = ::GetFileAttributesW(entry.Path.c_str()) != INVALID_FILE_ATTRIBUTES;
                         entry.RuntimeState = runtime.at("State").get<std::string>();
+                        entry.RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(runtime.value("RuntimeBuildIdentity", nlohmann::json(nullptr)));
                         try
                         {
                             auto configuration = ::NanaBox::DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(entry.Path));
@@ -440,7 +442,8 @@ namespace winrt::NanaBox::implementation
                         catch (...) {}
                         Records.insert(Records.begin(), std::move(entry));
                     }
-                    else found->RuntimeState = runtime.at("State").get<std::string>();
+                    else { found->RuntimeState = runtime.at("State").get<std::string>();
+                        found->RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(runtime.value("RuntimeBuildIdentity", nlohmann::json(nullptr))); }
                 }
                 auto inventory = ::NanaBox::DiscoverRuntimeServiceMachines();
                 ManagedUnavailable = ManagedUnavailable || !inventory.at("UnavailableServices").empty();
@@ -454,6 +457,7 @@ namespace winrt::NanaBox::implementation
                     entry.ServiceRoot = winrt::to_hstring(machine.at("Root").get<std::string>()).c_str();
                     entry.Name = winrt::to_hstring(machine.at("Name").get<std::string>()).c_str();
                     entry.RuntimeState = machine.at("State").get<std::string>();
+                    entry.RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(machine.value("RuntimeBuildIdentity", nlohmann::json(nullptr)));
                     entry.StartPolicy = machine.at("Policy").value("StartAction", std::string("Nothing"));
                     auto source = winrt::to_hstring(machine.at("SourcePath").get<std::string>());
                     entry.SourcePath = source.c_str();
@@ -492,6 +496,7 @@ namespace winrt::NanaBox::implementation
                             { return !record.Managed && (::NanaBox::WorkspaceHistory::SamePath(record.Path, entry.SourcePath) ||
                                 ::NanaBox::WorkspaceHistory::SamePath(record.Path, entry.Path)); });
                             entry.RuntimeState = "Unknown";
+                            entry.RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(nullptr);
                             Records.push_back(std::move(entry));
                         }
                     }
@@ -721,6 +726,7 @@ namespace winrt::NanaBox::implementation
                 Description += L"  •  " + std::to_wstring(Entry.Memory) + L" " + ::WelcomeText(L"WorkspaceMemory").c_str();
             }
             else Description = ::WelcomeText(Entry.Exists ? L"WorkspaceInvalid" : L"WorkspaceMissing").c_str();
+            if (!Entry.RuntimeBuildDiagnostic.empty()) Description += L"  ·  " + Entry.RuntimeBuildDiagnostic;
             if (Entry.Managed || !Entry.RuntimeState.empty())
             {
                 auto key = Entry.RuntimeState == "Running" ? L"WorkspaceRunning" : Entry.RuntimeState == "Paused" ? L"WorkspacePaused" :

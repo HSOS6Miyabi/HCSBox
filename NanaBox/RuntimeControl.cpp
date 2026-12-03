@@ -1,5 +1,7 @@
 ﻿#include "pch.h"
+#include "RuntimeBuildIdentity.h"
 #include "RuntimeControl.h"
+#include "RuntimeErrorDetail.h"
 #include "RuntimeControlProtocol.h"
 #include "VirtualMachineRuntime.h"
 #include "Utils.h"
@@ -19,9 +21,9 @@ namespace
     using namespace NanaBox::RuntimeControlDetail;
     Json ErrorResponse()
     {
-        auto Error = Mile::WinRT::ToHResultError();
-        return {{"Version", 1}, {"Success", false}, {"HResult", static_cast<std::uint32_t>(Error.code())},
-            {"Message", winrt::to_string(Error.message())}};
+        auto Response = NanaBox::RuntimeErrors::CurrentResponse();
+        Response["Version"] = 1;
+        return Response;
     }
 
     struct ExitNotification
@@ -95,7 +97,8 @@ namespace
                 {
                     auto Request = ReadMessage(Pipe.get(), ::GetTickCount64() + 5000);
                     ValidateRequest(Request);
-                    Response = Dispatch(Request);
+                    try { Response = Dispatch(Request); }
+                    catch (...) { NanaBox::RuntimeErrors::Rethrow(Request.at("Command").get<std::string>().c_str(), "dispatch"); }
                     Response["Version"] = 1;
                     if(!Response.contains("Success"))Response["Success"] = true;
                 }
@@ -215,10 +218,17 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                     {"ProcessCreationTime",CreationTime(::GetCurrentProcess())},{"Generation",Runtime.Generation()}};
                 return result;
             }
+            if (Command == "SaveConfigurationAndReload")
+            {
+                if(Restarting)throw winrt::hresult_error(E_PENDING,L"Finish the pending restart before saving live settings.");
+                auto result=Runtime.SaveConfigurationAndReload(Request.at("ExpectedConfigurationContent").get_ref<std::string const&>(),Request.at("DesiredConfiguration"));
+                result["Instance"]=Identity;return result;
+            }
             if (Command == "Pause") Runtime.SetPaused(true);
             else if (Command == "Resume") Runtime.SetPaused(false);
             else if (Command == "Save") { Runtime.SaveAndStop(); Restarting = false; }
-            else if (Command == "Reload") Runtime.ReloadConfiguration();
+            else if (Command == "Reload") Runtime.ReloadConfiguration(Request.contains("ExpectedConfigurationContent") ?
+                &Request.at("ExpectedConfigurationContent").get_ref<std::string const&>() : nullptr);
             else if (Command == "Shutdown" || Command == "Restart")
             {
                 if (!(Command == "Shutdown" && Runtime.IsPowerTransitionPending())) Runtime.RequestShutdown();
@@ -254,6 +264,7 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             return Json{{"State", !Runtime.IsRunning() ? "Stopped" : Runtime.HasHcsTemplateTransition() ? "TemplateTransition" : Runtime.IsPowerTransitionPending() ? "Stopping" : Runtime.IsPaused() ? "Paused" : "Running"},
                 {"Name", Runtime.Configuration().Name}, {"HcsIdentity",Runtime.Configuration().HcsIdentity.Describe()}, {"KernelId",Runtime.Configuration().HcsIdentity.KernelName(Runtime.Configuration().Name)}, {"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()},
+                {"RuntimeBuildIdentity", NanaBox::RuntimeBuild::Current()},
                 {"ActiveHcsSchemaMinor", Runtime.ActiveHcsSchemaMinor()},
                 {"NetworkAdmissionSchemaMinor", Runtime.NetworkAdmissionSchemaMinor()},
                 {"SupportsNetworkEndpointIdentity", true},

@@ -110,6 +110,7 @@
     <ClInclude Include="WorkspaceCatalog.h" />
     <ClInclude Include="ScsiTopology.h" />
     <ClInclude Include="NetworkPortSettings.h" />
+    <ClInclude Include="VmmsNicState.h" />
     <ClInclude Include="ScsiReconciliation.h" />
     <ClInclude Include="RuntimeControl.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="RuntimeControlProtocol.h"><Filter>HostCompute</Filter></ClInclude>
@@ -344,6 +345,13 @@
     <ClInclude Include="HcsProcessManagerView.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestLinuxLifecycleView.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestLinuxLifecycleManagement.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="RuntimeErrorDetail.h" />
+    <ClInclude Include="RuntimeBuildIdentity.h" />
+    <ClInclude Include="HcsLayerOCIHelper.h" />
+    <ClInclude Include="HcsLayerOCIImport.h" />
+    <ClInclude Include="WslBridgeDirectory.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="GpuDriverDeploymentPlan.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDriverPackageExporter.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDriverPackageCommand.h"><Filter>HostCompute</Filter></ClInclude>
@@ -412,6 +420,7 @@
     <ClInclude Include="HcsLayerOverlayDisk.h" />
     <ClInclude Include="HcsLayerOverlayManagement.h" />
     <ClInclude Include="HcsLayerVmReferenceClassification.h" />
+    <ClInclude Include="HcsLayerVmPathRoot.h" />
     <ClInclude Include="HcsLayerVmStorageScope.h" />
   </ItemGroup>
   <ItemGroup>

@@ -7,7 +7,13 @@
 
 namespace NanaBox::GuestFilesystemRpc
 {
-    inline std::string VolumeFileSecurity(HANDLE Token,bool ReadOnly,bool Confined)
+    // A writable attachment does not imply safe opened-object deletion.
+    // FILE_ALL_ACCESS (0x1f01ff) without DELETE (0x10000) or
+    // FILE_DELETE_CHILD (0x40) still permits data writes and append.
+    inline char const* VolumeFileAccess(bool ReadOnly,bool ObjectDelete)
+    {return ReadOnly?"0x1200a9":ObjectDelete?"FA":"0x1e01bf";}
+
+    inline std::string VolumeFileSecurity(HANDLE Token,bool ReadOnly,bool Confined,bool ObjectDelete=false)
     {
         if(Confined)Caller::ValidateDecoderClientToken(Token);
         auto information=[&](TOKEN_INFORMATION_CLASS kind)
@@ -30,12 +36,12 @@ namespace NanaBox::GuestFilesystemRpc
         };
         auto user=information(TokenUser);
         if(user.size()<sizeof(TOKEN_USER))throw Error("Invalid volume security token",ERROR_ACCESS_DENIED);
-        auto access=ReadOnly?"0x1200a9":"FA";
+        auto access=VolumeFileAccess(ReadOnly,ObjectDelete);
         // AccessCheck requires both owner and primary group even when the
         // self-relative descriptor otherwise passes IsValidSecurityDescriptor.
         // SYSTEM ownership avoids granting the accessing user implicit owner
         // rights; access continues to be governed by the existing exact DACL.
-        auto result=std::string("O:SYG:SYD:P(A;;FA;;;SY)(A;;")+access+";;;"+text(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid)+")";
+        auto result=std::string("O:SYG:SYD:P(A;;")+(ReadOnly?"FA":access)+";;;SY)(A;;"+access+";;;"+text(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid)+")";
         if(Confined)
         {
             // The volume descriptor must satisfy both token checks. A User-only

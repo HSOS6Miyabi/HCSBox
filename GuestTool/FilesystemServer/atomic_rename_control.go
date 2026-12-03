@@ -16,18 +16,24 @@ import (
 // The rename still passes through p9's handler and its pathTree/Renamed updates.
 // It never accepts commands, arbitrary native paths, file descriptors or code.
 const atomicAttachName = "nanabox-atomic-v1"
+const pinnedAttachName = "nanabox-io-v1"
 const atomicMagic = "NBRNAM01"
 const atomicMaximumFrame = 65536
+
+// A fixed typed operation, only on an unopened same-object pinned clone in an
+// io-capable attachment. Low access bits stay ReadOnly for p9 directory checks.
+const objectDeleteOpenFlags uint32 = 0x80000000
 
 type atomicRenameIntent struct {
 	owner                                  *export
 	oldParent, oldLeaf, newParent, newLeaf string
 }
 type atomicRenameSession struct {
-	mu       sync.Mutex
-	root     *node
-	pending  *atomicRenameIntent
-	poisoned bool
+	mu           sync.Mutex
+	root         *node
+	pending      *atomicRenameIntent
+	poisoned     bool
+	pinnedClones bool
 }
 type atomicRenameControl struct {
 	session *atomicRenameSession
@@ -47,12 +53,16 @@ func sessionNode(n *node, session *atomicRenameSession) *node {
 	return out
 }
 func atomicAttachment(root *node) *node {
-	s := &atomicRenameSession{}
-	s.root = sessionNode(root, s)
-	control := &node{session: s, control: &atomicRenameControl{session: s}, qid: p9.QID{Path: nextIdentity.Add(1)}}
-	extension := synthetic(map[string]*node{"root": s.root, "control": control})
-	extension.session = s
-	return synthetic(map[string]*node{"root": root.clone(), atomicAttachName: extension})
+	attachment := func(pinned bool) *node {
+		s := &atomicRenameSession{pinnedClones: pinned}
+		s.root = sessionNode(root, s)
+		control := &node{session: s, control: &atomicRenameControl{session: s}, qid: p9.QID{Path: nextIdentity.Add(1)}}
+		extension := synthetic(map[string]*node{"root": s.root, "control": control})
+		extension.session = s
+		return extension
+	}
+	// Keep the old capability bytes exactly stable for already shipped hosts.
+	return synthetic(map[string]*node{"root": root.clone(), atomicAttachName: attachment(false), pinnedAttachName: attachment(true)})
 }
 
 func (c *atomicRenameControl) open(mode p9.OpenFlags, q p9.QID) (p9.QID, uint32, error) {
@@ -85,6 +95,12 @@ func (c *atomicRenameControl) read(p []byte, offset int64) (int, error) {
 		return 0, linux.EINVAL
 	}
 	capability := []byte(atomicMagic + "\x01\x00\x00\x00\x01\x00\x00\x00")
+	if c.session.pinnedClones {
+		capability[12] |= 2
+		if supportsObjectDelete() {
+			capability[12] |= 4
+		}
+	}
 	if offset >= int64(len(capability)) {
 		return 0, io.EOF
 	}

@@ -159,6 +159,8 @@ namespace winrt::NanaBox::implementation
         void HcnKindChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         winrt::fire_and_forget VmmsButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void VmmsSelectionChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+        void VmmsDeviceSelectionChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+        void VmmsNicMacModeChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void DiskManagerButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget RunDiskManagerOperation(winrt::hstring Action, winrt::hstring Path, std::uint64_t Size);
         void SerialPipeButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
@@ -296,6 +298,11 @@ namespace winrt::NanaBox::implementation
         bool m_HcnResourceRunning = false;
         std::string m_HcnLoadBalancerId, m_HcnLoadBalancerProperties;
         winrt::fire_and_forget RunHcnResourceOperation(winrt::hstring Action, std::string Arguments);
+        std::uint64_t m_VmmsSelectionGeneration = 0, m_VmmsNicGeneration = 0;
+        bool m_UpdatingVmmsInventory = false;
+        std::string m_VmmsNicSnapshot;
+        void ResetVmmsNicControls();
+        winrt::fire_and_forget ReadVmmsNicState(std::string VMId, std::string DeviceId, std::uint64_t Generation);
         bool m_VmmsRunning = false;
         winrt::fire_and_forget RunVmmsOperation(winrt::hstring Action, std::string Arguments);
         bool m_NetworkManagementRunning = false;

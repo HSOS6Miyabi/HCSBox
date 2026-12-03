@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <exception>
 #include <iostream>
 #include <map>
 #include <set>
@@ -38,6 +39,8 @@ constexpr uint32_t ControlPort = 27456;
 constexpr size_t MaxMessage = 256 * 1024;
 constexpr const char *DriverShare = "NanaBox.HostDrivers";
 constexpr const char *LibraryShare = "NanaBox.HostLxssLib";
+constexpr const char *BridgeShare = "NanaBox.HostWslBridge";
+constexpr const char *BridgeFiles[] = {"libdxcore.so", "libd3d12.so", "libd3d12core.so"};
 
 [[noreturn]] void fail(const std::string &message)
 {
@@ -107,7 +110,7 @@ std::string folded(std::string s)
 }
 bool gpuShare(const std::string &s)
 {
-    return s == DriverShare || s == LibraryShare;
+    return s == DriverShare || s == LibraryShare || s == BridgeShare;
 }
 object descriptor(const value &v)
 {
@@ -352,6 +355,23 @@ void nativeUnmount(const fs::path &p)
     if (umount2(p.c_str(), 0))
         sysfail("unmount " + p.string());
 }
+void nativeBindBridge(const fs::path &sourcePath, const fs::path &target)
+{
+    Fd src(open(sourcePath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    Fd dst(open(target.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    struct stat a{}, z{};
+    if (fstat(src, &a) || fstat(dst, &z)) sysfail("inspect bridge files");
+    if (!S_ISREG(a.st_mode) || !S_ISREG(z.st_mode)) fail("Bridge endpoints must be regular files");
+    auto from = "/proc/self/fd/" + std::to_string(src.n);
+    auto to = "/proc/self/fd/" + std::to_string(dst.n);
+    if (mount(from.c_str(), to.c_str(), nullptr, MS_BIND, nullptr)) sysfail("bind bridge file");
+    if (mount(nullptr, target.c_str(), nullptr, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, nullptr))
+    {
+        int error = errno;
+        if (umount2(target.c_str(), 0)) sysfail("rollback bridge remount");
+        errno = error; sysfail("make bridge bind read-only");
+    }
+}
 std::string loaderExecutable()
 {
     for (const char *path : {"/sbin/ldconfig", "/usr/sbin/ldconfig"})
@@ -476,6 +496,7 @@ struct Platform
     std::function<void(const fs::path &)> unmount = nativeUnmount;
     std::function<bool(const fs::path &)> prepare = prepareDirectory;
     std::function<void(bool)> gpu = gpuEnvironment;
+    std::function<void(const fs::path &, const fs::path &)> bindBridge = nativeBindBridge;
 };
 class Manager
 {
@@ -500,7 +521,7 @@ class Manager
         {
             if (errno != ENOENT)
                 sysfail("stat state");
-            return {{"Shares", object{}}, {"LocalShares", object{}}, {"Mounted", object{}}, {"Suppressed", array{}}, {"Errors", object{}}};
+            return {{"Shares", object{}}, {"LocalShares", object{}}, {"Mounted", object{}}, {"Suppressed", array{}}, {"Errors", object{}}, {"BridgeOverlays", object{}}};
         }
         auto o = j::parse(readFile(path)).as_object();
         for (auto key : {"Shares", "Mounted", "Errors"})
@@ -509,6 +530,8 @@ class Manager
         if (!o.contains("LocalShares"))
             o["LocalShares"] = object{};
         (void)o.at("LocalShares").as_object();
+        if (!o.contains("BridgeOverlays")) o["BridgeOverlays"] = object{};
+        (void)o.at("BridgeOverlays").as_object();
         return o;
     }
     void save(const object &state)
@@ -533,6 +556,8 @@ class Manager
             return gpuRoot / "drivers";
         if (key == LibraryShare)
             return gpuRoot / "lib";
+        if (key == BridgeShare)
+            return gpuRoot / "bridge";
         return media / key;
     }
     void prepareParent(const std::string &key)
@@ -561,8 +586,85 @@ class Manager
             *id = rows[0].id;
         return true;
     }
+    void removeBridgeOverlays(object &state)
+    {
+        auto &overlays = state.at("BridgeOverlays").as_object();
+        for (const char *file : BridgeFiles)
+        {
+            auto saved = overlays.if_contains(file);
+            if (!saved) continue;
+            auto target = automatic(LibraryShare) / file;
+            auto table = p.mounts();
+            auto found = table.find(target.string());
+            if (found != table.end())
+            {
+                auto const &record = saved->as_object();
+                if (record.at("Id").is_null() || found->second.size() != 1 ||
+                    j::value(found->second[0].id) != record.at("Id") ||
+                    found->second[0].type != "9p" || found->second[0].source != str(record, "Source"))
+                    fail("Bridge overlay identity is uncertain; refusing unmount");
+                p.unmount(target);
+                if (p.mounts().count(target.string())) fail("Bridge overlay still mounted");
+            }
+            overlays.erase(file);
+            save(state);
+        }
+    }
+    void syncBridgeOverlays(object &state, bool baseActive)
+    {
+        auto &mounted = state.at("Mounted").as_object();
+        auto bridge = mounted.if_contains(BridgeShare);
+        bool enabled = baseActive && bridge && state.at("Shares").as_object().contains(BridgeShare) &&
+            !suppressed(state, BridgeShare) && !suppressed(state, LibraryShare) &&
+            str(bridge->as_object(), "Target") == automatic(BridgeShare).string() && current(bridge->as_object());
+        if (!enabled) { removeBridgeOverlays(state); return; }
+        auto &overlays = state.at("BridgeOverlays").as_object();
+        try
+        {
+            // Check every endpoint before publishing the first overlay. The base remains intact.
+            for (const char *file : BridgeFiles)
+                for (auto path : {automatic(BridgeShare) / file, automatic(LibraryShare) / file})
+                {
+                    struct stat info{};
+                    if (lstat(path.c_str(), &info)) sysfail("inspect bridge endpoint");
+                    if (!S_ISREG(info.st_mode)) fail("Bridge endpoint must be a regular non-symlink file");
+                }
+            for (const char *file : BridgeFiles)
+            {
+                auto target = automatic(LibraryShare) / file;
+                auto table = p.mounts();
+                if (auto saved = overlays.if_contains(file))
+                {
+                    auto found = table.find(target.string());
+                    if (found != table.end() && found->second.size() == 1 &&
+                        !saved->as_object().at("Id").is_null() &&
+                        j::value(found->second[0].id) == saved->as_object().at("Id") && found->second[0].ro &&
+                        found->second[0].type == "9p" && found->second[0].source == str(saved->as_object(), "Source")) continue;
+                    fail("Bridge overlay identity or read-only state changed");
+                }
+                if (table.count(target.string())) fail("Bridge target already mounted");
+                overlays[file] = object{{"Id", nullptr}, {"Source", source(bridge->as_object().at("Share").as_object())}};
+                save(state);
+                p.bindBridge(automatic(BridgeShare) / file, target);
+                table = p.mounts();
+                auto found = table.find(target.string());
+                if (found == table.end() || found->second.size() != 1 || !found->second[0].ro ||
+                    found->second[0].type != "9p" || found->second[0].source != source(bridge->as_object().at("Share").as_object()))
+                    fail("Read-only bridge bind missing from mountinfo");
+                overlays[file].as_object()["Id"] = found->second[0].id;
+                save(state);
+            }
+        }
+        catch (...)
+        {
+            auto failure = std::current_exception();
+            removeBridgeOverlays(state);
+            std::rethrow_exception(failure);
+        }
+    }
     void drop(object &state, const std::string &key)
     {
+        if (key == LibraryShare || key == BridgeShare) removeBridgeOverlays(state);
         auto &mounted = state.at("Mounted").as_object();
         auto record = mounted.at(key).as_object();
         auto target = str(record, "Target");
@@ -656,9 +758,19 @@ class Manager
                 row["Error"] = *e;
             list.push_back(row);
         }
-        return {{"Shares", list}, {"GpuLoaderCacheTool", loaderExecutable()}};
+        auto overlayStatus = state.at("BridgeOverlays").as_object();
+        auto table = p.mounts();
+        for (auto &entry : overlayStatus)
+        {
+            auto &record = entry.value().as_object();
+            auto found = table.find((automatic(LibraryShare) / std::string(entry.key())).string());
+            record["MountedReadOnly"] = found != table.end() && found->second.size() == 1 &&
+                !record.at("Id").is_null() && j::value(found->second[0].id) == record.at("Id") &&
+                found->second[0].ro && found->second[0].type == "9p" && found->second[0].source == str(record, "Source");
+        }
+        return {{"Shares", list}, {"GpuLoaderCacheTool", loaderExecutable()}, {"BridgeOverlays", overlayStatus}};
     }
-    void syncGpu(const object &state)
+    void syncGpu(object &state)
     {
         auto m = state.at("Mounted").as_object().if_contains(LibraryShare);
         bool active = false;
@@ -668,6 +780,7 @@ class Manager
             active = str(record, "Target") == automatic(LibraryShare).string() &&
                      record.at("Share").as_object().at("ReadOnly").as_bool() && current(record);
         }
+        syncBridgeOverlays(state, active);
         p.gpu(active);
     }
 
@@ -813,7 +926,7 @@ class Manager
         auto item = shares.if_contains(key);
         if (!item)
         {
-            if (!manualPort || folded(key) == folded(DriverShare) || folded(key) == folded(LibraryShare))
+            if (!manualPort || folded(key) == folded(DriverShare) || folded(key) == folded(LibraryShare) || folded(key) == folded(BridgeShare))
                 fail("Unknown share; specify its port or wait for host inventory");
             if (std::any_of(shares.begin(), shares.end(),
                             [&](const auto &entry) { return folded(std::string(entry.key())) == folded(key); }))

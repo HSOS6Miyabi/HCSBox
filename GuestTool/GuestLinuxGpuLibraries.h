@@ -2,6 +2,7 @@
 #pragma once
 #ifndef _WIN32
 #include <nlohmann/json.hpp>
+#include "GpuLinuxElfMetadata.h"
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <fcntl.h>
@@ -33,7 +34,7 @@ namespace NanaBox::GuestLinux::GpuLibraries
         struct stat expected{};bool regular=::lstat(resolved.c_str(),&expected)==0&&S_ISREG(expected.st_mode);
         result["RegularFile"]=regular;
         if(!protectedParents||!regular||expected.st_uid||(expected.st_mode&0022))return result;
-        // Read only the ELF identification bytes. Never dlopen a discovered
+        // Read bounded ELF metadata. Never dlopen a discovered
         // library: constructors and vendor utilities can access live devices.
         int descriptor=::open(resolved.c_str(),O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
         if(descriptor<0){result["ReadError"]=errno;return result;}
@@ -59,6 +60,33 @@ namespace NanaBox::GuestLinux::GpuLibraries
             result["ElfClass"]=bytes[4];result["ElfByteOrder"]=bytes[5];result["ElfMachine"]=machine;
             utsname kernel{};bool identified=::uname(&kernel)==0;std::string arch=identified?kernel.machine:"";
             result["MachineMatchesGuest"]=bytes[4]==2&&bytes[5]==1&&((arch=="x86_64"&&machine==62)||(arch=="aarch64"&&machine==183));
+        }
+        if (result.value("MachineMatchesGuest", false) && file.st_size >= 0 &&
+            static_cast<std::uint64_t>(file.st_size) <= 2ull * 1024 * 1024 * 1024)
+        {
+            try
+            {
+                auto read = [&](std::uint64_t offset, std::size_t count) {
+                    std::vector<unsigned char> data(count); std::size_t done = 0;
+                    while (done < count)
+                    {
+                        auto amount = ::pread(descriptor, data.data() + done, count - done,
+                            static_cast<off_t>(offset + done));
+                        if (amount < 0 && errno == EINTR) continue;
+                        if (amount < 0) throw std::runtime_error("Cannot read trusted guest ELF metadata");
+                        if (!amount) break;
+                        done += static_cast<std::size_t>(amount);
+                    }
+                    data.resize(done); return data;
+                };
+                auto machine = static_cast<unsigned>(bytes[18]) | (static_cast<unsigned>(bytes[19]) << 8);
+                auto metadata = GpuDeployment::InspectLinuxElf(static_cast<std::uint64_t>(file.st_size), machine, read);
+                result["LoadableElf"] = metadata.Elf;
+                result["Soname"] = metadata.Soname; result["Needed"] = metadata.Needed;
+                result["SearchPaths"] = metadata.SearchPaths;
+                result["ResolvedPath"] = resolved.string();
+            }
+            catch (std::exception const &error) { result["MetadataError"] = error.what(); }
         }
         struct stat after{};result["StableObservation"]=::fstat(descriptor,&after)==0&&file.st_dev==after.st_dev&&file.st_ino==after.st_ino&&
             file.st_size==after.st_size&&file.st_mtim.tv_sec==after.st_mtim.tv_sec&&file.st_mtim.tv_nsec==after.st_mtim.tv_nsec&&

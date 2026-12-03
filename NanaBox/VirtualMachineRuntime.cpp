@@ -412,6 +412,18 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     this->m_WerReport->BindRuntime(this->m_VirtualMachineGuid);
     artifactRegistry.ActivateRuntimeReferences(this->m_CheckpointArtifactRuntimeLease,this->m_VirtualMachineGuid);
     Report("Preparing guest services");
+    this->m_GpuBridgeShares.clear();
+    if (this->m_Configuration.GuestType == NanaBox::GuestType::Linux &&
+        HcsDocument.at("VirtualMachine").at("Devices").contains("Plan9"))
+        for (auto const& share : HcsDocument.at("VirtualMachine").at("Devices").at("Plan9").at("Shares"))
+            if (share.at("AccessName") == "NanaBox.HostLxssLib" || share.at("AccessName") == "NanaBox.HostWslBridge")
+            {
+                NanaBox::Plan9ShareConfiguration bridge;
+                bridge.Name = share.at("AccessName").get<std::string>(); bridge.ReadOnly = true; bridge.AllowOptions = true;
+                if (share.contains("AllowedFiles")) bridge.AllowedFiles = share.at("AllowedFiles").get<std::vector<std::string>>();
+                bridge.Path = share.at("Path").get<std::string>(); bridge.Port = share.at("Port").get<std::uint32_t>();
+                this->m_GpuBridgeShares.push_back(std::move(bridge));
+            }
     this->m_Plan9Builtins = nlohmann::json::array();
     for (auto const& Entry : NanaBox::MakePlan9GuestManifest(this->m_Configuration, HcsDocument))
     {
@@ -1271,6 +1283,58 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
         catch (...) { Report(L"SCSI configuration"); }
     }
 
+    // Built-in GPU bridge shares cannot be overridden by custom share names.
+    // Reconcile their typed source policy through the same remove/replace/restore path.
+    if (Configuration.GuestType == NanaBox::GuestType::Linux && Configuration.Gpu.EnableHostDriverStore)
+    {
+        try
+        {
+            auto document = nlohmann::json::parse(NanaBox::MakeHcsConfiguration(Configuration));
+            std::vector<NanaBox::Plan9ShareConfiguration> desired;
+            auto const& devices = document.at("VirtualMachine").at("Devices");
+            if (devices.contains("Plan9"))
+                for (auto const& share : devices.at("Plan9").at("Shares"))
+                    if (share.at("AccessName") == "NanaBox.HostLxssLib" || share.at("AccessName") == "NanaBox.HostWslBridge")
+                    {
+                        NanaBox::Plan9ShareConfiguration bridge;
+                        bridge.Name = share.at("AccessName").get<std::string>(); bridge.ReadOnly = true; bridge.AllowOptions = true;
+                        if (share.contains("AllowedFiles")) bridge.AllowedFiles = share.at("AllowedFiles").get<std::vector<std::string>>();
+                        bridge.Path = share.at("Path").get<std::string>(); bridge.Port = share.at("Port").get<std::uint32_t>();
+                        desired.push_back(std::move(bridge));
+                    }
+            if (desired.empty() || desired.size() > 2)
+                throw winrt::hresult_invalid_argument(L"The selected GPU bridge source is unavailable.");
+            auto same = [](auto const& a, auto const& b)
+            { return NanaBox::MakeHcsPlan9Share(a) == NanaBox::MakeHcsPlan9Share(b); };
+            bool changed = this->m_GpuBridgeShares.size() != desired.size() ||
+                !std::equal(this->m_GpuBridgeShares.begin(), this->m_GpuBridgeShares.end(), desired.begin(), desired.end(), same);
+            if (changed)
+            {
+                if (this->m_VirtualMachinePaused)
+                    throw winrt::hresult_invalid_argument(L"Live GPU bridge changes require a running Linux guest.");
+                this->m_Plan9MountManager.reset();
+                this->m_GpuBridgeShares = NanaBox::ReconcilePlan9Shares(
+                    this->m_GpuBridgeShares, desired, NanaBox::EqualPlan9ShareName, same,
+                    [&](auto const& share) { NanaBox::PrepareGuestPlan9ShareRemoval(winrt::guid(this->m_VirtualMachineGuid), share.Name, share.Port); },
+                    [&](auto const& share) { NanaBox::ComputeSystemModifyPlan9Share(this->m_VirtualMachine, share, false); },
+                    [&](auto const& share) { NanaBox::ComputeSystemModifyPlan9Share(this->m_VirtualMachine, share, true); },
+                    [&](auto const&, char const* action) { Report(winrt::to_hstring(std::string(action) + " GPU bridge share").c_str()); });
+                auto& builtins = this->m_Plan9Builtins;
+                builtins.erase(std::remove_if(builtins.begin(), builtins.end(), [](auto const& entry)
+                    { return entry.at("Name") == "NanaBox.HostLxssLib" || entry.at("Name") == "NanaBox.HostWslBridge"; }), builtins.end());
+                for (auto const& share : this->m_GpuBridgeShares)
+                    builtins.push_back({{"Name", share.Name}, {"Port", share.Port}, {"ReadOnly", true}, {"AutoMount", true}});
+            }
+            if (this->m_GpuBridgeShares.size() == desired.size() &&
+                std::equal(this->m_GpuBridgeShares.begin(), this->m_GpuBridgeShares.end(), desired.begin(), desired.end(), same))
+                this->m_Configuration.Gpu.LiveShareSource = Configuration.Gpu.LiveShareSource;
+            this->PublishPlan9Inventory();
+        }
+        catch (...) { Report(L"GPU bridge source"); }
+    }
+    else
+        this->m_Configuration.Gpu.LiveShareSource = Configuration.Gpu.LiveShareSource;
+
     {
         auto const& Current = this->m_Configuration.Plan9Shares;
         auto const& Desired = Configuration.Plan9Shares;
@@ -1385,7 +1449,91 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
 
 }
 
-void NanaBox::VirtualMachineRuntime::ReloadConfiguration()
+nlohmann::json NanaBox::VirtualMachineRuntime::SaveConfigurationAndReload(
+    std::string const& ExpectedConfigurationContent, nlohmann::json const& DesiredConfiguration)
+{
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
+    RequireNoVirtualPciTransition();
+    if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending || this->m_VirtualMachinePaused)
+        throw winrt::hresult_error(E_PENDING,L"Live settings require a running, unpaused VM.");
+    if (::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath) != ExpectedConfigurationContent)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    if(nlohmann::json::parse(SerializeConfiguration(DeserializeConfiguration(ExpectedConfigurationContent)))!=
+        nlohmann::json::parse(SerializeConfiguration(this->m_Configuration)))
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Reload pending settings before saving live configuration.");
+    auto desired=DeserializeConfiguration(DesiredConfiguration.dump());
+    auto canonical=nlohmann::json::parse(SerializeConfiguration(desired));
+    if(canonical!=DesiredConfiguration)
+        throw winrt::hresult_invalid_argument(L"Provide the complete canonical settings document; unknown or noncanonical fields are not accepted.");
+    // This first typed live-save surface deliberately admits only read-only
+    // Plan9 additions and the GPU bridge source preference. Everything else,
+    // including owner identity and relative-path working directory, is fixed.
+    auto allowed=this->m_Configuration;
+    allowed.Plan9Shares=desired.Plan9Shares;
+    allowed.Gpu.LiveShareSource=desired.Gpu.LiveShareSource;
+    if(nlohmann::json::parse(SerializeConfiguration(allowed))!=canonical ||
+        !SameRunningHcsCreationOptions(this->m_Configuration,desired))
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This live save supports only read-only Plan9 additions and GPU bridge source selection.");
+    if(desired.GuestType!=GuestType::Linux)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This live save requires a Linux guest.");
+    ValidatePlan9Shares(desired);
+    for(auto const& current:this->m_Configuration.Plan9Shares)
+    {
+        auto found=std::find_if(desired.Plan9Shares.begin(),desired.Plan9Shares.end(),[&](auto const& share){return EqualPlan9ShareName(current,share);});
+        if(found==desired.Plan9Shares.end() || MakeHcsPlan9Share(current)!=MakeHcsPlan9Share(*found) || current.AutoMount!=found->AutoMount)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This live save cannot remove or replace existing shares.");
+    }
+    for(auto const& share:desired.Plan9Shares)
+    {
+        bool existing=std::any_of(this->m_Configuration.Plan9Shares.begin(),this->m_Configuration.Plan9Shares.end(),[&](auto const& current){return EqualPlan9ShareName(current,share);});
+        if(!existing&&!share.ReadOnly)throw winrt::hresult_invalid_argument(L"New live shares must be read-only.");
+        ValidatePlan9HostDirectory(share);
+    }
+    auto pending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
+    if(!pending.is_null())throw winrt::hresult_error(E_PENDING,L"Finish checkpoint work before saving live settings.");
+    if(this->m_CheckpointArtifactRuntimeLease.empty())throw winrt::hresult_illegal_method_call(L"Restart this runtime before changing tracked references.");
+    // Resolve the selected built-in source and validate its HCS document before publication.
+    (void)MakeHcsConfiguration(desired);
+    auto content=SerializeConfiguration(desired);
+    {
+        CheckpointArtifactStore::Guard publication;
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,desired,CheckpointArtifactWorkingDirectory());
+        ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath,content,&ExpectedConfigurationContent);
+    }
+    auto published=std::string("\xEF\xBB\xBF")+content;
+    try
+    {
+        this->ReloadConfiguration(&published);
+        return {{"Success",true},{"Saved",true},{"Applied",true},{"ActualConfiguration",nlohmann::json::parse(SerializeConfiguration(this->m_Configuration))}};
+    }
+    catch(...)
+    {
+        auto error=Mile::WinRT::ToHResultError();
+        nlohmann::json result={{"Success",false},{"Saved",true},{"Applied",false},{"HResult",static_cast<std::uint32_t>(error.code())},
+            {"Message",winrt::to_string(error.message())},{"ActualConfiguration",nlohmann::json::parse(SerializeConfiguration(this->m_Configuration))}};
+        // Reload normally publishes reconciled actual devices even on partial
+        // failure. If it failed earlier, replace only our unchanged desired
+        // publication with the actual configuration, never a concurrent edit.
+        try
+        {
+            auto actual=SerializeConfiguration(this->m_Configuration);
+            auto current=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
+            if(current==published)
+            {
+                CheckpointArtifactStore::Guard publication;
+                RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,this->m_Configuration,CheckpointArtifactWorkingDirectory());
+                ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath,actual,&published);
+                this->m_PersistedConfigurationContent=std::string("\xEF\xBB\xBF")+actual;
+                current=this->m_PersistedConfigurationContent;
+            }
+            result["ActualStatePersisted"]=current==std::string("\xEF\xBB\xBF")+actual;
+        }
+        catch(...){result["ActualStatePersisted"]=false;result["PersistenceError"]=winrt::to_string(Mile::WinRT::ToHResultError().message());}
+        return result;
+    }
+}
+
+void NanaBox::VirtualMachineRuntime::ReloadConfiguration(std::string const* ExpectedConfigurationContent)
 {
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
@@ -1395,6 +1543,9 @@ void NanaBox::VirtualMachineRuntime::ReloadConfiguration()
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending)
         throw winrt::hresult_error(E_PENDING, L"The virtual machine is changing power state.");
     auto Expected = ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
+    if (ExpectedConfigurationContent && Expected != *ExpectedConfigurationContent)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+            L"The desired configuration changed before live reload. Refresh it before applying changes.");
     auto Desired = NanaBox::DeserializeConfiguration(Expected);
     std::wstring Errors;
     this->ApplyDeviceConfiguration(Desired, Errors);

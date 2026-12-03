@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #include "pch.h"
+#include "HcsLayerVmPathRoot.h"
 #include "CheckpointArtifactCensus.h"
 #include "CheckpointArtifactIdentity.h"
 #include "CheckpointDiskConsolidation.h"
@@ -63,13 +64,14 @@ namespace
         std::string Read(std::wstring const& requested,bool protectedMetadata,DWORD maximum=16*1024*1024)
         {
             Check();auto path=::GetAbsolutePath(requested);
-            for(auto directory=std::filesystem::path(path).parent_path();!directory.empty();)
+            auto root=NanaBox::HcsLayers::VmStorageFilesystemRoot(path);
+            for(std::filesystem::path directory=NanaBox::HcsLayers::VmStorageFilesystemParent(path,root);!directory.empty();)
             {
                 winrt::handle guard(::CreateFileW(directory.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
                     FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));if(guard.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
                 FILE_ATTRIBUTE_TAG_INFO attributes{};winrt::check_bool(::GetFileInformationByHandleEx(guard.get(),FileAttributeTagInfo,&attributes,sizeof(attributes)));
                 if(!(attributes.FileAttributes&FILE_ATTRIBUTE_DIRECTORY)||(attributes.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))throw winrt::hresult_access_denied();
-                Result.Directories.push_back(std::move(guard));auto parent=directory.parent_path();if(parent==directory)break;directory=std::move(parent);
+                Result.Directories.push_back(std::move(guard));auto parent=NanaBox::HcsLayers::VmStorageFilesystemParent(directory.wstring(),root);if(parent==directory.wstring())break;directory=std::move(parent);
                 if(Result.Directories.size()>131072)throw winrt::hresult_invalid_argument();
             }
             winrt::handle file(::CreateFileW(path.c_str(),GENERIC_READ|FILE_READ_ATTRIBUTES|READ_CONTROL,FILE_SHARE_READ,nullptr,OPEN_EXISTING,

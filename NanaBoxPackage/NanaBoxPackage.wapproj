@@ -26,6 +26,10 @@
     </AppxManifest>
   </ItemGroup>
   <ItemGroup>
+    <Content Include="..\Output\Binaries\$(Configuration)\$(Platform)\NanaBox.OciLayerImport.exe">
+      <DeploymentContent>true</DeploymentContent>
+      <Link>NanaBox.OciLayerImport.exe</Link>
+    </Content>
     <!-- Image Assets -->
     <Content Include="..\Assets\PackageAssets\**\*">
       <DeploymentContent>true</DeploymentContent>
@@ -41,5 +45,16 @@
       <Project>{BF54E51D-D562-4F07-8FE0-EF538B0A1628}</Project>
     </ProjectReference>
   </ItemGroup>
+  <!-- Enumerate after the referenced native project generated its license tree. -->
+  <Target Name="IncludeNanaBoxOCILicenses" BeforeTargets="_ComputeAppxPackagePayload" DependsOnTargets="ResolveProjectReferences">
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\Output\Binaries\$(Configuration)\$(Platform)\OciLayerImport.Licenses\manifest.json')" Text="OCI dependency license manifest is missing; build the NanaBox project before packaging." />
+    <ItemGroup>
+      <AppxPackagePayload Include="$(MSBuildThisFileDirectory)..\Output\Binaries\$(Configuration)\$(Platform)\OciLayerImport.Licenses\**\*">
+        <DeploymentContent>true</DeploymentContent>
+        <Link>OciLayerImport.Licenses\%(RecursiveDir)%(Filename)%(Extension)</Link>
+        <TargetPath>OciLayerImport.Licenses\%(RecursiveDir)%(Filename)%(Extension)</TargetPath>
+      </AppxPackagePayload>
+    </ItemGroup>
+  </Target>
   <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Wap.targets" />
 </Project>

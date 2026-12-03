@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "RuntimeBuildIdentity.h"
 #include "LocalizedText.h"
 
 #include "MainWindow.h"
@@ -29,6 +30,7 @@
 #include "CheckpointArtifactNative.h"
 #include "RuntimeControl.h"
 #include "RuntimeService.h"
+#include "RuntimeErrorDetail.h"
 #include "WorkspaceHistory.h"
 
 #include <map>
@@ -805,7 +807,7 @@ void NanaBox::MainWindow::OnTimer(
     {
         if (this->m_MirroredNetworking)
         {
-            std::wstring Title = this->m_WindowTitle + (this->m_ConsoleState.empty() ? L"" : L" · " + this->m_ConsoleState) + L" | Mirrored: " +
+            std::wstring Title = this->m_WindowTitle + L" · " + this->m_RuntimeBuildDiagnostic + (this->m_ConsoleState.empty() ? L"" : L" · " + this->m_ConsoleState) + L" | Mirrored: " +
                 (this->m_VirtualMachinePaused ? std::wstring(L"Paused") : this->m_MirroredNetworking->Status());
             this->SetWindowTextW(Title.c_str());
         }
@@ -1371,7 +1373,7 @@ nlohmann::json NanaBox::MainWindow::ConnectedRequest(std::string const& Command,
         {this->m_ConnectedInstance.at("ProcessId").get<DWORD>(), this->m_ConnectedInstance.at("ProcessCreationTime").get<std::uint64_t>()},Command=="VirtualPci"?90000:30000);
     if (Command!="VirtualPci" && !response.value("Success", false)) throw winrt::hresult_error(
         static_cast<HRESULT>(response.value("HResult", static_cast<std::uint32_t>(E_FAIL))),
-        winrt::to_hstring(response.value("Message", std::string("Runtime operation failed."))));
+        NanaBox::RuntimeErrors::DisplayMessage(response));
     return response;
 }
 
@@ -1404,6 +1406,7 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
     }
     catch (...)
     {
+        this->m_RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(nullptr);
         this->m_RuntimeStatusKnown = false;
         this->m_RuntimeCanStart = false;
         auto service = this->FindConnectedService();
@@ -1427,6 +1430,8 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
     if (!status.value("Success", false)) throw winrt::hresult_error(E_FAIL, L"The runtime status is unavailable.");
     if (status.at("KernelId") != this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name))
         throw winrt::hresult_access_denied();
+    this->m_RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(status.value("RuntimeBuildIdentity", nlohmann::json(nullptr)));
+    if (!this->m_WindowTitle.empty()) this->SetWindowTextW((this->m_WindowTitle + L" · " + this->m_RuntimeBuildDiagnostic + L" · " + this->m_ConsoleState).c_str());
     auto state = status.at("State").get<std::string>();
     auto previous = this->m_VirtualMachineGuid;
     bool wasRunning = this->m_VirtualMachineRunning;
@@ -1517,7 +1522,8 @@ void NanaBox::MainWindow::InitializeVirtualMachine()
         Mile::FormatString(
             "%s - NanaBox",
             this->m_Configuration.Name.c_str()));
-    this->SetWindowTextW(this->m_WindowTitle.c_str());
+    if (!this->m_ConnectedRuntime) this->m_RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(::NanaBox::RuntimeBuild::Current());
+    this->SetWindowTextW((this->m_WindowTitle + L" · " + this->m_RuntimeBuildDiagnostic).c_str());
     this->UpdatePowerControls();
 }
 
@@ -1630,7 +1636,7 @@ void NanaBox::MainWindow::SetConsoleState(wchar_t const* Key)
         !wcscmp(Key, L"ConsoleConnecting") ? (chinese ? L"正在连接控制台" : L"Connecting console") :
         (chinese ? L"控制台已断开" : L"Console disconnected");
     this->m_ConsoleState = ::NanaBox::GetAppLocalizedString((std::wstring(L"MainWindow/") + Key).c_str(), fallback).c_str();
-    this->SetWindowTextW((this->m_WindowTitle + L" · " + this->m_ConsoleState).c_str());
+    this->SetWindowTextW((this->m_WindowTitle + L" · " + this->m_RuntimeBuildDiagnostic + L" · " + this->m_ConsoleState).c_str());
 }
 
 void NanaBox::MainWindow::RdpClientOnConnectorFailure(HRESULT Error)

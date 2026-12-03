@@ -98,6 +98,8 @@ struct Manifest
     std::string Target, Architecture, Id;
     std::vector<File> Files;
     nlohmann::json Drivers = nlohmann::json::array();
+    // Optional observations; packages without this extension remain valid.
+    nlohmann::json LinuxDependencies = nullptr;
     static Manifest Parse(nlohmann::json const &value)
     {
         if (!value.is_object() || value.dump().size() > 16 * 1024 * 1024 || !value.at("Version").is_number_integer() ||
@@ -105,7 +107,7 @@ struct Manifest
             throw std::runtime_error("Unsupported GPU deployment manifest");
         for (auto const &[key, item] : value.items())
             if (key != "Version" && key != "TargetOs" && key != "Architecture" && key != "PackageId" &&
-                key != "Files" && key != "Drivers")
+                key != "Files" && key != "Drivers" && key != "LinuxDependencies")
                 throw std::runtime_error("Unknown GPU manifest field");
         Manifest result;
         result.Target = value.at("TargetOs").get<std::string>();
@@ -129,6 +131,38 @@ struct Manifest
             if (total > 16ull * 1024 * 1024 * 1024)
                 throw std::runtime_error("GPU package exceeds 16 GiB");
             result.Files.emplace_back(std::move(file));
+        }
+        if (value.contains("LinuxDependencies"))
+        {
+            auto const &dependencies = value.at("LinuxDependencies");
+            if (result.Target != "Linux" || !dependencies.is_object() || dependencies.size() != 2 ||
+                dependencies.at("Version") != 1 || !dependencies.at("ElfFiles").is_array() ||
+                dependencies.at("ElfFiles").size() != result.Files.size())
+                throw std::runtime_error("Invalid Linux dependency metadata");
+            std::set<std::string> described;
+            for (auto const &entry : dependencies.at("ElfFiles"))
+            {
+                if (!entry.is_object() || entry.size() != 4)
+                    throw std::runtime_error("Invalid Linux ELF dependency record");
+                auto name = entry.at("Name").get<std::string>();
+                if (!names.count(Fold(name)) || !described.emplace(Fold(name)).second)
+                    throw std::runtime_error("Linux ELF dependency record has no unique package file");
+                auto text = [](nlohmann::json const &item, bool empty) {
+                    auto value = item.get<std::string>();
+                    if ((!empty && value.empty()) || value.size() > 4096 ||
+                        value.find_first_of("\r\n") != value.npos || value.find('\0') != value.npos)
+                        throw std::runtime_error("Invalid Linux ELF dependency name");
+                };
+                text(entry.at("Soname"), true);
+                for (auto field : {"Needed", "SearchPaths"})
+                {
+                    auto const &items = entry.at(field);
+                    if (!items.is_array() || items.size() > 4096)
+                        throw std::runtime_error("Linux dependency inventory exceeds its bound");
+                    for (auto const &item : items) text(item, false);
+                }
+            }
+            result.LinuxDependencies = dependencies;
         }
         result.Drivers = value.at("Drivers");
         if (!result.Drivers.is_array() || result.Drivers.size() > 64)
@@ -160,8 +194,10 @@ struct Manifest
         auto files = nlohmann::json::array();
         for (auto const &item : Files)
             files.push_back(item.Describe());
-        return {{"Version", 1},    {"TargetOs", Target}, {"Architecture", Architecture},
-                {"PackageId", Id}, {"Files", files},     {"Drivers", Drivers}};
+        nlohmann::json result = {{"Version", 1}, {"TargetOs", Target}, {"Architecture", Architecture},
+            {"PackageId", Id}, {"Files", files}, {"Drivers", Drivers}};
+        if (!LinuxDependencies.is_null()) result["LinuxDependencies"] = LinuxDependencies;
+        return result;
     }
 };
 } // namespace NanaBox::GpuDeployment

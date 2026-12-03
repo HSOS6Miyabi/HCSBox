@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerVmPathRoot.h"
 #include <Windows.h>
 #include <aclapi.h>
 #include <winrt/base.h>
@@ -12,13 +13,14 @@ namespace NanaBox::RuntimeStorage
     namespace Fs = std::filesystem;
     inline void CheckNoReparse(Fs::path const& Path)
     {
+        auto Root=HcsLayers::VmStorageFilesystemRoot(Path.wstring());
         for (auto Current = Path; !Current.empty();)
         {
             auto Attributes = ::GetFileAttributesW(Current.c_str());
             if (Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & FILE_ATTRIBUTE_REPARSE_POINT))
                 throw winrt::hresult_access_denied(L"The runtime service directory cannot traverse reparse points.");
-            auto Parent = Current.parent_path();
-            if (Parent == Current) break;
+            auto Parent = HcsLayers::VmStorageFilesystemParent(Current.wstring(),Root);
+            if (Parent == Current.wstring()) break;
             Current = std::move(Parent);
         }
     }

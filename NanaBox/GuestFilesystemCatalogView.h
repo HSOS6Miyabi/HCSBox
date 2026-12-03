@@ -80,6 +80,9 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestFilesystemCatalog(
                 if (phase == "NeedsProvisioning")
                     text += Text(L". Use the VM's file access settings to provision its approved host support.",
                                  L"。请在虚拟机的文件访问设置中配置已授权的宿主支持。");
+                if (!selected->at("ReadOnly").get<bool>())
+                    text += Text(L"\nWrite access allows data writes and append. Deletion additionally requires safe opened-object deletion support from the guest. Linux and older guests do not provide it; deletion is denied while writes remain available.",
+                                 L"\n写入权限允许写入和追加数据。删除还需要客体支持安全的已打开对象删除。Linux 和旧版客体不提供此能力；仍可写入，但拒绝删除。");
                 auto error = selected->value("Error", std::string());
                 if (!error.empty())
                     text += L"\n" + std::wstring(winrt::to_hstring(error.substr(0, 2048)));

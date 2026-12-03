@@ -1,5 +1,7 @@
 ﻿#include "pch.h"
+#include "RuntimeBuildIdentity.h"
 #include "RuntimeService.h"
+#include "RuntimeErrorDetail.h"
 #include "HcsHostedSystemDependencies.h"
 #include "HcsHostedSystemMutationGate.h"
 #include "HcsNamespaceConfiguration.h"
@@ -417,8 +419,7 @@ namespace
         auto Call = [&](Json const& Request, DWORD Budget)
         {
             auto Reply = NanaBox::RequestRuntimeControlFromOwner(Path.c_str(), Request, Owner, Budget);
-            if (!Reply.at("Success").get<bool>()) throw winrt::hresult_error(
-                winrt::hresult(Reply.value("HResult", static_cast<std::uint32_t>(E_FAIL))), winrt::to_hstring(Reply.value("Message", "Runtime operation failed")));
+            if (!Reply.at("Success").get<bool>()) NanaBox::RuntimeErrors::ThrowResponse(Reply);
             return Reply;
         };
         // Discover the current generation without authorizing a mutation. Pin
@@ -917,7 +918,7 @@ namespace
                 winrt::check_bool(::GetProcessTimes(::GetCurrentProcess(),&created,&exited,&kernel,&user));
                 Data["ServiceCapabilities"]={{"Version",1},{"ProcessId",::GetCurrentProcessId()},
                     {"CreationTime",(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime},
-                    {"QueuedUnregisterV1",true}};
+                    {"QueuedUnregisterV1",true},{"RuntimeBuildIdentity",NanaBox::RuntimeBuild::Current()}};
                 Data["GuestFilesystemDiscovery"]={{"Available",bool(Inventory)}, {"HResult",static_cast<std::uint32_t>(InventoryError)}};
                 Data["GuestFilesystemMaintenance"]={{"Available",bool(Maintenance)},{"HResult",static_cast<std::uint32_t>(MaintenanceError)}};});
             std::unique_ptr<NanaBox::HostNatDhcp::Lifecycle> Dhcp;
@@ -1130,6 +1131,19 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                 ValidateServiceRegistration(store, service.get());
                 auto data = store.Edit([](Json&) {}, false, 250);
                 if (data.at("Machines").size() > 4096) throw winrt::hresult_invalid_argument();
+                Json serviceBuild = nullptr;
+                try
+                {
+                    auto const& capabilities=data.at("ServiceCapabilities");
+                    auto pid=services[index].ServiceStatusProcess.dwProcessId;
+                    winrt::handle process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));
+                    if(pid&&process&&::WaitForSingleObject(process.get(),0)==WAIT_TIMEOUT&&
+                        capabilities.at("ProcessId").get<DWORD>()==pid&&
+                        capabilities.at("CreationTime").get<std::uint64_t>()==NanaBox::RuntimeControlDetail::CreationTime(process.get()))
+                        serviceBuild=capabilities.value("RuntimeBuildIdentity",Json(nullptr));
+                }
+                catch(...) {} // Old service metadata never implies a matching build.
+
                 for (auto const& profile : data.at("Machines"))
                 {
                     auto id = CanonicalNativeCheckpointId(profile.at("Id").get<std::string>());
@@ -1139,6 +1153,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                     Json row{{"Id", id}, {"ServiceName", winrt::to_string(name)}, {"Root", winrt::to_string(store.Root.wstring())},
                         {"Name", profile.at("Name")}, {"SourcePath", profile.at("SourcePath")},
                         {"SnapshotPath", winrt::to_string(snapshot.wstring())}, {"Policy", profile.at("Policy")},
+                        {"RuntimeBuildIdentity", nullptr}, {"ServiceBuildIdentity", serviceBuild},
                         {"State", "Unknown"}, {"StateVerified", false}, {"PendingAction", profile.value("PendingAction", std::string())}, {"LastError", profile.value("LastError", std::string())}};
                     auto pid = profile.value("ProcessId", 0UL);
                     if (!pid && profile.value("Phase", std::string()) == "Stopped") row["State"] = "Stopped";
@@ -1156,6 +1171,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                                 if (epoch != profile.at("CreationTime").get<std::uint64_t>()) throw winrt::hresult_access_denied();
                                 auto status = Control(worker, "Status", 200);
                                 row["State"] = status.at("State"); row["StateVerified"] = true;
+                                row["RuntimeBuildIdentity"] = status.value("RuntimeBuildIdentity", Json(nullptr));
                             }
                         }
                         catch (...) {} // Unknown never becomes a false stopped observation.
@@ -1177,7 +1193,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
 #include "RuntimeService.Clone.h"
 #include "RuntimeService.Hosted.h"
 
-nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
+nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
 {
     if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
     if(Request.at("Action")=="Discover")
@@ -1237,16 +1253,23 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
     if(Action=="CloneStopped"||Action=="CloneStoppedPlan")return ExecuteStoppedCloneBroker(Store,Request,Action=="CloneStoppedPlan");
     if (Action == "RefreshConfiguration") return RefreshRuntimeServiceConfiguration(Store, Request);
     if (Action == "List") { auto Data = Store.Edit([](Json&) {}); Data["Success"] = true; return Data; }
-    if(Action=="GuestProcess"||Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsClone"||Action=="HcsCloneStatus"||
+    if(Action=="SaveConfigurationAndReload"||Action=="ReloadConfiguration"||Action=="GuestProcess"||Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsClone"||Action=="HcsCloneStatus"||
         Action=="HcsMigration"||Action=="HcsMigrationStatus"||Action=="GuestCrash"||Action=="HcsWerReport"||Action=="VirtualPci")
     {
         for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Id"&&key!="Request"&&
-            key!="ExpectedInstance"&&key!="Root"&&key!="ServiceName")throw winrt::hresult_invalid_argument(L"Unexpected runtime management argument.");
+            key!="ExpectedInstance"&&key!="Root"&&key!="ServiceName"&&
+            !((Action=="ReloadConfiguration"||Action=="SaveConfigurationAndReload")&&key=="ExpectedConfigurationContent")&&
+            !(Action=="SaveConfigurationAndReload"&&key=="DesiredConfiguration"))throw winrt::hresult_invalid_argument(L"Unexpected runtime management argument.");
+        bool saveReload=Action=="SaveConfigurationAndReload";
+        bool reload=Action=="ReloadConfiguration"||saveReload;
+        if(saveReload&&!Request.at("DesiredConfiguration").is_object())throw winrt::hresult_invalid_argument();
+        if(reload && (Request.contains("Request") || !Request.contains("ExpectedInstance") ||
+            !Request.at("ExpectedConfigurationContent").is_string()))throw winrt::hresult_invalid_argument();
         bool clone=Action=="HcsClone"||Action=="HcsCloneStatus";
         bool migration=Action=="HcsMigration"||Action=="HcsMigrationStatus";
         bool crash=Action=="GuestCrash",wer=Action=="HcsWerReport",pci=Action=="VirtualPci";
         bool statusOnly=Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsCloneStatus"||Action=="HcsMigrationStatus";
-        if(!statusOnly)
+        if(!statusOnly && !reload)
         {
             if(clone)(void)HcsClones::Parse(Request.at("Request"));
             else if(migration)(void)HcsMigration::Parse(Request.at("Request"));
@@ -1255,7 +1278,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
             else if(pci)VirtualPciLive::Validate(Request.at("Request"));
             else (void)HcsWorkflows::ParseProcessRequest(Request.at("Request"));
         }
-        else if(Request.contains("Request")||Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument();
+        else if(statusOnly && (Request.contains("Request")||Request.contains("ExpectedInstance")))throw winrt::hresult_invalid_argument();
         auto deadline=::GetTickCount64()+(pci?90000:30000);
         auto remaining=[&]()->DWORD
         {auto now=::GetTickCount64();if(now>=deadline)winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));return static_cast<DWORD>(deadline-now);};
@@ -1283,6 +1306,11 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
             if(Request.contains("ExpectedInstance"))RuntimeControlDetail::RequireInstance(Request.at("ExpectedInstance"),instance);
             FILETIME created{},exited{},kernel{},user{};winrt::check_bool(::GetProcessTimes(worker.Process.get(),&created,&exited,&kernel,&user));
             RuntimeControlOwner owner{::GetProcessId(worker.Process.get()),(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime};
+            if(saveReload) return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command","SaveConfigurationAndReload"},
+                {"ExpectedInstance",instance},{"ExpectedConfigurationContent",Request.at("ExpectedConfigurationContent")},
+                {"DesiredConfiguration",Request.at("DesiredConfiguration")}},owner,remaining());
+            if(reload) return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command","Reload"},
+                {"ExpectedInstance",instance},{"ExpectedConfigurationContent",Request.at("ExpectedConfigurationContent")}},owner,remaining());
             return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command",clone?"HcsClone":migration?"HcsMigration":crash?"GuestCrash":wer?"HcsWerReport":pci?"VirtualPci":"GuestProcess"},
                 {"ExpectedInstance",instance},{"Request",Request.at("Request")}},owner,remaining());
         }
@@ -1387,22 +1415,35 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
 
     if (Action == "Register")
     {
+        wchar_t const* registrationStage=L"artifact publication guard";
+        try
+        {
         // Publish source/snapshot references under the same global lifetime
         // used by reclamation. Never acquire VM ownership under this lock.
         CheckpointArtifactStore::Guard artifactPublication;
+        registrationStage=L"source path and policy";
         auto Source = ::GetAbsolutePath(winrt::to_hstring(Request.at("ConfigurationPath").get<std::string>()).c_str());
         auto Policy = NormalizePolicy(Request.value("Policy", Json::object()));
+        registrationStage=L"read source configuration";
         auto Content = ::ReadAllTextFromUtf8TextFile(Source);
+        registrationStage=L"deserialize source configuration";
         auto Configuration = NanaBox::DeserializeConfiguration(Content);
         if(Configuration.WcowUtilityVm.Configured)throw winrt::hresult_invalid_argument(L"Use RegisterWcowUtilityVm so the original authenticated owner and typed role are retained.");
+        registrationStage=L"open artifact registry";
         CheckpointArtifactRegistry artifactRegistry;auto workingDirectory=Fs::path(Source).parent_path().wstring();
+        registrationStage=L"validate source configuration publication (RequireCheckpointConfigurationPublication)";
         RequireCheckpointConfigurationPublication(Source,Configuration,workingDirectory);
+        registrationStage=L"enroll source configuration (CheckpointArtifactRegistry::EnrollConfiguration)";
         artifactRegistry.EnrollConfiguration(Source,workingDirectory);
+        registrationStage=L"inspect imported disk reference chains";
         RegisterCheckpointConfigurationImports(artifactRegistry,Source,Configuration,workingDirectory);
+        registrationStage=L"register directory exposures";
         RegisterCheckpointConfigurationExposures(artifactRegistry,Configuration,workingDirectory);
+        registrationStage=L"acquire source reference lease";
         auto sourceLease=artifactRegistry.AcquireReferences(Source,ExistingCheckpointConfigurationReferences(Configuration,workingDirectory),"Creation");
         auto releaseReferences=Mile::ScopeExitTaskHandler([&](){try{artifactRegistry.ReleaseStoppedReferences(sourceLease);}catch(...){}});
         std::string Id;
+        registrationStage=L"edit runtime profile store";
         Store.Edit([&](Json& Data)
         {
             for (auto& Entry : Data["Machines"])
@@ -1423,16 +1464,25 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
                     NanaBox::RuntimeVmMutexName(Configuration.HcsIdentity.KernelName(Configuration.Name)))
                     throw winrt::hresult_invalid_argument(L"This persistent HCS kernel identity is already registered.");
             }
+            registrationStage=L"allocate profile identity";
             GUID Guid{}; winrt::check_hresult(::CoCreateGuid(&Guid)); Id = winrt::to_string(::FromGuid(Guid));
             auto Snapshot = Store.Root / (winrt::to_hstring(Id).c_str() + std::wstring(L".7b"));
+            registrationStage=L"validate snapshot publication";
             CheckpointMaintenance::RequireFileAllowed(Snapshot.wstring());
+            registrationStage=L"write and protect configuration snapshot";
             ::WriteAllTextToUtf8TextFile(Snapshot.wstring(), Content.substr(3)); Protect(Snapshot);
             Data["Machines"].push_back({{"Id", Id}, {"Name", Configuration.Name}, {"SourcePath", winrt::to_string(Source)}, {"SnapshotPath", winrt::to_string(Snapshot.wstring())},
                 {"WorkingDirectory", winrt::to_string(Fs::path(Source).parent_path().wstring())}, {"Policy", Policy},
                 {"PendingAction", ""}, {"RequestSequence", 0}, {"WasRunning", false}, {"Phase", "Stopped"}, {"ProcessId", 0}});
         });
+        registrationStage=L"enroll protected configuration snapshot";
         artifactRegistry.EnrollConfiguration((Store.Root/(winrt::to_hstring(Id).c_str()+std::wstring(L".7b"))).wstring(),workingDirectory);
         return {{"Success", true}, {"Id", Id}};
+        }
+        catch(...)
+        {
+            NanaBox::RuntimeErrors::Rethrow("Register", winrt::to_string(registrationStage).c_str());
+        }
     }
     if (Action == "ApproveGuestFilesystemAccess" || Action == "RevokeGuestFilesystemAccess")
     {
@@ -1546,6 +1596,8 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
     }
     throw winrt::hresult_invalid_argument(L"Unknown runtime service operation.");
 }
+
+catch (...) { NanaBox::RuntimeErrors::Rethrow("ServiceAction", "dispatch"); }
 
 bool NanaBox::RuntimeServiceSelfTest()
 {

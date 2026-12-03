@@ -291,6 +291,7 @@
     <ClInclude Include="ScsiTopology.h" />
     <ClInclude Include="PhysicalDiskPreflight.h" />
     <ClInclude Include="NetworkPortSettings.h" />
+    <ClInclude Include="VmmsNicState.h" />
     <ClInclude Include="NetworkPortCimSettings.h" />
     <ClInclude Include="CheckpointTree.h" />
     <ClInclude Include="CheckpointTreeView.h" />
@@ -557,6 +558,9 @@
     <ClInclude Include="HcsProcessManagerView.h" />
     <ClInclude Include="GuestLinuxLifecycleView.h" />
     <ClInclude Include="GuestLinuxLifecycleManagement.h" />
+    <ClInclude Include="RuntimeErrorDetail.h" />
+    <ClInclude Include="RuntimeBuildIdentity.h" />
+    <ClInclude Include="WslBridgeDirectory.h" />
     <ClInclude Include="GpuDriverDeploymentPlan.h" />
     <ClInclude Include="GpuDriverPackageExporter.h" />
     <ClInclude Include="GpuDriverPackageCommand.h" />
@@ -713,6 +717,7 @@
     <ClInclude Include="HcsLayerBaseOSRecord.h" />
     <ClInclude Include="HcsLayerBaseOSWorkflow.h" />
     <ClInclude Include="HcsLayerVmReferenceClassification.h" />
+    <ClInclude Include="HcsLayerVmPathRoot.h" />
     <ClInclude Include="HcsLayerVmStorageScope.h" />
   </ItemGroup>
   <ItemGroup>
@@ -733,4 +738,9 @@
   <ItemGroup>
     <ClInclude Include="HcnEndpointKinds.h" />
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="HcsLayerOCIHelper.h" />
+    <ClInclude Include="HcsLayerOCIImport.h" />
+  </ItemGroup>
+  <Import Project="..\OciLayerImport\OciLayerImport.targets" />
 </Project>

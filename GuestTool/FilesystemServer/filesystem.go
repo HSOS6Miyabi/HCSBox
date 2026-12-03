@@ -128,6 +128,10 @@ type node struct {
 	file       *os.File
 	writing    bool
 	appendMode bool
+	openAccess uint32
+	pinned     *os.File
+	pinAccess  uint32
+	pinAppend  bool
 	entries    p9.Dirents
 	loaded     bool
 }
@@ -152,6 +156,8 @@ func (n *node) info() (p9.QID, os.FileInfo, error) {
 	var err error
 	if n.file != nil {
 		fi, err = n.file.Stat()
+	} else if n.pinned != nil {
+		fi, err = n.pinned.Stat()
 	} else {
 		fi, err = n.owner.root.Stat(n.name)
 	}
@@ -168,7 +174,30 @@ func (n *node) info() (p9.QID, os.FileInfo, error) {
 	return p9.QID{Type: p9.ModeFromOS(fi.Mode()).QIDType(), Path: id}, fi, nil
 }
 func (n *node) Walk(names []string) ([]p9.QID, p9.File, error) {
+	if len(names) != 0 && n.pinned != nil {
+		return nil, nil, linux.EOPNOTSUPP
+	}
 	current := n.clone()
+	if len(names) == 0 && n.session != nil && n.session.pinnedClones {
+		n.mu.Lock()
+		pin := n.file
+		access, appendMode := n.openAccess, n.appendMode
+		if pin == nil {
+			pin = n.pinned
+			access = n.pinAccess
+			appendMode = n.pinAppend
+		}
+		if pin != nil {
+			var err error
+			current.pinned, err = pinOpenFile(pin)
+			if err != nil {
+				n.mu.Unlock()
+				return nil, nil, err
+			}
+			current.pinAccess, current.pinAppend = access, appendMode
+		}
+		n.mu.Unlock()
+	}
 	qids := make([]p9.QID, 0, len(names))
 	for _, name := range names {
 		if current.control != nil {
@@ -235,6 +264,32 @@ func (n *node) Open(mode p9.OpenFlags) (p9.QID, uint32, error) {
 		return p9.QID{}, 0, linux.EBUSY
 	}
 	raw := uint32(mode)
+	if raw == objectDeleteOpenFlags {
+		if err := n.mutable(); err != nil {
+			return p9.QID{}, 0, err
+		}
+		if n.session == nil || !n.session.pinnedClones || !supportsObjectDelete() {
+			return p9.QID{}, 0, linux.EOPNOTSUPP
+		}
+		if n.pinned == nil {
+			return p9.QID{}, 0, linux.EBADF
+		}
+		if n.name == "." {
+			return p9.QID{}, 0, linux.EPERM
+		}
+		q, _, err := n.info()
+		if err != nil {
+			return p9.QID{}, 0, err
+		}
+		// This is deliberately not Tremove: p9's Tremove handler calls the
+		// parent's pathname UnlinkAt and cannot express opened-object delete.
+		if err = deleteOpenedObject(n.pinned); err != nil {
+			return p9.QID{}, 0, err
+		}
+		n.pinned.Close()
+		n.pinned = nil
+		return q, 0, nil
+	}
 	access := raw & 3
 	// Flags are Linux protocol values. Translate explicitly for each Go OS.
 	if access == 3 || raw & ^uint32(3|0x200|0x400|0x10000|0x20000|0x80000|0x8000) != 0 {
@@ -270,7 +325,24 @@ func (n *node) Open(mode p9.OpenFlags) (p9.QID, uint32, error) {
 	if raw&0x400 != 0 {
 		flags |= os.O_APPEND
 	}
-	f, err := n.owner.root.OpenFile(n.name, flags|extraOpenFlags(), 0)
+	var f *os.File
+	if n.pinned != nil {
+		rights := func(access uint32) uint32 {
+			if access == 0 {
+				return 1
+			}
+			if access == 1 {
+				return 2
+			}
+			return 3
+		}
+		if rights(access)&^rights(n.pinAccess) != 0 || (raw&0x200 != 0 && rights(n.pinAccess)&2 == 0) || (n.pinAppend && (raw&0x400 == 0 || raw&0x200 != 0)) {
+			return q, 0, linux.EACCES
+		}
+		f, err = reopenPinnedFile(n.pinned, flags)
+	} else {
+		f, err = n.owner.root.OpenFile(n.name, flags|extraOpenFlags(), 0)
+	}
 	if err != nil {
 		return q, 0, err
 	}
@@ -283,7 +355,12 @@ func (n *node) Open(mode p9.OpenFlags) (p9.QID, uint32, error) {
 		f.Close()
 		return q, 0, linux.EOPNOTSUPP
 	}
+	if n.pinned != nil {
+		n.pinned.Close()
+		n.pinned = nil
+	}
 	n.file = f
+	n.openAccess = access
 	n.writing = access != 0
 	n.appendMode = raw&0x400 != 0
 	return q, 0, nil
@@ -295,6 +372,10 @@ func (n *node) Close() error {
 		return n.control.close()
 	}
 	n.entries = nil
+	if n.pinned != nil {
+		n.pinned.Close()
+		n.pinned = nil
+	}
 	if n.file != nil {
 		err := n.file.Close()
 		n.file = nil
@@ -459,7 +540,7 @@ func (n *node) Create(name string, mode p9.OpenFlags, perm p9.FileMode, _ p9.UID
 	if err != nil {
 		return nil, p9.QID{}, 0, err
 	}
-	out := &node{owner: n.owner, name: child, file: f, writing: access != 0, appendMode: uint32(mode)&0x400 != 0, session: n.session}
+	out := &node{owner: n.owner, name: child, file: f, writing: access != 0, openAccess: access, appendMode: uint32(mode)&0x400 != 0, session: n.session}
 	q, _, err := out.info()
 	if err != nil {
 		out.Close()
@@ -579,7 +660,12 @@ func (n *node) SetAttr(mask p9.SetAttrMask, attr p9.SetAttr) error {
 		return nil
 	}
 	f := n.file
-	if f != nil && mask.Size && !n.writing {
+	writable := n.writing
+	if f == nil && n.pinned != nil {
+		f = n.pinned
+		writable = n.pinAccess != 0 && !n.pinAppend
+	}
+	if f != nil && mask.Size && !writable {
 		return linux.EBADF
 	}
 	if f == nil {
@@ -650,8 +736,19 @@ func (n *node) Remove() error {
 	if err := n.mutable(); err != nil {
 		return err
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.name == "." {
 		return linux.EPERM
 	}
-	return n.owner.root.Remove(n.name)
+	opened := n.file
+	if opened == nil {
+		opened = n.pinned
+	}
+	if opened == nil {
+		return linux.EOPNOTSUPP
+	}
+	// Direct backend callers also get object semantics. The upstream p9
+	// Tremove handler does not call this method; named UnlinkAt stays distinct.
+	return deleteOpenedObject(opened)
 }

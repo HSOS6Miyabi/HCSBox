@@ -241,7 +241,9 @@ jobs:
     - uses: actions/setup-go@v7
       with:
         go-version: '1.27.4'
-        cache-dependency-path: GuestTool/FilesystemServer/go.sum
+        cache-dependency-path: |
+          GuestTool/FilesystemServer/go.sum
+          OciLayerImport/go.sum
     - name: Build and test Windows GuestTool binaries
       shell: pwsh
       run: |

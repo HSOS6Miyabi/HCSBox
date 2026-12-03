@@ -170,7 +170,7 @@ namespace
                 std::any_of(result.begin(), result.end(), [&](auto const& entry) { return Equal(entry.WideName, wide); }))
                 throw std::runtime_error("Invalid or duplicate Virtual SMB share name");
             bool internal = Wddm::ExtraShareName(name);
-            for (auto const& reserved : {L"NanaBox.HostDrivers", L"HostDriverStore", L"NanaBox.HostLxssLib"})
+            for (auto const& reserved : {L"NanaBox.HostDrivers", L"HostDriverStore", L"NanaBox.HostLxssLib", L"NanaBox.HostWslBridge"})
             {
                 if (!Equal(wide, reserved)) continue;
                 if (wide != reserved) throw std::runtime_error("Invalid reserved Virtual SMB share name");

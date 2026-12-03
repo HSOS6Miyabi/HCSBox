@@ -1183,13 +1183,13 @@ namespace
                 Record("TrackWindowFailed", HRESULT_FROM_WIN32(::GetLastError()), create ? "Create" : "Resize");
         }
 
-        void Record(char const* stage, HRESULT status = S_OK, char const* dialog = "Create") noexcept
+        void Record(char const* stage, HRESULT status = S_OK, char const* dialog = "Create", DWORD quitCode = 0) noexcept
         {
             char text[256]{};
             auto length = ::sprintf_s(text, sizeof(text),
-                "Dialog=%s Stage=%s ProcessId=%lu ThreadId=%lu Tick=%llu HRESULT=0x%08lX\r\n",
+                "Dialog=%s Stage=%s ProcessId=%lu ThreadId=%lu Tick=%llu HRESULT=0x%08lX QuitCode=%lu\r\n",
                 dialog, stage, ::GetCurrentProcessId(), ::GetCurrentThreadId(),
-                static_cast<unsigned long long>(::GetTickCount64()), static_cast<unsigned long>(status));
+                static_cast<unsigned long long>(::GetTickCount64()), static_cast<unsigned long>(status), quitCode);
             if (length <= 0) return;
             DWORD written = 0;
             ::AcquireSRWLockExclusive(&WriteLock);
@@ -1252,11 +1252,32 @@ namespace
             }
             if (result == 0)
             {
+                auto quitCode = static_cast<DWORD>(message.wParam);
+                if (diagnostic) diagnostic->Record("QuitReceived", S_OK, dialog, quitCode);
                 if (!::IsWindow(window)) break;
-                // GetMessage consumes WM_QUIT. A live island still needs its
-                // owner; the next GetMessage blocks for a new message.
-                if (diagnostic) diagnostic->Record("QuitWhileDialogAlive", S_OK, dialog);
-                continue;
+                // A terminal quit must not leave this owner waiting forever.
+                // Check both thread and XAML identity before destroying a HWND
+                // that could otherwise have been recycled during message dispatch.
+                auto root = XamlRoots.find(window);
+                auto element = root == XamlRoots.end() ? winrt::Windows::UI::Xaml::FrameworkElement{nullptr} : root->second.get();
+                if (::GetWindowThreadProcessId(window, nullptr) != ::GetCurrentThreadId() || !element ||
+                    element.as<IUnknown>().get() != page.template as<IUnknown>().get())
+                {
+                    if (diagnostic) diagnostic->Record("QuitWindowIdentityMismatch", E_UNEXPECTED, dialog, quitCode);
+                    winrt::throw_hresult(E_UNEXPECTED);
+                }
+                auto destroyed = ::DestroyWindow(window);
+                if (!destroyed || ::IsWindow(window))
+                {
+                    auto error = destroyed ? E_UNEXPECTED : HRESULT_FROM_WIN32(::GetLastError());
+                    if (SUCCEEDED(error)) error = E_FAIL;
+                    if (diagnostic) diagnostic->Record("DestroyAfterQuitFailed", error, dialog, quitCode);
+                    winrt::throw_hresult(error);
+                }
+                if (diagnostic) diagnostic->Record("DestroyedAfterQuit", S_OK, dialog, quitCode);
+                // This dedicated dialog thread next uses its compatibility exit;
+                // no outer pump remains, and WM_QUIT must not cross to its owner.
+                break;
             }
             if (message.message == WM_SYSKEYDOWN && message.wParam == VK_F4)
                 ::SendMessageW(::GetAncestor(message.hwnd, GA_ROOT), message.message, message.wParam, message.lParam);

@@ -75,10 +75,18 @@ namespace NanaBox
         std::string ComPort2;
     };
 
+    enum class GpuLiveShareSource : std::int32_t
+    {
+        Auto = 0,
+        InstalledWSL = 1,
+        InboxWSL = 2,
+    };
+
     struct GpuConfiguration
     {
         GpuAssignmentMode AssignmentMode = GpuAssignmentMode::Disabled;
         bool EnableHostDriverStore = false;
+        GpuLiveShareSource LiveShareSource = GpuLiveShareSource::Auto;
         std::map<std::string, std::uint16_t> SelectedDevices;
     };
 

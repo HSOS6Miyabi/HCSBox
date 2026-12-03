@@ -91,7 +91,7 @@ namespace winrt::NanaBox::implementation
 
         struct Workspace
         {
-            std::wstring Path, Name, Guest, ServiceName, ServiceRoot, SourcePath;
+            std::wstring Path, Name, Guest, ServiceName, ServiceRoot, SourcePath, RuntimeBuildDiagnostic;
             std::string ManagedId, RuntimeState, StartPolicy;
             bool Managed = false;
             std::uint32_t Processors = 0;

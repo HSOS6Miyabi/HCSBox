@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "RuntimeStorageTrust.h"
+#include "RuntimeBuildIdentity.h"
 #include <Mile.Json.h>
 #include <sddl.h>
 #include <string>
@@ -77,7 +78,8 @@ public:
             Validate(entry.Value);
             auto body = nlohmann::json{{"Version", 1}, {"ProcessId", ::GetCurrentProcessId()},
                 {"CreationTime", Created(::GetCurrentProcess())}, {"ConfigurationPath", winrt::to_string(std::filesystem::absolute(configuration).lexically_normal().wstring())},
-                {"Name", name}, {"RuntimeId", runtimeId}, {"State", state}}.dump();
+                {"Name", name}, {"RuntimeId", runtimeId}, {"State", state},
+                {"RuntimeBuildIdentity", RuntimeBuild::Current()}}.dump();
             if (body.size() > 128 * 1024) throw winrt::hresult_invalid_argument();
             // A single registry value publishes a coherent record.
             winrt::check_win32(::RegSetValueExW(entry.Value, L"Record", 0, REG_BINARY,
@@ -121,7 +123,7 @@ public:
                 winrt::check_win32(::RegQueryValueExW(entry.Value, L"Record", nullptr, &type, reinterpret_cast<BYTE*>(body.data()), &size));
                 if (type != REG_BINARY || size != body.size()) continue;
                 auto record = nlohmann::json::parse(body);
-                if (record.at("Version") != 1 || record.size() != 7) continue;
+                if (record.at("Version") != 1 || (record.size() != 7 && record.size() != 8)) continue;
                 auto pid = record.at("ProcessId").get<DWORD>();
                 winrt::handle process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
                 if (!process || ::WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT ||

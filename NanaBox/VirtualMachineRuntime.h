@@ -40,7 +40,8 @@ namespace NanaBox
         void SaveAndStop(std::function<void()> BeforeSave = {},
             std::function<void(winrt::hstring const&)> SaveOverride = {},std::function<void()> AfterPublish = {},
             std::function<void()> BeforeTerminate = {},std::function<void()> TerminateAccepted = {});
-        void ReloadConfiguration();
+        nlohmann::json SaveConfigurationAndReload(std::string const& ExpectedConfigurationContent, nlohmann::json const& DesiredConfiguration);
+        void ReloadConfiguration(std::string const* ExpectedConfigurationContent = nullptr);
         void RequestShutdown();
         void ForcePowerOff();
         void SetNetworkAdapterConnected(size_t Index, bool Connected);
@@ -124,6 +125,7 @@ namespace NanaBox
         bool m_HcsTemplateTransition = false;
         bool m_HcsMigrationTransition = false;
         nlohmann::json m_Plan9Builtins = nlohmann::json::array();
+        std::vector<Plan9ShareConfiguration> m_GpuBridgeShares;
         nlohmann::json m_VirtualSmbManifest = nlohmann::json::array();
         std::string m_VirtualMachineGuid;
         nlohmann::json m_VirtualPciAdmissionLedger;

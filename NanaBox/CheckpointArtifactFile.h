@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerVmPathRoot.h"
 #include "CheckpointArtifactGraph.h"
 #include "CheckpointArtifactAncestorAcl.h"
 #include "RuntimeStorageTrust.h"
@@ -73,7 +74,9 @@ namespace NanaBox::CheckpointArtifacts
     inline std::vector<winrt::handle> PinAncestors(std::filesystem::path path,bool creatingLeaf=false)
     {
         std::vector<winrt::handle> result;
-        for(auto directory=path.parent_path();!directory.empty();)
+        auto root=HcsLayers::VmStorageFilesystemRoot(path.wstring());
+        auto first=HcsLayers::VmStorageFilesystemParent(path.wstring(),root);
+        for(std::filesystem::path directory=first;!directory.empty();)
         {
             winrt::handle file(::CreateFileW(directory.c_str(),READ_CONTROL|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
                 nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
@@ -87,9 +90,9 @@ namespace NanaBox::CheckpointArtifacts
             struct Sid{PSID Value;~Sid(){::LocalFree(Value);}} installerOwner{installer};
             auto trusted=[&](PSID value){return Trusted(value)||(value&&::EqualSid(value,installer));};
             if(!trusted(owner)||!acl||!::IsValidAcl(acl))throw winrt::hresult_access_denied(L"Checkpoint artifact ancestor ownership changed.");
-            RequireAncestorAclSafe(acl,creatingLeaf,directory==path.parent_path(),installer);
+            RequireAncestorAclSafe(acl,creatingLeaf,directory.wstring()==first,installer);
             result.push_back(std::move(file));if(result.size()>128)throw winrt::hresult_invalid_argument();
-            auto parent=directory.parent_path();if(parent==directory)break;directory=std::move(parent);
+            auto parent=HcsLayers::VmStorageFilesystemParent(directory.wstring(),root);if(parent==directory.wstring())break;directory=std::move(parent);
         }
         return result;
     }

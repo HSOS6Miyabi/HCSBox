@@ -26,6 +26,7 @@
 #include "ScsiReconciliation.h"
 #include "RuntimeControl.h"
 #include "RuntimeService.h"
+#include "RuntimeErrorDetail.h"
 #include "HeadlessGuestQuery.h"
 #include "HcsLayerCommand.h"
 #include "GpuDriverPackageCommand.h"
@@ -633,8 +634,7 @@ int WINAPI wWinMain(
             catch (...)
             {
                 auto Error = Mile::WinRT::ToHResultError();
-                try { ::WriteAllTextToUtf8TextFile(Arguments[3], nlohmann::json{{"Success", false},
-                    {"HResult", static_cast<std::uint32_t>(Error.code())}, {"Message", winrt::to_string(Error.message())}}.dump(2)); } catch (...) {}
+                try { ::WriteAllTextToUtf8TextFile(Arguments[3], NanaBox::RuntimeErrors::CurrentResponse().dump(2)); } catch (...) {}
                 return static_cast<int>(Error.code());
             }
         }

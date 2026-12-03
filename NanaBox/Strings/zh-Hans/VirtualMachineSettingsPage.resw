@@ -794,7 +794,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="VmmsNicDisconnect.Content" xml:space="preserve"><value>断开所选适配器</value></data>
   <data name="VmmsNicGuard.Content" xml:space="preserve"><value>设置所选适配器的网络防护</value></data>
   <data name="VmmsNicMac.Content" xml:space="preserve"><value>设置所选适配器的 MAC 地址</value></data>
-  <data name="VmmsNicMacTextBox.Header" xml:space="preserve"><value>静态 MAC 地址（留空为动态）</value></data>
+  <data name="VmmsNicMacTextBox.Header" xml:space="preserve"><value>MAC 地址（动态模式下已分配地址只读）</value></data>
   <data name="VmmsNicRemove.Content" xml:space="preserve"><value>移除所选网络适配器</value></data>
   <data name="VmmsNicRouterGuardCheckBox.Content" xml:space="preserve"><value>路由器防护</value></data>
   <data name="VmmsNicSpoofCheckBox.Content" xml:space="preserve"><value>允许 MAC 地址欺骗</value></data>
@@ -1154,7 +1154,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GuestFilesystemAccessMode" xml:space="preserve"><value>访问权限</value></data>
   <data name="GuestFilesystemAccessReadOnly" xml:space="preserve"><value>只读（推荐）</value></data>
   <data name="GuestFilesystemAccessReadWrite" xml:space="preserve"><value>读取和写入</value></data>
-  <data name="GuestFilesystemAccessWriteNote" xml:space="preserve"><value>写入操作还需要客体内的服务明确允许。</value></data>
+  <data name="GuestFilesystemAccessWriteNote" xml:space="preserve"><value>写入操作还需要客体内的服务明确允许。写入权限允许写入和追加数据；删除需要安全的已打开对象删除能力。Linux 和旧版客体不提供此能力，因此仍可写入，但拒绝删除。</value></data>
   <data name="GuestFilesystemAccessAlias" xml:space="preserve"><value>UNC 路径中的名称</value></data>
   <data name="GuestFilesystemAccessUsersTitle" xml:space="preserve"><value>允许访问的 Windows 用户</value></data>
   <data name="GuestFilesystemAccessUserPicker" xml:space="preserve"><value>选择 Windows 账户</value></data>
@@ -1304,4 +1304,18 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcnEndpointCapabilityAdmitted" xml:space="preserve"><value>已满足原生端点创建前提（架构 2.0、Windows 10 1809 / Server 2019 或更新版本，以及所需导出）。这不证明网络可接受该配置；HCN 仍可能拒绝操作。</value></data>
   <data name="HcnEndpointCapabilityUnavailable" xml:space="preserve"><value>原生端点创建前提不可用或无法核实。将在调用 HCN 前拒绝创建。</value></data>
   <data name="HcnEndpointReadbackUnverified" xml:space="preserve"><value>端点创建已应用，但未能验证请求的位置。重试前请检查已登记端点，避免重复创建。</value></data>
+  <data name="VmmsNicStateInspect.Text" xml:space="preserve"><value>选择网卡以读取当前设置。不可用的设置保持禁用。</value></data>
+  <data name="VmmsNicStateLoading" xml:space="preserve"><value>正在读取所选网卡。取得当前设置前不能编辑。</value></data>
+  <data name="VmmsNicStateUnavailable" xml:space="preserve"><value>无法读取所选网卡设置，或宿主不支持。请重新选择以刷新；不可用的设置组不能应用。</value></data>
+  <data name="VmmsNicStateLoaded" xml:space="preserve"><value>已读取网卡现态。应用前将再次核对这一确切版本。动态 MAC 模式仅显示已分配地址，不会将其改为静态。</value></data>
+  <data name="VmmsNicStatePartial" xml:space="preserve"><value>已读取部分网卡现态。不支持或无法读取的设置组保持禁用。Trunk/专用 VLAN 不会被当作访问 VLAN 0。</value></data>
+  <data name="VmmsNicStateStale" xml:space="preserve"><value>虚拟机、网卡或已检查版本发生变化。请重新选择目标网卡并读取当前设置。</value></data>
+  <data name="VmmsNicMacMode.Header" xml:space="preserve"><value>MAC 地址分配方式</value></data>
+  <data name="VmmsNicMacDynamic.Content" xml:space="preserve"><value>动态（显示已分配地址）</value></data>
+  <data name="VmmsNicMacStatic.Content" xml:space="preserve"><value>静态</value></data>
+  <data name="GpuLiveShareSource.Header" xml:space="preserve"><value>Linux GPU 库来源</value></data>
+  <data name="GpuLiveShareAuto.Content" xml:space="preserve"><value>自动</value></data>
+  <data name="GpuLiveShareInstalled.Content" xml:space="preserve"><value>已安装的 WSL</value></data>
+  <data name="GpuLiveShareInbox.Content" xml:space="preserve"><value>Windows 内置 WSL</value></data>
+  <data name="GpuLiveShareNote.Text" xml:space="preserve"><value>启用宿主驱动共享时，选择只读的 Linux GPU 桥接库共享。自动模式优先选择完整且可信的已安装 WSL 运行时，其次使用 Windows 内置 WSL。显式选择不可用时会报错。保存后使用“重新加载”应用到正在运行的虚拟机。此设置不会启用文件交换。</value></data>
 </root>

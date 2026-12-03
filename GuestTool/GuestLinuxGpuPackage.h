@@ -3,6 +3,7 @@
 #ifndef _WIN32
 #include "GpuEnvironmentLock.h"
 #include "GpuGuestEnvironment.h"
+#include "GuestLinuxGpuDependencies.h"
 #include "GuestLinuxRandom.h"
 #include <cerrno>
 #include <chrono>
@@ -320,6 +321,39 @@ class LinuxPackageStore
         if (manifest.Architecture != architecture)
             throw std::runtime_error("The GPU package target differs from the current guest architecture");
     }
+    static Json Dependencies(int root, Manifest const &manifest)
+    {
+        return DiagnoseLinuxDependencies(manifest, [&](File const &expected) {
+            auto parent = RelativeParent(root, expected.Name, false);
+            auto file = FileAt(parent.Value, std::filesystem::path(expected.Name).filename().string());
+            auto before = Protected(file.Value, false);
+            if (before.st_size < 0 || static_cast<std::uint64_t>(before.st_size) != expected.Size)
+                throw std::runtime_error("GPU dependency source size differs from manifest");
+            auto read = [&](std::uint64_t offset, std::size_t count) {
+                std::vector<unsigned char> data(count); std::size_t done = 0;
+                while (done < count)
+                {
+                    auto amount = ::pread(file.Value, data.data() + done, count - done,
+                        static_cast<off_t>(offset + done));
+                    if (amount < 0 && errno == EINTR) continue;
+                    if (amount < 0) throw std::runtime_error("Cannot read package ELF dependencies");
+                    if (!amount) break;
+                    done += static_cast<std::size_t>(amount);
+                }
+                data.resize(done); return data;
+            };
+            auto metadata = InspectLinuxElf(expected.Size, manifest.Architecture == "amd64" ? 62u : 183u, read);
+            if (!Same(before, Protected(file.Value, false)))
+                throw std::runtime_error("GPU dependency source changed during observation");
+            return metadata;
+        });
+    }
+    static void RequireDependencies(Json const &diagnostics)
+    {
+        if (!diagnostics.value("StaticCandidateClosureVerified", false))
+            throw std::runtime_error("GPU static dependency preflight failed: " +
+                Json{{"Missing", diagnostics.at("Missing")}, {"Errors", diagnostics.at("Errors")}}.dump());
+    }
     std::string Active()
     {
         if (!Exists(Directory.Value, "active.json"))
@@ -414,6 +448,11 @@ class LinuxPackageStore
         if (!newId.empty())
         {
             ActivationPreflight();
+            auto package = Child(Packages.Value, newId);
+            auto manifest = ReadManifest(package.Value);
+            GuestArchitecture(manifest);
+            for (auto const &file : manifest.Files) Transfer(package.Value, -1, file, false);
+            RequireDependencies(Dependencies(package.Value, manifest));
             Project(newId);
         }
         // Check both files before writing either. The durable journal also
@@ -489,9 +528,11 @@ class LinuxPackageStore
         auto environment = PlanLinuxEnvironment(manifest);
         for (auto const &file : manifest.Files)
             Transfer(source.Value, -1, file, false);
+        auto dependencies = Dependencies(source.Value, manifest);
         return {{"Version", 1},
                 {"Success", true},
                 {"ReadOnly", true},
+                {"Dependencies", dependencies},
                 {"Manifest", manifest.Describe()},
                 {"Environment", environment.LaunchEnvironment},
                 {"GpuWorkloadTested", false},
@@ -540,6 +581,9 @@ class LinuxPackageStore
                 ::fsync(Packages.Value))
                 Fail("Cannot publish verified GPU files");
         }
+        auto installed = Child(Packages.Value, manifest.Id);
+        auto dependencies = Dependencies(installed.Value, manifest);
+        if (activate) RequireDependencies(dependencies);
         if (activate)
         {
             auto prior = Active();
@@ -554,6 +598,8 @@ class LinuxPackageStore
                 {"Success", true},
                 {"PackageId", manifest.Id},
                 {"FilesVerified", manifest.Files.size()},
+                {"Dependencies", dependencies},
+                {"GuestAbiCompatibilityVerified", false},
                 {"Staged", true},
                 {"EnvironmentRegistered", activate},
                 {"NewProcessesRequired", activate},

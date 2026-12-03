@@ -202,6 +202,25 @@ namespace NanaBox
         Current->Tree.SelectionMode(Controls::TreeViewSelectionMode::Single);Current->Tree.MinHeight(100);Current->Tree.MaxHeight(260);
         Current->Tree.Visibility(Xaml::Visibility::Collapsed);
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->Tree,L"NativeCheckpointTree");
+        Current->Tree.Loaded([Weak](auto const&,auto const&)
+        {
+            if(auto state=Weak.lock())
+            {
+                // The inbox UWP TreeView delegates its exposed automation peer
+                // to the template's TreeViewList. Give that real control the
+                // same stable attached ID; it does not inherit the root's ID.
+                state->Tree.ApplyTemplate();
+                std::vector<Xaml::DependencyObject> Parts{state->Tree};
+                for(std::size_t Index=0;Index<Parts.size()&&Index<256;++Index)
+                {
+                    auto Part=Parts[Index];
+                    if(auto List=Part.try_as<Controls::TreeViewList>())
+                    {Xaml::Automation::AutomationProperties::SetAutomationId(List,L"NativeCheckpointTree");break;}
+                    auto Count=Xaml::Media::VisualTreeHelper::GetChildrenCount(Part);
+                    for(int Child=0;Child<Count&&Parts.size()<256;++Child)Parts.push_back(Xaml::Media::VisualTreeHelper::GetChild(Part,Child));
+                }
+            }
+        });
         for(auto const& item:{std::pair{L"Create",Chinese?L"创建检查点":L"Create checkpoint"},
             {L"Restore",Chinese?L"还原检查点":L"Restore checkpoint"},
             {L"Delete",Chinese?L"删除所选检查点（保留后代）":L"Delete selected checkpoint (preserve descendants)"},

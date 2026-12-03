@@ -138,6 +138,14 @@ class NativePlan9Filesystem
             return owner.CopySecurity(sd,size);
         });
     }
+    static int DataOpenFlags(UINT32 access,bool directory)
+    {
+        if(directory)return _O_RDONLY;
+        const bool write=(access&(FILE_WRITE_DATA|FILE_APPEND_DATA))!=0;
+        auto flags=write?((access&FILE_READ_DATA)?_O_RDWR:_O_WRONLY):_O_RDONLY;
+        if((access&FILE_APPEND_DATA)&&!(access&FILE_WRITE_DATA))flags|=_O_APPEND;
+        return flags;
+    }
     static NTSTATUS OpenFile(FSP_FILE_SYSTEM* fs,PWSTR name,UINT32 options,UINT32 access,PVOID* context,FSP_FSCTL_FILE_INFO* info)
     {
         return Call(fs,[&](auto& owner)->NTSTATUS
@@ -146,7 +154,7 @@ class NativePlan9Filesystem
             fuse_stat stats{};Require(Getattr(file->Name.c_str(),&stats));file->Directory=(stats.st_mode&0170000u)==0040000u;
             if((options&FILE_DIRECTORY_FILE)&&!file->Directory)return FspNtStatusFromWin32(ERROR_DIRECTORY);
             if((options&FILE_NON_DIRECTORY_FILE)&&file->Directory)return FspNtStatusFromWin32(ERROR_ACCESS_DENIED);
-            file->Handle.flags=(access&(FILE_WRITE_DATA|FILE_APPEND_DATA))?_O_RDWR:_O_RDONLY;
+            file->Handle.flags=DataOpenFlags(access,file->Directory);
             Require(file->Directory?Opendir(file->Name.c_str(),&file->Handle):Open(file->Name.c_str(),&file->Handle));
             try {Describe(*file,info);owner.Files.insert(file.get());}
             catch(...){Release(nullptr,&file->Handle);throw;}
@@ -159,7 +167,7 @@ class NativePlan9Filesystem
         return Call(fs,[&](auto& owner)->NTSTATUS
         {
             owner.State.Mutable();auto file=std::make_unique<FileState>();file->Name=Name(name);
-            file->Directory=!!(options&FILE_DIRECTORY_FILE);file->Handle.flags=(access&(FILE_WRITE_DATA|FILE_APPEND_DATA))?_O_RDWR:_O_RDONLY;
+            file->Directory=!!(options&FILE_DIRECTORY_FILE);file->Handle.flags=DataOpenFlags(access,file->Directory);
             auto mode=file->Directory?0755u:0644u;if(attributes&FILE_ATTRIBUTE_READONLY)mode&=~0222u;
             if(file->Directory){Require(Mkdir(file->Name.c_str(),mode));Require(Opendir(file->Name.c_str(),&file->Handle));}
             else Require(Create(file->Name.c_str(),mode,&file->Handle));
@@ -186,7 +194,14 @@ class NativePlan9Filesystem
         *count=0;return Call(fs,[&](auto&)->NTSTATUS
         {
             auto& file=File(context);Describe(file,info);
-            if(append)offset=info->FileSize;
+            const bool atomicAppend=!!append||IsAppendOnly(&file.Handle);
+            if(atomicAppend)
+            {
+                // A constrained append would extend EOF, so it writes zero.
+                if(constrained)return 0;
+                auto result=AppendWrite(static_cast<char const*>(buffer),length,&file.Handle);
+                Require(result);*count=static_cast<ULONG>(result);Describe(file,info);return 0;
+            }
             if(constrained){if(offset>=info->FileSize)return 0;length=static_cast<ULONG>((std::min)(UINT64(length),info->FileSize-offset));}
             if(offset>INT64_MAX)throw RemoteError(75);
             auto result=Write(nullptr,static_cast<char const*>(buffer),length,static_cast<fuse_off_t>(offset),&file.Handle);
@@ -208,8 +223,9 @@ class NativePlan9Filesystem
         {
             owner.State.Mutable();auto& file=File(context);Describe(file,info);
             if(length>INT64_MAX)throw RemoteError(75);
-            // POSIX has no reservation-only operation. Shrinking allocation
-            // must shrink EOF; growing an allocation must not extend EOF.
+            // Standard 9P has no reserve-without-extending-EOF operation.
+            // Never report a successful reservation that was not performed.
+            if(allocation&&length>info->FileSize)throw RemoteError(95);
             if(!allocation||length<info->FileSize)Require(Ftruncate(nullptr,static_cast<fuse_off_t>(length),&file.Handle));
             Describe(file,info);return 0;
         });
@@ -249,7 +265,12 @@ class NativePlan9Filesystem
     {
         return Call(fs,[&](auto& owner)->NTSTATUS
         {
-            owner.State.Mutable();auto& file=File(context);if(file.Name=="/")throw RemoteError(16);
+            owner.State.Mutable();
+            // Cleanup is void: reject unsupported deletion before Windows
+            // accepts the delete disposition, rather than silently doing less.
+            if(!owner.State.P9.SupportsObjectDelete())throw RemoteError(95);
+            auto& file=File(context);if(file.Name=="/")throw RemoteError(16);
+            if(file.Detached)return 0;
             if(file.Directory)
             {
                 bool found=false;auto result=Readdir(nullptr,&found,NonEmpty,0,&file.Handle);
@@ -263,9 +284,14 @@ class NativePlan9Filesystem
         (void)Call(fs,[&](auto& owner)->NTSTATUS
         {
             auto& file=File(context);
-            // A replaced target still owns its old FID/OS handle. Its Name
-            // now belongs to the source, and must never be used for cleanup.
-            if((flags&FspCleanupDelete)&&!file.Detached)Require(file.Directory?Rmdir(file.Name.c_str()):Unlink(file.Name.c_str()));
+            if(flags&FspCleanupDelete)
+            {
+                owner.State.Mutable();
+                // FileState.Name can be stale after ANY other 9P attachment
+                // or native guest process renames/replaces the original. Only
+                // the opened object is authoritative, never the cached name.
+                if(!file.Detached)Require(DeleteOpened(&file.Handle));
+            }
             else if(!owner.State.ReadOnly)Require(Flush(nullptr,&file.Handle));return 0;
         });
     }

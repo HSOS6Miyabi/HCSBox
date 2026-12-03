@@ -2,6 +2,7 @@
 #pragma once
 #include "../GuestTool/GpuDeploymentManifest.h"
 #include "../GuestTool/WddmMapping.h"
+#include "WslBridgeDirectory.h"
 #include <filesystem>
 #include <functional>
 #include <winrt/base.h>
@@ -22,39 +23,16 @@ struct DriverPlan
     nlohmann::json Observations = nlohmann::json::object();
     LinuxRuntimeSource RuntimeSource = LinuxRuntimeSource::Automatic;
 };
-// Filesystem boundary for the production selector. Pin callbacks retain read-only
-// handles in the caller until export completes; no user paths enter this API.
-struct LinuxRuntimeEvidence
-{
-    std::filesystem::path Canonical;
-    std::vector<unsigned char> Header;
-    bool Trusted = false;
-};
-struct LinuxRuntimeAccess
-{
-    std::function<bool(std::filesystem::path const &)> Exists;
-    std::function<void(std::filesystem::path const &)> PinRoot;
-    std::function<LinuxRuntimeEvidence(std::filesystem::path const &)> InspectAndPin;
-};
+// Retain the injected boundary used by source-only selector callers.
+using LinuxRuntimeEvidence = WslBridge::Evidence;
+using LinuxRuntimeAccess = WslBridge::Access;
 inline void SelectLinuxRuntimeSources(DriverPlan &plan, std::filesystem::path const &installed,
                                      std::filesystem::path const &system, LinuxRuntimeAccess const &access)
 {
     if (plan.Package.Target != "Linux") return;
-    if (!installed.is_absolute() || !system.is_absolute() || !access.Exists || !access.PinRoot ||
-        !access.InspectAndPin || plan.RuntimeSource != LinuxRuntimeSource::Automatic ||
-        (plan.Package.Architecture != "amd64" && plan.Package.Architecture != "arm64"))
-        throw winrt::hresult_invalid_argument();
-    auto complete = [&](std::filesystem::path const &root) {
-        bool found = true;
-        for (auto name : {L"libd3d12.so", L"libd3d12core.so", L"libdxcore.so"})
-            if (!access.Exists(root / name)) found = false;
-        return found;
-    };
-    auto useInstalled = complete(installed);
-    auto selected = useInstalled ? installed : system;
-    if (!useInstalled && !complete(system))
-        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
-                                  L"The host has no complete DirectX GPU-PV Linux runtime.");
+    if (plan.RuntimeSource != LinuxRuntimeSource::Automatic) throw winrt::hresult_invalid_argument();
+    auto selection = WslBridge::ResolveDirectory(installed, system, plan.Package.Architecture, access);
+    auto selected = selection.Directory;
     std::vector<SourceRoot> additions;
     for (auto name : {L"libd3d12.so", L"libd3d12core.so", L"libdxcore.so"})
     {
@@ -67,24 +45,12 @@ inline void SelectLinuxRuntimeSources(DriverPlan &plan, std::filesystem::path co
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME));
         additions.push_back({selected / name, "", "LinuxLibrary", destination, false, true});
     }
-    access.PinRoot(selected);
-    for (auto const &root : additions)
-    {
-        auto evidence = access.InspectAndPin(root.Path);
-        if (!evidence.Trusted || ::_wcsicmp(evidence.Canonical.c_str(), root.Path.lexically_normal().c_str()))
-            throw winrt::hresult_access_denied(L"A selected GPU runtime resolves outside its coherent protected source.");
-        auto const &header = evidence.Header;
-        if (header.size() < 20 || header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' ||
-            header[3] != 'F' || header[4] != 2 || header[5] != 1)
-            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT));
-        auto machine = static_cast<unsigned>(header[18]) | (static_cast<unsigned>(header[19]) << 8);
-        if (plan.Package.Architecture == "amd64" ? machine != 62 : machine != 183)
-            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT));
-    }
     plan.Roots.insert(plan.Roots.end(), additions.begin(), additions.end());
-    plan.RuntimeSource = useInstalled ? LinuxRuntimeSource::InstalledWsl : LinuxRuntimeSource::SystemInbox;
-    plan.Observations["LinuxRuntimeSource"] = useInstalled ? "InstalledWsl" : "SystemInbox";
+    plan.RuntimeSource = selection.RuntimeSource == WslBridge::Source::InstalledWsl ?
+        LinuxRuntimeSource::InstalledWsl : LinuxRuntimeSource::SystemInbox;
+    plan.Observations["LinuxRuntimeSource"] = plan.RuntimeSource == LinuxRuntimeSource::InstalledWsl ? "InstalledWsl" : "SystemInbox";
     plan.Observations["LinuxRuntimeBridgeCoherent"] = true;
+    plan.Observations["LinuxRuntimeDiagnostic"] = selection.Diagnostic;
 }
 inline DriverPlan PlanDriverExport(nlohmann::json const &inventory, std::string const &target,
                                    std::string const &architecture, std::filesystem::path const &windows,

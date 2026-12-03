@@ -93,6 +93,16 @@ The attempted complete checkpoint UI flow failed at CurrentLeaf registration
 with `0x80070001` before reaching the backend; the mock sequence was stopped.
 This is an observed UI failure, not evidence of a backend checkpoint call.
 
+Native216 produced a linked x64 application executable from its captured
+70-input integration snapshot (SHA256
+`BAC822799B95491A12DCE994DF645A6252299D012E42F93ABD38AC73B30FA4AE`), but the
+full build/package failed during OCI license collection because the `cel.dev/expr
+v0.16.2` archive checksum was absent from the committed `OciLayerImport/go.sum`.
+No complete package was produced. OCI collector/checksum and related source fixes
+were made after that snapshot; Native216 is not a build witness for the current
+tree. The full OCI package and current integrated source still need a successful
+build.
+
 ## Integration after Native197
 
 The next source candidate now includes managed Container Credential Guard and

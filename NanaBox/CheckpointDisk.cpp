@@ -72,7 +72,7 @@ namespace
         HANDLE Raw = nullptr;
         auto Error = ::OpenVirtualDisk(&Type, Path.c_str(), VIRTUAL_DISK_ACCESS_GET_INFO,
             OPEN_VIRTUAL_DISK_FLAG_NONE, &Parameters, &Raw);
-        winrt::check_hresult(HRESULT_FROM_WIN32(Error));
+        if(Error!=ERROR_SUCCESS)throw winrt::hresult_error(HRESULT_FROM_WIN32(Error),L"Checkpoint disk OpenVirtualDisk(GET_INFO) failed.");
         return winrt::handle(Raw);
     }
 
@@ -81,7 +81,9 @@ namespace
         GET_VIRTUAL_DISK_INFO Result{};
         Result.Version = Version;
         ULONG Size = sizeof(Result);
-        winrt::check_hresult(HRESULT_FROM_WIN32(::GetVirtualDiskInformation(Disk, &Size, &Result, nullptr)));
+        auto Error=::GetVirtualDiskInformation(Disk,&Size,&Result,nullptr);
+        if(Error!=ERROR_SUCCESS)throw winrt::hresult_error(HRESULT_FROM_WIN32(Error),
+            winrt::hstring(L"Checkpoint disk GetVirtualDiskInformation failed; version="+std::to_wstring(static_cast<unsigned>(Version))));
         return Result;
     }
 

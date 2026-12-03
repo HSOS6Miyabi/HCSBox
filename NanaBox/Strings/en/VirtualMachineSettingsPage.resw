@@ -794,7 +794,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="VmmsNicDisconnect.Content" xml:space="preserve"><value>Disconnect selected adapter</value></data>
   <data name="VmmsNicGuard.Content" xml:space="preserve"><value>Set selected adapter network protection</value></data>
   <data name="VmmsNicMac.Content" xml:space="preserve"><value>Set selected adapter MAC address</value></data>
-  <data name="VmmsNicMacTextBox.Header" xml:space="preserve"><value>Static MAC address (empty = dynamic)</value></data>
+  <data name="VmmsNicMacTextBox.Header" xml:space="preserve"><value>MAC address (assigned value is read-only in dynamic mode)</value></data>
   <data name="VmmsNicRemove.Content" xml:space="preserve"><value>Remove selected network adapter</value></data>
   <data name="VmmsNicRouterGuardCheckBox.Content" xml:space="preserve"><value>Router guard</value></data>
   <data name="VmmsNicSpoofCheckBox.Content" xml:space="preserve"><value>Allow MAC address spoofing</value></data>
@@ -1154,7 +1154,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GuestFilesystemAccessMode" xml:space="preserve"><value>Access permission</value></data>
   <data name="GuestFilesystemAccessReadOnly" xml:space="preserve"><value>Read-only (recommended)</value></data>
   <data name="GuestFilesystemAccessReadWrite" xml:space="preserve"><value>Read and write</value></data>
-  <data name="GuestFilesystemAccessWriteNote" xml:space="preserve"><value>Writes must also be explicitly allowed by the service inside the guest.</value></data>
+  <data name="GuestFilesystemAccessWriteNote" xml:space="preserve"><value>Writes must also be explicitly allowed by the service inside the guest. Write access permits data writes and append; deletion requires safe opened-object deletion support. Linux and older guests do not provide it, so deletion is denied while writes remain available.</value></data>
   <data name="GuestFilesystemAccessAlias" xml:space="preserve"><value>Name in the UNC path</value></data>
   <data name="GuestFilesystemAccessUsersTitle" xml:space="preserve"><value>Allowed Windows users</value></data>
   <data name="GuestFilesystemAccessUserPicker" xml:space="preserve"><value>Choose a Windows account</value></data>
@@ -1304,4 +1304,18 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcnEndpointCapabilityAdmitted" xml:space="preserve"><value>Native endpoint creation prerequisites are met (schema 2.0, Windows 10 1809 / Server 2019 or newer, required exports). This does not verify network acceptance; HCN may reject the operation.</value></data>
   <data name="HcnEndpointCapabilityUnavailable" xml:space="preserve"><value>Native endpoint creation prerequisites are unavailable or could not be verified. Creation is rejected before invoking HCN.</value></data>
   <data name="HcnEndpointReadbackUnverified" xml:space="preserve"><value>Endpoint creation was applied, but its requested location could not be verified. Inspect the recorded endpoint before retrying; do not create a duplicate.</value></data>
+  <data name="VmmsNicStateInspect.Text" xml:space="preserve"><value>Select a network adapter to read its current settings. Unavailable settings remain disabled.</value></data>
+  <data name="VmmsNicStateLoading" xml:space="preserve"><value>Reading the selected adapter. Editing is disabled until its current settings are available.</value></data>
+  <data name="VmmsNicStateUnavailable" xml:space="preserve"><value>The selected adapter settings could not be read or are unsupported. Select it again to refresh; unavailable groups cannot be applied.</value></data>
+  <data name="VmmsNicStateLoaded" xml:space="preserve"><value>Current adapter settings loaded. Applying verifies this exact revision again. Dynamic MAC mode shows the assigned address without making it static.</value></data>
+  <data name="VmmsNicStatePartial" xml:space="preserve"><value>Current adapter settings partially loaded. Unsupported or unreadable groups remain disabled. Trunk/private VLAN modes are not represented as access VLAN 0.</value></data>
+  <data name="VmmsNicStateStale" xml:space="preserve"><value>The VM, adapter or inspected revision changed. Select the intended adapter and read its current settings again.</value></data>
+  <data name="VmmsNicMacMode.Header" xml:space="preserve"><value>MAC address assignment</value></data>
+  <data name="VmmsNicMacDynamic.Content" xml:space="preserve"><value>Dynamic (show assigned address)</value></data>
+  <data name="VmmsNicMacStatic.Content" xml:space="preserve"><value>Static</value></data>
+  <data name="GpuLiveShareSource.Header" xml:space="preserve"><value>Linux GPU library source</value></data>
+  <data name="GpuLiveShareAuto.Content" xml:space="preserve"><value>Automatic</value></data>
+  <data name="GpuLiveShareInstalled.Content" xml:space="preserve"><value>Installed WSL</value></data>
+  <data name="GpuLiveShareInbox.Content" xml:space="preserve"><value>Windows inbox WSL</value></data>
+  <data name="GpuLiveShareNote.Text" xml:space="preserve"><value>Selects the read-only Linux GPU bridge library share when host driver sharing is enabled. Automatic prefers a complete trusted installed WSL runtime, then Windows inbox WSL. Explicit selections fail if unavailable. Save and use Reload to apply to a running VM. This does not enable file exchange.</value></data>
 </root>

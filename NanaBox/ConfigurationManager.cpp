@@ -17,6 +17,7 @@
 #include "NetworkPortSettings.h"
 #include "DisconnectedNetworkStore.h"
 #include "HcsConfigurationOptions.h"
+#include "WslBridgeDirectory.h"
 #include "../GuestTool/WddmMapping.h"
 
 #include <Mile.Helpers.Base.h>
@@ -269,7 +270,7 @@ namespace
 void NanaBox::ValidatePlan9Shares(VirtualMachineConfiguration const& Configuration)
 {
     std::vector<std::string> Names;
-    Names = {"HostDriverStore", "NanaBox.HostDrivers", "NanaBox.HostLxssLib"};
+    Names = {"HostDriverStore", "NanaBox.HostDrivers", "NanaBox.HostLxssLib", "NanaBox.HostWslBridge"};
     if (Names.size() + Configuration.Plan9Shares.size() > 128)
         throw std::invalid_argument("At most 128 Plan9 shares are supported");
     for (auto const& Share : Configuration.Plan9Shares)
@@ -296,7 +297,7 @@ void NanaBox::ValidatePlan9Shares(VirtualMachineConfiguration const& Configurati
             Allowed.push_back(File);
         }
     }
-    std::vector<std::string> SmbNames = {"HostDriverStore", "NanaBox.HostDrivers", "NanaBox.HostLxssLib"};
+    std::vector<std::string> SmbNames = {"HostDriverStore", "NanaBox.HostDrivers", "NanaBox.HostLxssLib", "NanaBox.HostWslBridge"};
     if (Configuration.VirtualSmbShares.size() > 128)
         throw std::invalid_argument("At most 128 Virtual SMB shares are supported");
     for (auto const& Share : Configuration.VirtualSmbShares)
@@ -774,6 +775,37 @@ std::string NanaBox::MakeHcsConfiguration(
 
                 const bool LinuxGuest = Configuration.GuestType == NanaBox::GuestType::Linux;
                 const bool WindowsGuest = Configuration.GuestType == NanaBox::GuestType::Windows;
+                // Only inspect the bridge trio; live mounts never wait for an export.
+                std::vector<winrt::handle> LinuxBridgePins;
+                std::wstring LinuxBridgePath;
+                if (LinuxGuest)
+                {
+                    SYSTEM_INFO NativeSystem{};
+                    ::GetNativeSystemInfo(&NativeSystem);
+                    std::string Architecture;
+                    if (NativeSystem.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) Architecture = "amd64";
+                    else if (NativeSystem.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) Architecture = "arm64";
+                    else throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), L"Unsupported WSL bridge architecture.");
+                    auto Preference = WslBridge::Source::Automatic;
+                    switch (Configuration.Gpu.LiveShareSource)
+                    {
+                    case NanaBox::GpuLiveShareSource::Auto: break;
+                    case NanaBox::GpuLiveShareSource::InstalledWSL: Preference = WslBridge::Source::InstalledWsl; break;
+                    case NanaBox::GpuLiveShareSource::InboxWSL: Preference = WslBridge::Source::SystemInbox; break;
+                    default: throw winrt::hresult_invalid_argument();
+                    }
+                    auto Inbox = std::filesystem::path(SystemDirectoryPath) / L"lxss" / L"lib";
+                    // The vendor/tool base is mandatory even when Microsoft bridges come from installed WSL.
+                    auto BasePins = CheckpointArtifacts::PinAncestors(Inbox / L"runtime-pin");
+                    for (auto &Pin : BasePins) LinuxBridgePins.push_back(std::move(Pin));
+                    auto Bridge = WslBridge::ResolveInstalledDirectory(
+                        std::filesystem::path(SystemDirectoryPath) / L"lxss" / L"lib", Architecture, LinuxBridgePins, Preference);
+                    // Keep the complete inbox directory (vendor tools and shims) as the base.
+                    // Installed WSL contributes only its coherent Microsoft bridge trio.
+                    if (Bridge.RuntimeSource == WslBridge::Source::InstalledWsl)
+                        LinuxBridgePath = Bridge.Directory.wstring();
+                    ::OutputDebugStringW((std::wstring(winrt::to_hstring(Bridge.Diagnostic).c_str()) + L"\n").c_str());
+                }
                 const std::uint32_t Plan9SharePort = 50001;
 
                 typedef struct { LPCSTR Name; LPCWSTR Path; } ShareItem;
@@ -818,6 +850,19 @@ std::string NanaBox::MakeHcsConfiguration(
                         Flags |= NanaBox::Plan9ShareFlags::AllowOptions;
                     Current["Flags"] = Flags;
                     Plan9Shares.push_back(Current);
+                }
+
+                if (LinuxGuest && !LinuxBridgePath.empty())
+                {
+                    NanaBox::Plan9ShareConfiguration BridgeShare;
+                    BridgeShare.Name = "NanaBox.HostWslBridge";
+                    BridgeShare.Path = Mile::ToString(CP_UTF8, LinuxBridgePath);
+                    BridgeShare.Port = Plan9SharePort;
+                    BridgeShare.ReadOnly = true;
+                    BridgeShare.AllowOptions = true;
+                    // The guest bind-mounts exactly these three files over the inbox base.
+                    BridgeShare.AllowedFiles = {"libd3d12.so", "libd3d12core.so", "libdxcore.so"};
+                    Plan9Shares.push_back(NanaBox::MakeHcsPlan9Share(BridgeShare));
                 }
 
                 for (size_t i = 0; !LinuxGuest && i < VirtualSmbShareItemsCount; ++i)

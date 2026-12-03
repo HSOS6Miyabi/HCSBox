@@ -1,7 +1,9 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "RuntimeErrorDetail.h"
 #include "CheckpointDiskConsolidation.h"
 #include "HcsLayerVmReferenceClassification.h"
+#include "HcsLayerVmPathRoot.h"
 #include <Mile.Json.h>
 #include <ShlObj.h>
 #include <Shlwapi.h>
@@ -45,7 +47,12 @@ class VmStorageScope
     {
         std::vector<wchar_t> buffer(32768);
         auto count = ::GetFinalPathNameByHandleW(file, buffer.data(), static_cast<DWORD>(buffer.size()), FILE_NAME_NORMALIZED | volume);
-        if (!count) winrt::throw_last_error();
+        if (!count)
+        {
+            auto error=::GetLastError();
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(error),
+                winrt::hstring(L"VM storage namespace GetFinalPathNameByHandleW failed; volume mode="+std::to_wstring(volume)));
+        }
         if (count >= buffer.size()) throw winrt::hresult_invalid_argument();
         return std::wstring(buffer.data(), count);
     }
@@ -87,6 +94,7 @@ class VmStorageScope
     }
     void PinChain(std::filesystem::path current)
     {
+        auto root=VmStorageFilesystemRoot(current.wstring());
         for (unsigned depth = 0; !current.empty(); ++depth)
         {
             if (depth >= 256) throw winrt::hresult_invalid_argument();
@@ -95,12 +103,21 @@ class VmStorageScope
             if (pin.get() == INVALID_HANDLE_VALUE)
             {
                 auto error = ::GetLastError();
-                if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+                if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+                    {
+                        try {winrt::throw_hresult(HRESULT_FROM_WIN32(error));}
+                        catch(...) {RuntimeErrors::Rethrow("Register","PinChain","CreateFileW");}
+                    }
             }
             else
             {
                 FILE_ATTRIBUTE_TAG_INFO tag{};
-                winrt::check_bool(::GetFileInformationByHandleEx(pin.get(), FileAttributeTagInfo, &tag, sizeof(tag)));
+                if(!::GetFileInformationByHandleEx(pin.get(),FileAttributeTagInfo,&tag,sizeof(tag)))
+                    {
+                        auto error=::GetLastError();
+                        try {winrt::throw_hresult(HRESULT_FROM_WIN32(error));}
+                        catch(...) {RuntimeErrors::Rethrow("Register","PinChain","GetFileInformationByHandleEx(FileAttributeTagInfo)");}
+                    }
                 if (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
                 {
                     // Pin the link object itself without write/delete sharing;
@@ -112,7 +129,9 @@ class VmStorageScope
                 }
                 Pins.push_back(std::move(pin));
             }
-            auto parent = current.parent_path(); if (parent == current) break; current = std::move(parent);
+            auto parent=VmStorageFilesystemParent(current.wstring(),root);
+            if(parent==current.wstring())break;
+            current=std::move(parent);
         }
     }
     void HardLinks(std::wstring const& path, HANDLE file, std::wstring const& final)
@@ -232,7 +251,7 @@ public:
     {
         auto path = Absolute(requested, directory); Check(path, false, exposeDirectory);
         PinChain(std::filesystem::path(path));
-        auto current = std::filesystem::path(path); std::vector<std::wstring> missing;
+        auto current = std::filesystem::path(path); auto root=VmStorageFilesystemRoot(path); std::vector<std::wstring> missing;
         for (;;)
         {
             winrt::handle pin(::CreateFileW(current.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -251,9 +270,11 @@ public:
             }
             auto error = ::GetLastError();
             if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) winrt::throw_hresult(HRESULT_FROM_WIN32(error));
-            auto parent = current.parent_path();
-            if (parent.empty() || parent == current || missing.size() >= 256) throw winrt::hresult_invalid_argument();
-            missing.push_back(current.filename().wstring()); current = std::move(parent);
+            auto parent = VmStorageFilesystemParent(current.wstring(),root);
+            if (parent == current.wstring() || missing.size() >= 256) throw winrt::hresult_invalid_argument();
+            auto leaf=current.wstring();
+            while(leaf.size()>root.size()&&leaf.back()==L'\\')leaf.pop_back();
+            missing.push_back(leaf.substr(leaf.find_last_of(L'\\')+1)); current = std::move(parent);
         }
     }
     void Disk(std::wstring path)

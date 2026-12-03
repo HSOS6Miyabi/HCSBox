@@ -36,6 +36,7 @@ if (@($PolicyFocused,$HostManagementFocused,$MacAddressFocused,$VmmsFocused,$Gue
     throw 'Only one focused settings sequence can run at a time.'
 }
 . (Join-Path $PSScriptRoot 'ModalUI.ps1')
+if ($CheckpointManagerVisualOnly) { . (Join-Path $PSScriptRoot 'CheckpointUiLookup.ps1') }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 $Executable = (Resolve-Path $Executable).Path
@@ -638,39 +639,29 @@ function Capture([string]$name) {
     }
 }
 function Find-CheckpointRawControl([string]$automationId,[switch]$Optional) {
-    # Search the desktop subtree filtered by the app PID first. ContentDialog can
-    # surface as a separate UIA root even when it is not a descendant of the
-    # primary ContentWindow HWND used by Find-Control.
-    try {
-        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-        $idCondition = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::AutomationIdProperty,$automationId)
-        foreach ($element in $desktop.FindAll($desc,$idCondition)) {
-            if ($element.Current.ProcessId -eq $process.Id) { return $element }
-        }
-    } catch [System.Windows.Automation.ElementNotAvailableException] {}
-    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-    $visited = 0
-    foreach ($handle in [NanaBoxNativeDialogs]::Windows($process.Id,$false)) {
-        try { $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle) }
-        catch [System.Windows.Automation.ElementNotAvailableException] { continue }
-        $stack = New-Object 'System.Collections.Generic.Stack[System.Windows.Automation.AutomationElement]'
-        $first = $walker.GetFirstChild($window)
-        if ($null -ne $first) { $stack.Push($first) }
-        while ($stack.Count -gt 0 -and $visited -lt 20000) {
-            $element = $stack.Pop()
-            $visited++
+    # Only the mock app's immediate UIA roots, including XAML CoreWindow roots.
+    # A missing ID must not trigger desktop-wide FindAll or a raw-view walk.
+    $idCondition=New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,$automationId)
+    $deadline=[DateTime]::UtcNow.AddSeconds(12)
+    do {
+        if($process.HasExited){throw 'The checkpoint mock editor exited during control lookup.'}
+        $index=0
+        foreach($appRoot in Get-CheckpointAppUiRoots) {
             try {
-                if ($element.Current.AutomationId -eq $automationId) { return $element }
-                $sibling = $walker.GetNextSibling($element)
-                if ($null -ne $sibling) { $stack.Push($sibling) }
-                $child = $walker.GetFirstChild($element)
-                if ($null -ne $child) { $stack.Push($child) }
-            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+                Write-CheckpointLookupTrace 'begin' $automationId -Detail ("root-index="+$index)
+                $element=[NanaBoxCheckpointLookupProbe]::FindFirst($appRoot,[System.Windows.Automation.TreeScope]::Subtree,$idCondition)
+                Write-CheckpointLookupTrace 'end' $automationId -Detail ("root-index="+$index+";found="+($null -ne $element))
+                if($null -ne $element){return $element}
+            } catch [System.Windows.Automation.ElementNotAvailableException] {
+                Write-CheckpointLookupTrace 'stale-root' $automationId -Detail ("root-index="+$index)
+            }
+            $index++
         }
-    }
-    if ($Optional) { return $null }
-    throw "RawView UI Automation element unavailable: $automationId; visited=$visited"
+        if($Optional){return $null}
+        Start-Sleep -Milliseconds 100
+    } while([DateTime]::UtcNow -lt $deadline)
+    throw "Checkpoint UIA control unavailable in app-scoped roots: $automationId. See checkpoint-uia-lookup.jsonl and checkpoint-native-responsiveness.log."
 }
 function Write-CheckpointManagerUiDiagnostics {
     if (-not ('NanaBoxCheckpointUiDiagnostics' -as [type])) {
@@ -718,11 +709,15 @@ public static class NanaBoxCheckpointUiDiagnostics {
     $hwnds = @([NanaBoxCheckpointUiDiagnostics]::Enumerate($process.Id))
     $rows.Add("ProcessId=$($process.Id); TopAndChildHwndCount=$($hwnds.Count)")
     foreach ($row in $hwnds) { $rows.Add($row) }
-    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
-    $pidOnly = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$process.Id)
-    $elements = $desktop.FindAll($desc,$pidOnly)
-    $rows.Add("DesktopControlViewSamePidCount=$($elements.Count)")
+    $elements=New-Object 'System.Collections.Generic.List[System.Windows.Automation.AutomationElement]'
+    foreach($appRoot in Get-CheckpointAppUiRoots) {
+        Write-CheckpointLookupTrace 'begin' 'diagnostic-app-subtree'
+        foreach($element in [NanaBoxCheckpointLookupProbe]::FindAll($appRoot,$desc,[System.Windows.Automation.Condition]::TrueCondition)) {
+            if($elements.Count -lt 3000){$elements.Add($element)}
+        }
+        Write-CheckpointLookupTrace 'end' 'diagnostic-app-subtree' -Detail ("elements="+$elements.Count)
+    }
+    $rows.Add("AppScopedControlViewCount=$($elements.Count)")
     $limit = [Math]::Min(3000,$elements.Count)
     for ($index = 0; $index -lt $limit; $index++) {
         try {
@@ -741,19 +736,28 @@ function Find-CheckpointActionComboBox {
     return (Find-CheckpointRawControl 'NativeCheckpointAction')
 }
 function Find-CheckpointTree {
-    $tree = Find-CheckpointRawControl 'NativeCheckpointTree' -Optional
-    if ($tree) { return $tree }
-    # WinUI exposes this TreeView in the Desktop UIA subtree as ListControl,
-    # even though the surrounding manager ScrollViewer keeps its named ID.
-    # Locate it by its real control type under that manager instead of relying
-    # on an ID that the framework provider does not publish.
-    $content = Find-CheckpointRawControl 'NativeCheckpointManagerContent'
-    $treeCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Tree)
-    $trees = $content.FindAll($desc,$treeCondition)
-    if ($trees.Count -eq 1) { return $trees[0] }
-    throw "Checkpoint manager TreeView lookup expected one control under NativeCheckpointManagerContent, found $($trees.Count)."
+    # Locate the stable manager content first. The inbox UWP provider can expose
+    # the template TreeViewList as Tree/Id=ListControl rather than the root ID.
+    $content=Find-CheckpointRawControl 'NativeCheckpointManagerContent'
+    $idCondition=New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,'NativeCheckpointTree')
+    Write-CheckpointLookupTrace 'begin' 'manager-scoped-stable-tree-id'
+    $tree=[NanaBoxCheckpointLookupProbe]::FindFirst($content,$desc,$idCondition)
+    Write-CheckpointLookupTrace 'end' 'manager-scoped-stable-tree-id' -Detail ("found="+($null -ne $tree))
+    if($tree){return $tree}
+    $treeType=New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Tree)
+    $listType=New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::List)
+    $listId=New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,'ListControl')
+    $internalList=New-Object System.Windows.Automation.AndCondition($listType,$listId)
+    $treeCondition=New-Object System.Windows.Automation.OrCondition($treeType,$internalList)
+    Write-CheckpointLookupTrace 'begin' 'manager-scoped-tree-type-fallback'
+    $trees=[NanaBoxCheckpointLookupProbe]::FindAll($content,$desc,$treeCondition)
+    Write-CheckpointLookupTrace 'end' 'manager-scoped-tree-type-fallback' -Detail ("matches="+$trees.Count)
+    if($trees.Count -eq 1){return $trees[0]}
+    throw "Checkpoint manager scoped tree lookup expected exactly one control, found $($trees.Count)."
 }
 function Find-CheckpointContentScroll {
     return (Find-CheckpointRawControl 'NativeCheckpointManagerContent')
@@ -762,7 +766,11 @@ function Find-CheckpointRunButton {
     return (Find-CheckpointRawControl 'NativeCheckpointRun')
 }
 function Find-CheckpointCloseButton {
-    return (Find-CheckpointRawControl 'NativeCheckpointClose')
+    $close=Find-CheckpointRawControl 'NativeCheckpointClose' -Optional
+    if($close){return $close}
+    # ContentDialog uses its standard CloseButton peer; the standalone page
+    # uses NativeCheckpointClose. Both are scoped to the exact mock app PID.
+    return (Find-CheckpointRawControl 'CloseButton')
 }
 function Select-CheckpointManagerAction([string]$displayNamePattern) {
     $combo = Find-CheckpointActionComboBox
@@ -985,14 +993,19 @@ try {
             return
         }
         if ($CheckpointManagerVisualOnly) {
+            Start-CheckpointLookupProbe $process.Id $OutputDirectory
+            Write-CheckpointLookupTrace 'flow' 'navigate-native-checkpoint-manager'
             $captures = New-Object 'System.Collections.Generic.List[object]'
             Select-Tab 'TabVmms'
             $null = Find-Control 'NativeVmManagementButton'
             Invoke-Control 'NativeVmManagementButton'
             $null = Find-Control 'NativeCheckpointsButton'
             Capture-CheckpointManagerReview 'checkpoint-manager-settings-menu' $captures
+            Write-CheckpointLookupTrace 'begin' 'invoke-NativeCheckpointsButton'
             Invoke-Control 'NativeCheckpointsButton'
+            Write-CheckpointLookupTrace 'end' 'invoke-NativeCheckpointsButton'
             $null = Wait-MockUiText '^(Native checkpoints|原生检查点)$'
+            Write-CheckpointLookupTrace 'flow' 'manager-title-observed'
             Write-CheckpointManagerUiDiagnostics
             $tree = Find-CheckpointTree
             $checkpointContent = Find-CheckpointContentScroll
@@ -1004,7 +1017,7 @@ try {
                 [System.Windows.Automation.ControlType]::TreeItem)
             for ($pass = 0; $pass -lt 12; $pass++) {
                 $expandedOne = $false
-                foreach ($item in $tree.FindAll($desc,$treeItemCondition)) {
+                foreach ($item in [NanaBoxCheckpointLookupProbe]::FindAll($tree,$desc,$treeItemCondition)) {
                     $expand = $null
                     if ($item.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand) -and
                         $expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
@@ -1014,7 +1027,8 @@ try {
                 }
                 if (-not $expandedOne) { break }
             }
-            $treeItems = @($tree.FindAll($desc,$treeItemCondition))
+            Write-CheckpointLookupTrace 'flow' 'enumerate-tree-rows'
+            $treeItems = @([NanaBoxCheckpointLookupProbe]::FindAll($tree,$desc,$treeItemCondition))
             if ($treeItems.Count -lt 4) { throw "Synthetic checkpoint tree did not expose all four rows: $($treeItems.Count)" }
             $rootRow = $null
             $rootTextCondition = New-Object System.Windows.Automation.PropertyCondition(
@@ -1022,7 +1036,7 @@ try {
                 [System.Windows.Automation.ControlType]::Text)
             foreach ($item in $treeItems) {
                 if ($item.Current.Name -match 'Synthetic: clean installation|合成：干净安装') { $rootRow = $item; break }
-                foreach ($text in $item.FindAll($desc,$rootTextCondition)) {
+                foreach ($text in [NanaBoxCheckpointLookupProbe]::FindAll($item,$desc,$rootTextCondition)) {
                     if ($text.Current.Name -match 'Synthetic: clean installation|合成：干净安装') { $rootRow = $item; break }
                 }
                 if ($rootRow) { break }
@@ -1034,6 +1048,7 @@ try {
             if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,0) }
             Capture-CheckpointManagerReview 'checkpoint-manager-expanded-tree' $captures
 
+            Write-CheckpointLookupTrace 'flow' 'select-refresh'
             Select-CheckpointManagerAction '^(Refresh|刷新)$'
             $refresh = Find-CheckpointRunButton
             if (-not $refresh.Current.IsEnabled) { throw 'Read-only checkpoint Refresh action is unexpectedly disabled.' }
@@ -1043,6 +1058,7 @@ try {
             if (-not $refreshText) { throw 'Synthetic checkpoint Refresh result was not visible.' }
             Capture-CheckpointManagerReview 'checkpoint-manager-refresh-result' $captures
 
+            Write-CheckpointLookupTrace 'flow' 'select-create'
             Select-CheckpointManagerAction '^(Create checkpoint|创建检查点)$'
             if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,100) }
             $fallbackControl = Wait-MockUiElement ([System.Windows.Automation.ControlType]::CheckBox) '(?i)(allow standard fallback|允许回退到标准检查点)'
@@ -1051,6 +1067,7 @@ try {
             }
             if ($checkpointScroll.Current.VerticallyScrollable) { $checkpointScroll.SetScrollPercent(-1,0) }
 
+            Write-CheckpointLookupTrace 'flow' 'select-current-leaf'
             Select-CheckpointManagerAction '^(Delete current leaf and consolidate|删除当前叶并整理)$'
             $deleteCurrentLeaf = Find-CheckpointRunButton
             if (-not $deleteCurrentLeaf.Current.IsEnabled) {
@@ -2927,6 +2944,7 @@ try {
     try { Capture 'failure' } catch { Write-Warning $_ }
     throw
 } finally {
+    if($CheckpointManagerVisualOnly -and ('NanaBoxCheckpointLookupProbe' -as [type])){[NanaBoxCheckpointLookupProbe]::Stop()}
     if ($VisualOnly) {
         ConvertTo-Json -InputObject @($visualManifest.ToArray()) -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'visual-manifest.json') -Encoding UTF8
     }

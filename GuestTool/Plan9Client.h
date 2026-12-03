@@ -173,7 +173,7 @@ namespace NanaBox::P9
         std::mutex Lock;
         std::mutex RenameLock;
         Fid Root,AtomicControl;
-        bool AtomicRename=false;
+        bool AtomicRename=false,PinnedClone=false,ObjectDelete=false;
         std::uint32_t FrameSize=MaximumFrame;
         std::uint32_t NextFid=2;
         std::uint16_t NextTag=0;
@@ -262,17 +262,21 @@ namespace NanaBox::P9
             auto protocol=version.String();version.End();
             if(size<256||size>MaximumFrame||protocol!="9P2000.L")throw ProtocolError("9P2000.L negotiation failed");
             FrameSize=size;
-            bool extension=false;
+            bool extension=false,ioExtension=false;
             if(negotiateAtomicRename&&name=="root")
             {
-                try
+                for(auto candidate:{"nanabox-io-v1","nanabox-atomic-v1"})
                 {
-                    auto attach=Call(104,Writer().U32(1).U32(NoFid).String("").String("nanabox-atomic-v1").U32(NoFid));
-                    (void)ReadQid(attach);attach.End();Attached=true;extension=true;
-                }
-                catch(RemoteError const& error)
-                {
-                    if(error.Number!=2&&error.Number!=95)throw;
+                    try
+                    {
+                        auto attach=Call(104,Writer().U32(1).U32(NoFid).String("").String(candidate).U32(NoFid));
+                        (void)ReadQid(attach);attach.End();Attached=true;extension=true;
+                        ioExtension=std::string_view(candidate)=="nanabox-io-v1";break;
+                    }
+                    catch(RemoteError const& error)
+                    {
+                        if(error.Number!=2&&error.Number!=95)throw;
+                    }
                 }
             }
             if(!extension)
@@ -286,10 +290,15 @@ namespace NanaBox::P9
                 AtomicControl=WalkPart(1,std::vector<std::string>{"control"},0,1);
                 Open(AtomicControl,2);
                 std::uint8_t capability[16]{};
-                if(Read(AtomicControl,0,capability,sizeof(capability))!=sizeof(capability)||
-                    std::memcmp(capability,"NBRNAM01\x01\x00\x00\x00\x01\x00\x00\x00",16))
-                    throw ProtocolError("Invalid atomic rename capability");
-                AtomicRename=true;
+                if(Read(AtomicControl,0,capability,sizeof(capability))!=sizeof(capability))
+                    throw ProtocolError("Truncated filesystem capability");
+                Reader caps(Bytes(capability,capability+sizeof(capability)));
+                auto magic=caps.Raw(8);auto capabilityVersion=caps.U32();auto features=caps.U32();caps.End();
+                if(std::memcmp(magic.data(),"NBRNAM01",8)||capabilityVersion!=1||!(features&1)
+                    ||(features&~std::uint32_t(7))||(!ioExtension&&features!=1))
+                    throw ProtocolError("Invalid filesystem capability");
+                if((features&4)&&!(features&2))throw ProtocolError("Invalid object-delete capability");
+                AtomicRename=true;PinnedClone=(features&2)!=0;ObjectDelete=(features&4)!=0;
             }
         }
         Fid Walk(std::vector<std::string> const& parts)
@@ -314,6 +323,21 @@ namespace NanaBox::P9
             }
         }
         Fid Walk(std::string_view path){return Walk(Components(path));}
+        bool SupportsPinnedClone()const{return PinnedClone;}
+        bool SupportsObjectDelete()const{return ObjectDelete;}
+        void DeleteOpened(Fid const& source)
+        {
+            if(!ObjectDelete)throw RemoteError(95);
+            auto deletion=ClonePinned(source);
+            // The exact negotiated high-bit Open value selects one typed
+            // operation on the already pinned object. No pathname is sent.
+            Open(deletion,0x80000000u);
+        }
+        Fid ClonePinned(Fid const& source)
+        {
+            if(!PinnedClone)throw RemoteError(95);
+            return WalkPart(Number(source),std::vector<std::string>{},0,0);
+        }
         Fid Child(Fid const& directory,std::string const& name)
         {
             if(!Component(name))throw RemoteError(22);

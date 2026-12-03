@@ -218,6 +218,14 @@ nlohmann::json NanaBox::FromGpuConfiguration(
         Result["EnableHostDriverStore"] = Value.EnableHostDriverStore;
     }
 
+    switch (Value.LiveShareSource)
+    {
+    case NanaBox::GpuLiveShareSource::Auto: break;
+    case NanaBox::GpuLiveShareSource::InstalledWSL: Result["LiveShareSource"] = "InstalledWSL"; break;
+    case NanaBox::GpuLiveShareSource::InboxWSL: Result["LiveShareSource"] = "InboxWSL"; break;
+    default: throw std::invalid_argument("Invalid GPU live-share source");
+    }
+
     if (!Value.SelectedDevices.empty())
     {
         nlohmann::json SelectedDevices;
@@ -253,6 +261,17 @@ NanaBox::GpuConfiguration NanaBox::ToGpuConfiguration(
     Result.EnableHostDriverStore = Mile::Json::ToBoolean(
         Mile::Json::GetSubKey(Value, "EnableHostDriverStore"),
         Result.EnableHostDriverStore);
+
+    if (Value.contains("LiveShareSource"))
+    {
+        auto const& source = Value.at("LiveShareSource");
+        if (!source.is_string()) throw std::invalid_argument("GPU LiveShareSource must be a string");
+        auto name = source.get<std::string>();
+        if (name == "Auto") Result.LiveShareSource = NanaBox::GpuLiveShareSource::Auto;
+        else if (name == "InstalledWSL") Result.LiveShareSource = NanaBox::GpuLiveShareSource::InstalledWSL;
+        else if (name == "InboxWSL") Result.LiveShareSource = NanaBox::GpuLiveShareSource::InboxWSL;
+        else throw std::invalid_argument("Unknown GPU LiveShareSource");
+    }
 
     for (nlohmann::json const& SelectedDevice : Mile::Json::ToArray(
         Mile::Json::GetSubKey(Value, "SelectedDevices")))

@@ -112,22 +112,7 @@ class DriverPackageExporter
     std::uint64_t Total = 0;
     std::vector<BYTE> Buffer = std::vector<BYTE>(1024 * 1024);
     std::function<void()> BeforeManifest;
-    static std::wstring Final(HANDLE handle)
-    {
-        DWORD count = ::GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-        if (!count || count > 32767)
-            winrt::throw_last_error();
-        std::wstring result(count, L'\0');
-        auto length = ::GetFinalPathNameByHandleW(handle, result.data(), count, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-        if (!length || length >= count)
-            winrt::throw_last_error();
-        result.resize(length);
-        if (result.rfind(L"\\\\?\\", 0) == 0)
-            result.erase(0, 4);
-        if (result.size() < 4 || result[1] != L':' || result[2] != L'\\')
-            throw winrt::hresult_access_denied();
-        return result;
-    }
+    static std::wstring Final(HANDLE handle) { return WslBridge::Final(handle); }
     static bool Same(FILE_BASIC_INFO const &first, FILE_BASIC_INFO const &second)
     {
         return first.CreationTime.QuadPart == second.CreationTime.QuadPart &&
@@ -147,58 +132,7 @@ class DriverPackageExporter
         Pins.emplace_back(RuntimeStorage::RequireProtectedStorage(path));
         Directories.emplace(std::move(key));
     }
-    static void TrustedSource(HANDLE file)
-    {
-        PSID owner = nullptr;
-        PACL acl = nullptr;
-        PSECURITY_DESCRIPTOR descriptor = nullptr;
-        winrt::check_win32(::GetSecurityInfo(file, SE_FILE_OBJECT,
-                                             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr,
-                                             &acl, nullptr, &descriptor));
-        struct Cleanup
-        {
-            PSECURITY_DESCRIPTOR Value;
-            ~Cleanup()
-            {
-                ::LocalFree(Value);
-            }
-        } cleanup{descriptor};
-        PSID installer = nullptr;
-        winrt::check_bool(
-            ::ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", &installer));
-        struct Sid
-        {
-            PSID Value;
-            ~Sid()
-            {
-                ::LocalFree(Value);
-            }
-        } sid{installer};
-        auto trusted = [&](PSID value) {
-            return value && (::IsWellKnownSid(value, WinLocalSystemSid) ||
-                             ::IsWellKnownSid(value, WinBuiltinAdministratorsSid) || ::EqualSid(value, installer));
-        };
-        if (!trusted(owner) || !acl || !::IsValidAcl(acl))
-            throw winrt::hresult_access_denied(L"An installed GPU source is not protected OS storage.");
-        for (DWORD index = 0; index < acl->AceCount; ++index)
-        {
-            void *raw = nullptr;
-            winrt::check_bool(::GetAce(acl, index, &raw));
-            auto header = static_cast<ACE_HEADER *>(raw);
-            if ((header->AceFlags & INHERIT_ONLY_ACE) || header->AceType == ACCESS_DENIED_ACE_TYPE)
-                continue;
-            if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
-                throw winrt::hresult_access_denied();
-            auto allowed = static_cast<ACCESS_ALLOWED_ACE *>(raw);
-            auto mask = allowed->Mask;
-            GENERIC_MAPPING mapping{FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS};
-            ::MapGenericMask(&mask, &mapping);
-            if ((mask & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | DELETE |
-                         WRITE_DAC | WRITE_OWNER)) &&
-                !trusted(&allowed->SidStart))
-                throw winrt::hresult_access_denied(L"An installed GPU source permits untrusted modification.");
-        }
-    }
+    static void TrustedSource(HANDLE file) { WslBridge::TrustedSource(file); }
     static bool BridgeName(Path const &path)
     {
         auto name = Fold(winrt::to_string(path.filename().wstring()));
@@ -215,44 +149,23 @@ class DriverPackageExporter
         if (inbox == Plan.Roots.end() || Plan.RuntimeSource != LinuxRuntimeSource::Automatic)
             throw winrt::hresult_invalid_argument();
         auto system = inbox->Path;
-        PWSTR programFiles = nullptr;
-        winrt::check_hresult(::SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &programFiles));
-        struct Free { PWSTR Value; ~Free() { ::CoTaskMemFree(Value); } } free{programFiles};
-        auto installed = Path(programFiles) / L"WSL" / L"lib";
-        LinuxRuntimeAccess access;
-        access.Exists = [](Path const &path) {
-            auto attributes = ::GetFileAttributesW(path.c_str());
-            if (attributes == INVALID_FILE_ATTRIBUTES)
-            {
-                auto error = ::GetLastError();
-                if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return false;
-                winrt::throw_hresult(HRESULT_FROM_WIN32(error));
-            }
-            if (attributes & FILE_ATTRIBUTE_DIRECTORY) throw winrt::hresult_access_denied();
-            return true;
-        };
-        access.PinRoot = [&](Path const &root) {
-            auto parents = CheckpointArtifacts::PinAncestors(root / L"runtime-pin");
-            for (auto &parent : parents) Pins.push_back(std::move(parent));
-        };
-        access.InspectAndPin = [&](Path const &path) {
-            // Retain read-only pins with no write/delete sharing through manifest publication.
-            winrt::handle file(::CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
-                nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-            if (file.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
-            TrustedSource(file.get());
-            LinuxRuntimeEvidence evidence;
-            evidence.Trusted = true;
-            evidence.Canonical = Final(file.get());
-            evidence.Header.resize(20);
-            DWORD read = 0;
-            winrt::check_bool(::ReadFile(file.get(), evidence.Header.data(),
-                static_cast<DWORD>(evidence.Header.size()), &read, nullptr));
-            evidence.Header.resize(read);
-            Pins.push_back(std::move(file));
-            return evidence;
-        };
-        SelectLinuxRuntimeSources(Plan, installed, system, access);
+        auto selection = WslBridge::ResolveInstalledDirectory(system, Plan.Package.Architecture, Pins);
+        for (auto name : {L"libd3d12.so", L"libd3d12core.so", L"libdxcore.so"})
+        {
+            auto destination = "linux/lib/" + winrt::to_string(name);
+            for (auto const &root : Plan.Roots)
+                if (Fold(root.Destination) == Fold(destination))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME));
+            for (auto const &file : Plan.Package.Files)
+                if (Fold(file.Name) == Fold(destination))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME));
+            Plan.Roots.push_back({selection.Directory / name, "", "LinuxLibrary", destination, false, true});
+        }
+        Plan.RuntimeSource = selection.RuntimeSource == WslBridge::Source::InstalledWsl ?
+            LinuxRuntimeSource::InstalledWsl : LinuxRuntimeSource::SystemInbox;
+        Plan.Observations["LinuxRuntimeSource"] = Plan.RuntimeSource == LinuxRuntimeSource::InstalledWsl ? "InstalledWsl" : "SystemInbox";
+        Plan.Observations["LinuxRuntimeBridgeCoherent"] = true;
+        Plan.Observations["LinuxRuntimeDiagnostic"] = selection.Diagnostic;
     }
 
     void Parents(std::string const &relative)
@@ -299,6 +212,7 @@ class DriverPackageExporter
             static_cast<std::uint64_t>(standard.EndOfFile.QuadPart) > 2ull * 1024 * 1024 * 1024 ||
             (before.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
             throw winrt::hresult_access_denied();
+        LinuxElfMetadata elfMetadata;
         if (elfOnly)
         {
             auto read = [&](std::uint64_t offset, std::size_t count) {
@@ -312,6 +226,8 @@ class DriverPackageExporter
             if (!IsExportableLinuxElf(static_cast<std::uint64_t>(standard.EndOfFile.QuadPart),
                                      Plan.Package.Architecture, read))
                 return false;
+            elfMetadata = InspectLinuxElf(static_cast<std::uint64_t>(standard.EndOfFile.QuadPart),
+                Plan.Package.Architecture == "amd64" ? 62u : 183u, read);
             LARGE_INTEGER zero{};
             winrt::check_bool(::SetFilePointerEx(source.get(), zero, nullptr, FILE_BEGIN));
             // Utilities such as nvidia-smi share the host lxss/lib directory.
@@ -371,6 +287,13 @@ class DriverPackageExporter
                 L"An installed driver changed during export; no complete manifest was published.");
         winrt::check_bool(::FlushFileBuffers(destination.get()));
         Plan.Package.Files.push_back({relative, role, digest.Finish(), copied});
+        if (elfOnly)
+        {
+            if (Plan.Package.LinuxDependencies.is_null())
+                Plan.Package.LinuxDependencies = {{"Version", 1}, {"ElfFiles", nlohmann::json::array()}};
+            Plan.Package.LinuxDependencies["ElfFiles"].push_back({{"Name", relative}, {"Soname", elfMetadata.Soname},
+                {"Needed", elfMetadata.Needed}, {"SearchPaths", elfMetadata.SearchPaths}});
+        }
         Total += copied;
         return true;
     }

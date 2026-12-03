@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsLayerBaseOSManagement.h"
+#include "HcsLayerOCIImport.h"
 #include "CheckpointArtifactMaintenance.h"
 #include "HcsLayerApi.h"
 #include "HcsLayerStore.h"
@@ -19,6 +20,7 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     if(input.is_object()&&input.contains("Action")&&input.at("Action").is_string())
     {
         auto action=input.at("Action").get<std::string>();
+        if(action=="HcsLayerImportOCI"||action=="HcsLayerReconcileOCIImport") return ExecuteOCIImport(input);
         if(action=="HcsLayerRecoverBaseOSMount") return RecoverBaseOSMount(input);
         if(action=="HcsLayerAcquireBaseOSMount"||action=="HcsLayerReleaseBaseOSMount")
             return ExecuteBaseOSMount(input);
@@ -38,7 +40,14 @@ inline nlohmann::json Execute(nlohmann::json const& input)
     HostCpuGroups::RequireAdministrator();
     Api api;
     if (request.Operation == Action::Capabilities)
-        return {{"Version", 1}, {"Success", true}, {"Capabilities", api.Capabilities()}};
+    {
+        auto capabilities = api.Capabilities();
+        capabilities["ImportOCIProductWorkflow"] = true;
+        Json oci = {{"ProductEntryPoint", "HcsLayerImportOCI"},
+            {"Pipeline", "Microsoft.hcsshim/ociwclayer@v0.13.0"}, {"RequiresPackagedHelper", true},
+            {"ArchiveFormats", Json::array({"tar", "tar+gzip"})}, {"UtilityVMPostprocessing", true}, {"HostOperationVerified", false}};
+        return {{"Version", 1}, {"Success", true}, {"Capabilities", capabilities}, {"OCIImport", oci}};
+    }
     Store store;
     auto catalog = store.Read();
     if (request.Operation == Action::List)

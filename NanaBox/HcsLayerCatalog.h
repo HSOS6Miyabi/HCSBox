@@ -127,6 +127,18 @@ public:
         layer["LastHResult"] = static_cast<std::uint32_t>(result);
         layer["Phase"] = FAILED(result) || (layer.at("Operation") == "Destroy" && !deletionConfirmed) ? "Uncertain" : deletionConfirmed ? "Deleted" : "Ready";
     }
+    // Internal receipt-backed reconciliation only. The backend verifies the
+    // exact protected helper receipt and process terminal identity first.
+    void CompleteRecoveredOCIImport(std::string const& id, std::string const& nonce, std::uint64_t revision)
+    {
+        auto& layer = Find(id);
+        if (layer.at("Kind") != "ReadOnly" || !layer.at("References").empty() ||
+            layer.at("Operation") != "ImportOCI" || layer.at("OperationId") != nonce ||
+            (layer.at("Phase") != "Pending" && layer.at("Phase") != "Uncertain"))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        Advance(revision); layer["Phase"] = "Ready"; layer["LastHResult"] = 0;
+        Validate(Value);
+    }
     // Explicit discard of a failed scratch operation. This never declares the
     // failed format/create successful and is not used for container layers.
     std::string BeginDiscard(std::string const& id, std::string const& expectedOperationId, std::uint64_t revision)

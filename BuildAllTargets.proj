@@ -54,6 +54,15 @@
     <Copy SourceFiles="$(MSBuildThisFileDirectory)Documents\ReleaseNotes.md" DestinationFiles="$(OutputBinariesPath)ReleaseNotes.txt" />
     <Copy SourceFiles="$(MSBuildThisFileDirectory)Documents\GenerateVmmsCertificate.ps1" DestinationFiles="$(OutputBinariesPath)GenerateVmmsCertificate.ps1" />
     <Copy SourceFiles="$(InputBinariesPath)arm64\Mile.Xaml.Styles.SunValley.xbf" DestinationFiles="$(OutputBinariesPath)arm64\Mile.Xaml.Styles.SunValley.xbf" />
+    <Error Condition="!Exists('$(InputBinariesPath)arm64\OciLayerImport.Licenses\manifest.json') Or !Exists('$(InputBinariesPath)x64\OciLayerImport.Licenses\manifest.json')" Text="OCI dependency licenses must be collected for both architectures before packaging." />
+    <ItemGroup>
+      <OCILicensesArm64 Include="$(InputBinariesPath)arm64\OciLayerImport.Licenses\**\*" />
+      <OCILicensesX64 Include="$(InputBinariesPath)x64\OciLayerImport.Licenses\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(OCILicensesArm64)" DestinationFiles="@(OCILicensesArm64->'$(OutputBinariesPath)arm64\OciLayerImport.Licenses\%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(OCILicensesX64)" DestinationFiles="@(OCILicensesX64->'$(OutputBinariesPath)x64\OciLayerImport.Licenses\%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="$(InputBinariesPath)arm64\NanaBox.OciLayerImport.exe" DestinationFiles="$(OutputBinariesPath)arm64\NanaBox.OciLayerImport.exe" />
+    <Copy SourceFiles="$(InputBinariesPath)x64\NanaBox.OciLayerImport.exe" DestinationFiles="$(OutputBinariesPath)x64\NanaBox.OciLayerImport.exe" />
     <Copy SourceFiles="$(InputBinariesPath)arm64\NanaBox.exe" DestinationFiles="$(OutputBinariesPath)arm64\NanaBox.exe" />
     <Copy SourceFiles="$(InputBinariesPath)arm64\NanaBox.DesktopHost.exe" DestinationFiles="$(OutputBinariesPath)arm64\NanaBox.DesktopHost.exe" />
     <Copy SourceFiles="$(InputBinariesPath)arm64\NanaBox.pri" DestinationFiles="$(OutputBinariesPath)arm64\resources.pri" />

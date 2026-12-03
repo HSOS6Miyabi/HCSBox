@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "RuntimeErrorDetail.h"
 #include "CheckpointArtifactConfiguration.h"
 #include "CheckpointArtifactIdentity.h"
 #include "CheckpointArtifactMaintenance.h"
@@ -16,8 +17,12 @@ namespace NanaBox
     inline void RequireCheckpointConfigurationPublication(std::wstring const& path,
         VirtualMachineConfiguration const& configuration,std::wstring const& workingDirectory)
     {
-        CheckpointMaintenance::RequireFileAllowed(path);
-        CheckpointMaintenance::RequireConfigurationAllowed(configuration,workingDirectory);
+        try {CheckpointMaintenance::RequireFileAllowed(path);}
+        catch(winrt::hresult_error const&)
+        {RuntimeErrors::Rethrow("Register","RequireFileAllowed");}
+        try {CheckpointMaintenance::RequireConfigurationAllowed(configuration,workingDirectory);}
+        catch(winrt::hresult_error const&)
+        {RuntimeErrors::Rethrow("Register","RequireConfigurationAllowed");}
     }
     inline std::string AcknowledgeNativeCheckpointFile(CheckpointArtifactRegistry& registry,std::string const& intent,
         std::wstring const& path,std::optional<std::string> expectedIdentity={})

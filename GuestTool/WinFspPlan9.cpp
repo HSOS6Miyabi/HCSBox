@@ -78,11 +78,11 @@ namespace
         if(!module)throw ProtocolError("Cannot locate the loaded WinFsp module");
         return module;
     }
-    std::string CallerFileSecurity(bool readOnly,bool confined)
+    std::string CallerFileSecurity(bool readOnly,bool confined,bool objectDelete=false)
     {
         Handle token;
         if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token.Value))throw ProtocolError("Cannot query the filesystem caller identity");
-        return NanaBox::GuestFilesystemRpc::VolumeFileSecurity(token.Value,readOnly,confined);
+        return NanaBox::GuestFilesystemRpc::VolumeFileSecurity(token.Value,readOnly,confined,objectDelete);
     }
     std::wstring Wide(std::string_view value)
     {
@@ -288,9 +288,9 @@ namespace
     }
     struct OpenFile
     {
-        Client::Fid Id;
-        bool Writable,Directory;
-        OpenFile(Client::Fid fid,bool writable,bool directory):Id(std::move(fid)),Writable(writable),Directory(directory){}
+        Client::Fid Id,AppendId;
+        bool Writable,Directory,AppendOnly;
+        OpenFile(Client::Fid fid,bool writable,bool directory,bool appendOnly):Id(std::move(fid)),Writable(writable),Directory(directory),AppendOnly(appendOnly){}
     };
     OpenFile& File(fuse_file_info const* fi)
     {
@@ -299,7 +299,14 @@ namespace
     }
     void Save(fuse_file_info* fi,Client::Fid fid,bool writable,bool directory)
     {
-        auto file=std::make_unique<OpenFile>(std::move(fid),writable,directory);
+        auto file=std::make_unique<OpenFile>(std::move(fid),writable,directory,(fi->flags&_O_APPEND)!=0);
+        if(writable&&!directory&&!file->AppendOnly&&Ctx().P9.SupportsPinnedClone())
+        {
+            // Prepare an independent append description of this same opened
+            // object before any future replacement can detach its namespace.
+            file->AppendId=Ctx().P9.ClonePinned(file->Id);
+            Ctx().P9.Open(file->AppendId,1|0x400);
+        }
         fi->fh=reinterpret_cast<std::uintptr_t>(file.release());
         ++Ctx().OpenHandles;
     }
@@ -340,7 +347,7 @@ namespace
         auto n=static_cast<std::uint32_t>(access);
         if(flags&_O_TRUNC)n|=0x200;
         if(create)n|=0x40|0x80;
-        // WinFsp supplies the effective offset for append writes.
+        if(flags&_O_APPEND)n|=0x400;
         return n;
     }
     std::pair<Client::Fid,std::string> Parent(char const* path)
@@ -436,6 +443,19 @@ namespace
             return static_cast<int>(Ctx().P9.Write(file.Id,static_cast<std::uint64_t>(offset),buffer,size));
         });
     }
+    bool IsAppendOnly(fuse_file_info const* fi){return File(fi).AppendOnly;}
+    int AppendWrite(char const* buffer,std::size_t size,fuse_file_info* fi)
+    {
+        return Guard([&]{
+            Ctx().Mutable();if(size>INT_MAX)throw RemoteError(22);
+            auto& file=File(fi);if(!file.Writable||file.Directory)throw RemoteError(9);
+            if(file.AppendOnly)return static_cast<int>(Ctx().P9.Write(file.Id,0,buffer,size));
+            if(!Ctx().P9.SupportsPinnedClone())throw RemoteError(95);
+            return static_cast<int>(Ctx().P9.Write(file.AppendId,0,buffer,size));
+        });
+    }
+    int DeleteOpened(fuse_file_info* fi)
+    {return Guard([&]{Ctx().Mutable();Ctx().P9.DeleteOpened(File(fi).Id);return 0;});}
     int Fsync(char const*,int dataOnly,fuse_file_info* fi)
     {
         return Guard([&]{
@@ -531,6 +551,7 @@ namespace
     {
         return Guard([&]{
             Ctx().Mutable();auto& f=File(fi);
+            if(f.AppendOnly)throw RemoteError(13);
             if(length<0||!f.Writable||f.Directory)throw RemoteError(22);
             Ctx().P9.Setattr(f.Id,8,0,static_cast<std::uint64_t>(length));return 0;
         });
@@ -539,6 +560,7 @@ namespace
     {
         return Guard([&]{
             Ctx().Mutable();auto& file=File(fi);
+            if(file.AppendOnly)throw RemoteError(13);
             if(!file.Writable||file.Directory)throw RemoteError(22);
             auto stats=Ctx().P9.Getattr(file.Id);auto mode=stats.Mode&0777u;
             if(attributes&FILE_ATTRIBUTE_READONLY)mode&=~0222u;
@@ -872,6 +894,12 @@ int wmain(int argc,wchar_t** argv)
         startupPhase=6;
         ctx.Wire.Stage("attach");
         ctx.P9.Connect(share,!ctx.HcsServer);
+        bool objectDelete=ctx.P9.SupportsObjectDelete();
+        std::cerr<<"9P capabilities: data-write="<<(readOnly?"disabled-read-only":"enabled")
+            <<"; opened-object-delete="<<(readOnly?"disabled-read-only":objectDelete?"negotiated":"unsupported")
+            <<"; delete-access="<<(!readOnly&&objectDelete?"granted":"not-granted")<<'\n';
+        if(!readOnly&&!objectDelete)
+            std::cerr<<"Safe opened-object deletion is unavailable on this guest; DELETE and FILE_DELETE_CHILD are not granted. Data writes and append remain enabled.\n";
         startupPhase=7;
         ctx.Wire.Stage("root-metadata");
         {auto root=ctx.P9.Walk("/");auto a=ctx.P9.Getattr(root);if(!Directory(a))throw ProtocolError("9P root is not a directory");ctx.Gid=a.Gid;}
@@ -881,14 +909,20 @@ int wmain(int argc,wchar_t** argv)
             // UNC prefix. Drive mappings belong to the ordinary desktop client;
             // the confined decoder does not call the general Launcher service.
             startupPhase=8;
-            NativePlan9Filesystem filesystem(ctx,volumeAlias,CallerFileSecurity(readOnly,true));
+            NativePlan9Filesystem filesystem(ctx,volumeAlias,CallerFileSecurity(readOnly,true,objectDelete));
             filesystem.Run();
             return ctx.StartFailed?startupFailure(9):0;
         }
         auto options=std::string("uid=-1,gid=-1,FileInfoTimeout=0,DirInfoTimeout=0,FileSystemName=NanaBox9P,volname=NanaBox9P-")+std::to_string(GetCurrentProcessId());
         if(!volumeAlias.empty())options+=",VolumePrefix=/vm$/"+volumeAlias;
-        if(allUsers)options+=readOnly?",FileSecurity=D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)":",FileSecurity=D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;BU)";
-        else if(guest||!volumeAlias.empty())options+=",FileSecurity="+CallerFileSecurity(readOnly,!brokerEndpoint.empty());
+        if(allUsers)
+        {
+            auto full=NanaBox::GuestFilesystemRpc::VolumeFileAccess(false,objectDelete);
+            auto users=objectDelete?"0x1301bf":"0x1201bf";
+            options+=readOnly?",FileSecurity=D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)":
+                std::string(",FileSecurity=D:P(A;;")+full+";;;SY)(A;;"+full+";;;BA)(A;;"+users+";;;BU)";
+        }
+        else if(guest||!volumeAlias.empty())options+=",FileSecurity="+CallerFileSecurity(readOnly,!brokerEndpoint.empty(),objectDelete);
         std::vector<std::string> args{"nanabox-plan9-winfsp","-f","-o",options,mount};
         std::vector<char*> raw;for(auto& arg:args)raw.push_back(arg.data());
         auto ops=Operations();

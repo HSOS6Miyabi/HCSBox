@@ -80,6 +80,7 @@ namespace NanaBox
         MainWindow(
             std::wstring const& ConfigurationFilePath, bool ConnectExisting = false);
 
+        std::wstring m_RuntimeBuildDiagnostic;
         bool m_ConnectedRuntime = false;
         bool m_RuntimeNetworkIdentitySupported = false;
         bool m_RuntimeStatusKnown = true;

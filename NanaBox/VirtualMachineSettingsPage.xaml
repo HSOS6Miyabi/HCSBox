@@ -325,6 +325,14 @@
                 Text="Note: You cannot suspend the virtual machine properly if this option is enabled."
                 TextWrapping="Wrap" />
             </StackPanel>
+            <StackPanel Spacing="4">
+              <ComboBox x:Name="GpuLiveShareSourceComboBox" x:Uid="/VirtualMachineSettingsPage/GpuLiveShareSource" Header="Linux GPU library source" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="GpuLiveShareSourceComboBox">
+                <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/GpuLiveShareAuto" Content="Automatic" />
+                <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/GpuLiveShareInstalled" Content="Installed WSL" />
+                <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/GpuLiveShareInbox" Content="Windows inbox WSL" />
+              </ComboBox>
+              <TextBlock x:Uid="/VirtualMachineSettingsPage/GpuLiveShareNote" Text="Selects the read-only Linux GPU bridge library share when host driver sharing is enabled. Automatic prefers a complete trusted installed WSL runtime, then Windows inbox WSL. Explicit selections fail if unavailable. Save and use Reload to apply to a running VM. This does not enable file exchange." TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
+            </StackPanel>
             <StackPanel x:Name="GpuDeviceSection" Spacing="4" Visibility="Collapsed">
               <TextBlock x:Name="SettingsLabel24"
                 x:Uid="/VirtualMachineSettingsPage/GpuDeviceTitle"
@@ -1372,7 +1380,7 @@
           <ComboBoxItem x:Name="GuestFilesystemAccessReadOnly" Content="Read-only (recommended)" />
           <ComboBoxItem x:Name="GuestFilesystemAccessReadWrite" Content="Read and write" />
         </ComboBox>
-        <TextBlock x:Name="GuestFilesystemAccessWriteNote" Text="Writes must also be explicitly allowed by the service inside the guest." TextWrapping="Wrap" />
+        <TextBlock x:Name="GuestFilesystemAccessWriteNote" Text="Writes must also be explicitly allowed by the service inside the guest. Write access permits data writes and append; deletion requires safe opened-object deletion support. Linux and older guests do not provide it, so deletion is denied while writes remain available." TextWrapping="Wrap" />
       </StackPanel>
     </Border>
     <Border BorderThickness="1" BorderBrush="{ThemeResource SystemControlForegroundBaseLowBrush}" CornerRadius="8" Padding="16">
@@ -1776,7 +1784,7 @@
                 <TextBox x:Name="VmmsNumaSocketsTextBox" Header="NUMA socket count limit" Text="1" InputScope="Number" AutomationProperties.AutomationId="VmmsNumaSocketsTextBox" />
                 <TextBox x:Name="VmmsNumaMemoryTextBox" Header="Maximum memory per NUMA node (MiB)" Text="8192" InputScope="Number" AutomationProperties.AutomationId="VmmsNumaMemoryTextBox" />
                 <TextBlock x:Name="VmmsNumaNote" Text="Shut down the VM before changing virtual NUMA topology. Static memory is required. Hyper-V validates the requested limits against host capabilities; these operations do not change host NUMA policy." TextWrapping="Wrap" Opacity="0.75" />
-                <ComboBox x:Name="VmmsDevicesComboBox" x:Uid="/VirtualMachineSettingsPage/VmmsDevicesComboBox" Header="Selected device or integration service" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="VmmsDevicesComboBox"></ComboBox>
+                <ComboBox x:Name="VmmsDevicesComboBox" x:Uid="/VirtualMachineSettingsPage/VmmsDevicesComboBox" Header="Selected device or integration service" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="VmmsDevicesComboBox" SelectionChanged="VmmsDeviceSelectionChanged"></ComboBox>
                 <ComboBox x:Name="VmmsGpuSourceComboBox" x:Uid="/VirtualMachineSettingsPage/VmmsGpuSourceComboBox" Header="Physical GPU for new partition" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="VmmsGpuSourceComboBox" />
                 <TextBlock x:Name="SettingsLabel212" x:Uid="/VirtualMachineSettingsPage/VmmsGpuQuotaNote" TextWrapping="Wrap" Opacity="0.75" Text="GPU-PV: select a physical GPU or automatic selection. Leave unused quota fields blank to use driver defaults when adding, or preserve existing values when editing. Encode, decode and compute units are driver-defined. Shut down the VM before changing GPU partitions." />
                 <Grid x:Name="VmmsGpuVRAMGrid" ColumnSpacing="8">
@@ -1843,21 +1851,26 @@
                 <TextBlock x:Name="VmmsDiskPolicyStatusTextBlock" TextWrapping="Wrap" AutomationProperties.AutomationId="VmmsDiskPolicyStatusTextBlock" />
                 <TextBox x:Name="VmmsDiskMinIopsTextBox" x:Uid="/VirtualMachineSettingsPage/VmmsDiskMinIopsTextBox" Header="Minimum IOPS" Text="0" InputScope="Number" AutomationProperties.AutomationId="VmmsDiskMinIopsTextBox" />
                 <TextBox x:Name="VmmsDiskMaxIopsTextBox" x:Uid="/VirtualMachineSettingsPage/VmmsDiskMaxIopsTextBox" Header="Maximum IOPS (0 = unlimited)" Text="0" InputScope="Number" AutomationProperties.AutomationId="VmmsDiskMaxIopsTextBox" />
-                <TextBox x:Name="VmmsNicMacTextBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicMacTextBox" Header="Static MAC address (empty = dynamic)" AutomationProperties.AutomationId="VmmsNicMacTextBox" />
+                <TextBlock x:Name="VmmsNicStateNote" x:Uid="/VirtualMachineSettingsPage/VmmsNicStateInspect" Text="Select a network adapter to read its current settings. Unavailable settings remain disabled." TextWrapping="Wrap" />
+                <ComboBox x:Name="VmmsNicMacModeComboBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicMacMode" Header="MAC address assignment" SelectedIndex="-1" IsEnabled="False" SelectionChanged="VmmsNicMacModeChanged" AutomationProperties.AutomationId="VmmsNicMacModeComboBox">
+                  <ComboBoxItem x:Name="VmmsNicMacDynamic" x:Uid="/VirtualMachineSettingsPage/VmmsNicMacDynamic" Content="Dynamic" Tag="Dynamic" />
+                  <ComboBoxItem x:Name="VmmsNicMacStatic" x:Uid="/VirtualMachineSettingsPage/VmmsNicMacStatic" Content="Static" Tag="Static" />
+                </ComboBox>
+                <TextBox x:Name="VmmsNicMacTextBox" IsEnabled="False" x:Uid="/VirtualMachineSettingsPage/VmmsNicMacTextBox" Header="MAC address (assigned value is read-only in dynamic mode)" AutomationProperties.AutomationId="VmmsNicMacTextBox" />
                 <StackPanel x:Name="VmmsNicVlanRangePanel" Spacing="4">
                 <TextBlock x:Name="VmmsNicVlanRangeLabel" Text="Access VLAN ID (0 = untagged)" TextWrapping="Wrap" />
                 <Grid ColumnSpacing="8">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                  <Slider x:Name="VmmsNicVlanSlider" Minimum="0" Maximum="4094" StepFrequency="1" SmallChange="1" LargeChange="100" HorizontalAlignment="Stretch" VerticalAlignment="Center" AutomationProperties.AutomationId="VmmsNicVlanSlider" />
-                  <TextBox x:Name="VmmsNicVlanTextBox" Text="0" InputScope="Number" AutomationProperties.AutomationId="VmmsNicVlanTextBox"  Grid.Column="1" Width="100" VerticalAlignment="Center" />
+                  <Slider x:Name="VmmsNicVlanSlider" IsEnabled="False" Minimum="0" Maximum="4094" StepFrequency="1" SmallChange="1" LargeChange="100" HorizontalAlignment="Stretch" VerticalAlignment="Center" AutomationProperties.AutomationId="VmmsNicVlanSlider" />
+                  <TextBox x:Name="VmmsNicVlanTextBox" IsEnabled="False" Text="" InputScope="Number" AutomationProperties.AutomationId="VmmsNicVlanTextBox"  Grid.Column="1" Width="100" VerticalAlignment="Center" />
                 </Grid>
               </StackPanel>
-                <CheckBox x:Name="VmmsNicDhcpGuardCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicDhcpGuardCheckBox" Content="DHCP guard" AutomationProperties.AutomationId="VmmsNicDhcpGuardCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
-                <CheckBox x:Name="VmmsNicRouterGuardCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicRouterGuardCheckBox" Content="Router guard" AutomationProperties.AutomationId="VmmsNicRouterGuardCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
-                <CheckBox x:Name="VmmsNicProtectedCheckBox" Content="Protected network (cluster monitoring)" IsChecked="True" AutomationProperties.AutomationId="VmmsNicProtectedCheckBox" />
-                <CheckBox x:Name="VmmsNicGuestNamingCheckBox" Content="Enable guest device naming" AutomationProperties.AutomationId="VmmsNicGuestNamingCheckBox" />
+                <CheckBox x:Name="VmmsNicDhcpGuardCheckBox" IsEnabled="False" x:Uid="/VirtualMachineSettingsPage/VmmsNicDhcpGuardCheckBox" Content="DHCP guard" AutomationProperties.AutomationId="VmmsNicDhcpGuardCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+                <CheckBox x:Name="VmmsNicRouterGuardCheckBox" IsEnabled="False" x:Uid="/VirtualMachineSettingsPage/VmmsNicRouterGuardCheckBox" Content="Router guard" AutomationProperties.AutomationId="VmmsNicRouterGuardCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+                <CheckBox x:Name="VmmsNicProtectedCheckBox" Content="Protected network (cluster monitoring)" IsEnabled="False" AutomationProperties.AutomationId="VmmsNicProtectedCheckBox" />
+                <CheckBox x:Name="VmmsNicGuestNamingCheckBox" IsEnabled="False" Content="Enable guest device naming" AutomationProperties.AutomationId="VmmsNicGuestNamingCheckBox" />
                 <TextBlock x:Name="VmmsNicFeaturesNote" Text="Applies to the selected VMMS adapter. Protected network enables cluster monitoring. Guest device naming exposes the adapter name to supported guests; host-side rename is a separate operation. Older hosts without these parameters report unsupported before applying." TextWrapping="Wrap" />
-                <CheckBox x:Name="VmmsNicSpoofCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsNicSpoofCheckBox" Content="Allow MAC address spoofing" AutomationProperties.AutomationId="VmmsNicSpoofCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+                <CheckBox x:Name="VmmsNicSpoofCheckBox" IsEnabled="False" x:Uid="/VirtualMachineSettingsPage/VmmsNicSpoofCheckBox" Content="Allow MAC address spoofing" AutomationProperties.AutomationId="VmmsNicSpoofCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
                 <CheckBox x:Name="VmmsIntegrationEnabledCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsIntegrationEnabledCheckBox" Content="Enable selected integration service" AutomationProperties.AutomationId="VmmsIntegrationEnabledCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
                 <CheckBox x:Name="VmmsSecureBootCheckBox" x:Uid="/VirtualMachineSettingsPage/VmmsSecureBootCheckBox" Content="Enable Secure Boot" AutomationProperties.AutomationId="VmmsSecureBootCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
                 <ComboBox x:Name="VmmsSecureBootTemplateComboBox" x:Uid="/VirtualMachineSettingsPage/VmmsSecureBootTemplateComboBox" Header="Secure Boot template" HorizontalAlignment="Stretch" SelectedIndex="0" AutomationProperties.AutomationId="VmmsSecureBootTemplateComboBox"><ComboBoxItem x:Name="VmmsMicrosoftWindowsLabel" x:Uid="/VirtualMachineSettingsPage/VmmsMicrosoftWindows" Tag="MicrosoftWindows" Content="Microsoft Windows" AutomationProperties.AutomationId="VmmsMicrosoftWindows" /><ComboBoxItem x:Name="VmmsMicrosoftUEFICertificateAuthorityLabel" x:Uid="/VirtualMachineSettingsPage/VmmsMicrosoftUEFICertificateAuthority" Tag="MicrosoftUEFICertificateAuthority" Content="Microsoft UEFI CA (Linux and other operating systems)" AutomationProperties.AutomationId="VmmsMicrosoftUEFICertificateAuthority" /><ComboBoxItem x:Name="VmmsOpenSourceShieldedVMLabel" x:Uid="/VirtualMachineSettingsPage/VmmsOpenSourceShieldedVM" Tag="OpenSourceShieldedVM" Content="Open-source shielded VM" AutomationProperties.AutomationId="VmmsOpenSourceShieldedVM" /></ComboBox>

@@ -1400,22 +1400,37 @@ function InvokeProtectedProtocolMutation([scriptblock]$operation) {
     $token = 'Local\NanaBox.ProtocolRecovery.' + [guid]::NewGuid().ToString('N')
     $done = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token)
     $ready = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token+'.Ready')
+    $abort = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token+'.Abort')
+    $attempted = $false
+    $callerStartTicks = [Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().Ticks
     $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $snapshot -Depth 4 -Compress)))
     $watchdog = '$ErrorActionPreference="Stop";function WriteNetworkRecoveryReceipt {' + ${function:WriteNetworkRecoveryReceipt}.ToString() + '};$receipt="'+$receipt+'";function RestoreProtocolBindings {' + ${function:RestoreProtocolBindings}.ToString() + '};' +
         '$snapshot=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("'+$payload+'")));' +
-        '$done=[Threading.EventWaitHandle]::OpenExisting("'+$token+'");$ready=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Ready");' +
-        'WriteNetworkRecoveryReceipt $receipt watchdog prepared;$null=$ready.Set();try{if(-not $done.WaitOne(20000)){WriteNetworkRecoveryReceipt $receipt watchdog pending;$recovered=$false;for($i=0;$i -lt 6;$i++){try{RestoreProtocolBindings $snapshot;$recovered=$true;break}catch{WriteNetworkRecoveryReceipt $receipt watchdog unresolved;if($i -lt 5){Start-Sleep -Seconds 5}}};if($recovered){WriteNetworkRecoveryReceipt $receipt watchdog recovered}}else{WriteNetworkRecoveryReceipt $receipt watchdog acknowledged}}finally{$ready.Dispose();$done.Dispose()}'
+        '$done=[Threading.EventWaitHandle]::OpenExisting("'+$token+'");$ready=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Ready");$abort=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Abort");' +
+        '$caller=[Diagnostics.Process]::GetProcessById('+$PID+');$null=$caller.Handle;if($caller.StartTime.ToUniversalTime().Ticks -ne '+$callerStartTicks+'){throw "Recovery caller identity changed."};' +
+        'WriteNetworkRecoveryReceipt $receipt watchdog prepared;$null=$ready.Set();try{' +
+        'do{$signal=[Threading.WaitHandle]::WaitAny([Threading.WaitHandle[]]@($done,$abort),1000)}while($signal -eq [Threading.WaitHandle]::WaitTimeout -and -not $caller.HasExited);' +
+        '$completed=$false;try{$completed=((Get-Content -LiteralPath (Join-Path $receipt caller.json) -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).Status -eq "recovered")}catch{};' +
+        'if($signal -eq 0 -or $completed){WriteNetworkRecoveryReceipt $receipt watchdog acknowledged}' +
+        'elseif(-not [IO.File]::Exists((Join-Path $receipt admission.json))){WriteNetworkRecoveryReceipt $receipt watchdog aborted}' +
+        'else{WriteNetworkRecoveryReceipt $receipt watchdog pending;$recovered=$false;for($i=0;$i -lt 6;$i++){try{RestoreProtocolBindings $snapshot;$recovered=$true;break}catch{WriteNetworkRecoveryReceipt $receipt watchdog unresolved;if($i -lt 5){Start-Sleep -Seconds 5}}};if($recovered){WriteNetworkRecoveryReceipt $receipt watchdog recovered}}' +
+        '}finally{$caller.Dispose();$abort.Dispose();$ready.Dispose();$done.Dispose()}'
     $watch = $null
     try {
         $watch = StartNetworkRecoveryWatchdog $watchdog
         if (-not $ready.WaitOne(10000)) { throw 'Protocol recovery watchdog did not start; no network was created.' }
         try {
             WriteNetworkRecoveryReceipt $receipt 'caller' 'pending'
+            # A durable immutable marker admits recovery before the cmdlet can
+            # have unknown partial effects. Receipt failures above never admit it.
+            WriteNetworkRecoveryReceipt $receipt 'admission' 'admitted'
+            $attempted = $true
             & $operation
         }
         finally {
             # Signal only after successful recovery; on failure the independent
             # watchdog retains its retry responsibility after this process exits.
+            if ($attempted) {
             try {
                 RestoreProtocolBindings $snapshot
                 WriteNetworkRecoveryReceipt $receipt 'caller' 'recovered'
@@ -1424,8 +1439,12 @@ function InvokeProtectedProtocolMutation([scriptblock]$operation) {
                 WriteNetworkRecoveryReceipt $receipt 'caller' 'unresolved'
                 throw ('Host network recovery is unresolved. Recovery receipt: ' + $receipt)
             }
+            }
         }
-    } finally { $ready.Dispose();$done.Dispose();CloseNetworkRecoveryWatchdog $watch }
+    } finally {
+        if (-not $attempted) { $null = $abort.Set() }
+        $abort.Dispose(); $ready.Dispose(); $done.Dispose(); CloseNetworkRecoveryWatchdog $watch
+    }
 }
 )PS"
 LR"PS(
@@ -1443,11 +1462,21 @@ function NewProtectedExternalSwitch($name, $adapters) {
     $token = 'Local\NanaBox.NetworkRecovery.' + [guid]::NewGuid().ToString('N')
     $done = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token)
     $ready = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token+'.Ready')
+    $abort = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$token+'.Abort')
+    $attempted = $false
+    $callerStartTicks = [Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().Ticks
     $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $snapshot -Depth 8 -Compress)))
     $watchdog = '$ErrorActionPreference="Stop";function WriteNetworkRecoveryReceipt {' + ${function:WriteNetworkRecoveryReceipt}.ToString() + '};$receipt="'+$receipt+'";function RepairExternalHostPath {' + ${function:RepairExternalHostPath}.ToString() + '};' +
         '$snapshot=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("'+$payload+'")));' +
-        '$done=[Threading.EventWaitHandle]::OpenExisting("'+$token+'");$ready=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Ready");' +
-        'WriteNetworkRecoveryReceipt $receipt watchdog prepared;$null=$ready.Set();try{if(-not $done.WaitOne(20000)){WriteNetworkRecoveryReceipt $receipt watchdog pending;$recovered=$false;for($i=0;$i -lt 6;$i++){try{RepairExternalHostPath $snapshot;$recovered=$true;break}catch{WriteNetworkRecoveryReceipt $receipt watchdog unresolved;if($i -lt 5){Start-Sleep -Seconds 5}}};if($recovered){WriteNetworkRecoveryReceipt $receipt watchdog recovered}}else{WriteNetworkRecoveryReceipt $receipt watchdog acknowledged}}finally{$ready.Dispose();$done.Dispose()}'
+        '$done=[Threading.EventWaitHandle]::OpenExisting("'+$token+'");$ready=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Ready");$abort=[Threading.EventWaitHandle]::OpenExisting("'+$token+'.Abort");' +
+        '$caller=[Diagnostics.Process]::GetProcessById('+$PID+');$null=$caller.Handle;if($caller.StartTime.ToUniversalTime().Ticks -ne '+$callerStartTicks+'){throw "Recovery caller identity changed."};' +
+        'WriteNetworkRecoveryReceipt $receipt watchdog prepared;$null=$ready.Set();try{' +
+        'do{$signal=[Threading.WaitHandle]::WaitAny([Threading.WaitHandle[]]@($done,$abort),1000)}while($signal -eq [Threading.WaitHandle]::WaitTimeout -and -not $caller.HasExited);' +
+        '$completed=$false;try{$completed=((Get-Content -LiteralPath (Join-Path $receipt caller.json) -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).Status -eq "recovered")}catch{};' +
+        'if($signal -eq 0 -or $completed){WriteNetworkRecoveryReceipt $receipt watchdog acknowledged}' +
+        'elseif(-not [IO.File]::Exists((Join-Path $receipt admission.json))){WriteNetworkRecoveryReceipt $receipt watchdog aborted}' +
+        'else{WriteNetworkRecoveryReceipt $receipt watchdog pending;$recovered=$false;for($i=0;$i -lt 6;$i++){try{RepairExternalHostPath $snapshot;$recovered=$true;break}catch{WriteNetworkRecoveryReceipt $receipt watchdog unresolved;if($i -lt 5){Start-Sleep -Seconds 5}}};if($recovered){WriteNetworkRecoveryReceipt $receipt watchdog recovered}}' +
+        '}finally{$caller.Dispose();$abort.Dispose();$ready.Dispose();$done.Dispose()}'
     $watch = $null
     try {
         # The watchdog must be running before any binding changes are attempted.
@@ -1457,9 +1486,12 @@ function NewProtectedExternalSwitch($name, $adapters) {
             WriteNetworkRecoveryReceipt $receipt 'caller' 'pending'
             $parameters = @{Name=$name;NetAdapterName=@($adapters | ForEach-Object Name);AllowManagementOS=$true}
             if ($adapters.Count -gt 1) { $parameters.EnableEmbeddedTeaming = $true }
+            WriteNetworkRecoveryReceipt $receipt 'admission' 'admitted'
+            $attempted = $true
             New-VMSwitch @parameters | Out-Null
         }
         finally {
+            if ($attempted) {
             try {
                 RepairExternalHostPath $snapshot
                 WriteNetworkRecoveryReceipt $receipt 'caller' 'recovered'
@@ -1468,8 +1500,12 @@ function NewProtectedExternalSwitch($name, $adapters) {
                 WriteNetworkRecoveryReceipt $receipt 'caller' 'unresolved'
                 throw ('Host network recovery is unresolved. Recovery receipt: ' + $receipt)
             }
+            }
         }
-    } finally { $ready.Dispose(); $done.Dispose(); CloseNetworkRecoveryWatchdog $watch }
+    } finally {
+        if (-not $attempted) { $null = $abort.Set() }
+        $abort.Dispose(); $ready.Dispose(); $done.Dispose(); CloseNetworkRecoveryWatchdog $watch
+    }
 }
 
 
@@ -1891,7 +1927,58 @@ function Describe-GpuAdapter($gpu) {
 )PS"
         LR"PS(    [pscustomobject]@{Id=('Gpu:'+[string]$gpu.Id);Name='GPU partition adapter';Kind='Gpu';InstancePath=[string]$gpu.InstancePath;Quotas=$quotas}
 }
-function Describe-Devices($vm) {
+)PS"
+        LR"NBVMNIC(function Read-NicOnOff($value) {
+    if ($null -eq $value) { return $null }
+    if ([string]$value -ceq 'On') { return $true }
+    if ([string]$value -ceq 'Off') { return $false }
+    return $null
+}
+function Read-NicBoolean($value) {
+    if ($value -is [bool]) { return $value }
+    return $null
+}
+function Describe-NicState($vm,$nic) {
+    $command = Get-Command Set-VMNetworkAdapter -ErrorAction SilentlyContinue
+    $parameters = if ($command) { $command.Parameters } else { @{} }
+    $protected = Read-NicBoolean $nic.ClusterMonitored
+    $naming = Read-NicOnOff $nic.DeviceNaming
+    $dhcp = Read-NicOnOff $nic.DhcpGuard
+    $router = Read-NicOnOff $nic.RouterGuard
+    $spoof = Read-NicOnOff $nic.MacAddressSpoofing
+    $dynamic = Read-NicBoolean $nic.DynamicMacAddressEnabled
+    $mac = if ($null -ne $nic.MacAddress) { [string]$nic.MacAddress } else { $null }
+    $vlanMode = $null; $vlanId = $null; $vlanError = ''
+    try {
+        $vlans = @(Get-VMNetworkAdapterVlan -VMNetworkAdapter $nic -ErrorAction Stop)
+        if ($vlans.Count -ne 1) { throw 'Expected one VLAN configuration for the selected adapter.' }
+        $vlanMode = [string]$vlans[0].OperationMode
+        if ($vlanMode -ceq 'Untagged') { $vlanId = 0 }
+        elseif ($vlanMode -ceq 'Access' -and $null -ne $vlans[0].AccessVlanId) {
+            $value = [int]$vlans[0].AccessVlanId
+            if ($value -ge 1 -and $value -le 4094) { $vlanId = $value }
+        }
+    } catch { $vlanError = $_.Exception.Message }
+    $supports = [ordered]@{
+        Features=($parameters.ContainsKey('NotMonitoredInCluster') -and $parameters.ContainsKey('DeviceNaming') -and $null -ne $protected -and $null -ne $naming)
+        Guard=($parameters.ContainsKey('DhcpGuard') -and $parameters.ContainsKey('RouterGuard') -and $parameters.ContainsKey('MacAddressSpoofing') -and $null -ne $dhcp -and $null -ne $router -and $null -ne $spoof)
+        Mac=($parameters.ContainsKey('DynamicMacAddress') -and $parameters.ContainsKey('StaticMacAddress') -and $null -ne $dynamic -and $null -ne $mac -and ($dynamic -or ($mac -match '^[0-9a-fA-F]{12}$' -and $mac -ne '000000000000' -and -not ([Convert]::ToInt32($mac.Substring(0,2),16) -band 1))))
+        Vlan=($null -ne $vlanId -and $null -ne (Get-Command Set-VMNetworkAdapterVlan -ErrorAction SilentlyContinue))
+    }
+    $state = [ordered]@{VMId=[string]$vm.Id;Id=('Nic:'+[string]$nic.Id);Name=[string]$nic.Name;SwitchId=[string]$nic.SwitchId;ProtectedNetwork=$protected;GuestDeviceNaming=$naming;DhcpGuard=$dhcp;RouterGuard=$router;Spoofing=$spoof;DynamicMacAddressEnabled=$dynamic;MacAddress=$mac;VlanMode=$vlanMode;VlanId=$vlanId;VlanError=$vlanError;Supports=$supports}
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $state.Revision = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($state | ConvertTo-Json -Depth 8 -Compress))))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    return [pscustomobject]$state
+}
+function Require-NicState($vm,$nic,$group) {
+    if ([string]$a.ExpectedNicRevision -notmatch '^[0-9a-f]{64}$') { throw 'Inspect the selected adapter before changing its settings.' }
+    $state = Describe-NicState $vm $nic
+    if ($state.Revision -cne [string]$a.ExpectedNicRevision) { throw 'The adapter changed after inspection. Inspect it again before applying settings.' }
+    if (-not $state.Supports[$group]) { throw 'The selected adapter cannot expose or change this settings group on this host.' }
+}
+)NBVMNIC"
+        LR"PS(function Describe-Devices($vm) {
     if (Get-Command Get-VMAssignableDevice -ErrorAction SilentlyContinue) {
         foreach ($device in @(Get-VMAssignableDevice -VM $vm -ErrorAction Stop)) {
             [pscustomobject]@{Id=('Dda:'+[string]$device.LocationPath);Name=('Assigned PCI device '+[string]$device.LocationPath);Kind='Dda';LocationPath=[string]$device.LocationPath;InstancePath=[string]$device.InstancePath}
@@ -1904,7 +1991,7 @@ function Describe-Devices($vm) {
         [pscustomobject]@{Id=('Dvd:'+[string]$dvd.Id);Name=('DVD '+$dvd.ControllerNumber+':'+$dvd.ControllerLocation+' '+$dvd.Path);Kind='Dvd';Path=$dvd.Path;ControllerType=[string]$dvd.ControllerType;ControllerNumber=$dvd.ControllerNumber;ControllerLocation=$dvd.ControllerLocation}
     }
     foreach ($nic in @(Get-VMNetworkAdapter -VM $vm)) {
-        [pscustomobject]@{Id=('Nic:'+[string]$nic.Id);Name=$nic.Name;Kind='Nic';SwitchName=$nic.SwitchName;MacAddress=$nic.MacAddress;DynamicMacAddressEnabled=$nic.DynamicMacAddressEnabled;DhcpGuard=[string]$nic.DhcpGuard;RouterGuard=[string]$nic.RouterGuard;MacAddressSpoofing=[string]$nic.MacAddressSpoofing}
+        [pscustomobject]@{Id=('Nic:'+[string]$nic.Id);Name=$nic.Name;Kind='Nic';SwitchName=$nic.SwitchName;MacAddress=$nic.MacAddress;DynamicMacAddressEnabled=$nic.DynamicMacAddressEnabled;DhcpGuard=[string]$nic.DhcpGuard;RouterGuard=[string]$nic.RouterGuard;MacAddressSpoofing=[string]$nic.MacAddressSpoofing;NicState=(Describe-NicState $vm $nic)}
     }
     foreach ($service in @(Get-VMIntegrationService -VM $vm)) {
         [pscustomobject]@{Id=('Service:'+$service.Name);Name=$service.Name;Kind='Service';Enabled=$service.Enabled;Status=$service.PrimaryStatusDescription}
@@ -2025,6 +2112,7 @@ try {
         $selected = [string]$vm.Id
         switch ($a.Action) {
             'VmmsInspect' {}
+            'VmmsNicInspect' { $result.NicState = Describe-NicState $vm (Select-Device @(Get-VMNetworkAdapter -VM $vm) $a.DeviceId Nic) }
             'VmmsStart' { Start-VM -VM $vm | Out-Null }
             'VmmsShutdown' { Stop-VM -VM $vm -Confirm:$false | Out-Null }
             'VmmsPowerOff' { Stop-VM -VM $vm -TurnOff -Force -Confirm:$false | Out-Null }
@@ -2332,6 +2420,7 @@ try {
             }
             'VmmsNicMac' {
                 $nic = Select-Device @(Get-VMNetworkAdapter -VM $vm) $a.DeviceId Nic
+                Require-NicState $vm $nic Mac
                 $mac = ([string]$a.Mac) -replace '[:-]',''
                 if (!$mac) { Set-VMNetworkAdapter -VMNetworkAdapter $nic -DynamicMacAddress -Confirm:$false | Out-Null }
                 else {
@@ -2341,6 +2430,7 @@ try {
             }
             'VmmsNicVlan' {
                 $nic = Select-Device @(Get-VMNetworkAdapter -VM $vm) $a.DeviceId Nic
+                Require-NicState $vm $nic Vlan
                 $vlan = [int]$a.Vlan
                 if ($vlan -lt 0 -or $vlan -gt 4094) { throw 'Invalid VLAN ID.' }
                 if ($vlan -eq 0) { Set-VMNetworkAdapterVlan -VMNetworkAdapter $nic -Untagged -Confirm:$false | Out-Null }
@@ -2348,6 +2438,7 @@ try {
             }
             'VmmsNicFeatures' {
                 $nic = Select-Device @(Get-VMNetworkAdapter -VM $vm) $a.DeviceId Nic
+                Require-NicState $vm $nic Features
                 $command = Get-Command Set-VMNetworkAdapter -ErrorAction Stop
                 foreach ($parameter in @('NotMonitoredInCluster','DeviceNaming')) {
                     if (-not $command.Parameters.ContainsKey($parameter)) { throw "Unsupported host: Set-VMNetworkAdapter does not expose $parameter." }
@@ -2362,6 +2453,8 @@ try {
             }
             'VmmsNicGuard' {
                 $nic = Select-Device @(Get-VMNetworkAdapter -VM $vm) $a.DeviceId Nic
+                Require-NicState $vm $nic Guard
+                if ($a.DhcpGuard -isnot [bool] -or $a.RouterGuard -isnot [bool] -or $a.Spoofing -isnot [bool]) { throw 'Network protection settings must be Boolean.' }
                 $dhcp = if ($a.DhcpGuard) {'On'} else {'Off'}
                 $router = if ($a.RouterGuard) {'On'} else {'Off'}
                 $spoof = if ($a.Spoofing) {'On'} else {'Off'}
@@ -3023,6 +3116,11 @@ namespace
     {
         auto Kind = Arguments.at("Kind").get<std::string>();
         HcnResourceApi Api(Kind);
+        // Route modification has no supported public payload contract. Endpoint
+        // membership changes require separate, explicitly requested Delete/Create.
+        if (Kind == "Route" && Action == "HcnModify")
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                L"HCN route modification is unsupported. Inspect the route; explicitly delete and create it to change settings or endpoint membership.");
         if (Action == "HcnEndpointCapabilities")
         {
             if (Kind != "Endpoint") throw winrt::hresult_invalid_argument();
@@ -3171,6 +3269,15 @@ namespace
                     NanaBox::HcnNetworkOwnership::LegacyCandidate(IdText, Result.at("Properties"));
             if (Kind == "Network" || Kind == "Endpoint")
                 Result["ModificationResources"] = NanaBox::HcnResourceModification::Capabilities(Kind, HcnHostBuild());
+            if (Kind == "Route")
+            {
+                Result["SupportedActions"] = { {"Inspect", true}, {"Create", true},
+                    {"Delete", Managed}, {"Modify", false} };
+                Result["ModificationCapability"] = {{"Supported", false},
+                    {"HResult", static_cast<std::int32_t>(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))},
+                    {"Reason", "Public HCN route modification is unsupported; settings and endpoint membership changes require explicit Delete/Create."},
+                    {"AutomaticRecreate", false}};
+            }
             if (Kind == "LoadBalancer")
                 Result["ModificationCapability"] = NanaBox::QueryHcnLoadBalancerModificationCapability();
             return Result;
@@ -3200,6 +3307,10 @@ namespace
             throw winrt::hresult_error(E_ACCESSDENIED, L"Select a resource created by the NanaBox resource manager.");
         if (Action == "HcnDelete")
         {
+            if (Kind == "Route" && (!Arguments.contains("ExpectedSettings") ||
+                Api.Properties(Id) != Arguments.at("ExpectedSettings")))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                    L"Inspect the managed route and confirm its exact current settings before deleting it.");
             if (Kind == "Network") NanaBox::DeleteManagedNetwork(Id);
             else
             {
@@ -3215,8 +3326,6 @@ namespace
         {
             auto Data = Arguments.at("Settings");
             CheckResourceSettings(Data);
-            if (Kind == "Route")
-                throw winrt::hresult_error(E_NOTIMPL, L"HCN SDN routes must be deleted and recreated to change their settings.");
             if (Kind == "LoadBalancer")
             {
                 CheckEndpointReferences(Data);
@@ -3358,7 +3467,7 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
         return winrt::to_hstring(ExecuteHostCpuGroupManagement(Data).dump());
     if(Action==L"HcnEndpointObservation"||Action==L"HcnGuestPortReservationInventory")
         return winrt::to_hstring(ExecuteHcnDiagnosticManagement(Data).dump());
-    if(lower.starts_with(L"vmms")&&lower!=L"vmmslist"&&lower!=L"vmmsinspect"&&lower!=L"vmmsreferenceinventory")
+    if(lower.starts_with(L"vmms")&&lower!=L"vmmslist"&&lower!=L"vmmsinspect"&&lower!=L"vmmsnicinspect"&&lower!=L"vmmsreferenceinventory")
         RequireCheckpointVmmsMutationAllowed();
     if (Action == L"VmmsProcessorCompatibility")
     {

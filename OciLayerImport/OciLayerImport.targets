@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <NanaBoxBuildOCIHelper Condition="'$(NanaBoxBuildOCIHelper)' == ''">true</NanaBoxBuildOCIHelper>
+    <NanaBoxOCIHelperGo Condition="'$(NanaBoxOCIHelperGo)' == ''">go</NanaBoxOCIHelperGo>
+    <NanaBoxOCIArchitecture Condition="'$(Platform)' == 'x64'">amd64</NanaBoxOCIArchitecture>
+    <NanaBoxOCIArchitecture Condition="'$(Platform)' == 'ARM64'">arm64</NanaBoxOCIArchitecture>
+    <NanaBoxOCIHelperSource>$(MSBuildThisFileDirectory)</NanaBoxOCIHelperSource>
+  </PropertyGroup>
+  <Target Name="CollectNanaBoxOCILicenses" Condition="'$(DesignTimeBuild)' != 'true' and '$(NanaBoxBuildOCIHelper)' != 'false'">
+    <Error Condition="!Exists('$(SystemRoot)\System32\WindowsPowerShell\v1.0\powershell.exe')" Text="Windows PowerShell is required to collect OCI dependency licenses at build time." />
+    <Exec WorkingDirectory="$(NanaBoxOCIHelperSource)"
+          EnvironmentVariables="GOOS=windows;GOARCH=$(NanaBoxOCIArchitecture);CGO_ENABLED=0;GOWORK=off;GOSUMDB=sum.golang.org"
+          Command="&quot;$(SystemRoot)\System32\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(NanaBoxOCIHelperSource)CollectLicenses.ps1&quot; -Go &quot;$(NanaBoxOCIHelperGo)&quot; -OutputDirectory &quot;$(OutDir)OciLayerImport.Licenses&quot;" />
+  </Target>
+  <Target Name="BuildNanaBoxOCIImportHelper" BeforeTargets="Build" DependsOnTargets="CollectNanaBoxOCILicenses"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(NanaBoxBuildOCIHelper)' != 'false'"
+          Inputs="$(NanaBoxOCIHelperSource)*.go;$(NanaBoxOCIHelperSource)go.mod;$(NanaBoxOCIHelperSource)go.sum"
+          Outputs="$(OutDir)NanaBox.OciLayerImport.exe">
+    <Error Condition="'$(NanaBoxOCIArchitecture)' == ''" Text="The OCI import helper requires x64 or ARM64." />
+    <MakeDir Directories="$(OutDir)" />
+    <Exec WorkingDirectory="$(NanaBoxOCIHelperSource)"
+          EnvironmentVariables="GOOS=windows;GOARCH=$(NanaBoxOCIArchitecture);CGO_ENABLED=0;GOWORK=off;GOSUMDB=sum.golang.org"
+          Command="&quot;$(NanaBoxOCIHelperGo)&quot; build -mod=readonly -trimpath -buildvcs=false -o &quot;$(OutDir)NanaBox.OciLayerImport.exe&quot; ." />
+    <ItemGroup><FileWrites Include="$(OutDir)NanaBox.OciLayerImport.exe" /></ItemGroup>
+  </Target>
+</Project>

@@ -10,7 +10,7 @@ struct WindowsPlan9Share
 
 bool InternalPlan9Name(std::wstring const& name)
 {
-    for(auto internal : {L"NanaBox.HostDrivers",L"HostDriverStore",L"NanaBox.HostLxssLib"})
+    for(auto internal : {L"NanaBox.HostDrivers",L"HostDriverStore",L"NanaBox.HostLxssLib", L"NanaBox.HostWslBridge"})
         if(Equal(name,internal)) return true;
     constexpr std::wstring_view prefix=L"NanaBox.GpuExtra.";
     return name.size()>=prefix.size() && Equal(name.substr(0,prefix.size()),std::wstring(prefix));

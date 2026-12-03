@@ -1,10 +1,11 @@
-﻿#requires -Version 7.0
+#requires -Version 7.0
 [CmdletBinding()]
 param(
     [ValidateSet('x64', 'ARM64')][string]$Architecture = 'x64',
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$WinFspSdkDirectory,
     [string]$MSBuildPath,
+    [switch]$SkipOciHelper,
     [uint32]$NetworkType
 )
 $ErrorActionPreference = 'Stop'
@@ -36,7 +37,9 @@ if (-not $MSBuildPath) {
 }
 if (-not $MSBuildPath -or -not (Test-Path -LiteralPath $MSBuildPath -PathType Leaf)) { throw 'MSBuild was not found.' }
 $project = Join-Path $repository 'NanaBox\NanaBox.vcxproj'
-& $MSBuildPath $project /restore /t:Build /m:1 /nr:false /p:MultiProcessorCompilation=false /p:Configuration=Release "/p:Platform=$Architecture" /p:PreferredToolArchitecture=x64 /nologo /v:minimal
+$ociBuildArguments = @()
+if ($SkipOciHelper) { $ociBuildArguments += '/p:NanaBoxBuildOCIHelper=false' }
+& $MSBuildPath $project @ociBuildArguments /restore /t:Build /m:1 /nr:false /p:MultiProcessorCompilation=false /p:Configuration=Release "/p:Platform=$Architecture" /p:PreferredToolArchitecture=x64 /nologo /v:minimal
 if ($LASTEXITCODE -ne 0) { throw "Native host build failed: $LASTEXITCODE" }
 $binaries = Join-Path $repository "Output\Binaries\Release\$Architecture"
 foreach ($file in @('NanaBox.exe', 'NanaBox.DesktopHost.exe', 'NanaBox.pri')) {

@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsLayerVmPathRoot.h"
 #include "RuntimeStorageTrust.h"
 #include "RuntimeControl.h"
 #include "Utils.h"
@@ -25,6 +26,7 @@ namespace NanaBox
         }
         void PinAncestors(std::filesystem::path current)
         {
+            auto root=HcsLayers::VmStorageFilesystemRoot(current.wstring());
             unsigned depth=0;
             while(!current.empty())
             {
@@ -55,7 +57,7 @@ namespace NanaBox
                     if((mask&mutation)&&!Trusted(&ace->SidStart))throw winrt::hresult_access_denied(L"Checkpoint storage permits untrusted ancestor modification.");
                 }
                 Guards.emplace_back(std::move(handle));if(++depth>128)throw winrt::hresult_invalid_argument();
-                auto parent=current.parent_path();if(parent==current)break;current=std::move(parent);
+                auto parent=HcsLayers::VmStorageFilesystemParent(current.wstring(),root);if(parent==current.wstring())break;current=std::move(parent);
             }
         }
         void ProtectedDirectory(std::filesystem::path const& path)

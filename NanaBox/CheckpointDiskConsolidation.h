@@ -14,7 +14,10 @@ namespace NanaBox::CheckpointConsolidation
     inline GET_VIRTUAL_DISK_INFO Information(HANDLE disk,GET_VIRTUAL_DISK_INFO_VERSION version)
     {
         GET_VIRTUAL_DISK_INFO value{};value.Version=version;ULONG size=sizeof(value);
-        winrt::check_hresult(HRESULT_FROM_WIN32(::GetVirtualDiskInformation(disk,&size,&value,nullptr)));return value;
+        auto error=::GetVirtualDiskInformation(disk,&size,&value,nullptr);
+        if(error!=ERROR_SUCCESS)throw winrt::hresult_error(HRESULT_FROM_WIN32(error),
+            winrt::hstring(L"Checkpoint consolidation GetVirtualDiskInformation failed; version="+std::to_wstring(static_cast<unsigned>(version))));
+        return value;
     }
     inline winrt::guid LogicalIdentity(HANDLE disk,std::uint32_t storageType)
     {

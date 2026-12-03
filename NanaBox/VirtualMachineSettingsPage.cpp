@@ -13,6 +13,7 @@
 #include "ScsiTopology.h"
 #include "PhysicalDiskPreflight.h"
 #include "NetworkPortSettings.h"
+#include "VmmsNicState.h"
 #include "GuestFilesystemUsers.h"
 #include "RuntimeService.h"
 #include "CheckpointTreeView.h"
@@ -150,10 +151,10 @@ namespace
             {L"VmmsNicRemove", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox"}},
             {L"VmmsNicConnect", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsDeviceSwitchComboBox"}},
             {L"VmmsNicDisconnect", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox"}},
-            {L"VmmsNicMac", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicMacTextBox"}},
-            {L"VmmsNicVlan", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicVlanRangePanel"}},
-            {L"VmmsNicFeatures", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicProtectedCheckBox", L"VmmsNicGuestNamingCheckBox", L"VmmsNicFeaturesNote"}},
-            {L"VmmsNicGuard", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicDhcpGuardCheckBox", L"VmmsNicRouterGuardCheckBox", L"VmmsNicSpoofCheckBox"}},
+            {L"VmmsNicMac", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicMacModeComboBox", L"VmmsNicMacTextBox"}},
+            {L"VmmsNicVlan", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicVlanRangePanel"}},
+            {L"VmmsNicFeatures", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicProtectedCheckBox", L"VmmsNicGuestNamingCheckBox", L"VmmsNicFeaturesNote"}},
+            {L"VmmsNicGuard", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicDhcpGuardCheckBox", L"VmmsNicRouterGuardCheckBox", L"VmmsNicSpoofCheckBox"}},
             {L"VmmsIntegration", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsIntegrationEnabledCheckBox"}},
             {L"VmmsSecureBoot", {L"VmmsSecureBootCheckBox", L"VmmsSecureBootTemplateComboBox"}},
             {L"VmmsAutomaticActions", {L"VmmsAutomaticStartComboBox", L"VmmsAutomaticStopComboBox", L"VmmsAutomaticDelayTextBox"}},
@@ -1699,6 +1700,7 @@ namespace winrt::NanaBox::implementation
         ::BindRange(this->VmmsCpuWeightSlider(), this->VmmsCpuWeightTextBox(), ::GetSettingsString(L"VmmsCpuWeightTextBox.Header"), false, 10000.0, 0);
         ::BindRange(this->VmmsReplicaHistorySlider(), this->VmmsReplicaHistoryTextBox(), ::GetSettingsString(L"VmmsReplicaHistoryTextBox.Header"), false, 24.0, 0);
         ::BindRange(this->VmmsNicVlanSlider(), this->VmmsNicVlanTextBox(), ::GetSettingsString(L"VmmsNicVlanTextBox.Header"), false, 4094.0, 0);
+        this->ResetVmmsNicControls();
         ::BindRange(this->VmmsControllerNumberSlider(), this->VmmsControllerNumberTextBox(), ::GetSettingsString(L"VmmsControllerNumberTextBox.Header"), false, 3.0, 0);
         ::BindRange(this->VmmsControllerLocationSlider(), this->VmmsControllerLocationTextBox(), ::GetSettingsString(L"VmmsControllerLocationTextBox.Header"), false, 63.0, 0);
         // Keep spacing on the visible action fields themselves. A collapsed
@@ -2342,6 +2344,8 @@ namespace winrt::NanaBox::implementation
                 static_cast<std::int32_t>(Configuration.AssignmentMode));
             this->EnableHostDriverStoreCheckBox().IsChecked(
                 Configuration.EnableHostDriverStore);
+            this->GpuLiveShareSourceComboBox().SelectedIndex(
+                static_cast<std::int32_t>(Configuration.LiveShareSource));
             this->EnableHostDriverStoreRow().Visibility(this->m_MainWindow
                 ? winrt::Visibility::Collapsed
                 : winrt::Visibility::Visible);
@@ -2705,6 +2709,10 @@ namespace winrt::NanaBox::implementation
                 Result.Gpu.EnableHostDriverStore = winrt::unbox_value<bool>(
                     this->EnableHostDriverStoreCheckBox().IsChecked());
             }
+            auto sourceIndex = ::ReadSettingIndex(this->GpuLiveShareSourceComboBox());
+            if (sourceIndex < 0 || sourceIndex > 2)
+                throw std::invalid_argument("Invalid GPU live-share source selection");
+            Result.Gpu.LiveShareSource = static_cast<NanaBox::GpuLiveShareSource>(sourceIndex);
             Result.Gpu.AssignmentMode = static_cast<NanaBox::GpuAssignmentMode>(
                 ::ReadSettingIndex(this->AssignmentModeComboBox()));
         }
@@ -3083,7 +3091,8 @@ namespace winrt::NanaBox::implementation
                     if (Result.Gpu.EnableHostDriverStore &&
                         ("HostDriverStore" == Configuration.Name ||
                          "NanaBox.HostDrivers" == Configuration.Name ||
-                         "NanaBox.HostLxssLib" == Configuration.Name))
+                         "NanaBox.HostLxssLib" == Configuration.Name ||
+                         "NanaBox.HostWslBridge" == Configuration.Name))
                     {
                         ::InvalidSetting(::GetSettingsString(
                             L"Plan9ShareNameLabel"));
@@ -3122,7 +3131,8 @@ namespace winrt::NanaBox::implementation
                     }
                     if (Result.Gpu.EnableHostDriverStore &&
                         ("NanaBox.HostDrivers" == Configuration.Name ||
-                         "NanaBox.HostLxssLib" == Configuration.Name))
+                         "NanaBox.HostLxssLib" == Configuration.Name ||
+                         "NanaBox.HostWslBridge" == Configuration.Name))
                     {
                         ::InvalidSetting(::GetSettingsString(
                             L"VirtualSmbShareNameLabel"));
@@ -5007,6 +5017,9 @@ namespace winrt::NanaBox::implementation
                 co_return;
             }
             Json Data = {{"Kind", Selected(this->HcnKindComboBox())}};
+            if (Action == L"HcnModify" && Data.at("Kind") == "Route")
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                    L"HCN route modification is unsupported. Inspect the route; explicitly delete and create it to change settings or endpoint membership.");
             if (Data.at("Kind") == "LoadBalancer" && (Action == L"HcnList" || Action == L"HcnInspect"))
             {
                 this->m_HcnLoadBalancerId.clear();
@@ -5037,6 +5050,13 @@ namespace winrt::NanaBox::implementation
                     this->m_HcnModifyKind != Data.at("Kind").get<std::string>() || this->m_HcnModifyProperties.empty())
                     throw winrt::hresult_invalid_argument(L"Inspect the managed resource before modifying it.");
                 Data["ExpectedProperties"] = Json::parse(this->m_HcnModifyProperties);
+            }
+            if (Action == L"HcnDelete" && Data.at("Kind") == "Route")
+            {
+                if (this->m_HcnModifyId != Data.at("Id").get<std::string>() ||
+                    this->m_HcnModifyKind != "Route" || this->m_HcnModifyProperties.empty())
+                    throw winrt::hresult_invalid_argument(L"Inspect the managed route before deleting it.");
+                Data["ExpectedSettings"] = Json::parse(this->m_HcnModifyProperties);
             }
             this->HcnResourceSelectionChanged(nullptr, nullptr);
             if (Action == L"HcnCreate")
@@ -5303,8 +5323,11 @@ namespace winrt::NanaBox::implementation
                 }
                 if (Action == L"HcnCreate" && Json::parse(Arguments).at("Kind") == "Endpoint" && !Result.value("ReadbackSucceeded", false))
                     this->HcnEndpointClassificationText().Text(::GetSettingsString(L"HcnEndpointReadbackUnverified"));
+                if (Action == L"HcnInspect" && Result.value("Kind", std::string()) == "Route")
+                    this->HcnModifyButton().IsEnabled(Result.at("SupportedActions").value("Modify", false));
                 if (Action == L"HcnInspect" && Result.value("Managed", false) &&
-                    (Result.value("Kind", std::string()) == "Network" || Result.value("Kind", std::string()) == "Endpoint"))
+                    (Result.value("Kind", std::string()) == "Network" || Result.value("Kind", std::string()) == "Endpoint" ||
+                        Result.value("Kind", std::string()) == "Route"))
                 {
                     this->m_HcnModifyId = Result.at("Id").get<std::string>();
                     this->m_HcnModifyKind = Result.at("Kind").get<std::string>();
@@ -5371,9 +5394,101 @@ namespace winrt::NanaBox::implementation
         catch (...) { this->SetOperationResult(L"HcnResultTextBox", Mile::WinRT::ToHResultError().message()); }
     }
 
+    void VirtualMachineSettingsPage::ResetVmmsNicControls()
+    {
+        ++this->m_VmmsNicGeneration;
+        this->m_VmmsNicSnapshot.clear();
+        for (auto Box : {this->VmmsNicProtectedCheckBox(), this->VmmsNicGuestNamingCheckBox(),
+            this->VmmsNicDhcpGuardCheckBox(), this->VmmsNicRouterGuardCheckBox(), this->VmmsNicSpoofCheckBox()})
+        { Box.IsEnabled(false); Box.IsChecked(nullptr); }
+        this->VmmsNicMacModeComboBox().IsEnabled(false);
+        this->VmmsNicMacModeComboBox().SelectedIndex(-1);
+        this->VmmsNicMacTextBox().IsEnabled(false); this->VmmsNicMacTextBox().Text(L"");
+        this->VmmsNicVlanSlider().IsEnabled(false); this->VmmsNicVlanTextBox().IsEnabled(false);
+        this->VmmsNicVlanTextBox().Text(L"");
+        this->VmmsNicStateNote().Text(::GetSettingsString(L"VmmsNicStateInspect.Text"));
+    }
+
+    void VirtualMachineSettingsPage::VmmsNicMacModeChanged(winrt::IInspectable const&,
+        winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
+    {
+        this->VmmsNicMacTextBox().IsEnabled(this->VmmsNicMacModeComboBox().IsEnabled() &&
+            this->VmmsNicMacModeComboBox().SelectedIndex() == 1);
+    }
+
+    void VirtualMachineSettingsPage::VmmsDeviceSelectionChanged(winrt::IInspectable const&,
+        winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
+    {
+        if (this->m_UpdatingVmmsInventory) return;
+        this->ResetVmmsNicControls();
+        using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
+        auto Machine = this->VmmsMachinesComboBox().SelectedItem();
+        auto Device = this->VmmsDevicesComboBox().SelectedItem();
+        if (!Machine || !Device) return;
+        auto VMId = winrt::to_string(winrt::unbox_value<winrt::hstring>(Machine.as<Item>().Tag()));
+        auto DeviceId = winrt::to_string(winrt::unbox_value<winrt::hstring>(Device.as<Item>().Tag()));
+        if (!DeviceId.starts_with("Nic:")) return;
+        this->VmmsNicStateNote().Text(::GetSettingsString(L"VmmsNicStateLoading"));
+        this->ReadVmmsNicState(VMId, DeviceId, this->m_VmmsNicGeneration);
+    }
+
+    winrt::fire_and_forget VirtualMachineSettingsPage::ReadVmmsNicState(
+        std::string VMId, std::string DeviceId, std::uint64_t Generation)
+    {
+        auto Lifetime = this->get_strong();
+        winrt::apartment_context Foreground;
+        auto Operations = this->m_HostOperations;
+        using Json = nlohmann::json;
+        using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
+        Json Result;
+        try
+        {
+            co_await winrt::resume_background();
+            Result = Json::parse(winrt::to_string(Operations->Manage(L"VmmsNicInspect", winrt::to_hstring(
+                Json{{"Id", VMId}, {"DeviceId", DeviceId}}.dump()))));
+        }
+        catch (...) { Result = {{"Success", false}}; }
+        co_await Foreground;
+        if (Generation != this->m_VmmsNicGeneration) co_return;
+        auto Machine = this->VmmsMachinesComboBox().SelectedItem();
+        auto Device = this->VmmsDevicesComboBox().SelectedItem();
+        if (!Machine || !Device ||
+            winrt::to_string(winrt::unbox_value<winrt::hstring>(Machine.as<Item>().Tag())) != VMId ||
+            winrt::to_string(winrt::unbox_value<winrt::hstring>(Device.as<Item>().Tag())) != DeviceId) co_return;
+        try
+        {
+            auto Value = Result.value("NicState", Json::object());
+            auto State = ::NanaBox::VmmsNicState::Read(Value, VMId, DeviceId);
+            if (!Result.value("Success", false) || !State.Valid)
+            { this->VmmsNicStateNote().Text(::GetSettingsString(L"VmmsNicStateUnavailable")); co_return; }
+            this->m_VmmsNicSnapshot = Value.dump();
+            auto Load = [](winrt::CheckBox const& Box, std::optional<bool> const& Value, bool Available)
+            { Box.IsEnabled(Available); if (Value) Box.IsChecked(*Value); else Box.IsChecked(nullptr); };
+            Load(this->VmmsNicProtectedCheckBox(), State.ProtectedNetwork, State.FeaturesAvailable);
+            Load(this->VmmsNicGuestNamingCheckBox(), State.GuestDeviceNaming, State.FeaturesAvailable);
+            Load(this->VmmsNicDhcpGuardCheckBox(), State.DhcpGuard, State.GuardAvailable);
+            Load(this->VmmsNicRouterGuardCheckBox(), State.RouterGuard, State.GuardAvailable);
+            Load(this->VmmsNicSpoofCheckBox(), State.Spoofing, State.GuardAvailable);
+            this->VmmsNicMacModeComboBox().IsEnabled(State.MacAvailable);
+            this->VmmsNicMacModeComboBox().SelectedIndex(State.MacAvailable ? (*State.DynamicMac ? 0 : 1) : -1);
+            this->VmmsNicMacTextBox().Text(winrt::to_hstring(State.MacAddress));
+            this->VmmsNicMacModeChanged(nullptr, nullptr);
+            this->VmmsNicVlanSlider().IsEnabled(State.VlanAvailable);
+            this->VmmsNicVlanTextBox().IsEnabled(State.VlanAvailable);
+            if (State.VlanAvailable) this->VmmsNicVlanTextBox().Text(winrt::to_hstring(*State.VlanId));
+            this->VmmsNicStateNote().Text(::GetSettingsString(State.FeaturesAvailable && State.GuardAvailable &&
+                State.MacAvailable && State.VlanAvailable ? L"VmmsNicStateLoaded" : L"VmmsNicStatePartial"));
+        }
+        catch (...)
+        { this->ResetVmmsNicControls(); this->VmmsNicStateNote().Text(::GetSettingsString(L"VmmsNicStateUnavailable")); }
+    }
+
     void VirtualMachineSettingsPage::VmmsSelectionChanged(winrt::IInspectable const&,
         winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
     {
+        if (this->m_UpdatingVmmsInventory) return;
+        ++this->m_VmmsSelectionGeneration;
+        this->ResetVmmsNicControls();
         this->VmmsMigrationCompatibilityCheckBox().IsChecked(nullptr);
         this->VmmsOlderOsCompatibilityCheckBox().IsChecked(nullptr);
         this->VmmsMigrationCompatibilityCheckBox().IsEnabled(false);
@@ -5419,6 +5534,7 @@ namespace winrt::NanaBox::implementation
                 Value < Minimum || Value > Maximum) throw winrt::hresult_invalid_argument(L"Invalid numeric value.");
             return Value;
         };
+        auto NicSelectionGeneration = this->m_VmmsNicGeneration;
         try
         {
             auto Action = winrt::unbox_value<winrt::hstring>(
@@ -5669,6 +5785,14 @@ namespace winrt::NanaBox::implementation
                         Action == L"VmmsNicVlan" || Action == L"VmmsNicGuard" || Action == L"VmmsNicFeatures" || Action == L"VmmsIntegration")
                     {
                         Data["DeviceId"] = Selected(this->VmmsDevicesComboBox());
+                        if (Action == L"VmmsNicMac" || Action == L"VmmsNicVlan" || Action == L"VmmsNicFeatures" || Action == L"VmmsNicGuard")
+                        {
+                            if (this->m_VmmsNicSnapshot.empty()) throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicStateUnavailable"));
+                            auto State = ::NanaBox::VmmsNicState::Read(Json::parse(this->m_VmmsNicSnapshot), Data.at("Id").get<std::string>(), Data.at("DeviceId").get<std::string>());
+                            bool Available = State.Valid && (Action == L"VmmsNicMac" ? State.MacAvailable : Action == L"VmmsNicVlan" ? State.VlanAvailable : Action == L"VmmsNicFeatures" ? State.FeaturesAvailable : State.GuardAvailable);
+                            if (!Available) throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicStateUnavailable"));
+                            Data["ExpectedNicRevision"] = State.Revision;
+                        }
                         if (Action == L"VmmsNicRename")
                         {
                             auto Name = this->VmmsDeviceNameTextBox().Text();
@@ -5690,7 +5814,12 @@ namespace winrt::NanaBox::implementation
                         else if (Action == L"VmmsNicConnect")
                             Data["SwitchId"] = Selected(this->VmmsDeviceSwitchComboBox());
                         else if (Action == L"VmmsNicMac")
-                            Data["Mac"] = winrt::to_string(this->VmmsNicMacTextBox().Text());
+                        {
+                            if (!this->VmmsNicMacModeComboBox().IsEnabled() || this->VmmsNicMacModeComboBox().SelectedIndex() < 0)
+                                throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicStateUnavailable"));
+                            Data["Mac"] = this->VmmsNicMacModeComboBox().SelectedIndex() == 0 ? std::string() :
+                                ::NanaBox::NormalizeNetworkMacAddress(winrt::to_string(this->VmmsNicMacTextBox().Text()));
+                        }
                         else if (Action == L"VmmsNicVlan")
                             Data["Vlan"] = Number(this->VmmsNicVlanTextBox(), 0, 4094);
                         else if (Action == L"VmmsNicFeatures")
@@ -5719,7 +5848,11 @@ namespace winrt::NanaBox::implementation
                 if ((co_await ::ShowModernMessageBoxAsync(this->m_WindowHandle, Confirmation.c_str(), L"NanaBox",
                     MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2)) != IDYES) co_return;
             }
-            else if (Action == L"VmmsInspect") Data["Id"] = Selected(this->VmmsMachinesComboBox());
+            else if (Action == L"VmmsInspect")
+            {
+                Data["Id"] = Selected(this->VmmsMachinesComboBox());
+                if (this->VmmsDevicesComboBox().SelectedItem()) Data["DeviceId"] = Selected(this->VmmsDevicesComboBox());
+            }
             else if (Action == L"HcsServiceProperties" || Action == L"HcsSystemProperties")
             {
                 if (Action == L"HcsSystemProperties") Data["Id"] = Selected(this->HcsSystemsComboBox());
@@ -5734,6 +5867,15 @@ namespace winrt::NanaBox::implementation
                     throw winrt::hresult_invalid_argument(L"Property query must be a JSON object.");
             }
             else if (Action != L"VmmsList" && Action != L"HcsInventory") throw winrt::hresult_invalid_argument();
+            if (Data.contains("ExpectedNicRevision"))
+            {
+                if (NicSelectionGeneration != this->m_VmmsNicGeneration || this->m_VmmsNicSnapshot.empty() ||
+                    Selected(this->VmmsMachinesComboBox()) != Data.at("Id").get<std::string>() ||
+                    Selected(this->VmmsDevicesComboBox()) != Data.at("DeviceId").get<std::string>() ||
+                    Json::parse(this->m_VmmsNicSnapshot).at("Revision") != Data.at("ExpectedNicRevision"))
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicStateStale"));
+            }
+            if (std::wstring_view(Action.c_str()).starts_with(L"Vmms")) this->ResetVmmsNicControls();
             this->m_VmmsRunning = true;
             this->VmmsForm().IsEnabled(false);
             this->SetOperationResult(L"VmmsResultTextBox", ::GetSettingsString(L"DiskOperationRunning"));
@@ -5755,6 +5897,8 @@ namespace winrt::NanaBox::implementation
         using Json = nlohmann::json;
         using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
         Json Result;
+        auto Request = Json::parse(Arguments);
+        auto SelectionGeneration = this->m_VmmsSelectionGeneration;
         try
         {
             co_await winrt::resume_background();
@@ -5769,6 +5913,15 @@ namespace winrt::NanaBox::implementation
             co_await Foreground;
             this->m_VmmsRunning = false;
             this->VmmsForm().IsEnabled(true);
+            if (std::wstring_view(Action.c_str()).starts_with(L"Vmms"))
+            {
+                std::string Current;
+                if (auto Machine = this->VmmsMachinesComboBox().SelectedItem())
+                    Current = winrt::to_string(winrt::unbox_value<winrt::hstring>(Machine.as<Item>().Tag()));
+                if (SelectionGeneration != this->m_VmmsSelectionGeneration ||
+                    (Request.contains("Id") && Request.at("Id") != Current))
+                { this->ResetVmmsNicControls(); this->VmmsNicStateNote().Text(::GetSettingsString(L"VmmsNicStateStale")); co_return; }
+            }
             if (Action == L"HcsInventory" && Result.value("Success", true))
             {
                 auto Box = this->HcsSystemsComboBox();
@@ -5788,6 +5941,8 @@ namespace winrt::NanaBox::implementation
             }
             else if (std::wstring_view(Action.c_str()).starts_with(L"Vmms") && Result.value("Success", true))
             {
+                this->m_UpdatingVmmsInventory = true;
+                auto FinishInventory = Mile::ScopeExitTaskHandler([&]() { this->m_UpdatingVmmsInventory = false; });
                 auto Fill = [](winrt::ComboBox const& Box, Json const& Items, std::string const& Preferred)
                 {
                     Box.Items().Clear();
@@ -5847,7 +6002,7 @@ namespace winrt::NanaBox::implementation
                     Fill(this->VmmsCheckpointsComboBox(), Details.at("Checkpoints"), "");
                     ::NanaBox::UpdateVmmsCheckpointTree(this->VmmsCheckpointsComboBox(), Details.at("Checkpoints"));
                     auto Devices = Details.value("Devices", Json::array());
-                    Fill(this->VmmsDevicesComboBox(), Devices, "");
+                    Fill(this->VmmsDevicesComboBox(), Devices, Request.value("DeviceId", std::string()));
                     Json Policies = Json::array({{{"Id", "keep"}, {"Name", winrt::to_string(::GetSettingsString(L"VmmsDiskPolicyKeep"))}}});
                     bool PolicySupported = Details.value("StorageQosPolicyAssignmentSupported", false);
                     if (PolicySupported)
@@ -5876,6 +6031,8 @@ namespace winrt::NanaBox::implementation
                     Fill(this->VmmsAssignableDevicesComboBox(), Details.value("AssignableDevices", Json::array()), "");
                 }
             }
+            this->m_UpdatingVmmsInventory = false;
+            if (std::wstring_view(Action.c_str()).starts_with(L"Vmms")) this->VmmsDeviceSelectionChanged(nullptr, nullptr);
             if (!Result.contains("Success")) Result["Success"] = true;
             Result["Operation"] = winrt::to_string(Action);
             this->SetOperationResult(L"VmmsResultTextBox", winrt::to_hstring(Result.dump(2)));

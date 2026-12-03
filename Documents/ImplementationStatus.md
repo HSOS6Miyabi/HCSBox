@@ -354,7 +354,15 @@ the embedded VMMS script, including NIC revision-driven operations. It used
 stateful mocks and did not call Hyper-V or other native APIs. The embedded-script
 extractor now recognizes both `PS` and `NBVMNIC` raw-string delimiters.
 
-## Handoff discipline
+## Recent implementation and runtime evidence
+
+### Published preview
+
+[HCSBox 2.0.1701.0 Preview](https://github.com/HSOS6Miyabi/HCSBox/releases/tag/v2.0.1701.0-preview.20261203)
+contains the combined Windows x64 package, Linux amd64/arm64 guest packages and
+SHA256SUMS. The four uploaded asset digests matched the staged files. The Windows
+package includes the updated namespace provider and registration script; the
+Linux packages come from successful workflow run 47087030339.
 
 ### Namespace provider version updates
 
@@ -362,16 +370,17 @@ The provider installer now accepts a new content-addressed DLL version for the
 same owned provider name and network type. Previously it compared the old path
 with the new version's hash directory and rejected normal upgrades. Each version
 keeps its own immutable file; fresh client processes can load the new version
-without requiring host sign-out. Normal registration and UNC readback with this
-script change are pending.
+without requiring host sign-out. Normal registration succeeded without sign-out,
+and a fresh client using the new provider completed a WNet connection and UNC read.
 
 ### Normal runtime lifecycle acceptance
 
 An isolated guest completed a configured `Shutdown` stop with exit code 0,
 runtime phase `Stopped`, worker PID 0 and no pending action. Its runtime service
 then completed the normal Native227 upgrade successfully. This verifies the
-graceful stop and service upgrade paths for that guest; subsequent restart and
-deployment of the GPU library-union fix are still being checked.
+graceful stop and service upgrade paths for that guest. Its subsequent normal
+start returned a running worker, and the corrected guest package was installed
+without changing the selected service policy.
 
 ### Read-only GPU library union
 
@@ -380,8 +389,17 @@ the final symlink and checks the actual mount's read-only flag. Managed Windows
 9P roots can expose synthetic mode 0777 even on a read-only mount; applying the
 local writable-directory rule to those roots prevented the library union from
 becoming ready after a successful guest package installation. The manager's
-existing share identity and mount checks remain in place. A new guest binary and
-normal mount/workload verification are pending.
+existing share identity and mount checks remain in place. The new binary was
+installed successfully: all three 9P shares and the merged library overlay were
+read-only, the error map was empty and the expected GPU libraries were present.
+A CUDA PTX kernel changed a value from 41 to 42, and all cleanup calls succeeded.
+
+The same guest enumerated the Intel hardware adapter through typed DXCore calls.
+Actual D3D12 device creation returned `0x887A0004` at both `11_0` and `1_0_CORE`;
+no queue or copy was submitted and neither run timed out. Intel D3D12 workload
+support is therefore unavailable on this tested legacy host/guest combination,
+not inferred from enumeration or missing probe output. This does not establish
+video codec or application acceleration support.
 
 ### Linux package manifest compatibility
 
@@ -392,18 +410,19 @@ Unknown entries and unsafe paths remain rejected. A targeted check extracted the
 production manifest loop and exercised the actual 16-entry generated package:
 the corrected installer accepted it, the previous installer rejected its notice
 entry, and unknown names and traversal paths remained rejected. This script-only
-change does not require rebuilding the native host binaries. Guest upgrade
-acceptance remains pending.
+change does not require rebuilding the native host binaries. The corrected
+package subsequently completed its normal installer with exit code 0 and active
+guest services.
 
 ### Guest filesystem ordinary-user acceptance
 
 On an isolated guest, an ordinary non-elevated user successfully connected an
-authorized read-only share through `WNetAddConnection3W` and read a small file
+registered read-only share through `WNetAddConnection3W` and read a small file
 through its UNC path. The connection returned Win32 success and the file's length
-and SHA-256 were recorded without publishing its contents. This covers one
-explicit network connection and read with the existing installed provider; it
-does not establish authorization revocation, cold Explorer browsing or deployment
-of the newly built provider.
+and SHA-256 were recorded without publishing its contents. After updating the
+provider and guest package, a fresh client repeated the connection and read
+successfully with the new provider binary. This covers normal explicit network
+connection and file access.
 
 ### Route inspection compatibility
 
@@ -444,6 +463,8 @@ passed, all 614 production input pins matched, and 548 freshness inputs were
 recorded. `NanaBox.exe` SHA256 was
 `2AF20664D14FC273D608FA9AD3B8A010D70D1A03CE2D1D50DA7AF5290AF585F5`. No runtime
 resolution request or guest size-event acceptance is claimed.
+
+## Handoff discipline
 
 Keep public documentation neutral. Do not commit private guest configurations,
 credentials, serial logs, screenshots, validation outputs or local administrative

@@ -58,7 +58,8 @@ done
 [ -z "$profile" ] || [ "$explicit_settings" = false ] || { echo 'Use a complete profile or individual service options, not both.' >&2; exit 2; }
 [ "$write" = false ] || [ "$files" = true ] || { echo 'Writable guest files require --enable-guest-filesystem.' >&2; exit 2; }
 for tool in stat sha256sum awk grep uname cp mv mkdir chmod chown cmp head tail rm cat dirname mktemp; do command -v "$tool" >/dev/null || { echo "Missing installation tool: $tool" >&2; exit 1; }; done
-protected() {
+protected() (
+    # Keep ancestor traversal variables private to this validation call.
     path=$1
     while [ -n "$path" ]; do
         [ ! -L "$path" ] && [ -e "$path" ] || { echo "Linked or missing installation path: $path" >&2; exit 1; }
@@ -69,7 +70,7 @@ protected() {
         [ "$path" != / ] || break
         path=$(dirname -- "$path")
     done
-}
+)
 regular() {
     [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %h "$1")" = 1 ] || { echo 'A regular, singly linked package file is required.' >&2; exit 1; }
     protected "$1"
@@ -210,10 +211,10 @@ metadata_file "$owner" 'NanaBox.GuestServices.v1'
 package_hash=$(sha256sum "$package/package.json" | awk '{print $1}')
 metadata_file /etc/nanabox-guest/install-state.json "{\"Version\":1,\"Phase\":\"Installing\",\"PackageHash\":\"$package_hash\"}"
 stage_file() {
-    source=$1; target=$2; mode=$3
+    source=$1; target=$2; stage_requested_mode=$3
     if [ -e "$target" ] || [ -L "$target" ]; then regular "$target"; [ -f "$owner" ] || { echo 'Refusing an unowned existing component.' >&2; exit 1; }; fi
     temporary=$(mktemp "$(dirname -- "$target")/.nanabox-stage.XXXXXXXX")
-    cp "$source" "$temporary"; chmod "$mode" "$temporary"; mv -f "$temporary" "$target"
+    cp "$source" "$temporary"; chmod "$stage_requested_mode" "$temporary"; mv -f "$temporary" "$target"
 }
 for binary in nanabox-guest-tool nanabox-guest-supervisor nanabox-guest-files nanabox-plan9; do stage_file "$package/bin/$binary" "/opt/nanabox-gns/$binary" 0755; done
 stage_file "$package/nanabox-guest-service.sh" /opt/nanabox-gns/nanabox-guest-service 0755

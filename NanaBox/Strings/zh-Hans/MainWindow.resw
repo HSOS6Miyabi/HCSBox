@@ -272,4 +272,8 @@
   <data name="DisplayZoomSaveFailed" xml:space="preserve"><value>缩放已应用于当前窗口，但无法保存。</value></data>
   <data name="DisplayZoomApplyFailed" xml:space="preserve"><value>无法应用显示缩放。</value></data>
   <data name="DisplayZoomLimited" xml:space="preserve"><value>此远程桌面控件不支持超过 100% 的放大。</value></data>
+  <data name="ManualDisplayMode.Content" xml:space="preserve"><value>手动</value></data>
+  <data name="AutoFitDisplayMode.Content" xml:space="preserve"><value>自动缩放（保持宽高比）</value></data>
+  <data name="AutoResolutionDisplayMode.Content" xml:space="preserve"><value>自动设置分辨率（不受支持）</value></data>
+  <data name="AutoResolutionUnsupported" xml:space="preserve"><value>此经典视频连接未报告动态分辨率支持。自动设置分辨率模式当前回退为保持宽高比的自动缩放。</value></data>
 </root>

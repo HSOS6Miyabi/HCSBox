@@ -325,6 +325,13 @@ workflow already runs `go test ./...`; the WinFsp workflow now includes and runs
 the public callback fixture. The Linux guest package workflow now triggers on
 the profile compatibility script so its CI artifact can be refreshed.
 
+## Native224 checkpoint and classic display UI
+
+Native224 completed a full build/package for the checkpoint-window close fix,
+classic display modes and layout updates. Its checkpoint logic fixture passed 21
+cases. Dynamic UI close/reopen behavior remains pending; the build and logic
+fixture do not establish a visual or live-console acceptance result.
+
 ## Handoff discipline
 
 Keep public documentation neutral. Do not commit private guest configurations,

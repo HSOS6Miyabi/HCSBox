@@ -272,4 +272,8 @@
   <data name="DisplayZoomSaveFailed" xml:space="preserve"><value>Zoom applies to this window, but could not be saved.</value></data>
   <data name="DisplayZoomApplyFailed" xml:space="preserve"><value>Could not apply display zoom.</value></data>
   <data name="DisplayZoomLimited" xml:space="preserve"><value>This Remote Desktop control does not support magnification above 100%.</value></data>
+  <data name="ManualDisplayMode.Content" xml:space="preserve"><value>Manual</value></data>
+  <data name="AutoFitDisplayMode.Content" xml:space="preserve"><value>Automatic scaling (keep aspect ratio)</value></data>
+  <data name="AutoResolutionDisplayMode.Content" xml:space="preserve"><value>Automatic resolution (unsupported)</value></data>
+  <data name="AutoResolutionUnsupported" xml:space="preserve"><value>This classic video connection has not reported support for dynamic resolution changes. Automatic resolution uses aspect-preserving scaling instead.</value></data>
 </root>

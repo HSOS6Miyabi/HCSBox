@@ -1857,6 +1857,11 @@ int WINAPI wWinMain(
     if (Arguments)
     {
         auto FreeArguments = Mile::ScopeExitTaskHandler([&]() { ::LocalFree(Arguments); });
+        if (ArgumentCount >= 2 && 0 == ::_wcsicmp(Arguments[1], L"--test-checkpoint-window"))
+        {
+            if (ArgumentCount != 4) return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunCheckpointWindowCloseTest(Arguments[2], Arguments[3]);
+        }
         if (ArgumentCount >= 2 && 0 == ::_wcsicmp(Arguments[1], L"--query-vm"))
         {
             if (ArgumentCount != 4) return ERROR_INVALID_PARAMETER;

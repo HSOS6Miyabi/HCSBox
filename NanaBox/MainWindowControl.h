@@ -134,6 +134,8 @@ namespace winrt::NanaBox::implementation
             bool Enabled, std::function<void(size_t, bool)> ChangeConnection, std::uint32_t ActiveSchemaMinor = 1);
 
         void SetToggleState(winrt::Windows::UI::Xaml::Controls::AppBarToggleButton const& Button, bool Checked);
+        void SetDisplayMode(bool Classic, unsigned Mode, bool ResolutionSupported);
+        void DisplayModeChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void SetDisplayZoom(unsigned Percentage, unsigned Maximum, winrt::hstring const& Status = {});
         void DisplayZoomChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
         void DisplayZoomResetClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);

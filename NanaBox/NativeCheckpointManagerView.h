@@ -226,7 +226,8 @@ namespace NanaBox
         Current->Dialog.CloseButtonText(Chinese?L"关闭":L"Close");Current->Dialog.DefaultButton(Controls::ContentDialogButton::Close);
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->Dialog,L"NativeCheckpointManager");
         Xaml::Automation::AutomationProperties::SetAutomationId(Current->Action,L"NativeCheckpointAction");
-        Controls::StackPanel Content;Content.Spacing(12);Content.MinWidth(360);Content.MaxWidth(680);
+        Controls::StackPanel Content;Content.Spacing(12);
+        if(!Standalone){Content.MinWidth(360);Content.MaxWidth(680);}
         ConfigureCheckpointTreePresentation(Current->Tree);
         Current->Tree.SelectionMode(Controls::TreeViewSelectionMode::Single);Current->Tree.MinHeight(100);Current->Tree.MaxHeight(260);
         Current->Tree.Visibility(Xaml::Visibility::Collapsed);
@@ -291,7 +292,14 @@ namespace NanaBox
         {
             auto Host=Anchor.try_as<Controls::Panel>();
             if(!Host)throw winrt::hresult_invalid_argument(L"Standalone checkpoint manager requires a panel host.");
-            Controls::Grid Page;Page.Padding(Xaml::Thickness{24});Page.RowSpacing(20);
+            // Keep the standalone header, scrolling form and footer in one inset column.
+            // Explicit content alignment prevents ScrollViewer templates from centering the form.
+            Content.HorizontalAlignment(Xaml::HorizontalAlignment::Stretch);
+            Scroll.Padding(Xaml::Thickness{0});
+            Scroll.HorizontalContentAlignment(Xaml::HorizontalAlignment::Stretch);
+            Scroll.VerticalContentAlignment(Xaml::VerticalAlignment::Top);
+            Controls::Grid Page;Page.Margin(Xaml::Thickness{24});Page.RowSpacing(20);
+            Page.HorizontalAlignment(Xaml::HorizontalAlignment::Stretch);Page.VerticalAlignment(Xaml::VerticalAlignment::Stretch);
             Controls::RowDefinition HeaderRow,BodyRow,FooterRow;
             HeaderRow.Height({0,Xaml::GridUnitType::Auto});BodyRow.Height({1,Xaml::GridUnitType::Star});FooterRow.Height({0,Xaml::GridUnitType::Auto});
             Page.RowDefinitions().Append(HeaderRow);Page.RowDefinitions().Append(BodyRow);Page.RowDefinitions().Append(FooterRow);
@@ -413,6 +421,7 @@ namespace NanaBox
         {
             if(auto state=Weak.lock())
             {
+                if(state->Closed)return;
                 state->Closed=true;if(state->Confirmation)state->Confirmation.Hide();::SetEvent(state->WindowClosed.get());
                 if(state->CloseWindow)state->CloseWindow();
             }
@@ -524,8 +533,20 @@ namespace NanaBox
             {Drive(Weak,Execute,Scroll,Sequence);});
         }
         auto unloaded=Anchor.Unloaded(winrt::auto_revoke,[Weak](auto const&,auto const&)
-        {if(auto state=Weak.lock()){state->Closed=true;state->Dialog.Hide();if(state->Confirmation)state->Confirmation.Hide();::SetEvent(state->WindowClosed.get());}});
+        {
+            if(auto state=Weak.lock())
+            {
+                if(state->Closed)return;
+                state->Closed=true;::SetEvent(state->WindowClosed.get());
+                // Standalone mode hosts a Page, not a shown ContentDialog.
+                // Unloaded runs inside DesktopWindowXamlSource::Close; do not
+                // invoke dialog teardown on that already-closing XAML root.
+                if(!state->Standalone)state->Dialog.Hide();
+                if(state->Confirmation)state->Confirmation.Hide();
+            }
+        });
         std::exception_ptr failure;
+        auto ownerUi=winrt::apartment_context();
         try
         {
             auto ui=winrt::apartment_context();co_await winrt::resume_background();auto initial=Current->Operations.Read();co_await ui;
@@ -542,7 +563,10 @@ namespace NanaBox
                 else co_await Current->Dialog.ShowAsync();
             }
         }
-        catch(...){Current->Closed=true;failure=std::current_exception();}
+        catch(...){failure=std::current_exception();}
+        // Read can fail on the worker thread, including while the host closes.
+        // All XAML cleanup and coroutine-local releases belong to the UI STA.
+        co_await ownerUi;
         Current->Closed=true;
         if(Current->Confirmation)Current->Confirmation.Hide();
         // Closing the window cancels only its UI subscription. Keep the bound

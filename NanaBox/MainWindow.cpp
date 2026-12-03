@@ -3,6 +3,8 @@
 #include "LocalizedText.h"
 
 #include "MainWindow.h"
+#include <filesystem>
+#include <mutex>
 #include "ExitConfirmationPage.h"
 
 #include <Mile.Xaml.h>
@@ -79,15 +81,42 @@ namespace
         for (auto Entry = Data.begin(); Entry != Data.end(); ++Entry)
         {
             if (!NanaBox::WorkspaceHistory::SamePath(Mile::ToWideString(CP_UTF8, Entry.key()), Configuration)) continue;
-            if (!Entry.value().is_number_integer()) throw winrt::hresult_invalid_argument();
-            auto Percentage = Entry.value().get<int>();
+            auto Value = Entry.value().is_object() ? Entry.value().at("Percentage") : Entry.value();
+            if (!Value.is_number_integer()) throw winrt::hresult_invalid_argument();
+            auto Percentage = Value.get<int>();
             if (Percentage < 25 || Percentage > 400) throw winrt::hresult_invalid_argument();
             return static_cast<unsigned>(Percentage);
         }
         return {};
     }
 
-    void WriteDisplayZoom(std::wstring const& Configuration, unsigned Percentage)
+    bool ReadManualDisplayZoom(std::wstring const& Configuration)
+    {
+        auto Data = ReadDisplayZoomPreferences();
+        for (auto Entry = Data.begin(); Entry != Data.end(); ++Entry)
+            if (NanaBox::WorkspaceHistory::SamePath(Mile::ToWideString(CP_UTF8, Entry.key()), Configuration))
+                return Entry.value().is_object() ? Entry.value().value("ManualDisplayZoom", true) : true;
+        return false;
+    }
+
+    NanaBox::DisplayMode ReadClassicDisplayMode(std::wstring const& Configuration)
+    {
+        auto Data = ReadDisplayZoomPreferences();
+        for (auto Entry = Data.begin(); Entry != Data.end(); ++Entry)
+        {
+            if (!NanaBox::WorkspaceHistory::SamePath(Mile::ToWideString(CP_UTF8, Entry.key()), Configuration)) continue;
+            // Legacy numeric zoom preferences mean manual presentation.
+            if (!Entry.value().is_object()) return NanaBox::DisplayMode::Manual;
+            auto Mode = Entry.value().value("Mode", std::string("Manual"));
+            if (Mode == "Manual") return NanaBox::DisplayMode::Manual;
+            if (Mode == "AutoFit") return NanaBox::DisplayMode::AutoFit;
+            if (Mode == "AutoResolution") return NanaBox::DisplayMode::AutoResolution;
+            throw winrt::hresult_invalid_argument();
+        }
+        return NanaBox::DisplayMode::Manual;
+    }
+
+    void WriteDisplayZoom(std::wstring const& Configuration, unsigned Percentage, NanaBox::DisplayMode Mode, bool ManualDisplayZoom)
     {
         winrt::handle Mutex(::CreateMutexW(nullptr, FALSE, L"Local\\NanaBox.ConsoleDisplayPreferences"));
         winrt::check_pointer(Mutex.get());
@@ -105,7 +134,8 @@ namespace
                 Key = Entry.key();
                 break;
             }
-        Data[Key] = Percentage;
+        Data[Key] = {{"Percentage", Percentage}, {"ManualDisplayZoom", ManualDisplayZoom}, {"Mode", Mode == NanaBox::DisplayMode::AutoFit ? "AutoFit" :
+            Mode == NanaBox::DisplayMode::AutoResolution ? "AutoResolution" : "Manual"}};
         ::WriteAllTextToUtf8TextFile(DisplayZoomPreferencesPath(), Data.dump(2));
     }
 
@@ -122,6 +152,8 @@ namespace
     struct CheckpointWindowLifetime
     {
         winrt::handle Ready{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        winrt::handle Destroyed{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        winrt::hresult CloseFailure{S_OK};
         bool Closed = false;
         static LRESULT CALLBACK Subclass(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam,
             UINT_PTR Id, DWORD_PTR Data)
@@ -129,17 +161,20 @@ namespace
             auto State = reinterpret_cast<CheckpointWindowLifetime*>(Data);
             if (Message == WM_DESTROY)
             {
-                // Mile.Xaml posts WM_QUIT when any top-level island closes.
-                // This modeless island shares the console's UI thread. Run
-                // normal island cleanup, remove its quit, and preserve any
-                // application quit that was already pending before cleanup.
-                MSG PendingQuit{};
-                const bool HadQuit = ::PeekMessageW(&PendingQuit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) != FALSE;
-                const auto Result = ::DefSubclassProc(Window, Message, WParam, LParam);
-                MSG IslandQuit{};
-                ::PeekMessageW(&IslandQuit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
-                if (HadQuit) ::PostQuitMessage(static_cast<int>(PendingQuit.wParam));
-                return Result;
+                // This modeless island shares the console UI thread. Mile.Xaml
+                // 2.5.1616's default WM_DESTROY also posts thread-wide WM_QUIT.
+                // Perform its island cleanup here without generating a quit.
+                // The property owns the reference detached by Mile's WM_CREATE;
+                // remove it before Close so reentrant teardown cannot reuse it.
+                ::RemovePropW(Window, L"BackgroundFallbackColor");
+                winrt::Windows::UI::Xaml::Hosting::DesktopWindowXamlSource Source{nullptr};
+                winrt::attach_abi(Source, ::RemovePropW(Window, L"XamlWindowSource"));
+                if (Source)
+                {
+                    try { Source.Close(); }
+                    catch (...) { State->CloseFailure = winrt::to_hresult(); }
+                }
+                return 0;
             }
             if (Message == WM_GETMINMAXINFO)
             {
@@ -154,23 +189,23 @@ namespace
                 State->Closed = true;
                 ::SetEvent(State->Ready.get());
                 ::RemoveWindowSubclass(Window, Subclass, Id);
+                const auto Result = ::DefSubclassProc(Window, Message, WParam, LParam);
+                ::SetEvent(State->Destroyed.get());
+                return Result;
             }
             return ::DefSubclassProc(Window, Message, WParam, LParam);
         }
     };
 
-    winrt::fire_and_forget ShowOwnerCheckpoints(HWND window,
-        std::shared_ptr<NanaBox::NativeCheckpointOwnerQueue> queue)
+    winrt::Windows::Foundation::IAsyncAction ShowCheckpointWindow(HWND window,
+        NanaBox::NativeCheckpointViewOperations operations)
     {
-        if(!queue||queue->DialogOpen.exchange(true))co_return;
-        auto release=Mile::ScopeExitTaskHandler([queue](){queue->DialogOpen.store(false);});
-        try
-        {
             // The connection window's XAML island is only the toolbar height.
             // Its popup layer cannot host a checkpoint manager. Use an owned,
             // modeless top-level island, leaving the console input available.
             CheckpointWindowLifetime lifetime;
             winrt::check_pointer(lifetime.Ready.get());
+            winrt::check_pointer(lifetime.Destroyed.get());
             auto host = ::CreateXamlWindow(window, 0, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN);
             winrt::check_pointer(host);
             auto closeHost = Mile::ScopeExitTaskHandler([&]() { if (::IsWindow(host)) ::DestroyWindow(host); });
@@ -200,11 +235,35 @@ namespace
             if (lifetime.Closed || !::IsWindow(host)) co_return;
             if (!ready || !root.IsLoaded() || !root.XamlRoot())
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT), L"The checkpoint window did not finish loading.");
+            std::exception_ptr Failure;
+            try
+            {
+                co_await NanaBox::ShowNativeCheckpointManager(root,std::move(operations),true,
+                    // Finish the XAML Click event before closing its island.
+                    [host]() { if (::IsWindow(host)) ::PostMessageW(host, WM_CLOSE, 0, 0); });
+            }
+            catch (...) { Failure = std::current_exception(); }
+            // Manager completion can run reentrantly during island unloading.
+            // Keep its subclass state and owner-thread XAML references alive
+            // until the host finishes WM_NCDESTROY; do not destroy it twice.
+            if (!lifetime.Closed) winrt::check_bool(::PostMessageW(host, WM_CLOSE, 0, 0));
+            co_await winrt::resume_on_signal(lifetime.Destroyed.get());
+            co_await ui;
+            if (Failure) std::rethrow_exception(Failure);
+            winrt::check_hresult(lifetime.CloseFailure);
+    }
+
+    winrt::fire_and_forget ShowOwnerCheckpoints(HWND window,
+        std::shared_ptr<NanaBox::NativeCheckpointOwnerQueue> queue)
+    {
+        if(!queue||queue->DialogOpen.exchange(true))co_return;
+        auto release=Mile::ScopeExitTaskHandler([queue](){queue->DialogOpen.store(false);});
+        try
+        {
             NanaBox::NativeCheckpointViewOperations operations;
             operations.Read=[queue](){return NanaBox::ReadNativeCheckpointManagementTree([queue](nlohmann::json const& request){return queue->Execute(request);});};
             operations.Execute=[queue](nlohmann::json const& request){return queue->Execute(request);};
-            co_await NanaBox::ShowNativeCheckpointManager(root,std::move(operations),true,
-                [host]() { if (::IsWindow(host)) ::DestroyWindow(host); });
+            co_await ShowCheckpointWindow(window,std::move(operations));
         }
         catch(...){if(::IsWindow(window))::ShowErrorMessageDialog(Mile::WinRT::ToHResultError());}
     }
@@ -220,6 +279,92 @@ namespace
         }
         catch (...) { ::ShowErrorMessageDialog(Window, Mile::WinRT::ToHResultError()); }
     }
+}
+
+int NanaBox::RunCheckpointWindowCloseTest(std::wstring const& Mode, std::wstring const& ReportPath)
+{
+    // Explicit no-VM fixture: use the exact production owned/modeless host,
+    // with callbacks that cannot reach a worker, disk or runtime operation.
+    if (Mode != L"normal" && Mode != L"throw" && Mode != L"slow") return ERROR_INVALID_PARAMETER;
+    if (!std::filesystem::path(ReportPath).is_absolute()) return ERROR_INVALID_PARAMETER;
+    struct Report
+    {
+        winrt::handle File;
+        std::mutex Gate;
+        void Write(nlohmann::json Value)
+        {
+            std::lock_guard lock(Gate);
+            Value["ThreadId"] = ::GetCurrentThreadId();
+            auto Text = Value.dump() + "\n";
+            DWORD Written = 0;
+            winrt::check_bool(::WriteFile(File.get(), Text.data(), static_cast<DWORD>(Text.size()), &Written, nullptr));
+            if (Written != Text.size()) winrt::throw_hresult(E_FAIL);
+            ::FlushFileBuffers(File.get());
+        }
+    };
+    try
+    {
+        auto report = std::make_shared<Report>();
+        report->File.attach(::CreateFileW(ReportPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+            nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        winrt::check_bool(static_cast<bool>(report->File));
+        report->Write({{"Stage","Started"},{"Mode",winrt::to_string(Mode)},{"NoVm",true}});
+        auto owner = ::CreateXamlWindow(nullptr, 0, WS_OVERLAPPEDWINDOW);
+        winrt::check_pointer(owner);
+        auto close = Mile::ScopeExitTaskHandler([owner]() { if (::IsWindow(owner)) ::DestroyWindow(owner); });
+        ::SetWindowTextW(owner, L"Checkpoint close test owner - no VM");
+        winrt::Windows::UI::Xaml::Controls::Grid root;
+        winrt::Windows::UI::Xaml::Controls::TextBlock status;
+        status.Text(L"No VM. Close the owned checkpoint window first. This owner must remain open; close it last.");
+        status.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        root.Children().Append(status);
+        NativeCheckpointViewOperations operations;
+        operations.Read = [Mode,report]() -> nlohmann::json
+        {
+            report->Write({{"Stage","ReadStarted"}});
+            if (Mode == L"slow") ::Sleep(5000);
+            if (Mode == L"throw")
+            {
+                report->Write({{"Stage","ReadThrow"}});
+                throw winrt::hresult_error(E_FAIL, L"Injected initial checkpoint read failure (no VM).");
+            }
+            report->Write({{"Stage","ReadReturned"}});
+            return {{"Revision",1},{"Checkpoints",nlohmann::json::array()},
+                {"CurrentParentId",""},{"PendingOperation",nullptr}};
+        };
+        operations.Execute = [report](nlohmann::json const&) -> nlohmann::json
+        {
+            report->Write({{"Stage","ExecuteRejected"}});
+            throw winrt::hresult_access_denied(L"The close fixture rejects every checkpoint operation.");
+        };
+        auto drive = [](HWND owner, NativeCheckpointViewOperations operations,
+            std::shared_ptr<Report> report) -> winrt::fire_and_forget
+        {
+            auto ui = winrt::apartment_context();
+            winrt::hresult result{S_OK};
+            try { co_await ShowCheckpointWindow(owner, std::move(operations)); }
+            catch (...) { result = winrt::to_hresult(); }
+            co_await ui;
+            try
+            {
+                report->Write({{"Stage","ManagerCompleted"},{"HResult",static_cast<std::uint32_t>(result)},
+                    {"OwnerAlive",::IsWindow(owner) != FALSE}});
+            }
+            catch (...) { ::OutputDebugStringW(L"Checkpoint close fixture report failed.\n"); }
+        };
+        auto started = std::make_shared<bool>(false);
+        auto loaded = root.Loaded(winrt::auto_revoke, [owner,operations,report,drive,started](auto const&,auto const&)
+        {
+            if (*started) return;
+            *started = true;
+            drive(owner,operations,report);
+        });
+        winrt::check_hresult(::SetXamlWindowContent(owner, winrt::get_abi(root)));
+        auto result = ::ShowXamlWindow(owner, 640, 240, nullptr);
+        report->Write({{"Stage","OwnerMessageLoopEnded"},{"Result",result}});
+        return result;
+    }
+    catch (...) { return static_cast<int>(winrt::to_hresult()); }
 }
 
 NanaBox::MainWindow::MainWindow(
@@ -873,7 +1018,7 @@ void NanaBox::MainWindow::InitializeDisplayZoom()
         if (auto Saved = ReadDisplayZoom(::GetAbsolutePath(this->m_ConfigurationFilePath)))
         {
             this->m_DisplayZoom = *Saved;
-            this->m_ManualDisplayZoom = true;
+            this->m_ManualDisplayZoom = ReadManualDisplayZoom(::GetAbsolutePath(this->m_ConfigurationFilePath));
         }
     }
     catch (...)
@@ -881,12 +1026,25 @@ void NanaBox::MainWindow::InitializeDisplayZoom()
         this->m_DisplayZoom = 100;
         this->m_DisplayZoomPreferenceStatus = ::NanaBox::GetAppLocalizedString(L"MainWindow/DisplayZoomReadFailed");
     }
+    try { this->m_ClassicDisplayMode = ReadClassicDisplayMode(::GetAbsolutePath(this->m_ConfigurationFilePath)); }
+    catch (...) { this->m_ClassicDisplayMode = DisplayMode::Manual; }
     this->UpdateDisplayZoomControl();
 }
 
 void NanaBox::MainWindow::UpdateDisplayZoomControl()
 {
+    const bool Classic = this->m_RdpClientMode == RdpClientMode::BasicSession;
+    // No negotiated dynamic-resolution capability is exposed by the basic
+    // video transport. Unknown capability must never trigger a resize probe.
+    const bool ResolutionSupported = false;
+    auto Control = winrt::get_self<winrt::NanaBox::implementation::MainWindowControl>(this->m_MainWindowControl);
+    const auto EffectiveMode = this->m_ClassicDisplayMode == DisplayMode::AutoResolution
+        ? DisplayMode::AutoFit : this->m_ClassicDisplayMode;
+    Control->SetDisplayMode(Classic, static_cast<unsigned>(EffectiveMode), ResolutionSupported);
     auto Status = this->m_DisplayZoomPreferenceStatus;
+    if (Classic) Status = Status + (Status.empty() ? L"" : L"\n") +
+        ::NanaBox::GetAppLocalizedString(L"MainWindow/AutoResolutionUnsupported",
+            L"This classic video connection has not reported support for dynamic resolution changes. Automatic resolution uses aspect-preserving scaling instead.");
     if (!this->m_DisplayZoomCanEnlarge && this->m_RdpClient)
     {
         auto Limited = ::NanaBox::GetAppLocalizedString(L"MainWindow/DisplayZoomLimited");
@@ -902,7 +1060,7 @@ void NanaBox::MainWindow::SaveDisplayZoomPreference() noexcept
     this->m_DisplayZoomSavePending = false;
     try
     {
-        WriteDisplayZoom(::GetAbsolutePath(this->m_ConfigurationFilePath), this->m_DisplayZoom);
+        WriteDisplayZoom(::GetAbsolutePath(this->m_ConfigurationFilePath), this->m_DisplayZoom, this->m_ClassicDisplayMode, this->m_ManualDisplayZoom);
         this->m_DisplayZoomPreferenceStatus = winrt::hstring{};
     }
     catch (...)
@@ -912,8 +1070,24 @@ void NanaBox::MainWindow::SaveDisplayZoomPreference() noexcept
     try { this->UpdateDisplayZoomControl(); } catch (...) {}
 }
 
+LRESULT NanaBox::MainWindow::OnDisplayModeChanged(UINT, WPARAM Mode, LPARAM, BOOL&)
+{
+    if (this->m_RdpClientMode != RdpClientMode::BasicSession) return 0;
+    // AutoResolution requires positive negotiated capability. Do not use a
+    // desktop-size event, guest name, or successful COM call as that evidence.
+    if (Mode > static_cast<unsigned>(DisplayMode::AutoFit)) return 0;
+    this->m_ClassicDisplayMode = static_cast<DisplayMode>(Mode);
+    this->m_DisplayScrollX = this->m_DisplayScrollY = 0;
+    this->LayoutDisplayViewport();
+    this->UpdateDisplayZoomControl();
+    this->m_DisplayZoomSavePending = true;
+    this->SetTimer(NanaBox::MainWindowTimerEvents::SaveDisplayZoom, 350);
+    return 0;
+}
+
 LRESULT NanaBox::MainWindow::OnDisplayZoomChanged(UINT, WPARAM Percentage, LPARAM, BOOL&)
 {
+    if (this->m_RdpClientMode == RdpClientMode::BasicSession && this->m_ClassicDisplayMode != DisplayMode::Manual) return 0;
     if (Percentage < 25 || Percentage > 400) return 0;
     if (!this->m_DisplayZoomCanEnlarge && this->m_RdpClient && Percentage > 100) Percentage = 100;
     try
@@ -958,10 +1132,26 @@ void NanaBox::MainWindow::LayoutDisplayViewport()
     if (this->m_LayingOutDisplayViewport || !this->m_DisplayViewport.IsWindow() || !this->m_RdpClientWindow.IsWindow()) return;
     this->m_LayingOutDisplayViewport = true;
     auto Done = Mile::ScopeExitTaskHandler([&]() { this->m_LayingOutDisplayViewport = false; });
+    const bool ClassicFit = this->m_RdpClientMode == RdpClientMode::BasicSession &&
+        this->m_ClassicDisplayMode != DisplayMode::Manual;
+    // Unsupported remembered resolution mode uses aspect-preserving fit,
+    // while retaining its desired selection and displaying the fallback status.
     const bool Manual = this->m_ManualDisplayZoom || this->m_RdpClientMode == RdpClientMode::BasicSession;
-    const int Width = (std::max)(1, ::MulDiv(this->m_DisplayResolution.cx, static_cast<int>(this->m_DisplayZoom), 100));
-    const int Height = (std::max)(1, ::MulDiv(this->m_DisplayResolution.cy, static_cast<int>(this->m_DisplayZoom), 100));
+    const unsigned Zoom = this->m_DisplayZoom;
+    int Width = (std::max)(1, ::MulDiv(this->m_DisplayResolution.cx, static_cast<int>(Zoom), 100));
+    int Height = (std::max)(1, ::MulDiv(this->m_DisplayResolution.cy, static_cast<int>(Zoom), 100));
     RECT View{};
+    if (ClassicFit)
+    {
+        ::ShowScrollBar(this->m_DisplayViewport, SB_BOTH, FALSE);
+        this->m_DisplayViewport.GetClientRect(&View);
+        const auto RemoteWidth = (std::max)(1L, this->m_DisplayResolution.cx);
+        const auto RemoteHeight = (std::max)(1L, this->m_DisplayResolution.cy);
+        const double Scale = (std::min)(static_cast<double>(View.right) / RemoteWidth,
+            static_cast<double>(View.bottom) / RemoteHeight);
+        Width = (std::max)(1, static_cast<int>(RemoteWidth * Scale));
+        Height = (std::max)(1, static_cast<int>(RemoteHeight * Scale));
+    }
     // A scrollbar can make the other axis overflow. Set both ranges twice so
     // the final client dimensions include the actual non-client scrollbar area.
     for (int Pass = 0; Pass != 2; ++Pass)
@@ -1316,6 +1506,11 @@ void NanaBox::MainWindow::SaveAndCloseVirtualMachine()
 
 void NanaBox::MainWindow::OnDestroy()
 {
+    // Invalidate asynchronous transport callbacks before child controls and
+    // XAML content begin teardown. Closing a console must leave its owner VM running.
+    this->m_ConsoleClosing = true;
+    try { this->RdpClientUninitialize(); }
+    catch (...) { ::OutputDebugStringW(L"Console teardown failed.\n"); }
     this->KillTimer(NanaBox::MainWindowTimerEvents::SaveDisplayZoom);
     this->SaveDisplayZoomPreference();
     ++this->m_RdpConnectionEpoch;
@@ -1675,6 +1870,7 @@ void NanaBox::MainWindow::RdpClientOnLoginComplete()
 void NanaBox::MainWindow::RdpClientOnDisconnected(
     _In_ LONG DisconnectReason)
 {
+    if (this->m_ConsoleClosing) return;
     this->SetConsoleState(L"ConsoleDisconnected");
     this->m_MouseCaptureMode = false;
     ::ClipCursor(nullptr);
@@ -2127,22 +2323,40 @@ NanaBox::RdpNamedPipeCallbacks::RdpNamedPipeCallbacks(
 void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectionCompleted(
     _In_ IUnknown* pNetStream)
 {
-    if (this->m_Epoch != this->m_Instance->RdpConnectionEpoch() || !this->m_Instance->m_RdpClient) return;
-    this->m_Instance->m_RdpClient->ConnectWithEndpoint(pNetStream);
-
-    this->m_Instance->m_RdpClient->Connect();
-
-    this->m_Instance->m_RdpClientWindow.SetFocus();
+    if (this->m_Epoch != this->m_Instance->RdpConnectionEpoch() ||
+        this->m_Instance->ConsoleClosing() || !this->m_Instance->m_RdpClient) return;
+    try
+    {
+        // Keep the control alive across COM calls which may dispatch a disconnect.
+        auto client = this->m_Instance->m_RdpClient;
+        client->ConnectWithEndpoint(pNetStream);
+        if (this->m_Epoch != this->m_Instance->RdpConnectionEpoch()) return;
+        client->Connect();
+        if (this->m_Epoch != this->m_Instance->RdpConnectionEpoch()) return;
+        this->m_Instance->m_RdpClientWindow.SetFocus();
+    }
+    catch (...)
+    {
+        // The connector ABI returns void: report transient attachment failures
+        // through the existing disconnected/retry policy, never unwind into COM.
+        this->OnConnectorError(winrt::to_hresult());
+    }
 }
 
 void STDMETHODCALLTYPE NanaBox::RdpNamedPipeCallbacks::OnConnectorError(
     _In_ HRESULT hrError)
 {
-    if (this->m_Epoch != this->m_Instance->RdpConnectionEpoch() || !this->m_Instance->m_RdpClient) return;
-    this->m_Instance->RdpClientOnConnectorFailure(hrError);
-
-    this->m_Instance->RdpClientOnDisconnected(
-        exDiscReasonServerDeniedConnection);
+    if (this->m_Epoch != this->m_Instance->RdpConnectionEpoch() ||
+        this->m_Instance->ConsoleClosing() || !this->m_Instance->m_RdpClient) return;
+    try
+    {
+        this->m_Instance->RdpClientOnConnectorFailure(hrError);
+        this->m_Instance->RdpClientOnDisconnected(exDiscReasonServerDeniedConnection);
+    }
+    catch (...)
+    {
+        ::OutputDebugStringW(L"Console connector error callback failed.\n");
+    }
 }
 
 LRESULT NanaBox::MainWindow::OnProcessWork(UINT,WPARAM,LPARAM,BOOL&)

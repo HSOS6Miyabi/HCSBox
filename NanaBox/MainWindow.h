@@ -25,6 +25,7 @@
 
 namespace NanaBox
 {
+    int RunCheckpointWindowCloseTest(std::wstring const& Mode, std::wstring const& ReportPath);
     namespace MainWindowTimerEvents
     {
         enum
@@ -43,6 +44,9 @@ namespace NanaBox
             CaptureStateChanged = 1,
         };
     }
+
+    // Neutral presentation policy; it says nothing about guest capabilities.
+    enum class DisplayMode : unsigned { Manual = 0, AutoFit = 1, AutoResolution = 2 };
 
     enum class RdpClientMode : std::uint32_t
     {
@@ -73,6 +77,7 @@ namespace NanaBox
             MSG_WM_QUERYENDSESSION(OnQueryEndSession)
             MESSAGE_HANDLER(WM_APP + 0x42, OnVirtualMachineExited)
             MESSAGE_HANDLER(WM_APP + 0x43, OnDisplayZoomChanged)
+            MESSAGE_HANDLER(WM_APP + 0x44, OnDisplayModeChanged)
             MESSAGE_HANDLER(NativeCheckpointOwnerQueue::Message, OnCheckpointWork)
             MESSAGE_HANDLER(HcsProcessOwnerQueue::Message, OnProcessWork)
         END_MSG_MAP()
@@ -94,6 +99,7 @@ namespace NanaBox
         void SetConsoleState(wchar_t const* Key);
         void RdpClientOnConnectorFailure(HRESULT Error);
         std::uint64_t RdpConnectionEpoch() const noexcept { return m_RdpConnectionEpoch; }
+        bool ConsoleClosing() const noexcept { return m_ConsoleClosing; }
 
         int OnCreate(
             LPCREATESTRUCT lpCreateStruct);
@@ -165,6 +171,8 @@ namespace NanaBox
     private:
 
         ATL::CWindow m_DisplayViewport;
+        DisplayMode m_ClassicDisplayMode = DisplayMode::Manual;
+        LRESULT OnDisplayModeChanged(UINT, WPARAM, LPARAM, BOOL&);
         unsigned m_DisplayZoom = 100;
         bool m_ManualDisplayZoom = false;
         bool m_DisplayZoomCanEnlarge = false;
@@ -185,6 +193,7 @@ namespace NanaBox
         winrt::com_ptr<IRDPENCNamedPipeDirectConnectorCallbacks> m_RdpNamedPipeCallbacks;
         winrt::com_ptr<IRDPENCNamedPipeDirectConnector> m_RdpNamedPipe;
         std::uint64_t m_RdpConnectionEpoch = 0;
+        bool m_ConsoleClosing = false;
         const int m_MainWindowControlHeight = 48;
         int m_RecommendedMainWindowControlHeight = m_MainWindowControlHeight;
         winrt::NanaBox::MainWindowControl m_MainWindowControl;

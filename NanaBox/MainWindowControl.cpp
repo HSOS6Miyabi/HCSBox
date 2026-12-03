@@ -78,6 +78,25 @@ namespace winrt::NanaBox::implementation
         Button.IsChecked(Checked);
     }
 
+    void MainWindowControl::SetDisplayMode(bool Classic, unsigned Mode, bool ResolutionSupported)
+    {
+        this->m_SynchronizingZoom = true;
+        auto Restore = Mile::ScopeExitTaskHandler([&]() { this->m_SynchronizingZoom = false; });
+        this->DisplayModeSelector().Visibility(Classic ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
+        this->AutoResolutionMode().IsEnabled(ResolutionSupported);
+        this->DisplayModeSelector().SelectedIndex(static_cast<int>(Mode));
+        this->DisplayZoomSlider().IsEnabled(!Classic || Mode == 0);
+        this->DisplayZoomResetButton().IsEnabled(!Classic || Mode == 0);
+    }
+
+    void MainWindowControl::DisplayModeChanged(winrt::IInspectable const&,
+        winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
+    {
+        if (!this->m_TogglesReady || this->m_SynchronizingZoom) return;
+        auto Mode = this->DisplayModeSelector().SelectedIndex();
+        if (Mode >= 0 && Mode <= 1) ::PostMessageW(this->m_WindowHandle, WM_APP + 0x44, Mode, 0);
+    }
+
     void MainWindowControl::SetDisplayZoom(unsigned Percentage, unsigned Maximum, winrt::hstring const& Status)
     {
         this->m_SynchronizingZoom = true;

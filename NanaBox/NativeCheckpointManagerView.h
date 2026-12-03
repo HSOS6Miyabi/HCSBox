@@ -3,6 +3,7 @@
 #include "CheckpointTree.h"
 #include "CheckpointTreePresentation.h"
 #include "CheckpointConfirmation.h"
+#include "CheckpointVisualSequence.h"
 #include "NativeCheckpointRequest.h"
 #include "NativeCheckpointRecoveryView.h"
 #include <winrt/Windows.Foundation.h>
@@ -22,6 +23,7 @@ namespace NanaBox
     {
         std::function<nlohmann::json()> Read;
         std::function<nlohmann::json(nlohmann::json const&)> Execute;
+        std::function<void(std::wstring const&,winrt::hstring const&)> VisualReport; // App-owned mock only.
     };
     inline winrt::Windows::Foundation::IAsyncAction ShowNativeCheckpointManager(
         winrt::Windows::UI::Xaml::FrameworkElement Anchor,NativeCheckpointViewOperations Operations,
@@ -108,6 +110,11 @@ namespace NanaBox
                 }
                 if(!recovery.value("DiskDiagnosticsComplete",true))report+=Text(L"\nDisk diagnostics are incomplete: the journal exceeds the supported topology. Preserve the original journal for review.",L"\n磁盘诊断不完整：日志超出了支持的拓扑。请保留原始日志供审查。");
                 RecoveryDetails.Text(report);
+            }
+            void SelectNode(Controls::TreeViewNode const& Node)
+            {
+                Selected=Node?winrt::to_string(winrt::unbox_value<winrt::hstring>(Node.Content().as<Controls::StackPanel>().Tag())):std::string();
+                Form();
             }
             void Form()
             {
@@ -264,9 +271,8 @@ namespace NanaBox
             Xaml::Automation::AutomationProperties::SetAutomationId(Current->RunButton,L"NativeCheckpointRun");
             Current->Dialog.Content(Scroll);
         }
-        Current->Tree.ItemInvoked([Weak](auto const&,Controls::TreeViewItemInvokedEventArgs const& args)
-        {if(auto state=Weak.lock())if(auto node=args.InvokedItem().try_as<Controls::TreeViewNode>())
-            {state->Selected=winrt::to_string(winrt::unbox_value<winrt::hstring>(node.Content().as<Controls::StackPanel>().Tag()));state->Form();}});
+        Current->Tree.ItemInvoked([Weak](auto const&,Controls::TreeViewItemInvokedEventArgs const& Args)
+        {if(auto state=Weak.lock())if(auto Node=Args.InvokedItem().try_as<Controls::TreeViewNode>())state->SelectNode(Node);});
         Current->Action.SelectionChanged([Weak](auto const&,auto const&){if(auto state=Weak.lock())state->Form();});
         auto Execute=[](std::shared_ptr<State> state)->winrt::Windows::Foundation::IAsyncAction
         {
@@ -360,6 +366,85 @@ namespace NanaBox
                 if(state->CloseWindow)state->CloseWindow();
             }
         });
+        // Only the explicit mock editor supplies VisualReport. The real Run
+        // handler and this driver share Execute and SelectNode.
+        Controls::ContentDialog::Opened_revoker VisualOpened;
+        if(Current->Operations.VisualReport&&!Standalone)
+        {
+            auto Sequence=std::make_shared<CheckpointVisualSequence>();Sequence->Report=Current->Operations.VisualReport;
+            // Coroutine parameters own their captures across acknowledgement
+            // waits, even when dialog closure revokes the Opened subscription.
+            auto Drive=[](std::weak_ptr<State> Weak,decltype(Execute) Execute,Controls::ScrollViewer Scroll,
+                std::shared_ptr<CheckpointVisualSequence> Sequence)->winrt::fire_and_forget
+            {
+                auto state=Weak.lock();if(!state)co_return;
+                auto Ui=winrt::apartment_context();
+                auto Snapshot=[state,Scroll]()
+                {return Json{{"Action",state->ActionName()},{"Selected",state->Selected},{"CurrentLeaf",state->CurrentLeaf},
+                    {"SelectedNodeCount",state->Tree.SelectedNodes().Size()},
+                    {"Busy",state->Busy},{"RunEnabled",state->RunButton.IsEnabled()},
+                    {"VerticalOffset",Scroll.VerticalOffset()},{"ScrollableHeight",Scroll.ScrollableHeight()},
+                    {"Revision",state->Revision},{"CheckpointCount",state->Catalog.at("Checkpoints").size()}};};
+                auto SelectAction=[state](wchar_t const* Name)
+                {
+                    for(auto const& Item:state->Action.Items())
+                        if(winrt::unbox_value<winrt::hstring>(Item.as<Controls::ComboBoxItem>().Tag())==Name)
+                        {state->Action.SelectedItem(Item);return;}
+                    throw winrt::hresult_error(E_FAIL,L"The fixed visual sequence action is missing.");
+                };
+                winrt::hresult Failure{S_OK};
+                try
+                {
+                    co_await Sequence->Pause(L"01-manager",Snapshot);if(state->Closed)co_return;
+                    SelectAction(L"Refresh");co_await Execute(state);co_await Ui;
+                    co_await Sequence->Pause(L"02-refreshed",Snapshot);if(state->Closed)co_return;
+                    Scroll.UpdateLayout();Scroll.ChangeView(nullptr,Scroll.ScrollableHeight(),nullptr,true);
+                    co_await Sequence->Pause(L"03-scrolled",Snapshot);if(state->Closed)co_return;
+                    Controls::TreeViewNode Leaf{nullptr};std::vector<Controls::TreeViewNode> Nodes;
+                    for(auto const& Node:state->Tree.RootNodes())Nodes.push_back(Node);
+                    for(std::size_t Index=0;Index<Nodes.size();++Index)
+                    {
+                        auto Node=Nodes[Index];
+                        if(winrt::to_string(winrt::unbox_value<winrt::hstring>(Node.Content().as<Controls::StackPanel>().Tag()))==state->CurrentLeaf)Leaf=Node;
+                        for(auto const& Child:Node.Children())Nodes.push_back(Child);
+                    }
+                    if(!Leaf)throw winrt::hresult_error(E_FAIL,L"The fixed visual sequence requires the branched current-leaf fixture.");
+                    // UWP ITreeView exposes the mutable SelectedNodes vector;
+                    // SelectedNode and TreeView.SelectionChanged are WinUI APIs.
+                    auto Selection=state->Tree.SelectedNodes();Selection.Clear();Selection.Append(Leaf);
+                    if(Selection.Size()!=1||Selection.GetAt(0)!=Leaf)
+                        throw winrt::hresult_error(E_FAIL,L"The real UWP tree did not select the current leaf.");
+                    state->SelectNode(Leaf);SelectAction(L"DeleteCurrentLeaf");
+                    co_await Sequence->Pause(L"04-current-leaf",Snapshot);if(state->Closed)co_return;
+                    auto Pending=Execute(state); // Actual confirmation; never approve.
+                    for(unsigned Wait=0;Wait<100&&(!state->Confirmation||!state->Confirmation.Content().as<Xaml::FrameworkElement>().IsLoaded());++Wait)
+                    {co_await winrt::resume_after(std::chrono::milliseconds(50));co_await Ui;if(state->Closed)co_return;}
+                    if(!state->Confirmation)throw winrt::hresult_error(E_FAIL,L"The real checkpoint confirmation did not open.");
+                    co_await Sequence->Pause(L"05-confirmation",Snapshot);if(state->Closed)co_return;
+                    // Known app-owned content: invoke only first (Cancel)
+                    // button via its actual automation peer and Click handler.
+                    auto Panel=state->Confirmation.Content().as<Controls::StackPanel>();
+                    auto Buttons=Panel.Children().GetAt(Panel.Children().Size()-1).as<Controls::StackPanel>();
+                    auto Cancel=Buttons.Children().GetAt(0).as<Controls::Button>();
+                    CheckpointVisualSequence::InvokeCancel(Cancel);
+                    co_await Pending;co_await Ui;
+                    if(state->Busy||state->Confirmation||!state->RunButton.IsEnabled())
+                        throw winrt::hresult_error(E_FAIL,L"Cancel did not restore the real checkpoint form.");
+                    co_await Sequence->Pause(L"06-cancelled",Snapshot);
+                    Sequence->Emit(L"complete",Snapshot());
+                }
+                catch(...){Failure=winrt::to_hresult();}
+                if(FAILED(Failure))
+                {
+                    co_await Ui;
+                    if(state->Confirmation)state->Confirmation.Hide();
+                    auto Result=Snapshot();Result["HResult"]=static_cast<std::uint32_t>(Failure);
+                    Sequence->Emit(L"failed",std::move(Result));
+                }
+            };
+            VisualOpened=Current->Dialog.Opened(winrt::auto_revoke,[Weak,Execute,Scroll,Sequence,Drive](auto const&,auto const&)
+            {Drive(Weak,Execute,Scroll,Sequence);});
+        }
         auto unloaded=Anchor.Unloaded(winrt::auto_revoke,[Weak](auto const&,auto const&)
         {if(auto state=Weak.lock()){state->Closed=true;state->Dialog.Hide();if(state->Confirmation)state->Confirmation.Hide();::SetEvent(state->WindowClosed.get());}});
         std::exception_ptr failure;

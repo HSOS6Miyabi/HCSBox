@@ -139,10 +139,33 @@ First-class file-backed PMem and VirtioSerial creation/configuration paths are
 integrated and compiled in Native195; PMem physical backing/live modification
 remain unsupported. VirtualPCI typed creation, read-only native admission and UI
 compiled in Native197; the local unsupported DDA
-hardware is not an execution test target. Live PCI request planning is not a live
-executor. Base-OS setup/mount and Container Credential Guard currently remain
-external drafts undergoing integration and failure-path review. Container
-Credential Guard differs from Windows Credential Guard/VBS inside a guest.
+hardware is not an execution test target. The live PCI executor, Base-OS
+setup/mount and Container Credential Guard are integrated and compiled in
+Native200; native workload acceptance remains pending. Container Credential Guard
+differs from Windows Credential Guard/VBS inside a guest.
+
+Hosted/WCOW composition is now integrated in the working tree: typed global/scoped
+container configuration, a real utility-VM boot producer, protected parent/child
+identities, guest storage/network mapping, CCG sharing/resume, and modern management
+views. The 70-file overlay passed exact current-base and candidate SHA gates.
+It includes the same-managed unknown-create fence and consistent SCSI controller
+identity. Native206 failed on a non-project JSON include; all four such includes
+were corrected to Mile.Json.h. Native207 then failed on a path-type mismatch and
+the mock UI sequence's unsupported TreeView API and misplaced callback assignment.
+Native208 corrects those errors and compiled successfully (exit 0, 343095 ms).
+All 19 package entries matched size and SHA256, and all 77 production input pins
+matched. NanaBox.exe SHA256 is
+`41F998FB2A8843640928854B0AD4CEAFF3682B3559D5D85294C83628BA1957BC`.
+Its preserved PDB matches the executable RSDS GUID/age. No real Windows-container
+boot is asserted yet. Earlier pure fixtures
+validate their own frozen helpers and do not establish native acceptance of this
+composite. A focused 66-check configuration/scope/dependency/lifecycle fixture
+passed, including the parent fence while guest release is still unfinished.
+
+The follow-up NAT/DHCP interface now probes capabilities by operation and displays
+the same mapping snapshot that passed backend verification. Its 28 dependency
+fault-injection cases and focused mapping mocks passed; both headers compiled in
+Native208. No host network was modified by those tests.
 
 HCN network modification now includes typed DNS, Extension, Subnet and IPSubnet
 requests with CAS, ownership and version checks. Pure tests passed 57 checks and

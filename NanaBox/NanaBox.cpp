@@ -14,6 +14,7 @@
 #include <ShlObj.h>
 
 #include "pch.h"
+#include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
 
 #include "App.h"
@@ -1926,8 +1927,30 @@ int WINAPI wWinMain(
         }
         if (ArgumentCount >= 2 && 0 == ::_wcsicmp(Arguments[1], L"--test-quickstart"))
         {
+            // This optional action only opens the production dialog. It never
+            // invokes its Create button or creates a virtual disk.
+            bool CreateDiskInitially = ArgumentCount == 5 && std::wstring_view(Arguments[4]) == L"create-disk";
+            if (ArgumentCount != 2 && ArgumentCount != 4 && !CreateDiskInitially) return ERROR_INVALID_PARAMETER;
             try
             {
+                std::shared_ptr<winrt::file_handle> ActionReport;
+                if (CreateDiskInitially)
+                {
+                    std::wstring_view Token(Arguments[2]);
+                    if (Token.size() != 32 || std::any_of(Token.begin(), Token.end(), [](wchar_t character)
+                    { return !((character >= L'0' && character <= L'9') || (character >= L'a' && character <= L'f') ||
+                        (character >= L'A' && character <= L'F')); })) return ERROR_INVALID_PARAMETER;
+                    std::wstring Key = L"Software\\NanaBox\\WorkspaceHistoryTests\\" + std::wstring(Token);
+                    HKEY History = nullptr;
+                    auto Status = ::RegOpenKeyExW(HKEY_CURRENT_USER, Key.c_str(), 0, KEY_QUERY_VALUE, &History);
+                    if (Status != ERROR_SUCCESS) return Status;
+                    ::RegCloseKey(History);
+                    auto ReportPath = std::filesystem::path(Arguments[3]);
+                    if (!ReportPath.is_absolute() || ReportPath.filename().empty()) return ERROR_INVALID_PARAMETER;
+                    ActionReport = std::make_shared<winrt::file_handle>(::CreateFileW(ReportPath.c_str(),
+                        GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                    winrt::check_bool(static_cast<bool>(*ActionReport));
+                }
                 std::wstring ConfigurationFilePath;
                 HWND WindowHandle = ::CreateXamlWindow(nullptr, 0, WS_OVERLAPPEDWINDOW);
                 if (!WindowHandle) return -1;
@@ -1935,12 +1958,35 @@ int WINAPI wWinMain(
                 {
                     if (::IsWindow(WindowHandle)) ::DestroyWindow(WindowHandle);
                 });
-                if (ArgumentCount != 2 && ArgumentCount != 4) return ERROR_INVALID_PARAMETER;
                 std::wstring TestKey = L"Software\\NanaBox\\WorkspaceHistoryTests\\";
-                TestKey += ArgumentCount == 4 ? Arguments[2] : L"Default";
+                TestKey += ArgumentCount >= 4 ? Arguments[2] : L"Default";
                 auto Page = winrt::make<winrt::NanaBox::implementation::QuickStartPage>(
                     WindowHandle, &ConfigurationFilePath, TestKey,
                     [&ConfigurationFilePath](std::wstring const& Path) { ConfigurationFilePath = Path; });
+                if (CreateDiskInitially)
+                {
+                    auto WeakPage = winrt::make_weak(Page);
+                    auto Scheduled = std::make_shared<bool>(false);
+                    Page.Loaded([WeakPage, Scheduled, ActionReport](auto const&, auto const&)
+                    {
+                        if (std::exchange(*Scheduled, true)) return;
+                        if (auto LoadedPage = WeakPage.get())
+                            (void)LoadedPage.Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                                [WeakPage, ActionReport]()
+                                {
+                                    auto ActionPage = WeakPage.get();
+                                    if (!ActionPage) return;
+                                    auto Marker = nlohmann::json{{"Phase", "BeforeAction"}, {"Action", "create-disk"},
+                                        {"ProcessId", ::GetCurrentProcessId()}}.dump() + "\n";
+                                    DWORD Written = 0;
+                                    winrt::check_bool(::WriteFile(ActionReport->get(), Marker.data(), static_cast<DWORD>(Marker.size()), &Written, nullptr));
+                                    if (Written != static_cast<DWORD>(Marker.size())) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));
+                                    winrt::check_bool(::FlushFileBuffers(ActionReport->get()));
+                                    winrt::get_self<winrt::NanaBox::implementation::QuickStartPage>(ActionPage)
+                                        ->CreateVirtualHardDiskButtonClick(nullptr, nullptr);
+                                });
+                    });
+                }
                 if (FAILED(::SetXamlWindowContent(WindowHandle, winrt::get_abi(Page))))
                     return -1;
                 ::SetWindowTextW(WindowHandle, L"NanaBox Quick Start Test");

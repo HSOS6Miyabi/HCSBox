@@ -57,6 +57,11 @@ namespace NanaBox
         if (!RuntimeConfigurationPath.empty())
             Data->RuntimeConfigurationPath = winrt::to_string(winrt::hstring(RuntimeConfigurationPath));
         auto Operations = std::make_shared<SettingsHostOperations>();
+        // Fixed app-owned visual sequence; normal settings never call this factory.
+        wchar_t CheckpointSequence[64]{};
+        auto CheckpointSequenceLength=::GetEnvironmentVariableW(L"NANABOX_TEST_NATIVE_CHECKPOINT_SEQUENCE",CheckpointSequence,ARRAYSIZE(CheckpointSequence));
+        Operations->NativeCheckpointVisualSequence=!RuntimeConfigurationPath.empty()&&CheckpointSequenceLength&&
+            CheckpointSequenceLength<ARRAYSIZE(CheckpointSequence)&&!::_wcsicmp(CheckpointSequence,L"cancel-current-leaf-v1");
         // App-owned --edit-config-test / SettingsUI -VisualOnly fixture.
         // These identities and labels are display data only: no catalog, disk,
         // service, runtime or native checkpoint implementation is consulted.

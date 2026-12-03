@@ -1,5 +1,6 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsContainerScope.h"
 #include "HcnNamespaceContainerSettings.h"
 #include "HcsLayerStore.h"
 #include "HcnDiagnostics.h"
@@ -92,7 +93,8 @@ public:
         {
             Fields(row,{"Id","OwnerSid","Epoch","KernelId","HcsNamespaceId","RuntimeId","NamespaceId","ContainerId","Phase","Before","Receipt"});
             Require(unique.emplace(Identity(row.at("Id"))).second,"Duplicate membership owner.");
-            for(auto key:{"Epoch","KernelId","HcsNamespaceId","NamespaceId"})(void)Identity(row.at(key));
+            for(auto key:{"Epoch","KernelId","NamespaceId"})(void)Identity(row.at(key));
+            if(row.at("HcsNamespaceId")!="")(void)Identity(row.at("HcsNamespaceId"));
             if(row.at("RuntimeId")!="")(void)Identity(row.at("RuntimeId"));
             if(row.at("ContainerId")!="")WireContainerId(row.at("ContainerId"));
             auto phase=row.at("Phase").get<std::string>();Require(phase=="Intent"||phase=="Bound"||phase=="Detached"||phase=="PendingAdd"||phase=="PendingRemove"||phase=="AppliedAdd"||phase=="AppliedRemove"||phase=="Uncertain","Invalid retained membership phase.");
@@ -119,7 +121,7 @@ public:
             Require(receipt.is_object()&&receipt.at("Mapping")=="HcsNetworkingNamespaceCreationReadback"&&
                 receipt.at("Selection")==Selection(item)&&receipt.at("OwnerSid")==item.at("OwnerSid")&&
                 row.at("RuntimeId")==item.at("RuntimeId")&&row.at("Epoch")==item.at("Epoch")&&
-                row.at("KernelId")==item.at("KernelId")&&row.at("HcsNamespaceId")==item.at("Configuration").at("NamespaceId")&&
+                row.at("KernelId")==item.at("KernelId")&&row.at("HcsNamespaceId")==HcsContainerScopes::Read(item.at("Configuration"))&&
                 receipt.at("ContainerId")==row.at("ContainerId")&&receipt.at("NamespaceId")==row.at("NamespaceId"),
                 "The retained provider mapping does not belong to this scoped runtime.");
             WireContainerId(row.at("ContainerId"));return {row.at("ContainerId").get<std::string>()};
@@ -144,7 +146,7 @@ public:
         Require(before.at("Type")=="Host","Only managed host HCN namespaces support process-isolated container creation.");
         Require(!Members(before).count(item.at("KernelId").get<std::string>()),"A native membership already uses the fresh kernel ID.");
         Value["Records"].push_back({{"Id",item.at("Id")},{"OwnerSid",item.at("OwnerSid")},{"Epoch",item.at("Epoch")},
-            {"KernelId",item.at("KernelId")},{"HcsNamespaceId",item.at("Configuration").at("NamespaceId")},{"RuntimeId",""},
+            {"KernelId",item.at("KernelId")},{"HcsNamespaceId",HcsContainerScopes::Read(item.at("Configuration"))},{"RuntimeId",""},
             {"NamespaceId",namespaceId},{"ContainerId",""},{"Phase","Intent"},{"Before",before},{"Receipt",nullptr}});Publish();
     }
     void CompleteCreation(Json const& item,Json const& observation)

@@ -149,6 +149,10 @@ namespace NanaBox
         winrt::hstring GetProperties(
             winrt::hstring const& PropertyQuery = winrt::hstring());
 
+        // Available only on this actual successful create handle. Open/adopt
+        // constructors have no evidence and cannot enroll an old VM.
+        winrt::hstring SuccessfulCreateDocument() const;
+
         void Modify(
             winrt::hstring const& Configuration);
 
@@ -161,6 +165,7 @@ namespace NanaBox
 
         HcsOperation m_Operation;
         HcsSystem m_ComputeSystem;
+        winrt::hstring m_SuccessfulCreateDocument;
 
         static void CALLBACK ComputeSystemCallback(
             HCS_EVENT* Event,

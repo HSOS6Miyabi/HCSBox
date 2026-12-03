@@ -1,5 +1,7 @@
 ﻿#include "pch.h"
 #include "RuntimeService.h"
+#include "HcsHostedSystemDependencies.h"
+#include "HcsHostedSystemMutationGate.h"
 #include "HcsNamespaceConfiguration.h"
 #include "HcsStoppedOwnership.h"
 #include "HcsCloneStorage.h"
@@ -13,6 +15,8 @@
 #include "Utils.h"
 #include "GuestFilesystemApproval.h"
 #include "HostDhcpLifecycle.h"
+#include "HcsContainerManagement.h"
+#include "WcowUtilityVmConfiguration.h"
 #include "GuestFilesystemRuntimeBinding.h"
 #include "GuestFilesystemInventoryModel.h"
 #include "GuestFilesystemInventoryRpc.h"
@@ -558,6 +562,13 @@ namespace
     bool Stop(Worker const& Vm, ULONGLONG ServiceDeadline = 0, std::string* ControlFailure = nullptr)
     {
         if (!Alive(Vm)) return true;
+        // Order: artifact/dependency lock precedes worker control. Child create
+        // and guest mount submission must hold the same store lock throughout.
+        {
+            NanaBox::HcsLayers::Store HostedStore;
+            NanaBox::HostedSystems::Dependencies::Read(HostedStore).RequireParentQuiescent(
+                Vm.Profile.at("Id").get<std::string>());
+        }
         auto const& Policy = Vm.Profile.at("Policy");
         auto Deadline = ::GetTickCount64() + Policy.at("StopTimeoutSeconds").get<ULONGLONG>() * 1000;
         if (ServiceDeadline) Deadline = (std::min)(Deadline, ServiceDeadline);
@@ -577,6 +588,10 @@ namespace
         if (::WaitForSingleObject(Vm.Process.get(), Now >= Deadline ? 0 : static_cast<DWORD>(Deadline - Now)) == WAIT_OBJECT_0) return true;
         if (Action == "TurnOff" || Policy.at("ForceOnTimeout").get<bool>())
         {
+            // The final worker normally fences this transition. Recheck before
+            // the service's process-kill fallback as that bypasses worker code.
+            NanaBox::HcsLayers::Store HostedStore;
+            NanaBox::HostedSystems::Dependencies::Read(HostedStore).RequireParentQuiescent(Vm.Profile.at("Id").get<std::string>());
             // The guest stop budget has elapsed. A separate bounded confirmation
             // grace keeps the process handle pinned until forced exit is observed.
             winrt::check_bool(::TerminateProcess(Vm.Process.get(), ERROR_TIMEOUT));
@@ -604,7 +619,26 @@ namespace
         auto guard=RequireProtectedStorage(snapshot);
         auto configuration=NanaBox::DeserializeConfiguration(NanaBox::RuntimeStorage::ReadProtectedText(snapshot,16*1024*1024));
         if(configuration.Name!=profile.at("Name").get<std::string>())throw winrt::hresult_access_denied();
-        NanaBox::HcsStoppedOwnership owner(configuration);
+        std::unique_ptr<NanaBox::HcsStoppedOwnership> owner;
+        std::vector<std::unique_ptr<NanaBox::HcsStoppedOwnership>> utilityOwners;
+        if(configuration.WcowUtilityVm.Configured)
+        {
+            if(profile.value("RuntimeRole",std::string())!="WcowUtilityVm"||
+                profile.at("WcowConfiguration")!=configuration.WcowUtilityVm.Describe())throw winrt::hresult_access_denied();
+            NanaBox::HcsLayers::Store layers;
+            for(auto const& entry:Fs::directory_iterator(layers.RootPath()))
+            {
+                if(entry.path().filename().wstring().rfind(L"wcow-create."+std::wstring(winrt::to_hstring(id))+L".",0)!=0||entry.path().extension()!=L".json")continue;
+                auto record=Json::parse(NanaBox::RuntimeStorage::ReadProtectedText(entry.path(),4*1024*1024));
+                if(record.at("Phase")!="Published")throw winrt::hresult_error(E_PENDING,L"An uncertain utility-VM creation retains this registration.");
+                auto const& parent=record.at("Parent");
+                if(parent.at("ManagedId")!=id||parent.at("OwnerSid")!=profile.at("WcowOwnerSid")||
+                    parent.at("NamespaceId")!=configuration.HcsIdentity.NamespaceId)throw winrt::hresult_access_denied();
+                auto actual=NanaBox::HcsNamespaceIdentity{configuration.HcsIdentity.NamespaceId,parent.at("KernelId").get<std::string>()};
+                utilityOwners.push_back(std::make_unique<NanaBox::HcsStoppedOwnership>(actual,configuration.Name));
+            }
+        }
+        else owner=std::make_unique<NanaBox::HcsStoppedOwnership>(configuration);
         NanaBox::CheckpointArtifactStore::Guard publication;
         store.Edit([&](Json& data)
         {
@@ -1141,6 +1175,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
 }
 
 #include "RuntimeService.Clone.h"
+#include "RuntimeService.Hosted.h"
 
 nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
 {
@@ -1184,6 +1219,21 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
         winrt::check_bool(::DeleteService(Service.get())); return {{"Success", true}};
     }
     Store.Check();
+    if(Action=="HcsHostedParentResolve")
+    {
+        for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Selection"&&key!="Root"&&key!="ServiceName")
+            throw winrt::hresult_invalid_argument();
+        Json binding;auto parent=ResolveHostedParent(Store,HostedSystems::Selection::Parse(Request.at("Selection")),&binding);
+        return {{"Version",1},{"Success",true},{"Parent",parent.Describe()},{"CreatorBinding",std::move(binding)},{"GuestStorageAdmissionRequired",true}};
+    }
+    if(Request.contains("Id")&&Action!="Start"&&Action!="Stop"&&Action!="Unregister"&&Action!="Policy"&&
+        Action!="GuestRuntimeStatus"&&Action!="HcsHostedParentResolve")
+    {
+        auto selectedId=CanonicalNativeCheckpointId(Request.at("Id").get<std::string>());
+        Store.Edit([&](Json& data){for(auto const& profile:data.at("Machines"))if(profile.at("Id")==selectedId&&
+            profile.value("RuntimeRole",std::string())=="WcowUtilityVm")
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This utility-VM role uses its typed registration and lifecycle controls.");},false);
+    }
     if(Action=="CloneStopped"||Action=="CloneStoppedPlan")return ExecuteStoppedCloneBroker(Store,Request,Action=="CloneStoppedPlan");
     if (Action == "RefreshConfiguration") return RefreshRuntimeServiceConfiguration(Store, Request);
     if (Action == "List") { auto Data = Store.Edit([](Json&) {}); Data["Success"] = true; return Data; }
@@ -1225,7 +1275,8 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
         if(Adopt(Store,profile,worker,PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE)&&Alive(worker))
         {
             auto status=Control(worker,"Status",(std::min)(1000UL,remaining()));auto instance=RuntimeInstanceFromStatus(status);
-            RequireRuntimeHcsIdentity(configuration,status);
+            if(profile.contains("WcowOwnerSid"))RequireHostedRuntimeIdentity(configuration,status);
+            else RequireRuntimeHcsIdentity(configuration,status);
             if(statusOnly){status["Success"]=true;status["Instance"]=instance;return status;}
             if(!Request.contains("ExpectedInstance"))
                 throw winrt::hresult_invalid_argument(L"Refresh the exact live runtime instance before process work.");
@@ -1279,6 +1330,61 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
         (void)remaining();
         auto result=stopped.ExecuteNativeCheckpointRequest(Request.at("Request"),{});result["Instance"]=nullptr;return result;
     }
+
+    if(Action=="RegisterWcowUtilityVm")
+    {
+        for(auto const& item:Request.items())
+            if(item.key()!="Action"&&item.key()!="Root"&&item.key()!="ServiceName"&&item.key()!="Name"&&
+                item.key()!="Scope"&&item.key()!="BaseLayerId"&&item.key()!="MemoryMB"&&item.key()!="ProcessorCount")
+                throw winrt::hresult_invalid_argument();
+        auto caller=HcsContainers::CallerSid();if(caller=="S-1-5-18")throw winrt::hresult_access_denied();
+        auto settings=WcowCreator::Configuration::Parse({{"BaseLayerId",Request.at("BaseLayerId")}});
+        auto name=Request.at("Name").get<std::string>();
+        if(name.empty()||name.size()>128||name.find('\0')!=name.npos)throw winrt::hresult_invalid_argument();
+        auto const& scope=Request.at("Scope");auto kind=scope.at("Kind").get<std::string>();std::string ns;
+        if(kind=="Global")HcsContainers::Fields(scope,{"Kind"});
+        else if(kind=="Scoped"){HcsContainers::Fields(scope,{"Kind","NamespaceId"});ns=HcsContainers::Id(scope.at("NamespaceId"));HcsNamespaceApi::Instance().RequireScopedSupport();HcsContainers::RequireNamespace(ns);}
+        else throw winrt::hresult_invalid_argument();
+        auto memory=HcsLayers::Unsigned(Request.at("MemoryMB"));auto processors=HcsLayers::Unsigned(Request.at("ProcessorCount"));
+        if(processors>64)throw winrt::hresult_invalid_argument();
+        (void)WcowCreator::Document("validate","owned-boot","owned-scratch",memory,static_cast<std::uint32_t>(processors));
+        {
+            HcsLayers::Store layers;auto catalog=layers.Read();bool found=false;
+            for(auto const& row:catalog.Snapshot().at("Layers"))if(row.at("Id")==settings.BaseLayerId)
+            {if(row.at("Kind")!="ReadOnly"||row.at("Phase")!="Ready")throw winrt::hresult_access_denied();found=true;}
+            if(!found)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+            auto pin=layers.PinOwnedDirectory(layers.ReadWitness(settings.BaseLayerId));
+        }
+        auto guard=Store.Check();auto id=HcsNamespaceIdentity::NewKernelId();
+        auto snapshot=Store.Root/(winrt::to_hstring(id).c_str()+std::wstring(L".7b"));
+        auto identity=HcsNamespaceIdentity{ns,HcsNamespaceIdentity::NewKernelId()};
+        Json config={{"NanaBox",{{"Type","VirtualMachine"},{"Version",8},{"GuestType","Windows"},{"Name",name},
+            {"HcsIdentity",identity.Describe()},{"ProcessorCount",processors},{"MemorySize",memory},{"WcowUtilityVm",settings.Describe()}}}};
+        // Publish snapshot first with create-new semantics; an unknown outcome
+        // retains it. No caller JSON supplies OwnerSid or a native kernel ID.
+        if(::GetFileAttributesW(snapshot.c_str())!=INVALID_FILE_ATTRIBUTES)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS));
+        if(::GetLastError()!=ERROR_FILE_NOT_FOUND)winrt::throw_last_error();
+        {
+            Descriptor security;auto attributes=security.Attributes();auto bytes=std::string("\xEF\xBB\xBF")+config.dump(2);
+            winrt::handle file(::CreateFileW(snapshot.c_str(),GENERIC_WRITE,0,&attributes,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+            if(file.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+            for(DWORD offset=0;offset<bytes.size();)
+            {DWORD written=0;winrt::check_bool(::WriteFile(file.get(),bytes.data()+offset,static_cast<DWORD>(bytes.size()-offset),&written,nullptr));
+                if(!written)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));offset+=written;}
+            winrt::check_bool(::FlushFileBuffers(file.get()));
+        }
+        Protect(snapshot);
+        Store.Edit([&](Json& data)
+        {
+            data["Machines"].push_back({{"Id",id},{"Name",name},{"SourcePath",winrt::to_string(snapshot.wstring())},
+                {"SnapshotPath",winrt::to_string(snapshot.wstring())},{"WorkingDirectory",winrt::to_string(Store.Root.wstring())},
+                {"Policy",NormalizePolicy({{"StartAction","Nothing"},{"StopAction","TurnOff"}})},
+                {"RuntimeRole","WcowUtilityVm"},{"WcowOwnerSid",caller},{"WcowConfiguration",settings.Describe()},
+                {"PendingAction",""},{"RequestSequence",0},{"WasRunning",false},{"Phase","Stopped"},{"ProcessId",0}});
+        });
+        return {{"Success",true},{"Id",id},{"RuntimeRole","WcowUtilityVm"}};
+    }
+
     if (Action == "Register")
     {
         // Publish source/snapshot references under the same global lifetime
@@ -1288,6 +1394,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
         auto Policy = NormalizePolicy(Request.value("Policy", Json::object()));
         auto Content = ::ReadAllTextFromUtf8TextFile(Source);
         auto Configuration = NanaBox::DeserializeConfiguration(Content);
+        if(Configuration.WcowUtilityVm.Configured)throw winrt::hresult_invalid_argument(L"Use RegisterWcowUtilityVm so the original authenticated owner and typed role are retained.");
         CheckpointArtifactRegistry artifactRegistry;auto workingDirectory=Fs::path(Source).parent_path().wstring();
         RequireCheckpointConfigurationPublication(Source,Configuration,workingDirectory);
         artifactRegistry.EnrollConfiguration(Source,workingDirectory);
@@ -1400,6 +1507,12 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request)
             capabilityCreation=(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime;
         }
         auto Id = Request.at("Id").get<std::string>(); bool Found = false;
+        std::unique_ptr<NanaBox::HcsLayers::Store> HostedStore;
+        if(Action=="Stop"||Action=="Unregister"||Action=="Start")
+        {
+            HostedStore=std::make_unique<NanaBox::HcsLayers::Store>();
+            NanaBox::HostedSystems::Dependencies::Read(*HostedStore).RequireParentQuiescent(Id);
+        }
         Store.Edit([&](Json& Data) {
             if(Action=="Unregister")
             {

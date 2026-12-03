@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NanaBox managed Windows container configuration",
+  "description": "Canonical version 2 has explicit HCS naming scope and a discriminated process-isolated or hosted storage selection. Legacy four/five-field configurations are scoped process-isolated containers only.",
+  "$comment": "The native parser additionally rejects layer/sandbox/writable cross-field collisions, canonicalized GUID and DNS duplicates, and stale owner/runtime/resource proofs. Schema validation grants no resource authority.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "Version": {
+          "const": 2
+        },
+        "Scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "Execution": {
+          "enum": [
+            "ProcessIsolated",
+            "Hosted"
+          ]
+        },
+        "Storage": {
+          "type": "object"
+        },
+        "MemoryMB": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 1048576
+        },
+        "Options": {
+          "$ref": "#/$defs/options"
+        }
+      },
+      "required": [
+        "Version",
+        "Scope",
+        "Execution",
+        "Storage",
+        "MemoryMB",
+        "Options"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "Execution": {
+              "const": "ProcessIsolated"
+            },
+            "Storage": {
+              "$ref": "#/$defs/processStorage"
+            }
+          }
+        },
+        {
+          "properties": {
+            "Execution": {
+              "const": "Hosted"
+            },
+            "Storage": {
+              "$ref": "#/$defs/hostedStorage"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "NamespaceId": {
+          "$ref": "#/$defs/id"
+        },
+        "LayerIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "WritableLayerId": {
+          "$ref": "#/$defs/id"
+        },
+        "MemoryMB": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 1048576
+        },
+        "Options": {
+          "$ref": "#/$defs/options"
+        }
+      },
+      "required": [
+        "NamespaceId",
+        "LayerIds",
+        "WritableLayerId",
+        "MemoryMB"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "selectedGuid": {
+      "type": "string",
+      "pattern": "^(?!\\{?00000000-0000-0000-0000-000000000000\\}?$)(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\})$"
+    },
+    "instance": {
+      "type": "object",
+      "properties": {
+        "RuntimeId": {
+          "$ref": "#/$defs/selectedGuid"
+        },
+        "ProcessId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "ProcessCreationTime": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "Generation": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "RuntimeId",
+        "ProcessId",
+        "ProcessCreationTime",
+        "Generation"
+      ],
+      "additionalProperties": false
+    },
+    "selection": {
+      "type": "object",
+      "properties": {
+        "ManagedId": {
+          "$ref": "#/$defs/selectedGuid"
+        },
+        "ExpectedInstance": {
+          "$ref": "#/$defs/instance"
+        }
+      },
+      "required": [
+        "ManagedId",
+        "ExpectedInstance"
+      ],
+      "additionalProperties": false
+    },
+    "options": {
+      "type": "object",
+      "properties": {
+        "Processor": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "Mode": {
+                  "const": "Default"
+                },
+                "Value": {
+                  "const": 0
+                }
+              },
+              "required": [
+                "Mode",
+                "Value"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "Mode": {
+                  "const": "Count"
+                },
+                "Value": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": [
+                "Mode",
+                "Value"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "Mode": {
+                  "enum": [
+                    "Maximum",
+                    "Weight"
+                  ]
+                },
+                "Value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000
+                }
+              },
+              "required": [
+                "Mode",
+                "Value"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "Networking": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "NamespaceId": {
+                  "$ref": "#/$defs/selectedGuid"
+                },
+                "EndpointIds": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/selectedGuid"
+                  },
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true
+                },
+                "DnsSearchList": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+                  },
+                  "maxItems": 8,
+                  "uniqueItems": true
+                },
+                "AllowUnqualifiedDnsQuery": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "NamespaceId",
+                "EndpointIds",
+                "DnsSearchList",
+                "AllowUnqualifiedDnsQuery"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "HvSocket": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "AclProfile": {
+                  "enum": [
+                    "SystemOnly",
+                    "AdministratorsAndSystem"
+                  ]
+                },
+                "ServiceIds": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/selectedGuid"
+                  },
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "uniqueItems": true
+                },
+                "EnablePowerShellDirect": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "AclProfile",
+                "ServiceIds",
+                "EnablePowerShellDirect"
+              ],
+              "additionalProperties": false,
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "EnablePowerShellDirect": {
+                        "const": true
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "AclProfile": {
+                        "const": "AdministratorsAndSystem"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "Processor",
+        "Networking",
+        "HvSocket"
+      ],
+      "additionalProperties": false
+    },
+    "scope": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Kind": {
+              "const": "Global"
+            }
+          },
+          "required": [
+            "Kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Kind": {
+              "const": "Scoped"
+            },
+            "NamespaceId": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "Kind",
+            "NamespaceId"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "processStorage": {
+      "type": "object",
+      "properties": {
+        "Kind": {
+          "const": "WritableLayer"
+        },
+        "LayerIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "WritableLayerId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "Kind",
+        "LayerIds",
+        "WritableLayerId"
+      ],
+      "additionalProperties": false
+    },
+    "hostedStorage": {
+      "type": "object",
+      "properties": {
+        "Kind": {
+          "const": "WcowSandbox"
+        },
+        "LayerIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "SandboxId": {
+          "$ref": "#/$defs/id"
+        },
+        "Parent": {
+          "$ref": "#/$defs/selection"
+        }
+      },
+      "required": [
+        "Kind",
+        "LayerIds",
+        "SandboxId",
+        "Parent"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

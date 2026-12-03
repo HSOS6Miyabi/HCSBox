@@ -1,4 +1,5 @@
 ﻿#include <winsock2.h>
+#include "WcowParentMutationGuard.h"
 #include <ws2tcpip.h>
 #include <hvsocket.h>
 #include <Windows.h>
@@ -104,6 +105,7 @@ namespace
         winrt::check_pointer(Handle.get());
         Json Request = {{"ResourcePath", Path}, {"RequestType", Operation}, {"Settings", Settings}};
         auto Text = winrt::to_hstring(Request.dump());
+        WcowParentPublication::GenericMutation parentMutation(Vm);
         winrt::check_hresult(::HcsModifyComputeSystem(Vm, Handle.get(), Text.c_str(), nullptr));
         PWSTR Result = nullptr;
         HRESULT Hr = ::HcsWaitForOperationResult(Handle.get(), 15000, &Result);
@@ -1731,6 +1733,7 @@ struct NanaBox::Plan9MountManager::Impl
                     {"AllowedFiles", Extra.at("AllowedFiles")},
                     {"Options", {{"ReadOnly", true}, {"ShareRead", true}, {"CacheIo", true},
                         {"PseudoOplocks", true}, {"RestrictFileAccess", true}}}}}};
+        WcowParentPublication::GenericMutation parentMutation(System.get());
         winrt::check_hresult(::HcsModifyComputeSystem(System.get(), Operation.get(),
             winrt::to_hstring(Request.dump()).c_str(), nullptr));
         PWSTR Result = nullptr;

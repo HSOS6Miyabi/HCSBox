@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "VirtualMachineRuntime.h"
+#include "HcsHostedParentMutationGuard.h"
 #include "NativeCheckpointCoordinator.h"
 #include "NativeProductionContinuation.h"
 #include "NativeProductionSavedState.h"
@@ -16,6 +17,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureProductionCheckpointWithCo
     std::string const& name,CheckpointPolicy const& policy,std::string const& guestKind,ExitCallback exited,
     std::function<void(char const*)> progress,std::optional<std::uint64_t> revision)
 {
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if(!exited||!m_VirtualMachineRunning||m_VirtualMachinePaused||m_PowerTransitionPending||
         policy.Mode!=CheckpointMode::Production||m_Configuration.Gpu.AssignmentMode!=GpuAssignmentMode::Disabled||
         !m_Configuration.AdditionalHcsSettings.empty())

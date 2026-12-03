@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "VirtualMachineRuntime.h"
+#include "HcsHostedParentMutationGuard.h"
 #include "NativeCheckpointCoordinator.h"
 #include "NativeCheckpointGraph.h"
 #include "Utils.h"
@@ -148,6 +149,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
 nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::string const& name,
     CheckpointPolicy const& policy,ExitCallback exited,std::function<void(char const*)> progress,std::optional<std::uint64_t> revision)
 {
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if(this->m_PowerTransitionPending)throw winrt::hresult_error(E_PENDING,L"The VM is changing power state.");
     bool running=this->m_VirtualMachineRunning,paused=this->m_VirtualMachinePaused;
     if(running&&!SameRunningHcsCreationOptions(this->m_Configuration,DeserializeConfiguration(
@@ -400,6 +402,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
 
 nlohmann::json NanaBox::VirtualMachineRuntime::RestoreNativeCheckpoint(std::string const& id,std::optional<std::uint64_t> revision)
 {
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if(this->m_VirtualMachineRunning||this->m_PowerTransitionPending||this->m_VirtualMachine)
         throw winrt::hresult_illegal_method_call(L"Shut down and release the runtime before restoring a checkpoint.");
     auto result=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).RestoreStopped(id,revision);
@@ -442,6 +445,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
     }
     if(request.Action==NativeCheckpointAction::InspectPendingProductionSave)
         return InspectPendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision);
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if(request.Action==NativeCheckpointAction::ReconcilePendingProductionSave)
         return ReconcilePendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision,std::move(exited));
     if(m_PowerTransitionPending||(m_PendingProductionState&&m_PendingProductionState->Recovery))

@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "ConfigurationManager.h"
+#include "WcowUtilityVmAssets.h"
 #include "MirroredNetworking.h"
 #include "CheckpointPolicy.h"
 #include "NativeCheckpointRequest.h"
@@ -110,6 +111,7 @@ namespace NanaBox
         std::wstring m_ConfigurationFilePath;
         NanaBox::VirtualMachineConfiguration m_Configuration;
         winrt::com_ptr<NanaBox::ComputeSystem> m_VirtualMachine;
+        std::unique_ptr<WcowCreator::Assets> m_WcowAssets;
         std::unique_ptr<NanaBox::MirroredNetworking> m_MirroredNetworking;
         std::unique_ptr<NanaBox::Plan9MountManager> m_Plan9MountManager;
         std::unique_ptr<HcsWorkflows::OwnedProcessManager> m_ProcessManager;

@@ -38,7 +38,7 @@ public:
                 Fields(entry,{"OperationId","Action","Epoch","Phase","HResult"});
                 (void)Id(entry.at("OperationId"));(void)Id(entry.at("Epoch"));
                 auto action=entry.at("Action").get<std::string>();
-                if(action!="Register"&&action!="Configure"&&action!="Create"&&action!="Start"&&action!="Stop"&&action!="Terminate"&&action!="Delete"&&action!="Recover"&&action!="Process")
+                if(action!="Register"&&action!="Configure"&&action!="Create"&&action!="Start"&&action!="Stop"&&action!="Terminate"&&action!="Delete"&&action!="Recover"&&action!="Process"&&action!="Rebind")
                     throw winrt::hresult_invalid_argument();
                 auto state=entry.at("Phase").get<std::string>();
                 if(state!="Pending"&&state!="Uncertain"&&state!="Complete")throw winrt::hresult_invalid_argument();

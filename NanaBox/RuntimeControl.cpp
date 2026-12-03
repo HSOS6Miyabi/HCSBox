@@ -163,6 +163,8 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
         auto Dispatch = [&](Json const& Request)
         {
             auto Command = ValidateRequest(Request);
+            if(Runtime.Configuration().WcowUtilityVm.Configured&&Command!="Status"&&Command!="Shutdown"&&Command!="Restart"&&Command!="ForcePowerOff"&&Command!="ForceRestart")
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"Use the utility-VM lifecycle and hosted-container controls for this role.");
             auto Identity = Json{{"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()}};
             if (Request.contains("ExpectedInstance")) RequireInstance(Request.at("ExpectedInstance"), Identity);

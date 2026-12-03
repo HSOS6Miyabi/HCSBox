@@ -1,12 +1,14 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #include "pch.h"
 #include "VirtualMachineRuntime.h"
+#include "HcsHostedParentMutationGuard.h"
 #include "HcsOwnedCloneManager.h"
 #include "NativeCheckpointCoordinator.h"
 #include "Utils.h"
 
 nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteHcsCloneRequest(nlohmann::json const& value)
 {
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
     auto request=HcsClones::Parse(value);
     if(!m_VirtualMachine||m_VirtualMachineGuid.empty()||request.RuntimeId!=CanonicalNativeCheckpointId(m_VirtualMachineGuid))

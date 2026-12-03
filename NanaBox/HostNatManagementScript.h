@@ -32,7 +32,8 @@ function OwnedSwitch($r) {
  if($r.State-ne'Preparing'-and$addresses.Count-ne1){throw 'Owned gateway or prefix changed'}
  return $n[0]
 }
-function OwnedNat($r) {
+function OwnedNat($r, $verifiedMappings=$null) {
+ if($null-ne$verifiedMappings){$verifiedMappings.Value=@()}
  $n=Get-NetNat -Name $r.NatName -ErrorAction SilentlyContinue
  if($n-and($n.InternalIPInterfaceAddressPrefix.ToString()-ne$r.Cidr)){throw 'Owned NAT configuration changed'}
  if($n){
@@ -45,6 +46,8 @@ LR"PS(   if(@($r.MappingIds)-notcontains [string]$item.StaticMappingID){throw 'N
    $match=@($expected|Where-Object {$_.Protocol-eq$protocol-and[int]$_.ExternalPort-eq[int]$item.ExternalPort-and[int]$_.InternalPort-eq[int]$item.InternalPort-and$_.InternalAddress-eq$item.InternalIPAddress})
    if($match.Count-ne1-or([string]$item.ExternalIPAddress -notin @('0.0.0.0/0','0.0.0.0'))){throw 'Owned NAT mapping values changed'}
   }
+  # Expose only the same snapshot that passed all ownership/value checks.
+  if($null-ne$verifiedMappings){$verifiedMappings.Value=$actual}
  }
  return $n
 }
@@ -64,8 +67,24 @@ function RemoveOwned($r) {
 }
 switch($a.Action){
 'HostNatDhcpCapabilities' {
- $missing=@('New-VMSwitch','Get-VMNetworkAdapter','Get-NetAdapter','New-NetIPAddress','New-NetNat','Get-NetNatStaticMapping','Add-NetNatStaticMapping'|Where-Object {-not(Get-Command $_ -ErrorAction SilentlyContinue)})
- @{Available=($missing.Count-eq0);Missing=$missing;DhcpBackend='NanaBox user-mode DHCP';RequiresElevation=$true}|ConvertTo-Json -Depth 10 -Compress;break
+ # Include journal and rollback dependencies, not just the creation cmdlets.
+ $read=@('Get-Acl','Split-Path','Join-Path','Test-Path','Get-ItemProperty','ConvertFrom-Json','ConvertTo-Json')
+ $list=$read+@('Get-ChildItem')
+ $write=$read+@('New-Object','Set-Acl','New-Item','Set-ItemProperty','ConvertTo-Json')
+ $inspect=$read+@('Get-VMSwitch','Get-VMNetworkAdapter','Get-NetAdapter','Get-NetIPAddress','Get-NetNat','Get-NetNatStaticMapping','Where-Object')
+ $remove=$inspect+@('Remove-NetNatStaticMapping','Remove-NetNat','Remove-VMSwitch','Remove-Item')
+ $dependencies=@{
+  HostNatDhcpList=$list
+  HostNatDhcpInspect=$inspect
+  HostNatDhcpCreate=$write+$remove+@('Get-NetRoute','New-VMSwitch','New-NetIPAddress','New-NetNat','Add-NetNatStaticMapping')
+  HostNatDhcpAuthorize=$write+$inspect+@('Get-ChildItem')
+  HostNatDhcpRevoke=$write
+  HostNatDhcpDelete=$remove
+ }
+ $actions=@{};$allMissing=@()
+ foreach($action in $dependencies.Keys){$missing=@($dependencies[$action]|Where-Object {-not(Get-Command $_ -ErrorAction SilentlyContinue)}|Select-Object -Unique);$actions[$action]=@{Available=($missing.Count-eq0);Missing=$missing};$allMissing+=$missing}
+ $missing=@($allMissing|Select-Object -Unique)
+ @{Available=($missing.Count-eq0);Missing=$missing;Actions=$actions;DhcpBackend='NanaBox user-mode DHCP';RequiresElevation=$true}|ConvertTo-Json -Depth 10 -Compress;break
 }
 'HostNatDhcpList' {
  $items=@();if(Test-Path $root){foreach($key in Get-ChildItem $root){$r=ReadRecord $key.PSChildName;$items+= $r}}
@@ -74,8 +93,8 @@ switch($a.Action){
 'HostNatDhcpInspect' {
  $r=ReadRecord $a.Id
  if($a.PSObject.Properties['ExpectedRevision']-and$r.Revision-ne$a.ExpectedRevision){throw 'Network revision changed'}
- $nic=OwnedSwitch $r;$nat=OwnedNat $r
- @{Record=$r;InterfaceIndex=$nic.ifIndex;NatPresent=($null-ne$nat);Mappings=@(Get-NetNatStaticMapping -NatName $r.NatName -ErrorAction Stop)}|ConvertTo-Json -Depth 20 -Compress;break
+ $nic=OwnedSwitch $r;$mappings=@();$nat=OwnedNat $r ([ref]$mappings)
+ @{Record=$r;InterfaceIndex=$nic.ifIndex;NatPresent=($null-ne$nat);Mappings=$mappings}|ConvertTo-Json -Depth 20 -Compress;break
 }
 'HostNatDhcpCreate' {
  # WinNAT supports only one internal NAT subnet. Refuse all existing NATs

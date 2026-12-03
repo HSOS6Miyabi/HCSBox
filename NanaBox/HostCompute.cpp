@@ -9,6 +9,7 @@
  */
 
 #include "HostCompute.h"
+#include "WcowParentMutationGuard.h"
 #include "HcsLayerVmStorageScope.h"
 #include "HostNatDhcpSettings.h"
 #include "HostNatManagementScript.h"
@@ -36,6 +37,7 @@
 #include "HcsContainerManagement.h"
 #include "HcnNamespaceContainerService.h"
 #include "HcsContainerOptionsNative.h"
+#include "WcowSandboxManagement.h"
 #include "ProtectedMachineMutex.h"
 #include "HcnNetworkOwnership.h"
 #include "HcnResourceModification.h"
@@ -200,6 +202,9 @@ NanaBox::ComputeSystem::ComputeSystem(winrt::hstring const& Id,
     ::WaitForOperationResult(
         this->m_Operation);
 
+    // Capture only after native create completion. Never reconstruct from config.
+    this->m_SuccessfulCreateDocument = Configuration;
+
     winrt::check_hresult(::HcsSetComputeSystemCallback(
         this->m_ComputeSystem.get(),
         HcsEventOptionNone,
@@ -314,9 +319,17 @@ winrt::hstring NanaBox::ComputeSystem::GetProperties(
         this->m_Operation);
 }
 
+winrt::hstring NanaBox::ComputeSystem::SuccessfulCreateDocument() const
+{
+    if (this->m_SuccessfulCreateDocument.empty())
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), L"This handle has no owned creation evidence; restart normally to create a fresh epoch.");
+    return this->m_SuccessfulCreateDocument;
+}
+
 void NanaBox::ComputeSystem::Modify(
     winrt::hstring const& Configuration)
 {
+    WcowParentPublication::GenericMutation parentMutation(this->m_ComputeSystem.get());
     HcsLayers::VmStorageScope vmStorage;
     vmStorage.Document(nlohmann::json::parse(winrt::to_string(Configuration)), HcsLayers::VmStorageScope::WorkingDirectory());
     winrt::check_hresult(::HcsModifyComputeSystem(
@@ -3333,6 +3346,8 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
         return winrt::to_hstring(HcsLayers::Execute(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcnNamespaceContainer"))
         return winrt::to_hstring(HcnNamespaceContainers::ExecuteOwned(Data).dump());
+    if(std::wstring_view(Action.c_str()).starts_with(L"WcowSandbox"))
+        return winrt::to_hstring(WcowSandbox::Execute(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsContainer"))
         return winrt::to_hstring(HcsContainers::Execute(Data).dump());
     if(std::wstring_view(Action.c_str()).starts_with(L"HcsNamespace"))

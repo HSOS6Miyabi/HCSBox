@@ -10,6 +10,7 @@
 #include <array>
 #include <algorithm>
 #include <charconv>
+#include <utility>
 
 namespace NanaBox
 {
@@ -24,7 +25,10 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
     Choice Networks, Prefix, Lease;
     Box Network, Gateway, PoolStart, PoolEnd, Dns;
     winrt::Windows::UI::Xaml::Controls::TextBlock Status;
-    Panel Form, Actions;
+    Panel Form, Actions, Details;
+    winrt::Windows::UI::Xaml::Controls::TextBlock Availability;
+    Json Capabilities = Json::object();
+    std::vector<std::pair<Button,std::wstring>> ActionButtons;
     Json Records = Json::array();
     std::function<winrt::hstring(winrt::hstring const&, winrt::hstring const&)> Manage;
     bool Busy = false;
@@ -55,6 +59,87 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
         if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size() || !value || value>65535)
             throw std::invalid_argument("Port must be an integer from 1 to 65535");
         return value;
+    }
+    bool Supported(std::wstring_view action) const
+    {
+        // Inventory remains readable even if probing fails or platform modules are absent.
+        if(action==L"HostNatDhcpList") return true;
+        auto key=winrt::to_string(winrt::hstring(action));
+        return Capabilities.contains("Actions") && Capabilities.at("Actions").contains(key)
+            && Capabilities.at("Actions").at(key).value("Available",false);
+    }
+    void UpdateAvailability()
+    {
+        EnablePanel(Form,!Busy && Supported(L"HostNatDhcpCreate"));
+        for(auto const& entry:ActionButtons) entry.first.IsEnabled(!Busy && Supported(entry.second));
+    }
+    static void Detail(Panel const& panel, winrt::hstring const& text, bool heading=false)
+    {
+        winrt::Windows::UI::Xaml::Controls::TextBlock block;
+        block.Text(text);block.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        if(heading) block.FontSize(16);
+        panel.Children().Append(block);
+    }
+    static winrt::hstring PropertyLabel(std::string_view key)
+    {
+        if(key=="SwitchName") return Label(L"Switch",L"交换机");
+        if(key=="Cidr") return Label(L"Subnet",L"子网");
+        if(key=="NatName") return Label(L"NAT name",L"NAT 名称");
+        if(key=="State") return Label(L"Reported state",L"报告状态");
+        if(key=="Revision") return Label(L"Revision",L"修订号");
+        if(key=="Gateway") return Label(L"Gateway",L"网关");
+        if(key=="PoolStart") return Label(L"Pool start",L"地址池起点");
+        if(key=="PoolEnd") return Label(L"Pool end",L"地址池终点");
+        if(key=="Dns") return Label(L"DNS servers",L"DNS 服务器");
+        if(key=="LeaseSeconds") return Label(L"Lease seconds",L"租约秒数");
+        if(key=="Exclusions") return Label(L"Exclusions",L"排除范围");
+        if(key=="Reservations") return Label(L"Reservations",L"地址保留");
+        if(key=="StaticMappingID") return Label(L"Mapping ID",L"映射 ID");
+        if(key=="Protocol") return Label(L"Protocol",L"协议");
+        if(key=="ExternalIPAddress") return Label(L"External address",L"外部地址");
+        if(key=="ExternalPort") return Label(L"External port",L"外部端口");
+        if(key=="InternalIPAddress" || key=="InternalAddress") return Label(L"Internal address",L"内部地址");
+        if(key=="InternalPort") return Label(L"Internal port",L"内部端口");
+        return winrt::to_hstring(std::string(key));
+    }
+    static void Property(Panel const& panel, Json const& value, char const* key)
+    { if(value.contains(key)) Detail(panel,PropertyLabel(key)+L": "+winrt::to_hstring(value.at(key).is_string()?value.at(key).get<std::string>():value.at(key).dump())); }
+    void ShowRecord(Json const& record)
+    {
+        Details.Children().Clear();
+        Detail(Details,Label(L"Saved configuration",L"已保存配置"),true);
+        for(auto key:{"SwitchName","Cidr","NatName","State","Revision"})
+            Property(Details,record,key);
+        if(record.contains("Settings"))
+        {
+            auto const& settings=record.at("Settings");
+            for(auto key:{"Gateway","PoolStart","PoolEnd","Dns","LeaseSeconds","Exclusions","Reservations"})
+                Property(Details,settings,key);
+            Detail(Details,Label(L"Requested port forwarding",L"请求的端口转发"),true);
+            for(auto const& mapping:settings.value("Mappings",Json::array()))
+            {
+                Panel row;row.Spacing(4);
+                for(auto key:{"Protocol","ExternalPort","InternalAddress","InternalPort"}) Property(row,mapping,key);
+                Details.Children().Append(row);
+            }
+        }
+    }
+    void ShowInspection(Json const& result)
+    {
+        ShowRecord(result.at("Record"));
+        Detail(Details,Label(L"Verified host network readback",L"宿主网络验真读回"),true);
+        Detail(Details,Label(L"Interface index: ",L"接口索引：")+winrt::to_hstring(result.at("InterfaceIndex").dump()));
+        Detail(Details,result.value("NatPresent",false)?Label(L"Owned NAT is present; identity and mapping values verified.",L"受管 NAT 存在；身份与映射值已验真。") : Label(L"Owned NAT is absent.",L"受管 NAT 不存在。"));
+        Detail(Details,Label(L"Effective port forwarding readback",L"生效端口转发读回"),true);
+        auto const& mappings=result.at("Mappings");
+        if(mappings.empty()) Detail(Details,Label(L"No effective mappings.",L"没有生效映射。"));
+        for(auto const& mapping:mappings)
+        {
+            Panel row;row.Spacing(4);
+            for(auto key:{"StaticMappingID","Protocol","ExternalIPAddress","ExternalPort","InternalIPAddress","InternalPort"})
+                Property(row,mapping,key);
+            Details.Children().Append(row);
+        }
     }
     void AddScopeRow(unsigned kind)
     {
@@ -131,19 +216,37 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
         std::string selectedId;
         try
         {
+            if(!Supported(action)) throw std::invalid_argument("Required host commands are unavailable");
             if (!captured.is_null()) arguments = std::move(captured);
             else if (action == L"HostNatDhcpCreate") arguments["Settings"] = Configuration();
             else if (action != L"HostNatDhcpList")
             { auto record = Selected(); arguments["Id"] = record.at("Id"); arguments["ExpectedRevision"] = record.at("Revision"); }
             if (arguments.contains("Id")) selectedId=arguments.at("Id").get<std::string>();
             else if (Networks.SelectedIndex()>=0) selectedId=Selected().at("Id").get<std::string>();
+            if(action==L"HostNatDhcpList") Capabilities=Json::object();
             Busy = true; EnablePanel(Form,false); EnablePanel(Actions,false); Networks.IsEnabled(false);
             Status.Text(Label(L"Working…", L"正在处理…"));
             auto manage = Manage;
             co_await winrt::resume_background();
+            Json capabilities=Json::object();
+            if(action==L"HostNatDhcpList")
+            {
+                try { capabilities=Json::parse(winrt::to_string(manage(L"HostNatDhcpCapabilities",L"{}"))); }
+                catch (...) { /* Preserve journal access when capability discovery fails. */ }
+            }
             auto result = Json::parse(winrt::to_string(manage(action,winrt::to_hstring(arguments.dump()))));
             auto list = action == L"HostNatDhcpList" ? result : Json::parse(winrt::to_string(manage(L"HostNatDhcpList",L"{}")));
             co_await foreground;
+            if(action==L"HostNatDhcpList")
+            {
+                Capabilities=std::move(capabilities);
+                auto message=Capabilities.value("Available",false)
+                    ? Label(L"Host commands available. DHCP also requires the runtime service and explicit authorization.",L"宿主命令可用。DHCP 还需要运行时服务及明确授权。")
+                    : Label(L"Some host commands are unavailable. Saved configuration remains readable; unsupported actions are disabled. Missing commands: ",L"部分宿主命令不可用。仍可读取已保存配置；不支持的操作已禁用。缺少命令：");
+                if(!Capabilities.value("Available",false)) message=message+winrt::to_hstring(Capabilities.value("Missing",Json::array()).dump());
+                if(Capabilities.empty()) message=Label(L"Host capability discovery failed. Refresh to retry; saved configuration remains readable.",L"宿主能力探测失败。刷新可重试；仍可读取已保存配置。");
+                Availability.Text(message);
+            }
             auto items = list.at("Items"); if (!items.is_array()) throw std::invalid_argument("Invalid network inventory");
             if (action == L"HostNatDhcpCreate" && result.contains("Id")) selectedId=result.at("Id").get<std::string>();
             Records = std::move(items); Networks.Items().Clear();
@@ -158,6 +261,8 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
                 if(Records[index].at("Id").get<std::string>()==selectedId) selected=static_cast<int>(index);
             if(selectedId.empty() && !Records.empty()) selected=0;
             Networks.SelectedIndex(selected);
+            if(selected>=0) ShowRecord(Selected()); else Details.Children().Clear();
+            if(action==L"HostNatDhcpInspect") ShowInspection(result);
             std::string state=result.value("State",std::string{});
             if(result.contains("Record")) state=result.at("Record").value("State",std::string{});
             if(action==L"HostNatDhcpList")
@@ -172,7 +277,7 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
         co_await foreground;
         if (failure.value < 0)
             Status.Text(Label(L"Operation failed. Inspect the owned network before retrying. Error: ",L"操作失败。请检查受管网络后重试。错误：") + winrt::to_hstring(static_cast<int32_t>(failure)));
-        Busy=false; EnablePanel(Form,true); EnablePanel(Actions,true); Networks.IsEnabled(true);
+        Busy=false; EnablePanel(Actions,true); UpdateAvailability(); Networks.IsEnabled(true);
     }
     void Action(wchar_t const* en, wchar_t const* zh, wchar_t const* action, bool confirm)
     {
@@ -193,7 +298,7 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
             flyout.Opening([weak=Weak,captured,apply,note,command=winrt::hstring(action)](auto const&,auto const&)
             {
                 *captured = nullptr; apply.IsEnabled(false);
-                auto self = weak->lock(); if (!self) return;
+                auto self = weak->lock(); if (!self || self->Busy || !self->Supported(command)) return;
                 EnablePanel(self->Form,false); self->Networks.IsEnabled(false);
                 try
                 {
@@ -205,7 +310,7 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
                 catch (...) { note.Text(command == L"HostNatDhcpCreate" ? Label(L"Complete a valid subnet, gateway, pool and DNS configuration first.",L"请先填写有效的子网、网关、地址池和 DNS。") : Label(L"Select an owned network first.",L"请先选择受管网络。")); }
             });
             flyout.Closed([owner=Weak](auto const&,auto const&)
-            { if(auto self=owner->lock()) if(!self->Busy){EnablePanel(self->Form,true);self->Networks.IsEnabled(true);} });
+            { if(auto self=owner->lock()) if(!self->Busy){self->UpdateAvailability();self->Networks.IsEnabled(true);} });
             apply.Click([owner=Weak,weak=winrt::make_weak(flyout),captured,command=winrt::hstring(action)](auto const&,auto const&)
             { auto self=owner->lock(); if(!self || captured->is_null()) return; if(auto popup=weak.get()) popup.Hide(); self->Run(command,*captured); });
             content.Spacing(12);content.Children().Append(note);content.Children().Append(apply);
@@ -213,6 +318,7 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
         }
         else button.Click([weak=Weak,command=winrt::hstring(action)](auto const&,auto const&){if(auto self=weak->lock()) self->Run(command);});
         Actions.Children().Append(button);
+        ActionButtons.emplace_back(button,action);button.IsEnabled(Supported(action));
     }
 public:
     Panel Root;
@@ -224,7 +330,9 @@ public:
         TextBlock title;title.Text(Label(L"Internal network · WinNAT and DHCP",L"内部网络 · WinNAT 和 DHCP"));title.FontSize(20);
         TextBlock help;help.Text(Label(L"Creates a dedicated Internal switch. Existing NAT, Default Switch and shared networks are excluded. DHCP requires the NanaBox runtime service and explicit authorization.",L"创建专用内部交换机，不接管现有 NAT、Default Switch 或共享网络。DHCP 需要 NanaBox 运行时服务及明确授权。"));help.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
         Root.Children().Append(title);Root.Children().Append(help);
+        Availability.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);Root.Children().Append(Availability);
         Networks.Header(winrt::box_value(Label(L"Owned networks",L"受管网络")));Root.Children().Append(Networks);
+        Networks.SelectionChanged([owner=Weak](auto const&,auto const&){if(auto self=owner->lock()){if(self->Networks.SelectedIndex()>=0) self->ShowRecord(self->Selected());else self->Details.Children().Clear();}});
         Field(Form,Network,L"Network address",L"网络地址");Field(Form,Gateway,L"Host gateway address",L"宿主网关地址");
         Prefix.Header(winrt::box_value(Label(L"Subnet prefix",L"子网前缀")));for(unsigned value=8;value<=29;++value){auto label=L"/"+std::to_wstring(value);Option(Prefix,label.c_str(),value);}Prefix.SelectedIndex(16);Form.Children().Append(Prefix);
         Field(Form,PoolStart,L"DHCP pool start",L"DHCP 地址池起点");Field(Form,PoolEnd,L"DHCP pool end",L"DHCP 地址池终点");
@@ -252,7 +360,7 @@ public:
         Action(L"Authorize DHCP",L"授权 DHCP",L"HostNatDhcpAuthorize",true);
         Action(L"Stop DHCP",L"停止 DHCP",L"HostNatDhcpRevoke",true);
         Action(L"Delete stopped network",L"删除已停止的网络",L"HostNatDhcpDelete",true);
-        Root.Children().Append(Actions);Status.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);Root.Children().Append(Status);
+        Root.Children().Append(Actions);Details.Spacing(8);Root.Children().Append(Details);Status.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);Root.Children().Append(Status);
     }
 };
 }

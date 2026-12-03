@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsContainerCredentialGuardService.h"
+#include "HcsHostedContainerStart.h"
 #include "CheckpointConfirmation.h"
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <memory>
@@ -125,7 +126,13 @@ inline winrt::Windows::Foundation::IAsyncAction ShowContainerCredentialGuardMana
             {
                 if(container<0)throw std::runtime_error("Select container");
                 auto operation=action==5?OwnedContainerAction::Start:action==6?OwnedContainerAction::Stop:action==7?OwnedContainerAction::Terminate:OwnedContainerAction::Delete;
-                ControlOwnedContainer(data.Containers.at(container).Selection,operation);
+                auto const& selected=data.Containers.at(container);
+                if(action==5&&selected.Hosted)
+                {
+                    auto result=::NanaBox::HostedSystems::StartHostedContainer(selected.Selection.Id,selected.Selection.Epoch,selected.Selection.Revision);
+                    if(!result.value("Success",false))throw std::runtime_error("Hosted container start is not verified");
+                }
+                else ControlOwnedContainer(selected.Selection,operation);
             }
             else if(action==9)
             {if(consumer<0||container<0)throw std::runtime_error("Select resources");ReconcileObservedConsumer(data.Consumers.at(consumer).Lease,data.Containers.at(container).Selection);}

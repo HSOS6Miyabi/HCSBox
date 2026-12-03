@@ -1072,6 +1072,7 @@ nlohmann::json NanaBox::FromVirtualMachineConfiguration(
     Result["Version"] = Value.VirtioSerialPorts.empty() && !Value.VirtualPMem.Configured && !Value.VirtualPci.Configured ? Value.Version : (std::max)(Value.Version, 8u);
     if (!Value.VirtioSerialPorts.empty()) Result["VirtioSerialPorts"] = NanaBox::FromVirtioSerialPorts(Value.VirtioSerialPorts);
 
+    if(Value.WcowUtilityVm.Configured)Result["WcowUtilityVm"]=Value.WcowUtilityVm.Describe();
     Result["GuestType"] = NanaBox::FromGuestType(Value.GuestType);
 
     Result["Name"] = Value.Name;
@@ -1286,6 +1287,7 @@ NanaBox::VirtualMachineConfiguration NanaBox::ToVirtualMachineConfiguration(
         Mile::Json::GetSubKey(Value, "Version")));
 
     Result.HcsIdentity = NanaBox::ParseHcsNamespaceConfiguration(Value);
+    if(Value.contains("WcowUtilityVm"))Result.WcowUtilityVm=WcowCreator::Configuration::Parse(Value.at("WcowUtilityVm"));
     if (Value.contains("VirtioSerialPorts"))
     {
         Result.VirtioSerialPorts = NanaBox::ToVirtioSerialPorts(Value.at("VirtioSerialPorts"));

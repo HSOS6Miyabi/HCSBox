@@ -1576,7 +1576,7 @@ namespace winrt::NanaBox::implementation
         {
             if (auto Page = Weak.get()) Page->BindNavigationContainers();
         });
-        this->SettingsNavigation().Loaded([Weak = this->get_weak()](
+        this->SettingsNavigation().Loaded([Weak = this->get_weak(), VisualStarted=std::make_shared<bool>(false)](
             winrt::IInspectable const&, winrt::RoutedEventArgs const&)
         {
             if (auto Page = Weak.get())
@@ -1592,6 +1592,15 @@ namespace winrt::NanaBox::implementation
                     if(length&&length<ARRAYSIZE(initialPage))Page->m_SelectedNavigation=initialPage;
                 }
                 Page->RebuildNavigation();
+                if(!*VisualStarted&&Page->m_HostOperations->NativeCheckpointVisualSequence&&
+                    Page->m_HostOperations->NativeCheckpointAction&&Page->m_HostOperations->ReportTestResult)
+                {
+                    *VisualStarted=true;
+                    Page->Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low,[Weak]()
+                    {
+                        if(auto Current=Weak.get())Current->NativeCheckpointsClick(nullptr,winrt::RoutedEventArgs{nullptr});
+                    });
+                }
             }
         });
         wchar_t TraceFlag[2]{};
@@ -3945,6 +3954,14 @@ namespace winrt::NanaBox::implementation
                 auto execute=operations->NativeCheckpointAction;
                 actions.Read=[execute](){return ::NanaBox::ReadNativeCheckpointManagementTree([execute](nlohmann::json const& request){return nlohmann::json::parse(execute(request.dump()));});};
                 actions.Execute=[execute](nlohmann::json const& request){return nlohmann::json::parse(execute(request.dump()));};
+                if(operations->NativeCheckpointVisualSequence&&operations->ReportTestResult)
+                {
+                    actions.VisualReport=operations->ReportTestResult;
+                    // Defense in depth: the fixed visual sequence cannot submit
+                    // a mutation even if a future UI edit accidentally approves.
+                    actions.Execute=[](nlohmann::json const&)->nlohmann::json
+                    {throw winrt::hresult_access_denied(L"The checkpoint visual sequence permits only Refresh and Cancel.");};
+                }
             }
             else if(operations->RuntimeServiceAction)
                 throw winrt::hresult_illegal_method_call(L"The settings test backend requires an explicit native checkpoint operation.");

@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "VirtualPciLiveWire.h"
+#include "WcowParentMutationGuard.h"
 #include "VirtualPciNative.h"
 #include "HcsLayerStore.h"
 #include "HcsNamespaceApi.h"
@@ -37,11 +38,12 @@ namespace NanaBox::VirtualPciLive
         class Modify final:public NativeOperation
         {
             std::shared_ptr<Lease> Owner;std::wstring Request;HcsLayers::VmStorageScope StorageScope;HcsWorkflows::Operation Operation;
+            std::unique_ptr<WcowParentPublication::GenericMutation> ParentMutation;
         public:
             Modify(std::shared_ptr<Lease> owner,Json const& request):Owner(std::move(owner)),Request(winrt::to_hstring(request.dump()))
             {StorageScope.Document(request,HcsLayers::VmStorageScope::WorkingDirectory());}
             HRESULT Submit()override
-            {auto result=::HcsModifyComputeSystem(Owner->System,Operation.get(),Request.c_str(),nullptr);if(SUCCEEDED(result))Operation.MarkSubmitted();return result;}
+            {ParentMutation=std::make_unique<WcowParentPublication::GenericMutation>(Owner->System);auto result=::HcsModifyComputeSystem(Owner->System,Operation.get(),Request.c_str(),nullptr);if(SUCCEEDED(result))Operation.MarkSubmitted();return result;}
             void Wait(DWORD budget)override{HcsWorkflows::Document document;(void)Operation.Wait(budget,document);}
             HRESULT Result()override{HcsWorkflows::Document document;return Operation.Result(document);}
             Json Describe()override{return Operation.Inspect();}

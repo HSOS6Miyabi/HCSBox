@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "VirtualMachineRuntime.h"
+#include "HcsHostedParentMutationGuard.h"
 #include "Utils.h"
 #include "PowerTransition.h"
 #include "RuntimeControl.h"
@@ -18,6 +19,8 @@
 #include "NetworkDeviceAdmission.h"
 #include "HcsWerReport.h"
 #include "NativeProductionSavedState.h"
+#include "WcowUtilityVmBinding.h"
+#include "WcowParentPublicationNative.h"
 #include <map>
 #include <Mile.Helpers.h>
 #include <Shlwapi.h>
@@ -45,6 +48,54 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
 
     this->m_Configuration = NanaBox::DeserializeConfiguration(
         ConfigurationFileContent);
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
+
+
+    if(m_Configuration.WcowUtilityVm.Configured)
+    {
+        if(Reason!=RuntimeStartReason::Normal||m_VirtualMachineRunning||m_VirtualMachine||m_OwnsVmResources)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        // This producer accepts only its small generated boot recipe. None of
+        // the ordinary VM's disks, expert JSON, GPU or network effects run.
+        auto recipe=nlohmann::json::parse(ConfigurationFileContent).at("NanaBox");
+        for(auto const& item:recipe.items())
+            if(item.key()!="Type"&&item.key()!="Version"&&item.key()!="GuestType"&&item.key()!="Name"&&
+                item.key()!="HcsIdentity"&&item.key()!="ProcessorCount"&&item.key()!="MemorySize"&&item.key()!="WcowUtilityVm")
+                throw winrt::hresult_invalid_argument(L"The utility-VM recipe cannot contain ordinary VM devices or expert settings.");
+        if(m_Configuration.GuestType!=GuestType::Windows||!m_Configuration.HcsIdentity.HasKernelId())
+            throw winrt::hresult_invalid_argument();
+        auto binding=WcowCreator::ProtectedBinding(m_ConfigurationFilePath,m_Configuration.WcowUtilityVm,m_Configuration.HcsIdentity.NamespaceId,ConfigurationFileContent);
+        auto managed=binding.at("ManagedId").get<std::string>();auto sid=binding.at("OwnerSid").get<std::string>();
+        // Bind admission to the protected registration before native identity
+        // allocation or boot/scratch asset creation. Keep it through Publish.
+        WcowParentPublication::CreationAdmission creationAdmission(managed);
+        auto fresh=HcsNamespaceIdentity::NewKernelId();m_Configuration.HcsIdentity.KernelId=fresh;
+        if(m_Configuration.HcsIdentity.Scoped())HcsNamespaceApi::Instance().RequireScopedSupport();
+        {
+            HcsLayers::Store store;
+            m_WcowAssets=std::make_unique<WcowCreator::Assets>(store,m_Configuration.WcowUtilityVm,fresh,managed,sid);
+        }
+        auto exact=WcowCreator::Document("NanaBox.Wcow."+managed+"."+fresh,m_WcowAssets->BootPath(),
+            m_WcowAssets->ScratchPath(),m_Configuration.MemorySize,m_Configuration.ProcessorCount);
+        m_WcowAssets->Verify();
+        WcowParentPublication::CreatorContract contract;
+        contract.Selected=WcowParentPublication::CreatorContract::Role::WindowsInboxUtilityVm;contract.Confidential=false;
+        WcowParentPublication::NativeEpoch epoch(contract,exact,managed,sid,m_Configuration.HcsIdentity.NamespaceId,fresh,binding);
+        m_VirtualMachine=epoch.OwnedSystem();
+        auto generation=++m_VirtualMachineGeneration;
+        m_VirtualMachine->SystemExited.add([Exited=std::move(Exited),generation](winrt::hstring const&){if(Exited)Exited(generation);});
+        // Retain the exact native owner even on an uncertain Start/Publish.
+        // Never retry in this runtime generation or release owned asset pins.
+        auto basic=nlohmann::json::parse(winrt::to_string(m_VirtualMachine->GetProperties(L"{\"PropertyTypes\":[\"Basic\"]}")));
+        m_VirtualMachineGuid=CanonicalNativeCheckpointId(basic.at("RuntimeId").get<std::string>());
+        m_OwnsVmResources=true;m_VirtualMachineRunning=true;m_PowerTransitionPending=true;
+        m_Presence.Publish(m_ConfigurationFilePath,m_Configuration.Name,m_VirtualMachineGuid,"Starting");
+        epoch.Start();auto publication=epoch.Publish(generation);
+        m_VirtualMachineGuid=publication.at("Parent").at("Instance").at("RuntimeId").get<std::string>();
+        m_ActiveHcsSchemaMinor=1;m_VirtualMachinePaused=false;m_PowerTransitionPending=false;
+        m_Presence.Publish(m_ConfigurationFilePath,m_Configuration.Name,m_VirtualMachineGuid,"Running");
+        Report("Ready");return;
+    }
 
     // Admission precedes automatic checkpoints, ACL preparation, PCI/PMem,
     // network changes and native create/start; keep identity/link pins alive.
@@ -445,6 +496,7 @@ void NanaBox::VirtualMachineRuntime::PublishPlan9Inventory()
 
 void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
 {
+    m_WcowAssets.reset(); // Only called after the exact native epoch exit was observed.
     this->m_NetworkDeviceIds.clear();
     this->m_Presence.Reset();
     this->m_ProcessManager.reset();
@@ -525,6 +577,7 @@ void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
 void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSave,
     std::function<void(winrt::hstring const&)> SaveOverride,std::function<void()> AfterPublish,std::function<void()> BeforeTerminate,std::function<void()> TerminateAccepted)
 {
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
     if(m_VirtualMachineRunning&&!m_Configuration.VirtualPci.Devices.empty())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"Saved execution state is unavailable while physical Virtual PCI devices are assigned.");
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending) return;
@@ -648,6 +701,7 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSav
 
 void NanaBox::VirtualMachineRuntime::RequestShutdown()
 {
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine)
         throw winrt::hresult_error(E_FAIL, L"The virtual machine is not running.");
@@ -733,6 +787,7 @@ void NanaBox::VirtualMachineRuntime::RequestShutdown()
 
 void NanaBox::VirtualMachineRuntime::ForcePowerOff()
 {
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine)
         throw winrt::hresult_error(E_FAIL, L"The virtual machine is not running.");
     if(HasAcceptedTerminationForCurrentEpoch())return;
@@ -1332,6 +1387,7 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
 
 void NanaBox::VirtualMachineRuntime::ReloadConfiguration()
 {
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
     auto checkpointPending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
     if (!checkpointPending.is_null() && checkpointPending.at("Payload").value("OnlineCapture",false))

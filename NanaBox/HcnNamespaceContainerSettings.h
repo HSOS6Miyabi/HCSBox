@@ -1,5 +1,6 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsContainerScope.h"
 #include "HcnNetworkOwnership.h"
 #include <stdexcept>
 #include <set>
@@ -19,7 +20,7 @@ inline void Fields(Json const& value,std::initializer_list<char const*> fields)
 inline std::string Identity(Json const& value)
 {
     Require(value.is_string(),"Expected an owned identity.");auto text=value.get<std::string>();
-    Require(HcnNetworkOwnership::GuidKey(text)==text,"Expected a canonical nonzero owned identity.");return text;
+    Require(!text.empty()&&HcnNetworkOwnership::GuidKey(text)==text,"Expected a canonical nonzero owned identity.");return text;
 }
 inline void WireContainerId(Json const& value)
 {
@@ -31,19 +32,20 @@ inline void WireContainerId(Json const& value)
 inline Json Selection(Json const& item)
 {
     return {{"Id",item.at("Id")},{"Epoch",item.at("Epoch")},{"KernelId",item.at("KernelId")},
-        {"RuntimeId",item.at("RuntimeId")},{"HcsNamespaceId",item.at("Configuration").at("NamespaceId")}};
+        {"RuntimeId",item.at("RuntimeId")},{"HcsNamespaceId",HcsContainerScopes::Read(item.at("Configuration"))}};
 }
 inline void VerifyOwned(Json const& selected,Json const& current,Json const& observation,std::string const& caller)
 {
     Fields(selected,{"Id","Epoch","KernelId","RuntimeId","HcsNamespaceId"});
-    for(auto const& field:selected.items())(void)Identity(field.value());
+    for(auto const& field:selected.items())
+        if(field.key()!="HcsNamespaceId"||field.value()!="")(void)Identity(field.value());
     Require(selected==Selection(current),"The selected container incarnation changed; refresh inventory.");
     Require(current.at("OwnerSid")==caller,"The selected container belongs to another owner.");
     Require(current.at("Phase")=="Created"||current.at("Phase")=="Running","Select a live, settled owned container.");
     Require(observation.is_object()&&observation.at("SystemType")=="Container","The scoped HCS object is not a container.");
     Require(observation.at("Owner")=="NanaBox.Container."+Identity(current.at("Id"))+"."+Identity(current.at("Epoch")),"Native container owner/epoch mismatch.");
     Require(observation.at("RuntimeId")==current.at("RuntimeId"),"The native runtime incarnation changed.");
-    Require(observation.at("ObservedHcsNamespaceId")==current.at("Configuration").at("NamespaceId"),"The native handle was opened in a different HCS naming scope.");
+    Require(observation.at("ObservedHcsNamespaceId")==HcsContainerScopes::Read(current.at("Configuration")),"The native handle was opened in a different HCS naming scope.");
     if(observation.contains("Id"))Require(observation.at("Id")==current.at("KernelId"),"Native scoped kernel identity mismatch.");
     Require(observation.at("State")==current.at("Phase"),"Native container state changed; refresh inventory.");
 }
@@ -93,7 +95,7 @@ inline NativeBinding BindingFromReceipt(Json const& receipt,Json const& item,Jso
 inline NativeBinding BindingFromLedgerRow(Json const& row,Json const& item,Json const& observation,std::string const& caller)
 {
     Require(row.at("Phase")=="Bound"||row.at("Phase")=="Detached","Reconcile the pending membership intent before another native submission.");
-    Require(row.at("Id")==item.at("Id")&&row.at("Epoch")==item.at("Epoch")&&row.at("KernelId")==item.at("KernelId")&&row.at("RuntimeId")==item.at("RuntimeId")&&row.at("OwnerSid")==caller&&row.at("HcsNamespaceId")==item.at("Configuration").at("NamespaceId"),"Ledger identity does not match this scoped runtime.");
+    Require(row.at("Id")==item.at("Id")&&row.at("Epoch")==item.at("Epoch")&&row.at("KernelId")==item.at("KernelId")&&row.at("RuntimeId")==item.at("RuntimeId")&&row.at("OwnerSid")==caller&&row.at("HcsNamespaceId")==HcsContainerScopes::Read(item.at("Configuration")),"Ledger identity does not match this scoped runtime.");
     Require(row.at("Receipt").at("NamespaceId")==row.at("NamespaceId")&&row.at("Receipt").at("ContainerId")==row.at("ContainerId"),"Ledger and provider receipt disagree.");
     return BindingFromReceipt(row.at("Receipt"),item,observation,caller);
 }
@@ -110,7 +112,7 @@ inline void RequireMembershipReconciliation(Json const& row)
 inline void RequireRetirement(Json const& row,Json const& item,bool nativeAbsent,Json const& namespaceProperties)
 {
     Require(nativeAbsent,"Native scoped absence must be proved before retiring a container mapping.");
-    Require(row.at("Id")==item.at("Id")&&row.at("Epoch")==item.at("Epoch")&&row.at("KernelId")==item.at("KernelId")&&row.at("OwnerSid")==item.at("OwnerSid")&&row.at("HcsNamespaceId")==item.at("Configuration").at("NamespaceId"),"Retirement selection belongs to another scoped incarnation.");
+    Require(row.at("Id")==item.at("Id")&&row.at("Epoch")==item.at("Epoch")&&row.at("KernelId")==item.at("KernelId")&&row.at("OwnerSid")==item.at("OwnerSid")&&row.at("HcsNamespaceId")==HcsContainerScopes::Read(item.at("Configuration")),"Retirement selection belongs to another scoped incarnation.");
     Require((row.at("Phase")=="Bound"||row.at("Phase")=="Detached")&&row.at("RuntimeId")!=""&&row.at("RuntimeId")==item.at("RuntimeId"),"Uncertain native creation or modification retains its dependency.");
     Require(HcnNetworkOwnership::GuidKey(namespaceProperties.at("ID").get<std::string>())==row.at("NamespaceId").get<std::string>(),"Namespace retirement identity changed.");
     Require(!Members(namespaceProperties).count(row.at("ContainerId").get<std::string>()),"Native container membership remains; preserve its runtime mapping.");

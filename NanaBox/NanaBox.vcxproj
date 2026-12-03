@@ -584,6 +584,48 @@
     <ClInclude Include="HcsLayerDiskManagement.h" />
     <ClInclude Include="HcsLayerCommand.h" />
     <ClInclude Include="HcsContainerConfiguration.h" />
+    <ClInclude Include="HcsContainerCredentialResume.h" />
+    <ClInclude Include="HcsContainerScope.h" />
+    <ClInclude Include="HcsHostedCcgSharing.h" />
+    <ClInclude Include="HcsHostedCcgSocket.h" />
+    <ClInclude Include="HcsHostedContainerLifecycle.h" />
+    <ClInclude Include="HcsHostedContainerNative.h" />
+    <ClInclude Include="HcsHostedContainerStart.h" />
+    <ClInclude Include="HcsHostedContainerStartPolicy.h" />
+    <ClInclude Include="HcsHostedContainerView.h" />
+    <ClInclude Include="HcsHostedContainerWorkflow.h" />
+    <ClInclude Include="HcsHostedParentMutationGuard.h" />
+    <ClInclude Include="HcsHostedParentRebindPolicy.h" />
+    <ClInclude Include="HcsHostedSystemDependencies.h" />
+    <ClInclude Include="HcsHostedSystemModel.h" />
+    <ClInclude Include="HcsHostedSystemMutationGate.h" />
+    <ClInclude Include="HcsHostedSystemParentLease.h" />
+    <ClInclude Include="HcsHostedSystemSelection.h" />
+    <ClInclude Include="RuntimeService.Hosted.h" />
+    <ClInclude Include="WcowCreationAdmission.h" />
+    <ClInclude Include="WcowGcsCapability.h" />
+    <ClInclude Include="WcowGcsNativeQuery.h" />
+    <ClInclude Include="WcowGuestNetworkExecutor.h" />
+    <ClInclude Include="WcowGuestNetworkNative.h" />
+    <ClInclude Include="WcowGuestNetworkPlan.h" />
+    <ClInclude Include="WcowGuestNetworkProvider.h" />
+    <ClInclude Include="WcowGuestStorageExecutor.h" />
+    <ClInclude Include="WcowGuestStorageNativeIds.h" />
+    <ClInclude Include="WcowGuestStoragePlan.h" />
+    <ClInclude Include="WcowGuestStorageProvider.h" />
+    <ClInclude Include="WcowGuestStorageSlots.h" />
+    <ClInclude Include="WcowParentMutationGuard.h" />
+    <ClInclude Include="WcowParentPublicationNative.h" />
+    <ClInclude Include="WcowParentPublicationPlan.h" />
+    <ClInclude Include="WcowSandbox.h" />
+    <ClInclude Include="WcowSandboxManagement.h" />
+    <ClInclude Include="WcowSandboxPlan.h" />
+    <ClInclude Include="WcowScsiContract.h" />
+    <ClInclude Include="WcowUtilityVmAssets.h" />
+    <ClInclude Include="WcowUtilityVmBinding.h" />
+    <ClInclude Include="WcowUtilityVmConfiguration.h" />
+    <ClInclude Include="WcowUtilityVmPlan.h" />
+    <ClInclude Include="WcowUtilityVmView.h" />
     <ClInclude Include="HcsContainerCatalog.h" />
     <ClInclude Include="HcsContainerManagement.h" />
     <ClInclude Include="HcsContainerCommand.h" />
@@ -662,6 +704,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CheckpointTreePresentation.h" />
+    <ClInclude Include="CheckpointVisualSequence.h" />
     <ClInclude Include="ConsoleReconnectPolicy.h" />
   </ItemGroup>
   <ItemGroup>

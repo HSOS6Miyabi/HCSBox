@@ -424,6 +424,7 @@ void ValidateClipboardConfiguration(NanaBox::VirtualMachineConfiguration const& 
 std::string NanaBox::MakeHcsConfiguration(
     NanaBox::VirtualMachineConfiguration const& Configuration)
 {
+    if(Configuration.WcowUtilityVm.Configured)throw winrt::hresult_invalid_argument(L"Use the registered Windows utility-VM creator for this role.");
     nlohmann::json Result;
 
     Result["SchemaVersion"]["Major"] = 2;

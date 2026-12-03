@@ -17,11 +17,13 @@
 #include "WorkspaceCatalog.h"
 #include "GuestFilesystemCatalogView.h"
 #include "RuntimeService.h"
+#include "WcowUtilityVmView.h"
 #include "HcsCloneManagerView.h"
 #include "HcsRuntimeDiagnosticsBinding.h"
 #include "HcsLayerView.h"
 #include "HcsContainerCredentialGuardView.h"
 #include "HcsContainerOptionsView.h"
+#include "HcsHostedContainerView.h"
 #include "HostCompute.h"
 #include "GuestFilesystemSessionClient.h"
 #include <winrt/Windows.UI.Xaml.Input.h>
@@ -1161,6 +1163,18 @@ namespace winrt::NanaBox::implementation
         catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
     }
 
+    winrt::fire_and_forget QuickStartPage::WcowUtilityVmButtonClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();
+        try
+        {
+            if(!m_DefaultDesktopFilesystemBackend)throw winrt::hresult_not_implemented();
+            co_await ::NanaBox::ShowWcowUtilityVmCreator(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
+            this->RefreshWorkspaces(true);
+        }
+        catch(...){::ShowErrorMessageDialog(m_WindowHandle,Mile::WinRT::ToHResultError());}
+    }
+
     winrt::fire_and_forget QuickStartPage::LayersButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {
         auto lifetime = this->get_strong();
@@ -1190,6 +1204,16 @@ namespace winrt::NanaBox::implementation
             co_await ::NanaBox::ShowManagedContainerOptions(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
         }
         catch(...){this->WorkspaceStatusText().Text(L"Managed container options are unavailable. Open an authorized desktop session and refresh.");}
+    }
+    winrt::fire_and_forget QuickStartPage::HostedContainersButtonClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
+    {
+        auto lifetime=this->get_strong();
+        try
+        {
+            if(!this->m_DefaultDesktopFilesystemBackend)throw winrt::hresult_not_implemented();
+            co_await ::NanaBox::HostedSystems::ShowHostedContainers(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
+        }
+        catch(...){this->WorkspaceStatusText().Text(L"Hosted container management is unavailable. Refresh in an authorized desktop session.");}
     }
     winrt::fire_and_forget QuickStartPage::ContainerCredentialGuardButtonClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
     {

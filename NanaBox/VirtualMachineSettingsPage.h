@@ -44,6 +44,7 @@ namespace NanaBox
         std::function<std::string(std::string const&)> GuestFilesystemSessionAction;
         std::function<std::string(std::string const&)> GuestFilesystemMaintenance;
         std::function<std::string(std::string const&)> NativeCheckpointAction;
+        bool NativeCheckpointVisualSequence=false; // Set only by the app-owned mock factory.
         std::function<std::string(std::string const&)> GuestProcessAction;
         std::function<std::string(std::string const&)> VirtualPciAction;
         std::function<std::string()> GuestProcessBind;

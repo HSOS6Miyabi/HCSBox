@@ -30,6 +30,7 @@
 #include "HcsComputeOptions.h"
 #include "HcsGuestServicesOptions.h"
 #include "HcsNamespaceIdentity.h"
+#include "WcowUtilityVmConfiguration.h"
 #include "VirtualPMemConfiguration.h"
 #include "VirtualPciConfiguration.h"
 #include "HcsVirtioSerial.h"
@@ -241,6 +242,7 @@ namespace NanaBox
         std::string Name;
         std::uint32_t ProcessorCount = 0;
         HcsNamespaceIdentity HcsIdentity;
+        WcowCreator::Configuration WcowUtilityVm;
         std::uint64_t MemorySize = 0;
         std::uint64_t ProcessorLimit = 0;
         std::uint64_t ProcessorWeight = 0;

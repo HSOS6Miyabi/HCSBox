@@ -20,6 +20,7 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel x:Name="WelcomeSidebar" Padding="14,16,14,16" Spacing="7">
       <TextBlock x:Name="ActionsLabel" Text="QUICK ACTIONS" FontSize="12" FontWeight="SemiBold" Opacity="0.7" Margin="4,0,0,5"/>
+      <Button x:Name="QuickStartWcowUtilityVmButton" Content="Windows container host…" Click="WcowUtilityVmButtonClick" AutomationProperties.AutomationId="QuickStartWcowUtilityVmButton" AutomationProperties.Name="Create Windows container host" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36"/>
       <Button x:Name="QuickStartCreateVirtualMachineButton" Click="CreateVirtualMachineButtonClick" AutomationProperties.AutomationId="QuickStartCreateVirtualMachineButton" AutomationProperties.Name="Create virtual machine" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" >
         <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE710;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="QuickStartCreateVirtualMachineButtonText" Grid.Column="1" Text="Create virtual machine" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
       </Button>
@@ -42,6 +43,7 @@
        <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE81E;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="QuickStartLayersButtonText" Grid.Column="1" Text="Container storage layers" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
       </Button>
       <Button x:Name="QuickStartManagedContainersButton" Click="ManagedContainersButtonClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" AutomationProperties.AutomationId="QuickStartManagedContainersButton" Content="Managed Windows containers"/>
+      <Button x:Name="QuickStartHostedContainersButton" Click="HostedContainersButtonClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" AutomationProperties.AutomationId="QuickStartHostedContainersButton" Content="Hosted Windows containers"/>
       <Button x:Name="QuickStartContainerCredentialGuardButton" Click="ContainerCredentialGuardButtonClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" AutomationProperties.AutomationId="QuickStartContainerCredentialGuardButton" Content="Container Credential Guard"/>
       <TextBlock x:Name="ToolsLabel" Text="DISK TOOLS" FontSize="12" FontWeight="SemiBold" Opacity="0.7" Margin="4,22,0,5"/>
       <Button x:Name="QuickStartCreateVirtualHardDiskButton" Click="CreateVirtualHardDiskButtonClick" AutomationProperties.AutomationId="QuickStartCreateVirtualHardDiskButton" AutomationProperties.Name="Create virtual disk" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" >

@@ -364,6 +364,24 @@ SHA256SUMS. The four uploaded asset digests matched the staged files. The Window
 package includes the updated namespace provider and registration script; the
 Linux packages come from successful workflow run 47087030339.
 
+### Existing Linux guest rollout
+
+The published host and Linux guest packages were also deployed to an existing
+Linux appliance. The normal guest installer completed with exit code 0 and an
+active systemd service. Existing service choices were retained except for the
+explicitly selected live GPU sharing and writable guest filesystem options.
+
+Legacy copied GPU directories initially prevented live mounts because the mount
+targets were not empty. They were preserved as sibling backup directories before
+activating the shares. The resulting three 9P mounts and library overlay were
+read-only, with an empty mount error map. A CUDA PTX workload then read back 42
+from input 41, with successful cleanup. Normal UNC access verified the guest
+identity and wrote and read back a unique marker. After guest services restarted,
+the old UNC connection needed a normal WNet reconnection; that reconnection and
+subsequent reads succeeded. The guest remained running with no pending runtime
+action, and its HTTPS application returned HTTP 200. Private configuration,
+identifiers, addresses, credentials and runtime receipts are not in this repository.
+
 ### Namespace provider version updates
 
 The provider installer now accepts a new content-addressed DLL version for the

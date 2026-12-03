@@ -2246,7 +2246,7 @@ try {
                 } elseif ($kind -eq 'Namespace') {
                     $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.RequestType -eq 'Update' -and $v.Properties.Settings.RequestType -eq 'Add'}
                 } else {
-                    $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.RequestType -eq 'Add'}
+                    $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.RequestType -eq 'Update' -and $v.Properties.Settings.RequestType -eq 'Add'}
                 }
             } elseif ((Find-Control 'HcnModify').Current.IsEnabled) { throw 'SDN route modification must be disabled' }
             Confirm-Change 'HcnDelete'

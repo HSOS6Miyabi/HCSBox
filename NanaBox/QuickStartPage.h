@@ -83,9 +83,6 @@ namespace winrt::NanaBox::implementation
         void HostNetworkButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget GuestFilesButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
 
-        void AboutButtonClick(
-            winrt::IInspectable const& sender,
-            winrt::RoutedEventArgs const& e);
 
     private:
 

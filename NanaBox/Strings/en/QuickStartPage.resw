@@ -120,7 +120,6 @@
   <data name="WorkspaceCreateDisk" xml:space="preserve"><value>Create virtual disk</value></data>
   <data name="WorkspaceResizeDisk" xml:space="preserve"><value>Resize virtual disk</value></data>
   <data name="WorkspaceCompactDisk" xml:space="preserve"><value>Compact virtual disk</value></data>
-  <data name="WorkspaceAbout" xml:space="preserve"><value>About NanaBox</value></data>
   <data name="WorkspaceRecent" xml:space="preserve"><value>Virtual machines</value></data>
   <data name="WorkspaceSearch" xml:space="preserve"><value>Search by name, OS or path</value></data>
   <data name="WorkspaceRefresh" xml:space="preserve"><value>Refresh</value></data>

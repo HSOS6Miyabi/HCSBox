@@ -120,7 +120,6 @@
   <data name="WorkspaceCreateDisk" xml:space="preserve"><value>创建虚拟磁盘</value></data>
   <data name="WorkspaceResizeDisk" xml:space="preserve"><value>调整磁盘容量</value></data>
   <data name="WorkspaceCompactDisk" xml:space="preserve"><value>压缩虚拟磁盘</value></data>
-  <data name="WorkspaceAbout" xml:space="preserve"><value>关于 NanaBox</value></data>
   <data name="WorkspaceRecent" xml:space="preserve"><value>虚拟机</value></data>
   <data name="WorkspaceSearch" xml:space="preserve"><value>按名称、系统或路径搜索</value></data>
   <data name="WorkspaceRefresh" xml:space="preserve"><value>刷新</value></data>

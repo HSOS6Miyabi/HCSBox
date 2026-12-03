@@ -55,9 +55,6 @@
 <Button x:Name="QuickStartCompactVirtualHardDiskButton" Click="CompactVirtualHardDiskButtonClick" AutomationProperties.AutomationId="QuickStartCompactVirtualHardDiskButton" AutomationProperties.Name="Compact virtual disk" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" >
         <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE73F;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="QuickStartCompactVirtualHardDiskButtonText" Grid.Column="1" Text="Compact virtual disk" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
       </Button>
-<Button x:Name="QuickStartAboutButton" Click="AboutButtonClick" AutomationProperties.AutomationId="QuickStartAboutButton" AutomationProperties.Name="About NanaBox" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" >
-        <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE946;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="QuickStartAboutButtonText" Grid.Column="1" Text="About NanaBox" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
-      </Button>
      </StackPanel>
     </ScrollViewer>
    </Border>

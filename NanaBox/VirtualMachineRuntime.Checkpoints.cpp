@@ -445,6 +445,16 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
     }
     if(request.Action==NativeCheckpointAction::InspectPendingProductionSave)
         return InspectPendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision);
+    // A stopped service request constructs a fresh runtime without Start().
+    // Load persisted identity/devices before the parent mutation guard uses them.
+    // Preserve any existing runtime or recovery epoch configuration.
+    if (!this->m_VirtualMachineRunning && !this->m_VirtualMachineGeneration)
+    {
+        auto content=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
+        auto configuration=DeserializeConfiguration(content);
+        this->m_Configuration=std::move(configuration);
+        this->m_PersistedConfigurationContent=std::move(content);
+    }
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if(request.Action==NativeCheckpointAction::ReconcilePendingProductionSave)
         return ReconcilePendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision,std::move(exited));

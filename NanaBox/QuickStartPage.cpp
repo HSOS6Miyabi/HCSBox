@@ -79,7 +79,6 @@ namespace
         {L"WorkspaceCreateDisk", L"Create virtual disk", L"\u521b\u5efa\u865a\u62df\u78c1\u76d8"},
         {L"WorkspaceResizeDisk", L"Resize virtual disk", L"\u8c03\u6574\u78c1\u76d8\u5bb9\u91cf"},
         {L"WorkspaceCompactDisk", L"Compact virtual disk", L"\u538b\u7f29\u865a\u62df\u78c1\u76d8"},
-        {L"WorkspaceAbout", L"About NanaBox", L"\u5173\u4e8e NanaBox"},
         {L"WorkspaceRecent", L"Virtual machines", L"虚拟机"},
         {L"WorkspaceSearch", L"Search by name, OS or path", L"\u6309\u540d\u79f0\u3001\u7cfb\u7edf\u6216\u8def\u5f84\u641c\u7d22"},
         {L"WorkspaceRefresh", L"Refresh", L"\u5237\u65b0"},
@@ -147,8 +146,6 @@ namespace
         {L"QuickStartResizeVirtualHardDiskButton", L"WorkspaceResizeDisk", L"Name"},
         {L"QuickStartCompactVirtualHardDiskButtonText", L"WorkspaceCompactDisk", L"Text"},
         {L"QuickStartCompactVirtualHardDiskButton", L"WorkspaceCompactDisk", L"Name"},
-        {L"QuickStartAboutButtonText", L"WorkspaceAbout", L"Text"},
-        {L"QuickStartAboutButton", L"WorkspaceAbout", L"Name"},
         {L"WorkspaceStartButtonText", L"WorkspaceStart", L"Text"},
         {L"WorkspaceStartButton", L"WorkspaceStart", L"Name"},
         {L"WorkspaceSettingsButtonText", L"WorkspaceSettings", L"Text"},
@@ -277,7 +274,7 @@ namespace winrt::NanaBox::implementation
                     Page->QuickStartCreateVirtualMachineButton(), Page->QuickStartLaunchVirtualMachineButton(),
                     Page->QuickStartAddWorkspaceButton(), Page->QuickStartVirtualMachineSettingsButton(),
                     Page->QuickStartCreateVirtualHardDiskButton(), Page->QuickStartResizeVirtualHardDiskButton(),
-                    Page->QuickStartCompactVirtualHardDiskButton(), Page->QuickStartAboutButton(), Page->QuickStartHostNetworkButton(),
+                    Page->QuickStartCompactVirtualHardDiskButton(), Page->QuickStartHostNetworkButton(),
                     Page->QuickStartGuestFilesButton(), Page->QuickStartLayersButton()
                 };
                 for (auto const& Action : Actions) Action.MinHeight(Compact ? 32 : 36);
@@ -1236,13 +1233,4 @@ namespace winrt::NanaBox::implementation
         this->m_SettingsThread = ::ShowVirtualMachineSettingsWindow(this->m_WindowHandle, {}, {}, nullptr, true);
     }
 
-    void QuickStartPage::AboutButtonClick(
-        winrt::IInspectable const& sender,
-        winrt::RoutedEventArgs const& e)
-    {
-        UNREFERENCED_PARAMETER(sender);
-        UNREFERENCED_PARAMETER(e);
-
-        ::ShowAboutDialog(this->m_WindowHandle);
-    }
 }

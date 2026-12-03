@@ -29,6 +29,40 @@ foreach ($required in @((Join-Path $fuse 'fuse.h'), $library)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "WinFsp x64 SDK input is missing: $required" }
 }
 
+# SDK headers/import libraries may be extracted separately. Resolve the runtime
+# exclusively from the machine's official installation, never an arbitrary PATH DLL.
+# CI installation remains pinned by Tests/InstallWinFspSdk.ps1; allow installed 2.2 patch releases.
+$installedWinFsp = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\WOW6432Node\WinFsp' -Name InstallDir -ErrorAction SilentlyContinue).InstallDir
+if (-not $installedWinFsp) {
+    throw 'Installed WinFsp runtime was not found in HKLM:\SOFTWARE\WOW6432Node\WinFsp. Install the pinned official SDK with Tests/InstallWinFspSdk.ps1 (2.2.26323).'
+}
+$runtimeDirectory = Join-Path $installedWinFsp 'bin'
+$runtimeDll = Join-Path $runtimeDirectory 'winfsp-x64.dll'
+if (-not (Test-Path -LiteralPath $runtimeDll -PathType Leaf)) {
+    throw "WinFsp x64 runtime is missing: $runtimeDll. Install the pinned official SDK with Tests/InstallWinFspSdk.ps1; the callback executable delay-loads winfsp-x64.dll."
+}
+$runtimeDll = (Resolve-Path -LiteralPath $runtimeDll).Path
+$runtimeDirectory = Split-Path -Parent $runtimeDll
+$runtimeVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($runtimeDll)
+if ($runtimeVersion.FileMajorPart -ne 2 -or $runtimeVersion.FileMinorPart -ne 2) {
+    throw "Installed WinFsp runtime version mismatch: $runtimeDll is $($runtimeVersion.FileVersion); expected WinFsp 2.2 x64 for the callback SDK. CI installs the pinned official MSI with Tests/InstallWinFspSdk.ps1."
+}
+Write-Host "Callback SDK: $winfsp; installed x64 runtime: $runtimeDll ($($runtimeVersion.FileVersion)); CI MSI pin: 2.2.26323"
+$stream = [IO.File]::OpenRead($runtimeDll)
+$reader = [IO.BinaryReader]::new($stream)
+try {
+    if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Invalid WinFsp runtime PE image: $runtimeDll" }
+    $stream.Position = 0x3C
+    $peOffset = $reader.ReadInt32()
+    if ($peOffset -lt 0x40 -or $peOffset -gt ($stream.Length - 6)) { throw "Invalid WinFsp runtime PE offset: $runtimeDll" }
+    $stream.Position = $peOffset
+    if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+        throw "WinFsp runtime must be an x64 PE image for this x64 callback fixture: $runtimeDll"
+    }
+} finally {
+    $reader.Dispose()
+}
+
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $rpcOutput = Join-Path $OutputDirectory 'rpc-library'
 $rpcLibrary = Join-Path $rpcOutput 'NanaBox.GuestFilesystemRpc.lib'
@@ -59,4 +93,7 @@ if errorlevel 1 exit /b %errorlevel%
 [IO.File]::WriteAllText($batch, $content, [Text.UTF8Encoding]::new($false))
 & $env:ComSpec /d /c $batch
 if ($LASTEXITCODE -ne 0) { throw "Native callback test build failed: $LASTEXITCODE" }
+# The runner applies this directory only to the native test child environment.
+$runtimeManifest = @{ RuntimeDll = $runtimeDll; Sha256 = (Get-FileHash -LiteralPath $runtimeDll -Algorithm SHA256).Hash }
+[IO.File]::WriteAllText(($executable + '.winfsp-runtime.json'), ($runtimeManifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
 Write-Output $executable

@@ -16,6 +16,13 @@ on:
       - 'GuestTool/BuildWindowsPlan9.ps1'
       - 'Tests/InstallWinFspSdk.ps1'
       - 'Tests/WinFspPlan9Integration.py'
+      - 'Tests/BuildWinFspPlan9CallbackTest.ps1'
+      - 'Tests/WinFspPlan9CallbackEnvironment.py'
+      - 'Tests/WinFspPlan9NativeCallbacks.Tests.cpp'
+      - 'Tests/WinFspPlan9NativeCallbacks.Tests.py'
+      - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.cpp'
+      - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.py'
+      - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.ps1'
       - 'Tests/WinFspLauncherTests.cpp'
       - 'Tests/WinFspLauncherFake.cpp'
       - 'Tests/WinFspLauncherTests.ps1'
@@ -36,6 +43,13 @@ on:
       - 'GuestTool/BuildWindowsPlan9.ps1'
       - 'Tests/InstallWinFspSdk.ps1'
       - 'Tests/WinFspPlan9Integration.py'
+      - 'Tests/BuildWinFspPlan9CallbackTest.ps1'
+      - 'Tests/WinFspPlan9CallbackEnvironment.py'
+      - 'Tests/WinFspPlan9NativeCallbacks.Tests.cpp'
+      - 'Tests/WinFspPlan9NativeCallbacks.Tests.py'
+      - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.cpp'
+      - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.py'
+      - 'Tests/WinFspPlan9NativeReadOnlyCallbacks.Tests.ps1'
       - 'Tests/WinFspLauncherTests.cpp'
       - 'Tests/WinFspLauncherTests.ps1'
       - 'Tests/WinFspLauncherFake.cpp'
@@ -67,6 +81,9 @@ jobs:
           .\Tests\BuildWinFspPlan9CallbackTest.ps1 -OutputDirectory $output -Source (Join-Path $PWD 'Tests\WinFspPlan9NativeCallbacks.Tests.cpp') -ExecutableName 'WinFspPlan9NativeCallbacks.Tests.exe'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python Tests/WinFspPlan9NativeCallbacks.Tests.py (Join-Path $output 'WinFspPlan9NativeCallbacks.Tests.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $readonlyOutput = Join-Path $env:RUNNER_TEMP 'WinFspPlan9NativeReadOnlyCallbacks'
+          .\Tests\WinFspPlan9NativeReadOnlyCallbacks.Tests.ps1 -OutputDirectory $readonlyOutput
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test native Windows 9P filesystem
         shell: pwsh

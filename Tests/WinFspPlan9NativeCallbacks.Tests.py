@@ -3,6 +3,8 @@ import pathlib
 import subprocess
 import sys
 
+from WinFspPlan9CallbackEnvironment import callback_environment
+
 from WinFspPlan9Integration import Node, Server
 
 
@@ -43,9 +45,10 @@ def run(executable):
     if not executable.is_file():
         raise FileNotFoundError(executable)
 
+    environment = callback_environment(executable)
     server = CallbackServer()
     try:
-        result = subprocess.run([str(executable), str(server.port)], check=False, timeout=30)
+        result = subprocess.run([str(executable), str(server.port)], check=False, timeout=30, env=environment)
         if result.returncode:
             raise AssertionError(f"Native callback fixture exited {result.returncode}")
     finally:

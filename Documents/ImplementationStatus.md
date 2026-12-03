@@ -329,8 +329,19 @@ the profile compatibility script so its CI artifact can be refreshed.
 
 Native224 completed a full build/package for the checkpoint-window close fix,
 classic display modes and layout updates. Its checkpoint logic fixture passed 21
-cases. Dynamic UI close/reopen behavior remains pending; the build and logic
-fixture do not establish a visual or live-console acceptance result.
+cases. The no-VM close fixture passed normal close and injected `E_FAIL`; in both
+cases the owner remained alive until explicitly closed. The slow-read mode remains
+untested. The checkpoint spacing screenshot was reviewed. These checks do not
+establish complete visual or live-console acceptance.
+
+Native225 completed a full build/package with 22 manifest entries and all 614
+production input pins matching. `NanaBox.exe` SHA256 was
+`CB1EB10721E673C34959C3ECEE1067391BAB5844CBAEE9776718C2D13601187B`. The managed
+connection fix resolves either selected source or runtime snapshot to one
+registered service, reads its protected snapshot, and verifies the pinned owner
+process and runtime identity; unmanaged configurations keep their existing path.
+A static review passed. The actual Native225 source-path UI flow was paused before
+interaction, so it remains unverified.
 
 ## Handoff discipline
 

@@ -32,6 +32,7 @@
 #include "CheckpointArtifactNative.h"
 #include "RuntimeControl.h"
 #include "RuntimeService.h"
+#include "RuntimeStorageTrust.h"
 #include "RuntimeErrorDetail.h"
 #include "WorkspaceHistory.h"
 
@@ -1578,8 +1579,10 @@ nlohmann::json NanaBox::MainWindow::FindConnectedService()
     nlohmann::json found;
     for (auto const& service : inventory.at("Machines"))
     {
-        auto path = winrt::to_hstring(service.at("SnapshotPath").get<std::string>());
-        if (!WorkspaceHistory::SamePath(this->m_ConfigurationFilePath, path.c_str())) continue;
+        auto selected = ::GetAbsolutePath(this->m_ConfigurationFilePath);
+        auto snapshot = ::GetAbsolutePath(winrt::to_hstring(service.at("SnapshotPath").get<std::string>()).c_str());
+        auto source = ::GetAbsolutePath(winrt::to_hstring(service.at("SourcePath").get<std::string>()).c_str());
+        if (!WorkspaceHistory::SamePath(selected, snapshot) && !WorkspaceHistory::SamePath(selected, source)) continue;
         if (!this->m_ConnectedService.is_null() &&
             (service.at("Id") != this->m_ConnectedService.at("Id") ||
              service.at("Root") != this->m_ConnectedService.at("Root") ||
@@ -1697,12 +1700,34 @@ void NanaBox::MainWindow::InitializeVirtualMachine()
     HWND WindowHandle = this->m_hWnd;
     if (this->m_ConnectedRuntime)
     {
-        this->m_Configuration = DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath));
-        auto status = RequestRuntimeControl(this->m_ConfigurationFilePath, {{"Version", 1}, {"Command", "Status"}}, 3000);
+        auto service = this->FindConnectedService();
+        nlohmann::json status;
+        if (!service.is_null())
+        {
+            // The protected registration maps either launch path to the exact
+            // worker snapshot. Retain its authenticated owner before connecting.
+            if (!service.value("StateVerified", false) || !service.contains("RuntimeInstance") ||
+                !service.value("PendingAction", std::string()).empty())
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY), L"The selected managed runtime is not ready to connect.");
+            this->m_ConfigurationFilePath = winrt::to_hstring(service.at("SnapshotPath").get<std::string>()).c_str();
+            this->m_Configuration = DeserializeConfiguration(RuntimeStorage::ReadProtectedText(
+                std::filesystem::path(this->m_ConfigurationFilePath), 16 * 1024 * 1024));
+            auto const& instance = service.at("RuntimeInstance");
+            status = RequestRuntimeControlFromOwner(this->m_ConfigurationFilePath,
+                {{"Version", 1}, {"Command", "Status"}, {"ExpectedInstance", instance}},
+                {instance.at("ProcessId").get<DWORD>(), instance.at("ProcessCreationTime").get<std::uint64_t>()}, 500);
+        }
+        else
+        {
+            this->m_Configuration = DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath));
+            status = RequestRuntimeControl(this->m_ConfigurationFilePath, {{"Version", 1}, {"Command", "Status"}}, 3000);
+        }
+        if (!service.is_null() && status.value("Success", false) &&
+            status.at("KernelId") != this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name))
+            throw winrt::hresult_access_denied();
         if (!status.value("Success", false) || (status.value("State", std::string()) != "Running" && status.value("State", std::string()) != "Paused"))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY), L"The selected virtual machine is not ready to connect.");
         this->m_ConnectedInstance = RuntimeInstanceFromStatus(status);
-        try { (void)this->FindConnectedService(); } catch (...) {}
         this->RefreshConnectedRuntime();
         this->SetTimer(4, 2000);
     }

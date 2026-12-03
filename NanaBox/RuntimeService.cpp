@@ -1273,6 +1273,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                                 if (epoch != profile.at("CreationTime").get<std::uint64_t>()) throw winrt::hresult_access_denied();
                                 auto status = Control(worker, "Status", 200);
                                 row["State"] = status.at("State"); row["StateVerified"] = true;
+                                row["RuntimeInstance"] = RuntimeInstanceFromStatus(status);
                                 row["RuntimeBuildIdentity"] = status.value("RuntimeBuildIdentity", Json(nullptr));
                             }
                         }

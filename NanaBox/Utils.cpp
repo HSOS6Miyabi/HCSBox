@@ -151,7 +151,7 @@ winrt::hstring FromGuid(
 }
 
 std::string ReadAllTextFromUtf8TextFile(
-    std::wstring const& Path)
+    std::wstring const& Path, bool RequireBom)
 {
     winrt::file_handle FileHandle;
 
@@ -185,7 +185,7 @@ std::string ReadAllTextFromUtf8TextFile(
         &NumberOfBytesRead));
     if (NumberOfBytesRead != FileSize) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_HANDLE_EOF));
 
-    if (!(FileSize > 3 &&
+    if (RequireBom && !(FileSize >= 3 &&
         Content[0] == '\xEF' &&
         Content[1] == '\xBB' &&
         Content[2] == '\xBF'))

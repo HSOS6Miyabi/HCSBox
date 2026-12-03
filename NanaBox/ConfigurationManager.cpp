@@ -801,9 +801,12 @@ std::string NanaBox::MakeHcsConfiguration(
                     auto Bridge = WslBridge::ResolveInstalledDirectory(
                         std::filesystem::path(SystemDirectoryPath) / L"lxss" / L"lib", Architecture, LinuxBridgePins, Preference);
                     // Keep the complete inbox directory (vendor tools and shims) as the base.
-                    // Installed WSL contributes only its coherent Microsoft bridge trio.
+                    // Installed WSL contributes its complete protected packaged directory.
                     if (Bridge.RuntimeSource == WslBridge::Source::InstalledWsl)
+                    {
+                        WslBridge::RequireTrustedShareDirectory(Bridge.Directory, LinuxBridgePins);
                         LinuxBridgePath = Bridge.Directory.wstring();
+                    }
                     ::OutputDebugStringW((std::wstring(winrt::to_hstring(Bridge.Diagnostic).c_str()) + L"\n").c_str());
                 }
                 const std::uint32_t Plan9SharePort = 50001;
@@ -860,8 +863,8 @@ std::string NanaBox::MakeHcsConfiguration(
                     BridgeShare.Port = Plan9SharePort;
                     BridgeShare.ReadOnly = true;
                     BridgeShare.AllowOptions = true;
-                    // The guest bind-mounts exactly these three files over the inbox base.
-                    BridgeShare.AllowedFiles = {"libd3d12.so", "libd3d12core.so", "libdxcore.so"};
+                    // Match WSL: share the complete protected packaged directory read-only.
+                    // The guest overlays packaged:inbox without copying vendor files.
                     Plan9Shares.push_back(NanaBox::MakeHcsPlan9Share(BridgeShare));
                 }
 

@@ -598,7 +598,7 @@ int WINAPI wWinMain(
             try
             {
                 bool All=0 == ::_wcsicmp(Arguments[1], L"--guest-files-list");
-                auto Text=::ReadAllTextFromUtf8TextFile(Arguments[2]);
+                auto Text=::ReadAllTextFromUtf8TextFile(Arguments[2], false);
                 if(Text.size()>65536)throw winrt::hresult_invalid_argument();
                 auto Request=nlohmann::json::parse(Text);
                 if(!Request.is_object())throw winrt::hresult_invalid_argument();
@@ -626,7 +626,7 @@ int WINAPI wWinMain(
             if (Count != 4) return ERROR_INVALID_PARAMETER;
             try
             {
-                auto Request = nlohmann::json::parse(::ReadAllTextFromUtf8TextFile(Arguments[2]));
+                auto Request = nlohmann::json::parse(::ReadAllTextFromUtf8TextFile(Arguments[2], false));
                 auto Response = NanaBox::ExecuteRuntimeServiceAction(Request);
                 ::WriteAllTextToUtf8TextFile(Arguments[3], Response.dump(2));
                 return 0;

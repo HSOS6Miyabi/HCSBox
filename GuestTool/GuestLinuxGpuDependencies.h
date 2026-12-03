@@ -102,8 +102,7 @@ inline nlohmann::json DiagnoseLinuxDependencies(Manifest const &manifest,
                         auto path = std::string(directory) + "/" + needed;
                         auto candidate = GuestLinux::GpuLibraries::Observe(path.c_str(), false);
                         if (candidate.value("LoadableElf", false) && candidate.value("MachineMatchesGuest", false) &&
-                            candidate.value("RootProtectedAncestors", false) && candidate.value("RootOwned", false) &&
-                            !candidate.value("OtherUsersCanWrite", true) && candidate.value("StableObservation", false))
+                            candidate.value("ObservationTrusted", false) && candidate.value("StableObservation", false))
                         { observation = std::move(candidate); break; }
                     }
                 cached.emplace(needed, observation);

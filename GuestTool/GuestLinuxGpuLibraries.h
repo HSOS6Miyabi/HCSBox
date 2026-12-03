@@ -3,6 +3,7 @@
 #ifndef _WIN32
 #include <nlohmann/json.hpp>
 #include "GpuLinuxElfMetadata.h"
+#include "GuestLinuxGpuMountedTrust.h"
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <fcntl.h>
@@ -33,7 +34,7 @@ namespace NanaBox::GuestLinux::GpuLibraries
         result["RootProtectedAncestors"]=protectedParents;
         struct stat expected{};bool regular=::lstat(resolved.c_str(),&expected)==0&&S_ISREG(expected.st_mode);
         result["RegularFile"]=regular;
-        if(!protectedParents||!regular||expected.st_uid||(expected.st_mode&0022))return result;
+        if(!regular)return result;
         // Read bounded ELF metadata. Never dlopen a discovered
         // library: constructors and vendor utilities can access live devices.
         int descriptor=::open(resolved.c_str(),O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
@@ -43,6 +44,14 @@ namespace NanaBox::GuestLinux::GpuLibraries
         result["RegularFile"]=S_ISREG(file.st_mode);result["RootOwned"]=file.st_uid==0;result["OtherUsersCanWrite"]=(file.st_mode&0022)!=0;
         result["ExecutablePermission"]=(file.st_mode&0111)!=0;result["Size"]=file.st_size;
         if(!S_ISREG(file.st_mode)||file.st_dev!=expected.st_dev||file.st_ino!=expected.st_ino)return result;
+        ManagedReadOnlyLibrary mountedTrust; std::string trustReason;
+        bool protectedByMode = protectedParents && !file.st_uid && !(file.st_mode & 0022);
+        bool protectedByMount = !protectedByMode && mountedTrust.Verify(resolved, descriptor, trustReason);
+        result["TrustedManagedReadOnlyMount"] = protectedByMount;
+        result["ObservationTrusted"] = protectedByMode || protectedByMount;
+        if (protectedByMount) result["TrustEvidence"] = trustReason;
+        if (!protectedByMode && !protectedByMount) return result;
+
         std::array<unsigned char,20> bytes{};std::size_t used=0;
         while(used<bytes.size())
         {

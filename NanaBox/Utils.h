@@ -28,7 +28,7 @@ winrt::hstring FromGuid(
     winrt::guid const& Value);
 
 std::string ReadAllTextFromUtf8TextFile(
-    std::wstring const& Path);
+    std::wstring const& Path, bool RequireBom = true);
 
 void WriteAllTextToUtf8TextFile(
     std::wstring const& Path,

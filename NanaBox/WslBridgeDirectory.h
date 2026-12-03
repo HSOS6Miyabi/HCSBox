@@ -138,6 +138,33 @@ inline void TrustedSource(HANDLE file)
                 throw winrt::hresult_access_denied(L"An installed GPU source permits untrusted modification.");
         }
     }
+// Sharing the whole WSL library directory also exposes newly packaged libraries.
+// Validate every entry's ACL/canonical path and reject reparse points, instead of
+// extending the bridge-trio architecture gate to unrelated payloads.
+inline void RequireTrustedShareDirectory(Path const &root, std::vector<winrt::handle> &pins)
+{
+    auto inspect = [&](Path const &path) {
+        winrt::handle file(::CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL,
+            FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (file.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+        FILE_ATTRIBUTE_TAG_INFO info{};
+        winrt::check_bool(::GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &info, sizeof(info)));
+        if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            ::_wcsicmp(Final(file.get()).c_str(), path.lexically_normal().c_str()))
+            throw winrt::hresult_access_denied(L"A shared WSL library entry redirects outside protected storage.");
+        TrustedSource(file.get());
+        pins.push_back(std::move(file));
+    };
+    inspect(root);
+    std::size_t count = 0;
+    for (auto const &entry : std::filesystem::recursive_directory_iterator(root))
+    {
+        if (++count > 4096)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW), L"The shared WSL library tree is too large.");
+        inspect(entry.path());
+    }
+}
 // Shared bounded native inspection; this does not copy or enumerate driver packages.
 inline Selection ResolveInstalledDirectory(Path const &system, std::string const &architecture,
     std::vector<winrt::handle> &pins, Source preference = Source::Automatic)

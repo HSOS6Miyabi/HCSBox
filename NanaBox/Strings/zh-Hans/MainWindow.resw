@@ -274,6 +274,11 @@
   <data name="DisplayZoomLimited" xml:space="preserve"><value>此远程桌面控件不支持超过 100% 的放大。</value></data>
   <data name="ManualDisplayMode.Content" xml:space="preserve"><value>手动</value></data>
   <data name="AutoFitDisplayMode.Content" xml:space="preserve"><value>自动缩放（保持宽高比）</value></data>
-  <data name="AutoResolutionDisplayMode.Content" xml:space="preserve"><value>自动设置分辨率（不受支持）</value></data>
+  <data name="AutoResolutionDisplayMode.Content" xml:space="preserve"><value>自动设置分辨率</value></data>
   <data name="AutoResolutionUnsupported" xml:space="preserve"><value>此经典视频连接未报告动态分辨率支持。自动设置分辨率模式当前回退为保持宽高比的自动缩放。</value></data>
+  <data name="AutoResolutionPending" xml:space="preserve"><value>正在等待客体确认目标分辨率；期间保持等比例缩放。</value></data>
+  <data name="AutoResolutionConfirmed" xml:space="preserve"><value>客体已确认此连接的目标分辨率。</value></data>
+  <data name="AutoResolutionFallback" xml:space="preserve"><value>客体未确认分辨率变更，已回退等比例缩放并停止自动请求。可点击重试或重新连接。</value></data>
+  <data name="AutoResolutionUnknown" xml:space="preserve"><value>尚未验证客体的动态分辨率支持；需要不同尺寸时，自动分辨率将发送一次有时限的请求。</value></data>
+  <data name="AutoResolutionRetry.Content" xml:space="preserve"><value>重试自动设置分辨率</value></data>
 </root>

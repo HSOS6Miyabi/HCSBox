@@ -961,6 +961,11 @@ void NanaBox::MainWindow::OnTimer(
     }
     if (nIDEvent == NanaBox::MainWindowTimerEvents::SyncDisplaySettings)
     {
+        if (this->m_RdpClientMode == RdpClientMode::BasicSession)
+        {
+            this->SyncClassicResolution();
+            return;
+        }
         if (!this->m_RdpClient || this->m_ManualDisplayZoom || !this->m_Configuration.VideoMonitor.EnableContentResizing ||
             this->IsIconic() || !this->m_RdpClient->Connected() ||
             this->m_RdpClientMode != RdpClientMode::EnhancedVideoSyncedSession)
@@ -1035,17 +1040,24 @@ void NanaBox::MainWindow::InitializeDisplayZoom()
 void NanaBox::MainWindow::UpdateDisplayZoomControl()
 {
     const bool Classic = this->m_RdpClientMode == RdpClientMode::BasicSession;
-    // No negotiated dynamic-resolution capability is exposed by the basic
-    // video transport. Unknown capability must never trigger a resize probe.
-    const bool ResolutionSupported = false;
+    // The user can opt in to one bounded request. API availability or S_OK
+    // alone must never be presented as verified guest support.
+    const bool ResolutionSupported = true;
     auto Control = winrt::get_self<winrt::NanaBox::implementation::MainWindowControl>(this->m_MainWindowControl);
-    const auto EffectiveMode = this->m_ClassicDisplayMode == DisplayMode::AutoResolution
-        ? DisplayMode::AutoFit : this->m_ClassicDisplayMode;
-    Control->SetDisplayMode(Classic, static_cast<unsigned>(EffectiveMode), ResolutionSupported);
+    Control->SetDisplayMode(Classic, static_cast<unsigned>(this->m_ClassicDisplayMode), ResolutionSupported);
     auto Status = this->m_DisplayZoomPreferenceStatus;
-    if (Classic) Status = Status + (Status.empty() ? L"" : L"\n") +
-        ::NanaBox::GetAppLocalizedString(L"MainWindow/AutoResolutionUnsupported",
-            L"This classic video connection has not reported support for dynamic resolution changes. Automatic resolution uses aspect-preserving scaling instead.");
+    if (Classic && this->m_ClassicDisplayMode == DisplayMode::AutoResolution)
+    {
+        auto Key = this->m_ClassicResolutionState == ClassicResolutionState::Pending ? L"MainWindow/AutoResolutionPending" :
+            this->m_ClassicResolutionState == ClassicResolutionState::Confirmed ? L"MainWindow/AutoResolutionConfirmed" :
+            this->m_ClassicResolutionState == ClassicResolutionState::Unavailable ? L"MainWindow/AutoResolutionFallback" :
+            L"MainWindow/AutoResolutionUnknown";
+        auto Fallback = this->m_ClassicResolutionState == ClassicResolutionState::Pending ? L"Waiting for the guest to confirm the requested resolution. Using aspect-preserving scaling meanwhile." :
+            this->m_ClassicResolutionState == ClassicResolutionState::Confirmed ? L"The guest confirmed the requested resolution for this connection." :
+            this->m_ClassicResolutionState == ClassicResolutionState::Unavailable ? L"The guest did not confirm the resolution change. Using aspect-preserving scaling; automatic requests have stopped. Retry or reconnect to try again." :
+            L"Guest resolution support is unverified. Automatic resolution sends one bounded request when a different size is needed.";
+        Status = Status + (Status.empty() ? L"" : L"\n") + ::NanaBox::GetAppLocalizedString(Key, Fallback);
+    }
     if (!this->m_DisplayZoomCanEnlarge && this->m_RdpClient)
     {
         auto Limited = ::NanaBox::GetAppLocalizedString(L"MainWindow/DisplayZoomLimited");
@@ -1071,12 +1083,64 @@ void NanaBox::MainWindow::SaveDisplayZoomPreference() noexcept
     try { this->UpdateDisplayZoomControl(); } catch (...) {}
 }
 
+void NanaBox::MainWindow::SyncClassicResolution()
+{
+    if (this->m_ConsoleClosing || this->m_ClassicDisplayMode != DisplayMode::AutoResolution ||
+        this->m_RdpClientMode != RdpClientMode::BasicSession) return;
+    const auto Now = ::GetTickCount64();
+    if (this->m_ClassicResolutionState == ClassicResolutionState::Pending)
+    {
+        if (Now < this->m_ClassicResolutionDeadline) return;
+        this->m_ClassicResolutionState = ClassicResolutionState::Unavailable;
+        this->m_ClassicResolutionRequestAllowed = false;
+        this->LayoutDisplayViewport();
+        this->UpdateDisplayZoomControl();
+        return;
+    }
+    if (!this->m_ClassicResolutionRequestAllowed || Now < this->m_ClassicResolutionNextAttempt ||
+        Now < this->m_SyncDisplaySettingsCheckPoint || this->IsIconic() ||
+        !this->m_RdpClient || !this->m_RdpClient->Connected()) return;
+    const auto Target = this->m_RecommendedDisplayResolution;
+    if (Target.cx < 200 || Target.cy < 200 || Target.cx > 8192 || Target.cy > 8192) return;
+    // An already matching framebuffer needs no request and is not evidence of
+    // dynamic-resolution support. Only a subsequent matching event confirms.
+    if (this->m_DisplayResolution == Target) return;
+    this->m_ClassicResolutionTarget = Target;
+    this->m_ClassicResolutionState = ClassicResolutionState::Pending;
+    this->m_ClassicResolutionRequestAllowed = false;
+    this->m_ClassicResolutionDeadline = Now + 3000;
+    this->UpdateDisplayZoomControl();
+    auto Client = this->m_RdpClient;
+    const auto Epoch = this->m_RdpConnectionEpoch;
+    try
+    {
+        Client->UpdateSessionDisplaySettings(Target.cx, Target.cy,
+            (std::max)(10, ::MulDiv(Target.cx, 254, USER_DEFAULT_SCREEN_DPI * 10)),
+            (std::max)(10, ::MulDiv(Target.cy, 254, USER_DEFAULT_SCREEN_DPI * 10)), 0, 100, 100);
+        // Do not assign m_DisplayResolution here: S_OK is not readback.
+    }
+    catch (...)
+    {
+        if (this->m_ConsoleClosing || Epoch != this->m_RdpConnectionEpoch) return;
+        this->m_ClassicResolutionState = ClassicResolutionState::Unavailable;
+        this->m_ClassicResolutionRequestAllowed = false;
+        this->LayoutDisplayViewport();
+        this->UpdateDisplayZoomControl();
+    }
+}
+
 LRESULT NanaBox::MainWindow::OnDisplayModeChanged(UINT, WPARAM Mode, LPARAM, BOOL&)
 {
     if (this->m_RdpClientMode != RdpClientMode::BasicSession) return 0;
-    // AutoResolution requires positive negotiated capability. Do not use a
-    // desktop-size event, guest name, or successful COM call as that evidence.
-    if (Mode > static_cast<unsigned>(DisplayMode::AutoFit)) return 0;
+    if (Mode > static_cast<unsigned>(DisplayMode::AutoResolution)) return 0;
+    if (Mode == static_cast<unsigned>(DisplayMode::AutoResolution) &&
+        this->m_ClassicResolutionState == ClassicResolutionState::Pending) return 0;
+    // Selecting AutoResolution (including Retry) authorizes one request even
+    // after this connection previously failed. No background retry loop.
+    this->m_ClassicResolutionState = ClassicResolutionState::Unknown;
+    this->m_ClassicResolutionRequestAllowed = Mode == static_cast<unsigned>(DisplayMode::AutoResolution);
+    this->m_ClassicResolutionDeadline = 0;
+    this->m_ClassicResolutionNextAttempt = ::GetTickCount64() + 200;
     this->m_ClassicDisplayMode = static_cast<DisplayMode>(Mode);
     this->m_DisplayScrollX = this->m_DisplayScrollY = 0;
     this->LayoutDisplayViewport();
@@ -1846,6 +1910,19 @@ void NanaBox::MainWindow::RdpClientOnRemoteDesktopSizeChange(
     // Guest pixel dimensions are independent of the local viewport. Do not
     // resize the outer window in response to client-side magnification.
     this->m_DisplayResolution = CSize(Width, Height);
+    if (this->m_RdpClientMode == RdpClientMode::BasicSession &&
+        this->m_ClassicDisplayMode == DisplayMode::AutoResolution &&
+        this->m_ClassicResolutionState == ClassicResolutionState::Pending &&
+        ::GetTickCount64() < this->m_ClassicResolutionDeadline &&
+        this->m_ClassicResolutionTarget == this->m_DisplayResolution)
+    {
+        this->m_ClassicResolutionState = ClassicResolutionState::Confirmed;
+        // A further settled viewport change may issue one more bounded
+        // request; any failure disables all requests until explicit retry.
+        this->m_ClassicResolutionRequestAllowed = true;
+        this->m_ClassicResolutionNextAttempt = ::GetTickCount64() + 200;
+        this->UpdateDisplayZoomControl();
+    }
     this->LayoutDisplayViewport();
 }
 
@@ -1869,6 +1946,14 @@ void NanaBox::MainWindow::RdpClientOnConnectorFailure(HRESULT Error)
 
 void NanaBox::MainWindow::RdpClientOnLoginComplete()
 {
+    if (this->m_RdpClientMode == RdpClientMode::BasicSession)
+    {
+        this->m_ClassicResolutionState = ClassicResolutionState::Unknown;
+        this->m_ClassicResolutionRequestAllowed = this->m_ClassicDisplayMode == DisplayMode::AutoResolution;
+        this->m_ClassicResolutionDeadline = 0;
+        this->m_ClassicResolutionNextAttempt = ::GetTickCount64() + 200;
+        this->UpdateDisplayZoomControl();
+    }
     this->SetConsoleState(L"ConsoleConnected");
     this->m_RdpReconnectPending = false;
     this->m_LastConnectorFailure = S_OK;

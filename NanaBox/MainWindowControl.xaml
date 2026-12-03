@@ -101,8 +101,10 @@
                 <ComboBoxItem x:Uid="/MainWindow/ManualDisplayMode" Content="Manual" />
                 <ComboBoxItem x:Uid="/MainWindow/AutoFitDisplayMode" Content="Automatic scaling (keep aspect ratio)" />
                 <ComboBoxItem x:Name="AutoResolutionMode" x:Uid="/MainWindow/AutoResolutionDisplayMode"
-                  Content="Automatic resolution (unsupported)" IsEnabled="False" />
+                  Content="Automatic resolution" />
               </ComboBox>
+              <Button x:Name="AutoResolutionRetryButton" x:Uid="/MainWindow/AutoResolutionRetry"
+                Content="Retry automatic resolution" Click="AutoResolutionRetryClick" Visibility="Collapsed" />
               <Slider x:Name="DisplayZoomSlider" x:Uid="/MainWindow/DisplayZoomSlider" Minimum="25" Maximum="400" Value="100"
                 StepFrequency="1" SmallChange="1" LargeChange="25" ValueChanged="DisplayZoomChanged"
                 AutomationProperties.Name="Display zoom percentage" AutomationProperties.AutomationId="DisplayZoomSlider" />

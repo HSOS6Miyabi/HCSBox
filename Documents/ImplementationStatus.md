@@ -356,6 +356,25 @@ extractor now recognizes both `PS` and `NBVMNIC` raw-string delimiters.
 
 ## Handoff discipline
 
+### Classic video automatic resolution: bounded opt-in implementation
+
+Classic video now offers manual zoom, aspect-preserving automatic scaling and
+automatic resolution. Automatic resolution sends one request after the viewport
+settles and waits up to three seconds for a matching remote desktop size event.
+A successful COM call alone does not establish guest support. Failure or missing
+readback stops further automatic requests for that connection and retains
+aspect-preserving scaling; explicit retry or reconnection permits another attempt.
+Confirmed requests may follow later viewport changes, each with the same bound.
+The three-second bound applies only to waiting for the size event; the synchronous
+COM request itself is not bounded and may block the UI thread. Enhanced-session
+display handling is unchanged.
+
+Native226 built this source with exit code 0 in 301,128 ms. All 22 package entries
+passed, all 614 production input pins matched, and 548 freshness inputs were
+recorded. `NanaBox.exe` SHA256 was
+`2AF20664D14FC273D608FA9AD3B8A010D70D1A03CE2D1D50DA7AF5290AF585F5`. No runtime
+resolution request or guest size-event acceptance is claimed.
+
 Keep public documentation neutral. Do not commit private guest configurations,
 credentials, serial logs, screenshots, validation outputs or local administrative
 pipe details. Record the exact source revision and build used by each receipt.

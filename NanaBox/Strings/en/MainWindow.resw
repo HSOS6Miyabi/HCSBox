@@ -274,6 +274,11 @@
   <data name="DisplayZoomLimited" xml:space="preserve"><value>This Remote Desktop control does not support magnification above 100%.</value></data>
   <data name="ManualDisplayMode.Content" xml:space="preserve"><value>Manual</value></data>
   <data name="AutoFitDisplayMode.Content" xml:space="preserve"><value>Automatic scaling (keep aspect ratio)</value></data>
-  <data name="AutoResolutionDisplayMode.Content" xml:space="preserve"><value>Automatic resolution (unsupported)</value></data>
+  <data name="AutoResolutionDisplayMode.Content" xml:space="preserve"><value>Automatic resolution</value></data>
   <data name="AutoResolutionUnsupported" xml:space="preserve"><value>This classic video connection has not reported support for dynamic resolution changes. Automatic resolution uses aspect-preserving scaling instead.</value></data>
+  <data name="AutoResolutionPending" xml:space="preserve"><value>Waiting for the guest to confirm the requested resolution. Using aspect-preserving scaling meanwhile.</value></data>
+  <data name="AutoResolutionConfirmed" xml:space="preserve"><value>The guest confirmed the requested resolution for this connection.</value></data>
+  <data name="AutoResolutionFallback" xml:space="preserve"><value>The guest did not confirm the resolution change. Using aspect-preserving scaling; automatic requests have stopped. Retry or reconnect to try again.</value></data>
+  <data name="AutoResolutionUnknown" xml:space="preserve"><value>Guest resolution support is unverified. Automatic resolution sends one bounded request when a different size is needed.</value></data>
+  <data name="AutoResolutionRetry.Content" xml:space="preserve"><value>Retry automatic resolution</value></data>
 </root>

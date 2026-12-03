@@ -5,6 +5,9 @@
 #include "HcsLayerBaseOSGuard.h"
 #include "HcsContainerCatalog.h"
 #include "HcsContainerOptionsNative.h"
+#include "HcsContainerMappedResourcesNative.h"
+#include "HcsContainerDeviceSelection.h"
+#include "HostedDeviceForwardingProvider.h"
 #include "HcnContainerMembershipStore.h"
 #include "HcsContainerCredentialGuard.h"
 #include "HcsNamespaceProfiles.h"
@@ -15,7 +18,7 @@ namespace NanaBox::HcsContainers
 {
 inline std::string CallerSid()
 {
-    HostCpuGroups::RequireAdministrator();winrt::handle token;
+    ContainerOptions::EnsureNativeMappingPathComparer();HostCpuGroups::RequireAdministrator();winrt::handle token;
     if(!::OpenThreadToken(::GetCurrentThread(),TOKEN_QUERY,TRUE,token.put()))
     {if(::GetLastError()!=ERROR_NO_TOKEN||!::OpenProcessToken(::GetCurrentProcess(),TOKEN_QUERY,token.put()))winrt::throw_last_error();}
     DWORD size=0;::GetTokenInformation(token.get(),TokenUser,nullptr,0,&size);
@@ -26,6 +29,24 @@ inline std::string CallerSid()
 }
 inline std::string NativeOwner(Json const& item)
 {return "NanaBox.Container."+item.at("Id").get<std::string>()+"."+item.at("Epoch").get<std::string>();}
+
+// Hosted selections use the distinct VPCI/guest-location provider. They must
+// not pass through process-sharing present-interface/WDDM admission: a correctly
+// prepared DDA function can be detached or disabled on the host.
+inline void RequireHostedDeviceProvider(HcsContainerConfiguration const& configuration)
+{
+    if(!configuration.IsHosted())return;
+    ContainerExtras::Supported(configuration.Options.Extras.Extensions.empty(),"Unsupported: hosted device namespace extensions need a verified guest namespace provider");
+    for(auto const& device:configuration.Options.Extras.Devices)
+        ContainerExtras::Supported(device.Kind==ContainerExtras::DeviceKind::DeviceInstance,
+            "Unsupported: this hosted provider forwards explicit externally prepared PCI instances; class sharing and GPU mirror need separate guest providers");
+}
+inline Json WithForwardingLedger(Json result,HcsLayers::Store& store,Json const& item)
+{
+    auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));
+    result["HostedDeviceForwarding"]=configuration.IsHosted()?HostedDeviceForwarding::ReadChildLedger(store,item):Json::array();
+    return result;
+}
 
 // Fixed system32 exports; scoped open/create never fall back to a global ID.
 // Every existing-system operation verifies type + owner + runtime on the exact
@@ -213,10 +234,24 @@ struct Resources
     std::vector<winrt::handle> Pins;
     std::unique_ptr<WcowSandbox::Pins> SandboxPins;
     Json NativeDocument;
-    Resources(HcsLayers::Store& store,HcsLayers::Catalog const& layers,HcsContainerConfiguration const& configuration,
-              Json const& item,bool requireLease)
+    std::shared_ptr<ContainerOptions::AdmittedMappings> MappingPins;
+    void BeforeSubmit(HcsLayers::Store& store,HcsContainerConfiguration const& configuration,Json const& item)
     {
+        // Re-probe public providers immediately before submission. Never retain
+        // an identity-probe pipe connection as a false lifetime pin.
+        ContainerOptions::NativeMappingAuthority authority(store,item.at("OwnerSid").get<std::string>());
+        auto fresh=std::make_shared<ContainerOptions::AdmittedMappings>(configuration.Options.Mappings,authority);
+        ContainerOptions::RetainMappings(item,fresh);MappingPins=std::move(fresh);
+    }
+    ContainerDevices::Prepared DeviceSelection;
+    Resources(HcsLayers::Store& store,HcsLayers::Catalog const& layers,HcsContainerConfiguration const& configuration,
+              Json const& item,bool requireLease,bool admitMappings=true,bool creating=false)
+    {
+        RequireHostedDeviceProvider(configuration);
+        if(creating&&!configuration.IsHosted())DeviceSelection.Bind(store,item.at("Id").get<std::string>(),item.at("OwnerSid").get<std::string>(),configuration.Describe(),configuration.Options.Extras);
         ContainerOptions::ValidateNetworkingResources(store,configuration.Options,item.at("Id").get<std::string>(),item.at("OwnerSid").get<std::string>(),requireLease,ContainerNativeIds(store,item));
+        ContainerOptions::NativeMappingAuthority mappingAuthority(store,item.at("OwnerSid").get<std::string>());
+        MappingPins=std::make_shared<ContainerOptions::AdmittedMappings>(admitMappings?configuration.Options.Mappings:ContainerOptions::MappedResources{},mappingAuthority);
         auto nativeLayers=Json::array();auto resources=configuration.Resources();
         for(auto const& id:resources)
         {
@@ -251,7 +286,8 @@ struct Resources
         else container["Storage"]={{"Layers",nativeLayers},{"Path",winrt::to_string(store.LayerPath(configuration.WritableLayerId).wstring())}};
         auto options=ContainerOptions::Native(configuration.Options);
         for(auto const& [key,value]:options.items())container[key]=value;
-        NativeDocument={{"SchemaVersion",{{"Major",2},{"Minor",1}}},{"Owner",NativeOwner(item)},
+        for(auto const& [key,value]:MappingPins->Native.items())container[key]=value;
+        NativeDocument={{"SchemaVersion",{{"Major",2},{"Minor",ContainerExtras::SchemaMinor(configuration.Options.Extras)}}},{"Owner",NativeOwner(item)},
             {"ShouldTerminateOnLastHandleClosed",false},{"Container",container}};
     }
 };
@@ -347,13 +383,19 @@ inline Json Process(Json const& input,Json const& item,Native& api,bool bind)
 // security descriptors, tokens or Additional JSON are accepted as authority.
 inline Json Execute(Json const& input)
 {
-    if(!input.is_object()||input.dump().size()>65536||HcsLayers::Unsigned(input.at("Version"))!=1)throw winrt::hresult_invalid_argument();
+    if(!input.is_object()||input.dump().size()>4*1024*1024||HcsLayers::Unsigned(input.at("Version"))!=1)throw winrt::hresult_invalid_argument();
     auto action=input.at("Action").get<std::string>();auto owner=CallerSid();
+    if(action=="HcsContainerDevicePreview")
+    {
+        Fields(input,{"Version","Action","Settings"});auto settings=ContainerExtras::Parse(input.at("Settings"));
+        return {{"Version",1},{"Success",true},{"OwnerSid",owner},{"Inventory",ContainerDevices::Capture(settings)},{"NativeAcceptanceVerified",false}};
+    }
     if(action=="HcsContainerCapabilities")
     {
         Fields(input,{"Version","Action"});
         return {{"Version",1},{"Success",true},{"ProcessIsolatedWindows",true},{"TypedHostedWindowsWorkflow",true},
             {"ExplicitHcsScopes",Json::array({"Global","Scoped"})},{"RequiresOwnedWcowParent",true},{"RequiresPreparedManagedLayers",true},
+            {"HostedDeviceForwardingAdmission",{{"Provider","WCOW.VPCI.DDA"},{"Selection","ExplicitExternallyPreparedDeviceInstance"},{"Admission","ProtectedProviderAndRuntimeRecheck"},{"SharedClass",false},{"GpuMirror",false},{"NamespaceExtensions",false},{"NativeAcceptanceVerified",false}}},
             {"HostOperationVerified",false},{"ScopedHcs",HcsNamespaceApi::Instance().Capabilities()},{"ProcessControllerLifetime","ManagementProcess"},
             {"ArbitraryHostPaths",false},{"HostProcess",false},{"VirtualMachine",false}};
     }
@@ -363,7 +405,7 @@ inline Json Execute(Json const& input)
     bool create=action=="HcsContainerCreate",start=action=="HcsContainerStart",stop=action=="HcsContainerStop",
         terminate=action=="HcsContainerTerminate",remove=action=="HcsContainerDelete",recover=action=="HcsContainerRecover";
     if(list)Fields(input,{"Version","Action"});
-    else if(registering)Fields(input,{"Version","Action","ExpectedRevision","Configuration","Confirmed"});
+    else if(registering){if(input.contains("DeviceInventory"))Fields(input,{"Version","Action","ExpectedRevision","Configuration","Confirmed","DeviceInventory"});else Fields(input,{"Version","Action","ExpectedRevision","Configuration","Confirmed"});}
     else if(status||bind)Fields(input,{"Version","Action","Id","ExpectedEpoch"});
     else if(process)Fields(input,{"Version","Action","Id","ExpectedEpoch","ExpectedRevision","ExpectedControlSession","Request"});
     else if(rebind)Fields(input,{"Version","Action","Id","ExpectedEpoch","ExpectedRevision","Parent","Confirmed"});
@@ -383,12 +425,17 @@ inline Json Execute(Json const& input)
         auto configuration=HcsContainerConfiguration::Parse(input.at("Configuration"));RequireNamespace(configuration.NamespaceId);
         if(!configuration.NamespaceId.empty())HcsNamespaceApi::Instance().RequireScopedSupport();
         auto layers=store.Read();auto& item=catalog.Register(configuration,owner);
-        Resources pins(store,layers,configuration,item,false);auto nonce=catalog.Begin(item,"Register");catalog.Publish(store);
+        Resources pins(store,layers,configuration,item,false);
+        // The hosted lifecycle owns protected PnP/function/parent/guest receipts.
+        // A sharing inventory is not proof that an externally prepared PCI
+        // function is eligible for VPCI assignment.
+        if(!configuration.IsHosted())ContainerDevices::Authorize(store,item.at("Id").get<std::string>(),owner,configuration.Describe(),configuration.Options.Extras,input.contains("DeviceInventory")?std::optional<Json>(input.at("DeviceInventory")):std::nullopt);
+        auto nonce=catalog.Begin(item,"Register");catalog.Publish(store);
         HRESULT result=S_OK;
         try{References(store,layers,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));}
         catch(...){result=Mile::WinRT::ToHResultError().code();}
         catalog.Complete(item,nonce,result,"Registered");catalog.Publish(store);
-        return {{"Version",1},{"Success",SUCCEEDED(result)},{"HResult",static_cast<std::uint32_t>(result)},{"Container",item},{"Revision",catalog.Revision()}};
+        return WithForwardingLedger(Json{{"Version",1},{"Success",SUCCEEDED(result)},{"HResult",static_cast<std::uint32_t>(result)},{"Container",item},{"Revision",catalog.Revision()}},store,item);
     }
     auto& item=catalog.Find(Id(input.at("Id")),owner,Id(input.at("ExpectedEpoch")));
     if(item.at("Phase")=="Deleted")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
@@ -418,7 +465,7 @@ inline Json Execute(Json const& input)
         else if(::GetLastError()!=ERROR_FILE_NOT_FOUND)winrt::throw_last_error();
     }
     Native api;
-    if(rebind)return HostedSystems::RebindParent(store,catalog,item,input,api);
+    if(rebind)return WithForwardingLedger(HostedSystems::RebindParent(store,catalog,item,input,api),store,item);
     if(bind)
     {auto result=Process(input,item,api,true);result["Revision"]=catalog.Revision();return result;}
     if(process)
@@ -438,14 +485,14 @@ inline Json Execute(Json const& input)
         try{result=Process(input,selected,api,false);}catch(...){code=Mile::WinRT::ToHResultError().code();}
         catalog.Complete(item,nonce,code,"Running");catalog.Publish(store);
         if(FAILED(code))result={{"Version",1},{"Success",false},{"HResult",static_cast<std::uint32_t>(code)}};
-        result["Container"]=item;result["Revision"]=catalog.Revision();return result;
+        result["Container"]=item;result["Revision"]=catalog.Revision();return WithForwardingLedger(std::move(result),store,item);
     }
     if(status)
     {
         auto observed=api.Observe(item,item.at("RuntimeId")!="");
-        return {{"Version",1},{"Success",true},{"Container",item},{"Observation",observed},{"Revision",catalog.Revision()},
+        return WithForwardingLedger(Json{{"Version",1},{"Success",true},{"Container",item},{"Observation",observed},{"Revision",catalog.Revision()},
             {"RecoveryRequired",item.at("Phase")=="Pending"||item.at("Phase")=="Uncertain"||
-                (observed.is_null()&&(item.at("Phase")=="Running"||item.at("Phase")=="Created"))}};
+                (observed.is_null()&&(item.at("Phase")=="Running"||item.at("Phase")=="Created"))}},store,item);
     }
     auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));RequireNamespace(configuration.NamespaceId);
     auto phase=item.at("Phase").get<std::string>();
@@ -470,13 +517,14 @@ inline Json Execute(Json const& input)
         {
             if(!api.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
             if(configuration.IsHosted())HostedSystems::DeleteNative(store,configuration,item,api);
+            ContainerOptions::ReleaseAbsentMappings(item);
             HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
             References(store,layers,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
             Controllers().erase(item.at("Id").get<std::string>());
         }
         catch(...){code=Mile::WinRT::ToHResultError().code();}
         catalog.Complete(item,nonce,code,"Deleted");catalog.Publish(store);
-        return {{"Version",1},{"Success",SUCCEEDED(code)},{"HResult",static_cast<std::uint32_t>(code)},{"Container",item},{"Revision",catalog.Revision()}};
+        return WithForwardingLedger(Json{{"Version",1},{"Success",SUCCEEDED(code)},{"HResult",static_cast<std::uint32_t>(code)},{"Container",item},{"Revision",catalog.Revision()}},store,item);
     }
     // Establish an interrupted creation mapping before validating the network
     // lease: its native member is unknown until this exact held-handle proof.
@@ -493,7 +541,7 @@ inline Json Execute(Json const& input)
             }
         }
     }
-    Resources pins(store,layers,configuration,item,!recover);
+    Resources pins(store,layers,configuration,item,!recover,create||start,create);
     std::string operation=recover?"Recover":create?"Create":start?"Start":stop?"Stop":terminate?"Terminate":"Delete";
     // Re-creation gets a new unguessable kernel name and epoch. The old scoped
     // object must be absent before publishing or submitting its replacement.
@@ -501,6 +549,7 @@ inline Json Execute(Json const& input)
     {
         if(!api.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
         if(configuration.IsHosted()&&phase=="Stopped")HostedSystems::DeleteNative(store,configuration,item,api);
+        ContainerOptions::ReleaseAbsentMappings(item);
         HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
         item["KernelId"]=HcsNamespaceIdentity::NewKernelId();item["Epoch"]=HcsNamespaceIdentity::NewKernelId();item["RuntimeId"]="";
         // NativeOwner includes the newly published epoch.
@@ -515,17 +564,20 @@ inline Json Execute(Json const& input)
             if(configuration.Options.Network)
                 HcnNamespaceContainers::MembershipStore(store).BeforeCreate(item,configuration.Options.Network->NamespaceId);
             HcnNamespaceContainers::MembershipStore(store).BeforeSubmit(item);
+            pins.BeforeSubmit(store,configuration,item);
             auto completed=[&](Json const& identity)
             {
                 item["RuntimeId"]=Id(identity.at("RuntimeId"));
                 HcnNamespaceContainers::MembershipStore(store).CompleteCreation(item,identity);
             };
+            if(!configuration.IsHosted())pins.DeviceSelection.Verify(item.at("Id").get<std::string>(),owner,configuration.Describe(),configuration.Options.Extras);
             auto observed=configuration.IsHosted()?HostedSystems::CreateNative(store,configuration,item,pins.NativeDocument,api,false,{},completed):api.Create(item,pins.NativeDocument,completed);
             item["RuntimeId"]=Id(observed.at("RuntimeId"));
             if(observed.value("State",std::string())!="Created")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));finalPhase="Created";
         }
         else if(start||stop||terminate)
         {
+            if(start)pins.BeforeSubmit(store,configuration,item);
             if(configuration.IsHosted())(void)HostedSystems::ControlNative(store,configuration,item,api,operation);
             else (void)api.Control(item,operation);finalPhase=start?"Running":"Stopped";
             if(!start)Controllers().erase(item.at("Id").get<std::string>());
@@ -534,6 +586,7 @@ inline Json Execute(Json const& input)
         {
             if(configuration.IsHosted())HostedSystems::DeleteNative(store,configuration,item,api);
             if(!api.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"A container must disappear from its scoped HCS inventory before deletion.");
+            ContainerOptions::ReleaseAbsentMappings(item);
             HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
             References(store,layers,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));finalPhase="Deleted";
             Controllers().erase(item.at("Id").get<std::string>());
@@ -545,17 +598,28 @@ inline Json Execute(Json const& input)
             // Repair only this consumer's durable references; never replay an
             // interrupted native create/start/stop/delete operation.
             References(store,layers,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
-            if(observed.is_null())finalPhase=previousOperation=="Register"||
-                (configuration.IsHosted()&&item.at("RuntimeId")==""&&(previousOperation=="Rebind"||previousOperation=="Create"))?"Registered":"Stopped";
+            if(observed.is_null())
+            {
+                ContainerOptions::ReleaseAbsentMappings(item);
+                finalPhase=previousOperation=="Register"||
+                    (configuration.IsHosted()&&item.at("RuntimeId")==""&&(previousOperation=="Rebind"||previousOperation=="Create"))?"Registered":"Stopped";
+            }
             else
             {
                 item["RuntimeId"]=Id(observed.at("RuntimeId"));auto state=observed.value("State",std::string());
-                if(state!="Created"&&state!="Running"&&state!="Stopped")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));finalPhase=state;
+                if(state!="Created"&&state!="Running"&&state!="Stopped")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+                if(configuration.Options.Mappings.Configured())
+                {
+                    ContainerOptions::NativeMappingAuthority authority(store,item.at("OwnerSid").get<std::string>());
+                    auto restored=std::make_shared<ContainerOptions::AdmittedMappings>(configuration.Options.Mappings,authority);
+                    ContainerOptions::RetainMappings(item,std::move(restored));
+                }
+                finalPhase=state;
             }
         }
     }
     catch(...){result=Mile::WinRT::ToHResultError().code();}
     catalog.Complete(item,nonce,result,finalPhase);catalog.Publish(store);
-    return {{"Version",1},{"Success",SUCCEEDED(result)},{"HResult",static_cast<std::uint32_t>(result)},{"Container",item},{"Revision",catalog.Revision()}};
+    return WithForwardingLedger(Json{{"Version",1},{"Success",SUCCEEDED(result)},{"HResult",static_cast<std::uint32_t>(result)},{"Container",item},{"Revision",catalog.Revision()}},store,item);
 }
 }

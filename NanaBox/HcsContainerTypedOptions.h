@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcnNetworkOwnership.h"
+#include "HcsContainerRegistryDevices.h"
 #include <optional>
 #include <set>
 #include <vector>
@@ -25,6 +26,10 @@ inline std::string Guid(Json const& value)
 }
 inline std::vector<std::string> CanonicalIds(std::vector<std::string> const& values)
 {std::vector<std::string> result;for(auto const& value:values)result.push_back(Guid(value));return result;}
+}
+#include "HcsContainerMappedResources.h"
+namespace NanaBox::ContainerOptions
+{
 enum class CpuMode { Default, Count, Maximum, Weight };
 struct Processor {CpuMode Mode=CpuMode::Default;std::uint32_t Value=0;};
 struct Networking
@@ -42,10 +47,12 @@ struct HvSocket
 };
 struct Options
 {
+    MappedResources Mappings;
+    ContainerExtras::Settings Extras;
     Processor Cpu;
     std::optional<Networking> Network;
     std::optional<HvSocket> Socket;
-    bool Configured()const noexcept{return Cpu.Mode!=CpuMode::Default||Network.has_value()||Socket.has_value();}
+    bool Configured()const noexcept{return Mappings.Configured()||Extras.Configured()||Cpu.Mode!=CpuMode::Default||Network.has_value()||Socket.has_value();}
 };
 inline void DnsSuffix(std::string const& value)
 {
@@ -61,6 +68,8 @@ inline void DnsSuffix(std::string const& value)
 }
 inline void Validate(Options const& value)
 {
+    ValidateMappings(value.Mappings);
+    (void)ContainerExtras::Describe(value.Extras);
     switch(value.Cpu.Mode)
     {
         case CpuMode::Default:Require(value.Cpu.Value==0,"Default CPU mode has no value");break;
@@ -89,7 +98,15 @@ inline void Validate(Options const& value)
 }
 inline Options Parse(Json const& value)
 {
-    Keys(value,{"Processor","Networking","HvSocket"});Options result;
+    bool mapped=value.contains("MappedResources");
+    bool extended=value.contains("RegistryChanges")||value.contains("AssignedDevices")||value.contains("AdditionalDeviceNamespace");
+    if(mapped&&extended)Keys(value,{"Processor","Networking","HvSocket","MappedResources","RegistryChanges","AssignedDevices","AdditionalDeviceNamespace"});
+    else if(mapped)Keys(value,{"Processor","Networking","HvSocket","MappedResources"});
+    else if(extended)Keys(value,{"Processor","Networking","HvSocket","RegistryChanges","AssignedDevices","AdditionalDeviceNamespace"});
+    else Keys(value,{"Processor","Networking","HvSocket"});
+    Options result;
+    if(mapped)result.Mappings=ParseMappings(value.at("MappedResources"));
+    if(extended)result.Extras=ContainerExtras::Parse({{"RegistryChanges",value.at("RegistryChanges")},{"AssignedDevices",value.at("AssignedDevices")},{"AdditionalDeviceNamespace",value.at("AdditionalDeviceNamespace")}});
     auto const& cpu=value.at("Processor");Keys(cpu,{"Mode","Value"});Require(cpu.at("Mode").is_string(),"CPU mode must be text");
     auto mode=cpu.at("Mode").get<std::string>();
     if(mode=="Default")result.Cpu.Mode=CpuMode::Default;else if(mode=="Count")result.Cpu.Mode=CpuMode::Count;
@@ -122,18 +139,22 @@ inline Json Describe(Options const& value)
     Json result{{"Processor",{{"Mode",mode},{"Value",value.Cpu.Value}}},{"Networking",nullptr},{"HvSocket",nullptr}};
     if(value.Network){auto const& n=*value.Network;result["Networking"]={{"NamespaceId",Guid(n.NamespaceId)},{"EndpointIds",CanonicalIds(n.EndpointIds)},{"DnsSearchList",n.DnsSearchList},{"AllowUnqualifiedDnsQuery",n.AllowUnqualifiedDnsQuery}};}
     if(value.Socket){auto const& h=*value.Socket;result["HvSocket"]={{"AclProfile",h.Acl==SocketAcl::SystemOnly?"SystemOnly":"AdministratorsAndSystem"},{"ServiceIds",CanonicalIds(h.ServiceIds)},{"EnablePowerShellDirect",h.EnablePowerShellDirect}};}
+    if(value.Mappings.Configured())result["MappedResources"]=DescribeMappings(value.Mappings);
+    if(value.Extras.Configured()){auto extras=ContainerExtras::Describe(value.Extras);for(auto const& [key,entry]:extras.items())result[key]=entry;}
     return result;
 }
-struct Support {bool BasicQueryVerified=false,Schema21=false,ScopedApi=false;std::uint32_t Build=0,LogicalProcessors=0;};
+struct Support {bool BasicQueryVerified=false,Schema21=false,ScopedApi=false;std::uint32_t Build=0,LogicalProcessors=0;bool Schema22Verified=false,Schema23Verified=false;};
 inline void RequireSupported(Options const& value,Support const& host)
 {
-    Validate(value);if(!value.Configured())return;
-    Require(host.Build>=17763&&host.BasicQueryVerified&&host.Schema21&&host.ScopedApi,"Container options require verified HCS 2.1 and scoped native support");
+    Validate(value);ContainerExtras::RequireNativeNamespaceContract(value.Extras);if(!value.Configured())return;
+    ContainerExtras::Supported(host.Build>=17763&&host.BasicQueryVerified&&host.Schema21&&host.ScopedApi,"Unsupported: container options require verified HCS 2.1 and scoped native support");
+    ContainerExtras::Supported(ContainerExtras::SchemaMinor(value.Extras)<2||host.Schema22Verified,"Unsupported: selected device type requires advertised HCS schema 2.2");
+    ContainerExtras::Supported(value.Extras.Extensions.empty()||(host.Schema23Verified&&host.Build>=20348),"Unsupported: additional device namespace requires advertised HCS schema 2.3 and Windows build 20348 or later");
     if(value.Cpu.Mode==CpuMode::Count)Require(host.LogicalProcessors&&value.Cpu.Value<=host.LogicalProcessors,"CPU count exceeds the verified host logical processor count");
 }
 inline Json Native(Options const& value)
 {
-    Validate(value);Json result=Json::object();
+    Validate(value);Json result=ContainerExtras::Native(value.Extras);
     if(value.Cpu.Mode==CpuMode::Count)result["Processor"]={{"Count",value.Cpu.Value}};
     if(value.Cpu.Mode==CpuMode::Maximum)result["Processor"]={{"Maximum",static_cast<std::int64_t>(value.Cpu.Value)}};
     if(value.Cpu.Mode==CpuMode::Weight)result["Processor"]={{"Weight",static_cast<std::int64_t>(value.Cpu.Value)}};

@@ -13,11 +13,11 @@ $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToS
 if ($manifest.Version -ne 1 -or $manifest.Architecture.ToLowerInvariant() -cne $architecture -or @($manifest.Files).Count -gt 64) {
     throw 'The guest filesystem host package does not match this host architecture.'
 }
-$allowed = @('NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.GuestFilesystem.Session.exe','resources.pri','nanabox-plan9-winfsp.exe',
+$allowed = @('HostedDeviceProbe.exe','HostedDeviceProbe.package.json','NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.GuestFilesystem.Session.exe','resources.pri','nanabox-plan9-winfsp.exe',
     'Mile.Xaml.Styles.SunValley.xbf','RegisterGuestFilesystemMount.ps1','RegisterGuestFilesystemNamespace.ps1','InstallGuestFilesystemHost.ps1',
     'NanaBox.GuestFilesystem.NetworkProvider.dll','GuestFilesystemNamespace.package.json',
     'GuestFilesystemNamespace.md','GuestFilesystemDesktop.md','GuestFilesystemHostMaintenance.md','GuestFilesystem.md','License.md','GuestFilesystemThirdPartyNotices.md')
-$required = @('NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.GuestFilesystem.Session.exe','nanabox-plan9-winfsp.exe','resources.pri','License.md')
+$required = @('HostedDeviceProbe.exe','HostedDeviceProbe.package.json','NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.GuestFilesystem.Session.exe','nanabox-plan9-winfsp.exe','resources.pri','License.md')
 $selected = @{}
 foreach ($file in $manifest.Files) {
     $name = [string]$file.Name
@@ -93,6 +93,83 @@ if (-not (Test-Path -LiteralPath $witness)) {
 }
 Assert-ProtectedPath $witness
 if ((Get-FileHash -LiteralPath $witness -Algorithm SHA256).Hash -ine $manifestHash) { throw 'The protected host manifest failed verification.' }
+# Install the exact build-owned readonly guest tool from the verified protected
+# host package. The provider resolves this fixed path; no UI path/hash is accepted.
+$toolSource = Join-Path $destination 'HostedDeviceProbe.exe'
+$toolMetadata = Join-Path $destination 'HostedDeviceProbe.package.json'
+$tool = Get-Content -LiteralPath $toolMetadata -Raw | ConvertFrom-Json
+$toolKeys = @($tool.PSObject.Properties.Name | Sort-Object)
+if (($toolKeys -join ',') -cne 'Architecture,Executable,PackageId,Sha256,Version' -or
+    $tool.Version -ne 1 -or $tool.PackageId -cne 'NanaBox.HostedDeviceProbe.v1' -or
+    $tool.Executable -cne 'HostedDeviceProbe.exe' -or
+    $tool.Architecture -cne $(if ($architecture -eq 'arm64') { 'ARM64' } else { 'x64' }) -or
+    $tool.Sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+    (Get-FileHash -LiteralPath $toolSource -Algorithm SHA256).Hash -ine $tool.Sha256) {
+    throw 'The hosted device tool package contract or executable hash is invalid.'
+}
+$toolsRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'NanaBox\Tools'
+$probeRoot = Join-Path $toolsRoot 'HostedDeviceProbe'
+$toolDirectory = Join-Path $probeRoot $tool.Architecture
+foreach ($directory in @($toolsRoot,$probeRoot)) {
+    if (-not (Test-Path -LiteralPath $directory)) {
+        $acl=[Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)')
+        [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($directory),$acl)
+    }
+    Assert-ProtectedPath $directory
+}
+# The provider accepts read-only ancestors, but requires a private architecture
+# leaf. Existing public/read-only leaves are retained and rejected, never migrated.
+function Assert-PrivateToolPath([string]$Path, [switch]$DirectoryRoot) {
+    Assert-ProtectedPath $Path
+    $item = Get-Item -LiteralPath $Path -Force
+    $acl = Get-Acl -LiteralPath $Path
+    $privateOwners = @('S-1-5-18','S-1-5-32-544')
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $privateOwners -or
+        ($DirectoryRoot -and (-not $item.PSIsContainer -or -not $acl.AreAccessRulesProtected))) {
+        throw 'The hosted device tool must have a private SY/BA owner and protected architecture directory.'
+    }
+    foreach ($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($ace.AccessControlType -eq 'Allow' -and $ace.IdentityReference.Value -notin $privateOwners) {
+            throw 'The hosted device tool permits access outside SY/BA. Existing ACLs were retained.'
+        }
+    }
+}
+if (-not (Test-Path -LiteralPath $toolDirectory)) {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($toolDirectory),$acl)
+}
+Assert-PrivateToolPath $toolDirectory -DirectoryRoot
+# Immutable v1: an upgrade requires a new package identity after share references
+# and unknown effects have been reconciled. Never replace a retained executable.
+foreach ($component in @(
+    @{Source=$toolSource;Name='HostedDeviceProbe.exe';Hash=$tool.Sha256},
+    @{Source=$toolMetadata;Name='package.json';Hash=(Get-FileHash -LiteralPath $toolMetadata -Algorithm SHA256).Hash}
+)) {
+    $target = Join-Path $toolDirectory $component.Name
+    if (Test-Path -LiteralPath $target) {
+        Assert-PrivateToolPath $target
+        if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $component.Hash) {
+            throw 'A different hosted device tool occupies the protected v1 package. It was retained.'
+        }
+        continue
+    }
+    $inputFile = [IO.File]::OpenRead($component.Source)
+    try {
+        $outputFile = [IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try { $inputFile.CopyTo($outputFile); $outputFile.Flush($true) } finally { $outputFile.Dispose() }
+    } finally { $inputFile.Dispose() }
+    # The new file inherits private SY/BA access. Normalize only its owner to BA
+    # inside the already-private directory; existing files are never changed.
+    $fileAcl = Get-Acl -LiteralPath $target
+    $fileAcl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    Set-Acl -LiteralPath $target -AclObject $fileAcl
+    Assert-PrivateToolPath $target
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $component.Hash) {
+        throw 'The installed hosted device tool failed verification; it was retained for inspection.'
+    }
+}
 $hostImage=Join-Path $destination 'NanaBox.exe'; Assert-ProtectedPath $hostImage
 $start=[Diagnostics.ProcessStartInfo]::new(); $start.FileName=$hostImage; $start.UseShellExecute=$false; $start.CreateNoWindow=$true
 $start.WorkingDirectory=$destination; $start.ArgumentList.Add('--guest-files-install-support')

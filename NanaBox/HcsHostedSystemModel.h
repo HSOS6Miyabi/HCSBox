@@ -4,6 +4,7 @@
 #include "RuntimeControlProtocol.h"
 #include "HcsHostedSystemSelection.h"
 #include "HcsContainerCredentialGuard.h"
+#include "HostedDeviceForwardingPlan.h"
 
 namespace NanaBox::HostedSystems
 {
@@ -85,14 +86,38 @@ struct GuestNetworkMapping
 // replaced by proven guest mounts; processor/network/HvSocket/CCG stay intact.
 inline Json Document(Json const& prepared,HcsContainers::HcsContainerConfiguration const& configuration,
     ParentIdentity const& parent,MountedStorage const& mounted,std::string const& child,std::string const& epoch,
-    std::optional<GuestNetworkMapping> const& network={})
+    std::optional<GuestNetworkMapping> const& network={},std::optional<Json> const& forwarding={})
 {
+    // Namespace extensions and mirror/class sharing require their own exact
+    // guest contracts. DDA forwarding only exposes acknowledged guest instances.
+    if(!configuration.Options.Extras.Extensions.empty())
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"Hosted namespace extensions need a verified guest namespace provider.");
+    Json guestDevices=Json::array();
+    if(!configuration.Options.Extras.Devices.empty())
+    {
+        if(!forwarding)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),L"Prepare the selected devices in the owned utility VM before creating this hosted container.");
+        auto const& proof=*forwarding;
+        if(!proof.is_object()||proof.size()!=3||proof.at("Kind")!="WcowVPCIAndGuestLocationPathsAcknowledged")throw winrt::hresult_access_denied();
+        auto a=HostedDeviceForwarding::ReadProtectedAdmission(proof.at("Identity"));
+        if(a.Parent!=parent.Describe()||a.Child!=child||a.Epoch!=epoch||a.Receipt!=mounted.MountReceiptId||a.Devices.size()!=configuration.Options.Extras.Devices.size())throw winrt::hresult_access_denied();
+        for(size_t i=0;i<a.Devices.size();++i)if(a.Devices[i].Selection!=ContainerExtras::Describe(configuration.Options.Extras.Devices[i]))throw winrt::hresult_access_denied();
+        guestDevices=proof.at("AssignedDevices");if(!guestDevices.is_array()||guestDevices.empty()||guestDevices.size()>2048)throw winrt::hresult_access_denied();
+        std::set<std::string> seen;
+        for(auto const& d:guestDevices)
+        {
+            if(!d.is_object()||d.size()!=2||d.at("Type")!="DeviceInstance")throw winrt::hresult_access_denied();
+            HostedDeviceForwarding::Text(d.at("LocationPath"),4096);
+            if(!seen.emplace(VirtualPciFold(d.at("LocationPath").get<std::string>())).second)throw winrt::hresult_access_denied();
+        }
+    }
+    else if(forwarding)throw winrt::hresult_invalid_argument();
     mounted.Validate(configuration,parent,child,epoch);
     if(!prepared.is_object()||!prepared.contains("Container")||prepared.contains("VirtualMachine")||
         prepared.contains("HostedSystem")||prepared.contains("HostingSystemId"))throw winrt::hresult_invalid_argument();
     ContainerCCG::PrivateJson result(prepared);
     ContainerCCG::PrivateJson container(std::move(result.Value.at("Container")));auto layers=Json::array();
     for(auto const& layer:mounted.Layers)layers.push_back({{"Id",layer.NativeLayerId},{"Path",layer.GuestPath}});
+    if(!guestDevices.empty())container.Value["AssignedDevices"]=guestDevices;
     container.Value["Storage"]={{"Path",mounted.GuestRoot},{"Layers",layers}};
     if(configuration.Options.Network)
     {
@@ -110,7 +135,13 @@ inline Json Document(Json const& prepared,HcsContainers::HcsContainerConfigurati
     }
     else if(network)throw winrt::hresult_invalid_argument();
     result.Value.erase("Container");result.Value["HostingSystemId"]=parent.KernelId;
-    result.Value["HostedSystem"]={{"SchemaVersion",{{"Major",2},{"Minor",1}}}};
+    auto minor=ContainerExtras::SchemaMinor(configuration.Options.Extras);
+    // Both schema declarations describe the same typed container contract.
+    auto preparedMinor=HcsLayers::Unsigned(result.Value.at("SchemaVersion").at("Minor"));
+    if(HcsLayers::Unsigned(result.Value.at("SchemaVersion").at("Major"))!=2)throw winrt::hresult_invalid_argument();
+    minor=(std::max)(minor,static_cast<unsigned>(preparedMinor));
+    result.Value["SchemaVersion"]={{"Major",2},{"Minor",minor}};
+    result.Value["HostedSystem"]={{"SchemaVersion",{{"Major",2},{"Minor",minor}}}};
     result.Value["HostedSystem"]["Container"]=container.Release();
     return result.Release();
 }

@@ -257,9 +257,10 @@ inline Json CreateOwnedContainerLocked(HcsLayers::Store& store,ServiceEffects& e
     if(!priorRuntime.Value.is_null())throw std::runtime_error("Existing container runtime must exit first");
     HcsContainers::RequireNamespace(config.NamespaceId);
     if(config.IsHosted()&&item.at("Phase")=="Stopped")HostedSystems::DeleteNative(store,config,item,native);
-    auto layers=store.Read();HcsContainers::Resources pins(store,layers,config,item,true);
+    auto layers=store.Read();HcsContainers::Resources pins(store,layers,config,item,true,true,true);
     PrivateJson nativeDocument(std::move(pins.NativeDocument));
     auto state=effects.PrivateState(*c);
+    ContainerOptions::ReleaseAbsentMappings(item);
     HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
     item["KernelId"]=HcsNamespaceIdentity::NewKernelId();item["Epoch"]=HcsNamespaceIdentity::NewKernelId();item["RuntimeId"]="";
     nativeDocument.Value["Owner"]=HcsContainers::NativeOwner(item);
@@ -275,6 +276,8 @@ inline Json CreateOwnedContainerLocked(HcsLayers::Store& store,ServiceEffects& e
     {
         if(config.Options.Network)HcnNamespaceContainers::MembershipStore(store).BeforeCreate(item,config.Options.Network->NamespaceId);
         HcnNamespaceContainers::MembershipStore(store).BeforeSubmit(item);
+        pins.BeforeSubmit(store,config,item);
+        pins.DeviceSelection.Verify(item.at("Id").get<std::string>(),owner,config.Describe(),config.Options.Extras);
         auto completed=[&](Json const& identity)
         {
             item["RuntimeId"]=HcsContainers::Id(identity.at("RuntimeId"));

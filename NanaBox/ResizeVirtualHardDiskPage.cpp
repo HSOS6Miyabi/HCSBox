@@ -6,6 +6,7 @@
 #endif
 
 #include "Utils.h"
+#include "DiskDialogOperationTarget.h"
 
 #include <ShObjIdl_core.h>
 #include <Shlwapi.h>
@@ -163,34 +164,19 @@ namespace winrt::NanaBox::implementation
             ::NanaBox::GetAppLocalizedString(
                 L"ResizeVirtualHardDiskPage/SuccessContentText");
 
-        winrt::handle(Mile::CreateThread([=]()
+        auto Target = ::NanaBox::DiskDialogOperationTarget::Bind(this->m_WindowHandle);
+        auto ResizeButton = sender.as<winrt::Windows::UI::Xaml::Controls::Button>();
+        ResizeButton.IsEnabled(false);
+        auto WeakButton = winrt::make_weak(ResizeButton);
+        winrt::handle(Mile::CreateThread([Target, WeakButton, Path, Size, SuccessInstructionText, SuccessContentText]()
         {
-            HWND WaitingHandle = ::ShowOperationWaitingWindow(
-                this->m_WindowHandle);
-
             DWORD Error = ::SimpleResizeVirtualDisk(
                 Path.c_str(),
                 Size);
-
-            if (ERROR_SUCCESS == Error)
+            Target->Post([Target, WeakButton, Error, Path, SuccessInstructionText, SuccessContentText](HWND window)
             {
-                ::ShowMessageDialog(
-                    this->m_WindowHandle,
-                    SuccessInstructionText.c_str(),
-                    Mile::FormatWideString(
-                        SuccessContentText.c_str(),
-                        Path.c_str()).c_str());
-
-                ::PostMessageW(this->m_WindowHandle, WM_CLOSE, 0, 0);
-            }
-            else
-            {
-                ::ShowErrorMessageDialog(
-                    this->m_WindowHandle,
-                    winrt::hresult_error(HRESULT_FROM_WIN32(Error)));
-            }
-
-            ::SendMessageW(WaitingHandle, WM_CLOSE, 0, 0);
+                ::NanaBox::CompleteDiskDialogOperation(Target, window, Error, Path, SuccessInstructionText, SuccessContentText, WeakButton);
+            });
         }));
     }
 

@@ -312,6 +312,76 @@
               ]
             }
           ]
+        },
+        "MappedResources": {
+          "$ref": "ContainerMappedResources.schema.json"
+        },
+        "RegistryChanges": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Typed AddValues/DeleteKeys; the native parser validates exact registry value variants and key fields."
+        },
+        "AssignedDevices": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "required": [
+                  "Type",
+                  "InterfaceClassGuid"
+                ],
+                "properties": {
+                  "Type": {
+                    "const": "ClassGuid"
+                  },
+                  "InterfaceClassGuid": {
+                    "$ref": "#/$defs/selectedGuid"
+                  }
+                }
+              },
+              {
+                "additionalProperties": false,
+                "required": [
+                  "Type",
+                  "LocationPath"
+                ],
+                "properties": {
+                  "Type": {
+                    "const": "DeviceInstance"
+                  },
+                  "LocationPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                }
+              },
+              {
+                "additionalProperties": false,
+                "required": [
+                  "Type"
+                ],
+                "properties": {
+                  "Type": {
+                    "const": "GpuMirror"
+                  }
+                }
+              }
+            ]
+          },
+          "$comment": "Class GUIDs are canonicalized by the native parser and restricted to the five Microsoft classes: 916ef1cb-8426-468d-a6f7-9ae8076881b3,a11ee3c6-8421-4202-a3e7-b91ff90188e4,86e0d1e0-8089-11d0-9ce4-08003e301f73,dcde6af9-6610-4285-828f-caaf78c424cc,5b45201d-f2f2-4f3b-85bb-30ff1f953599. Runtime owner/interface/location/PDO receipts remain required."
+        },
+        "AdditionalDeviceNamespace": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Typed device_extension recipe; the native parser and protected namespace executor validate all components. Requires the dedicated 20348 contract gate."
         }
       },
       "required": [
@@ -319,7 +389,21 @@
         "Networking",
         "HvSocket"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "RegistryChanges": [
+          "AssignedDevices",
+          "AdditionalDeviceNamespace"
+        ],
+        "AssignedDevices": [
+          "RegistryChanges",
+          "AdditionalDeviceNamespace"
+        ],
+        "AdditionalDeviceNamespace": [
+          "RegistryChanges",
+          "AssignedDevices"
+        ]
+      }
     },
     "scope": {
       "oneOf": [

@@ -4,6 +4,7 @@
 #include "NativeCheckpointCoordinator.h"
 #include "NativeProductionContinuation.h"
 #include "NativeProductionSavedState.h"
+#include "NativeProductionHostRecovery.h"
 #include "FailedProductionSaveCleanup.h"
 #include "CheckpointGuestLease.h"
 #include "CheckpointStorageLocation.h"
@@ -255,7 +256,15 @@ nlohmann::json NanaBox::VirtualMachineRuntime::InspectPendingProductionSave(std:
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     auto save=m_PendingProductionState;
     if(!save||!save->Recovery||!save->Recovery->Lease||save->Recovery->Lease->Token().empty())
-        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"The original host process recovery context and guest thaw token are unavailable. Recovery cannot be reconstructed from the journal; cold boot and fabricated cancellation are refused.");
+    {
+        auto pending=CheckpointCatalogStore(m_ConfigurationFilePath).ReadOperation();
+        if(!pending.Exists)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        auto epoch=CanonicalNativeCheckpointId(expectedEpoch);
+        if(CanonicalNativeCheckpointId(pending.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>())!=epoch)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        return InspectLostHostProductionSave(pending.Value,
+            pending.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>(),revision);
+    }
     if(CanonicalNativeCheckpointId(save->SourceEpoch())!=CanonicalNativeCheckpointId(expectedEpoch))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     auto result=save->Inspect();result["Success"]=true;result["Version"]=1;result["CatalogRevision"]=revision;
@@ -276,7 +285,8 @@ nlohmann::json NanaBox::VirtualMachineRuntime::InspectPendingProductionSave(std:
 nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(std::string const& expectedEpoch,
     std::uint64_t revision,ExitCallback exited)
 {
-    (void)InspectPendingProductionSave(expectedEpoch,revision);
+    auto inspection=InspectPendingProductionSave(expectedEpoch,revision);
+    if(!inspection.value("RecoveryContextAvailable",false))return inspection;
     if(!exited)throw winrt::hresult_invalid_argument();
     auto save=m_PendingProductionState;auto context=save->Recovery;
     if(save->HasPendingOperation())return InspectPendingProductionSave(expectedEpoch,revision);

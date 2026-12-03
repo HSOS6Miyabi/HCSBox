@@ -1159,17 +1159,43 @@ namespace
     struct DiskThreadStageLog
     {
         winrt::file_handle File;
+        SRWLOCK WriteLock = SRWLOCK_INIT;
 
-        void Record(char const* stage, HRESULT status = S_OK) noexcept
+        static LRESULT CALLBACK ObserveWindow(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+            UINT_PTR id, DWORD_PTR data)
+        {
+            auto log = reinterpret_cast<DiskThreadStageLog*>(data);
+            auto dialog = id == 0x4e424443 ? "Create" : "Resize";
+            if (message == WM_CLOSE) log->Record("WM_CLOSE", S_OK, dialog);
+            if (message == WM_DESTROY) log->Record("WM_DESTROY", S_OK, dialog);
+            if (message == WM_NCDESTROY)
+            {
+                log->Record("WM_NCDESTROY", S_OK, dialog);
+                ::RemoveWindowSubclass(window, ObserveWindow, id);
+            }
+            return ::DefSubclassProc(window, message, wparam, lparam);
+        }
+
+        void Track(HWND window, bool create)
+        {
+            if (!::SetWindowSubclass(window, ObserveWindow, create ? 0x4e424443 : 0x4e424452,
+                reinterpret_cast<DWORD_PTR>(this)))
+                Record("TrackWindowFailed", HRESULT_FROM_WIN32(::GetLastError()), create ? "Create" : "Resize");
+        }
+
+        void Record(char const* stage, HRESULT status = S_OK, char const* dialog = "Create") noexcept
         {
             char text[256]{};
             auto length = ::sprintf_s(text, sizeof(text),
-                "Stage=%s ProcessId=%lu ThreadId=%lu HRESULT=0x%08lX\r\n",
-                stage, ::GetCurrentProcessId(), ::GetCurrentThreadId(), static_cast<unsigned long>(status));
+                "Dialog=%s Stage=%s ProcessId=%lu ThreadId=%lu Tick=%llu HRESULT=0x%08lX\r\n",
+                dialog, stage, ::GetCurrentProcessId(), ::GetCurrentThreadId(),
+                static_cast<unsigned long long>(::GetTickCount64()), static_cast<unsigned long>(status));
             if (length <= 0) return;
             DWORD written = 0;
+            ::AcquireSRWLockExclusive(&WriteLock);
             ::WriteFile(File.get(), text, static_cast<DWORD>(length), &written, nullptr);
             ::FlushFileBuffers(File.get());
+            ::ReleaseSRWLockExclusive(&WriteLock);
         }
 
         static std::shared_ptr<DiskThreadStageLog> Open()
@@ -1192,13 +1218,61 @@ namespace
             HKEY history = nullptr;
             if (::RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_QUERY_VALUE, &history) != ERROR_SUCCESS) return {};
             ::RegCloseKey(history);
-            auto log = std::make_shared<DiskThreadStageLog>();
-            log->File.attach(::CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+            // The dialog helpers are launched by the welcome UI thread. Keep
+            // one CREATE_NEW log for both dialogs in this test process.
+            static std::shared_ptr<DiskThreadStageLog> log;
+            if (log) return log;
+            auto fresh = std::make_shared<DiskThreadStageLog>();
+            fresh->File.attach(::CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                 CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-            if (!log->File) return {};
+            if (!fresh->File) return {};
+            log = std::move(fresh);
             return log;
         }
     };
+
+    template<typename Page>
+    void ReleaseClosedDiskPage(HWND window, Page& page,
+        std::shared_ptr<DiskThreadStageLog> const& diagnostic, char const* dialog)
+    {
+        if (diagnostic) diagnostic->Record("BeforeCloseDialog", S_OK, dialog);
+        if (::IsWindow(window)) ::SendMessageW(window, WM_CLOSE, 0, 0);
+        // A close request need not destroy its window. Retain the page and its
+        // owner thread until destruction; never terminate a live XAML island.
+        while (::IsWindow(window))
+        {
+            if (diagnostic) diagnostic->Record("CloseDidNotDestroy", HRESULT_FROM_WIN32(ERROR_BUSY), dialog);
+            MSG message{};
+            auto result = ::GetMessageW(&message, nullptr, 0, 0);
+            if (result == -1)
+            {
+                auto error = HRESULT_FROM_WIN32(::GetLastError());
+                if (diagnostic) diagnostic->Record("ClosePumpFailed", error, dialog);
+                winrt::throw_hresult(error);
+            }
+            if (result == 0)
+            {
+                if (!::IsWindow(window)) break;
+                // GetMessage consumes WM_QUIT. A live island still needs its
+                // owner; the next GetMessage blocks for a new message.
+                if (diagnostic) diagnostic->Record("QuitWhileDialogAlive", S_OK, dialog);
+                continue;
+            }
+            if (message.message == WM_SYSKEYDOWN && message.wParam == VK_F4)
+                ::SendMessageW(::GetAncestor(message.hwnd, GA_ROOT), message.message, message.wParam, message.lParam);
+            else
+            {
+                ::TranslateMessage(&message);
+                ::DispatchMessageW(&message);
+            }
+        }
+        if (diagnostic) diagnostic->Record("DialogDestroyed", S_OK, dialog);
+        // TerminateThread skips C++ local destructors. Release the page and
+        // its controls on their owner thread before that compatibility exit.
+        if (diagnostic) diagnostic->Record("BeforeReleasePage", S_OK, dialog);
+        page = nullptr;
+        if (diagnostic) diagnostic->Record("AfterReleasePage", S_OK, dialog);
+    }
 }
 
 winrt::handle ShowNewVirtualHardDiskDialog(
@@ -1228,6 +1302,8 @@ winrt::handle ShowNewVirtualHardDiskDialog(
                 return;
             }
 
+            if (diagnostic) diagnostic->Track(WindowHandle, true);
+
             using InstanceType =
                 winrt::NanaBox::NewVirtualHardDiskPage;
             using ImplementationType =
@@ -1250,7 +1326,8 @@ winrt::handle ShowNewVirtualHardDiskDialog(
             // second time uninitialization in some Windows releases, which will
             // lead to a crash.
             {
-                ::SendMessageW(WindowHandle, WM_CLOSE, 0, 0);
+                stage = "Teardown";
+                ReleaseClosedDiskPage(WindowHandle, Window, diagnostic, "Create");
                 if (diagnostic) diagnostic->Record("BeforeTerminateThread");
                 ::TerminateThread(::GetCurrentThread(), 0);
             }
@@ -1345,34 +1422,49 @@ winrt::handle ShowCompactVirtualHardDiskDialog(
 winrt::handle ShowResizeVirtualHardDiskDialog(
     _In_ HWND ParentWindowHandle)
 {
+    auto diagnostic = DiskThreadStageLog::Open();
+    if (diagnostic) diagnostic->Record("ThreadQueued", S_OK, "Resize");
     return winrt::handle(Mile::CreateThread([=]()
     {
-        winrt::check_hresult(::MileXamlThreadInitialize());
-
-        HWND WindowHandle = ::CreateXamlDialog(ParentWindowHandle);
-        if (!WindowHandle)
+        char const* stage = "ThreadStarted";
+        if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
+        try
         {
-            return;
-        }
+            stage = "BeforeInitialize";
+            if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
+            auto initialized = ::MileXamlThreadInitialize();
+            if (diagnostic) diagnostic->Record("AfterInitialize", initialized, "Resize");
+            winrt::check_hresult(initialized);
 
-        using InstanceType =
-            winrt::NanaBox::ResizeVirtualHardDiskPage;
-        using ImplementationType =
-            winrt::NanaBox::implementation::ResizeVirtualHardDiskPage;
-        InstanceType Window = winrt::make<ImplementationType>(WindowHandle);
-        ::ShowXamlDialog(
-            WindowHandle,
-            480,
-            400,
-            winrt::get_abi(Window),
-            ParentWindowHandle);
+            stage = "BeforeCreateXamlDialog";
+            if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
+            HWND WindowHandle = ::CreateXamlDialog(ParentWindowHandle);
+            auto created = WindowHandle ? S_OK : HRESULT_FROM_WIN32(::GetLastError());
+            if (diagnostic) diagnostic->Record("AfterCreateXamlDialog", created, "Resize");
+            if (!WindowHandle) return;
+            if (diagnostic) diagnostic->Track(WindowHandle, false);
 
-        // Do not call MileXamlThreadUninitialize instead, because it will cause
-        // second time uninitialization in some Windows releases, which will
-        // lead to a crash.
-        {
-            ::SendMessageW(WindowHandle, WM_CLOSE, 0, 0);
+            using InstanceType = winrt::NanaBox::ResizeVirtualHardDiskPage;
+            using ImplementationType = winrt::NanaBox::implementation::ResizeVirtualHardDiskPage;
+            stage = "BeforeMakeNewPage";
+            if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
+            InstanceType Window = winrt::make<ImplementationType>(WindowHandle);
+            if (diagnostic) diagnostic->Record("AfterMakeNewPage", S_OK, "Resize");
+            stage = "BeforeShowXamlDialog";
+            if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
+            auto shown = ::ShowXamlDialog(WindowHandle, 480, 400, winrt::get_abi(Window), ParentWindowHandle);
+            if (diagnostic) diagnostic->Record("AfterShowXamlDialog", shown < 0 ? E_FAIL : S_OK, "Resize");
+
+            stage = "Teardown";
+            ReleaseClosedDiskPage(WindowHandle, Window, diagnostic, "Resize");
+            // Preserve the old-Windows double-uninitialization workaround.
+            if (diagnostic) diagnostic->Record("BeforeTerminateThread", S_OK, "Resize");
             ::TerminateThread(::GetCurrentThread(), 0);
+        }
+        catch (...)
+        {
+            if (diagnostic) diagnostic->Record(stage, winrt::to_hresult(), "Resize");
+            throw;
         }
     }));
 }

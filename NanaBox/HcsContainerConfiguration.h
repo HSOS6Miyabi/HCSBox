@@ -58,6 +58,7 @@ struct HcsContainerConfiguration
             result.NamespaceId=HcsContainerScopes::Read(value);
             if(value.contains("Options"))result.Options=ContainerOptions::Parse(value.at("Options"));
         }
+        if(result.IsHosted()&&result.Options.Mappings.Configured())throw winrt::hresult_invalid_argument(L"Hosted mapped resources require a real guest mapping authority.");
         auto const& layers=storage.at("LayerIds");
         if(!layers.is_array()||layers.empty()||layers.size()>128)throw winrt::hresult_invalid_argument();
         std::set<std::string> unique{result.IsHosted()?result.SandboxId:result.WritableLayerId};

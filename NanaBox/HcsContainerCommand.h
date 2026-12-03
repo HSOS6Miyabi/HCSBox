@@ -24,9 +24,9 @@ inline int RunHcsContainerCommand(std::wstring const& requestPath,std::wstring c
             OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         if(source.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();paths.ValidateFile(source.get());
         LARGE_INTEGER size{};winrt::check_bool(::GetFileSizeEx(source.get(),&size));
-        if(size.QuadPart<0||size.QuadPart>65536)throw winrt::hresult_invalid_argument();
+        if(size.QuadPart<0||size.QuadPart>4*1024*1024)throw winrt::hresult_invalid_argument();
         auto request=Json::parse(HeadlessGuestQuery::Read(source.get()),[](int depth,Json::parse_event_t,Json&)
-        {if(depth>16)throw winrt::hresult_invalid_argument();return true;});
+        {if(depth>64)throw winrt::hresult_invalid_argument();return true;});
         report.attach(::CreateFileW(output.c_str(),GENERIC_WRITE|READ_CONTROL|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,
             nullptr,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         if(report.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();paths.ValidateFile(report.get());validated=true;

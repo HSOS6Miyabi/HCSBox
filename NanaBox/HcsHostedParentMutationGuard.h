@@ -2,6 +2,7 @@
 #pragma once
 #include "HcsHostedSystemDependencies.h"
 #include "HcsHostedSystemMutationGate.h"
+#include "HostedDeviceToolQuiescence.h"
 namespace NanaBox::HostedSystems
 {
 // Final worker authority: resolve only protected creation/dependency records,
@@ -34,6 +35,19 @@ public:
         for(auto const& entry:std::filesystem::directory_iterator(store.RootPath()))
         {
             auto name=winrt::to_string(entry.path().filename().wstring());
+            if(name=="wcow-tool-packages.json"||name=="wcow-device-reservations.json")
+            {
+                auto packages=Json::parse(RuntimeStorage::ReadProtectedText(entry.path(),4*1024*1024));
+                if(packages.at("Version")!=1||!packages.at("Rows").is_array()||packages.at("Rows").size()>4096)
+                    throw winrt::hresult_access_denied();
+                for(auto const& tool:packages.at("Rows"))match(tool.at("Identity").at("Parent"));
+            }
+            if(name.rfind("wcow-tool.",0)==0&&entry.path().extension()==L".json")
+            {
+                auto tool=Json::parse(RuntimeStorage::ReadProtectedText(entry.path(),1024*1024));
+                if(tool.at("Version")!=1)throw winrt::hresult_access_denied();
+                match(tool.at("Identity").at("Parent"));
+            }
             if(name.rfind("wcow-parent.",0)!=0||name.size()<5||name.substr(name.size()-5)!=".json")continue;
             if(++count>4096)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TOO_MANY_NAMES));
             auto record=Json::parse(RuntimeStorage::ReadProtectedText(entry.path(),4*1024*1024));
@@ -52,6 +66,7 @@ public:
         {
             Gate=std::make_unique<MutationGate>(*managed.begin());
             dependencies.RequireParentQuiescent(*managed.begin());
+            HostedDeviceToolShare::RequireQuiescent(store,*managed.begin());
         }
     }
     ParentMutationGuard(ParentMutationGuard const&)=delete;

@@ -14,6 +14,8 @@ struct View
     std::vector<ContainerRow> Containers;std::vector<NamespaceChoice> Networks;
     std::vector<std::pair<std::string,std::string>> ComputeNamespaces;
     std::vector<WritableChoice> WritableLayers;
+    Json PipeExports=Json::array();std::uint64_t PipeExportRevision=0;
+    std::vector<ContainerDevices::Choice> Devices;std::string DeviceInventoryStatus;
 };
 inline bool ProcessConfiguration(Json const& configuration)
 {
@@ -36,6 +38,9 @@ inline View ReadView()
     ProtectedMachineMutex networkLock(L"Global\\NanaBox.HostNetwork.Mutation.v1");HcsLayers::Store store;
     auto owner=HcsContainers::CallerSid();auto catalog=HcsContainers::Catalog::Read(store);View view;view.Revision=catalog.Revision();
     try{view.Host=NativeSupport();}catch(...){}
+    auto pipeExports=ReadPipeExports(store);view.PipeExportRevision=Unsigned(pipeExports.at("Revision"),UINT64_MAX);
+    for(auto const& row:pipeExports.at("Exports"))if(row.at("OwnerSid")==owner)view.PipeExports.push_back(row);
+    try{view.Devices=ContainerDevices::ReadChoices();view.DeviceInventoryStatus=view.Devices.empty()?"No started local interfaces with usable driver observations are available.":"Only Microsoft-documented present interface classes are selectable. Drivers remain device-dependent; HCS creation determines native acceptance.";}catch(...){view.DeviceInventoryStatus="Device inventory unavailable; refresh before selecting host devices.";}
     auto visible=catalog.Visible(owner);
     for(auto const& item:visible.at("Containers"))
     {
@@ -73,7 +78,7 @@ inline View ReadView()
     catch(...){view.Networks.clear();view.HcnInventoryVerified=false;}
     return view;
 }
-inline void Configure(Selection const& selected,Options const& options)
+inline void Configure(Selection const& selected,Options const& options,std::optional<Json> const& expectedDevices={})
 {
     Validate(options);ProtectedMachineMutex networkLock(L"Global\\NanaBox.HostNetwork.Mutation.v1");HcsLayers::Store store;
     auto owner=HcsContainers::CallerSid();auto catalog=HcsContainers::Catalog::Read(store);catalog.RequireRevision(selected.Revision);
@@ -83,9 +88,11 @@ inline void Configure(Selection const& selected,Options const& options)
     RequireCredentialConsumerReleased(store,selected.Id);
     HcsContainers::Native native;ContainerCCG::PrivateJson observed(native.Observe(item,item.at("RuntimeId")!=""));
     Require(observed.Value.is_null(),"The old native runtime must disappear before changing options");
+    ReleaseAbsentMappings(item);
     ::NanaBox::HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
     auto config=HcsContainers::HcsContainerConfiguration::Parse(item.at("Configuration"));config.Options=options;
     auto layers=store.Read();HcsContainers::Resources pins(store,layers,config,item,false);
+    ContainerDevices::Authorize(store,selected.Id,owner,config.Describe(),config.Options.Extras,expectedDevices);
     // Publish the new desired config before acquiring/replacing endpoint leases.
     // Any failure is recovered by the existing non-replaying Recover operation.
     item["Configuration"]=config.Describe();auto nonce=catalog.Begin(item,"Configure");catalog.Publish(store);HRESULT result=S_OK;
@@ -101,7 +108,9 @@ inline void Register(View const& selected,std::string const& computeNamespace,st
     Require(std::any_of(selected.ComputeNamespaces.begin(),selected.ComputeNamespaces.end(),[&](auto const& row){return row.first==computeNamespace;}),"Select a registered compute namespace");
     HcsContainers::HcsContainerConfiguration config;config.NamespaceId=computeNamespace;config.WritableLayerId=writableLayer;config.LayerIds=writable->Parents;config.MemoryMB=memoryMB;config.Options=options;
     Require(ProcessConfiguration(config.Describe()),"This manager registers process-isolated containers only");
-    auto result=HcsContainers::Execute({{"Version",1},{"Action","HcsContainerRegister"},{"ExpectedRevision",selected.Revision},{"Configuration",config.Describe()},{"Confirmed",true}});
+    Json request{{"Version",1},{"Action","HcsContainerRegister"},{"ExpectedRevision",selected.Revision},{"Configuration",config.Describe()},{"Confirmed",true}};
+    if(ContainerDevices::Requested(options.Extras))request["DeviceInventory"]=ContainerDevices::Capture(options.Extras,ContainerDevices::SnapshotOperations(selected.Devices));
+    auto result=HcsContainers::Execute(request);
     Require(result.value("Success",false),"Container registration did not complete");
 }
 enum class Lifecycle { Create, Start, Stop, Terminate, Delete, Recover };

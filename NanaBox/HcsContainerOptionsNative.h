@@ -92,10 +92,14 @@ inline Support NativeSupport()
     {
         auto const& properties=value.at("Properties");Require(properties.is_array()&&properties.size()==1,"Invalid basic properties");
         auto const& versions=properties.at(0).at("SupportedSchemaVersions");Require(versions.is_array()&&versions.size()<=32,"Invalid schema versions");
-        for(auto const& v:versions)if(Unsigned(v.at("Major"),UINT32_MAX)==2&&Unsigned(v.at("Minor"),UINT32_MAX)>=1)result.Schema21=true;
+        for(auto const& v:versions)if(Unsigned(v.at("Major"),UINT32_MAX)==2)
+        {auto minor=Unsigned(v.at("Minor"),UINT32_MAX);result.Schema21=result.Schema21||minor>=1;result.Schema22Verified=result.Schema22Verified||minor>=2;result.Schema23Verified=result.Schema23Verified||minor>=3;}
+        // This is syntax evidence only. Present-device/driver identity and
+        // explicit owner selection are checked by ContainerDevices::Prepared;
+        // actual HCS Create terminal success proves native acceptance.
         result.BasicQueryVerified=true;
     }
-    catch(...){result.BasicQueryVerified=false;result.Schema21=false;}
+    catch(...){result.BasicQueryVerified=false;result.Schema21=false;result.Schema22Verified=false;result.Schema23Verified=false;}
     return result;
 }
 // Hold the global host-network lock before the container/layer catalog lock.

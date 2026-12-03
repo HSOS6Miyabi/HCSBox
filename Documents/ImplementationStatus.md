@@ -57,12 +57,41 @@ two changed production inputs matched their recorded hashes. Executable SHA256:
 `4C93F8E1151354870999ED754EEDCA3BEADE17669FE1EFDCAC13592BAE19BCD3`.
 Actual WGC screenshots verified current-leaf selection, the complete confirmation
 and Cancel returning to an idle/enabled manager, without native checkpoint calls.
-The preceding manager/refresh/scroll captures belong to Native208; they are not
-mislabelled as six captures from one build. The single-selection container was
+The preceding manager/refresh/scroll captures belong to Native208. Its recorded
+Refresh failure means they do not prove a successful full sequence; Native209
+only verified the separate after-scroll selection/confirmation/Cancel segment.
+A complete single-run mock sequence and real backend operations remain pending.
+The single-selection container was
 visibly highlighted and selected even though its SelectedNodes diagnostic vector
 reported zero. Native209 also adds bounded test-only secondary-thread stage logs
 for the still-unexplained CI welcome-dialog exception; that exception is not
 claimed fixed by local dialog success.
+
+Native213 compiled and packaged successfully: all 21 package entries and 38
+production application input pins matched. Executable SHA256 is
+`1312AE959F4DA5CC1F175E017E9AF7168402D7516A5ED17B8016F8268C4F2C62`.
+Three headers subsequently received whitespace-only cleanup; all nonblank source
+lines were retained. The current tree differs from the Native213 snapshot hashes
+for those three inputs only; the other 35 production input pins still match. The
+external receipts are `Native213-configuration-whitespace-normalized.json` and
+`Native213-extra-EOF-normalized.json`. Native214 is expected to compile the
+normalized source.
+This build integrates combined container mappings, registry/device options,
+existing caller-owned pipe enrollment, lost-host save recovery fences, and the
+Hosted explicit-device forwarding/tool-share lifecycle. The packaged x64 device
+probe and its five-field metadata were verified. Separate x64 and ARM64 probe
+builds also passed; this is not native device-assignment acceptance.
+
+Unknown device-add, device-remove or guest-probe outcomes retain pending journals
+and references rather than replaying the operation. The forwarding plan's fake
+effects seam passed, while real helper-process and hardware acceptance remain
+pending. Disk dialogs now release their pages on the owning thread and isolate
+background completion by window-lifetime tokens. Full UI and native checkpoint
+acceptance remain separate requirements; the later terminal-quit hardening is
+not part of the Native213 package.
+The attempted complete checkpoint UI flow failed at CurrentLeaf registration
+with `0x80070001` before reaching the backend; the mock sequence was stopped.
+This is an observed UI failure, not evidence of a backend checkpoint call.
 
 ## Integration after Native197
 

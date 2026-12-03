@@ -6,6 +6,7 @@
 #endif
 
 #include "Utils.h"
+#include "DiskDialogOperationTarget.h"
 
 #include <ShObjIdl_core.h>
 #include <Shlwapi.h>
@@ -162,7 +163,10 @@ namespace winrt::NanaBox::implementation
             ::NanaBox::GetAppLocalizedString(
                 L"NewVirtualHardDiskPage/SuccessContentText");
 
-        winrt::handle(Mile::CreateThread([=]()
+        // The dialog may close while the disk operation completes. The worker
+        // must not retain or dereference a XAML page from another thread.
+        auto Target = ::NanaBox::DiskDialogOperationTarget::Bind(this->m_WindowHandle);
+        winrt::handle(Mile::CreateThread([Target, Path, Size, SuccessInstructionText, SuccessContentText]()
         {
             HANDLE DiskHandle = INVALID_HANDLE_VALUE;
 
@@ -170,25 +174,11 @@ namespace winrt::NanaBox::implementation
                 Path.c_str(),
                 Size,
                 &DiskHandle);
-            if (ERROR_SUCCESS == Error)
+            if (ERROR_SUCCESS == Error) ::CloseHandle(DiskHandle);
+            Target->Post([Target, Error, Path, SuccessInstructionText, SuccessContentText](HWND window)
             {
-                ::CloseHandle(DiskHandle);
-
-                ::ShowMessageDialog(
-                    this->m_WindowHandle,
-                    SuccessInstructionText.c_str(),
-                    Mile::FormatWideString(
-                        SuccessContentText.c_str(),
-                        Path.c_str()).c_str());
-
-                ::PostMessageW(this->m_WindowHandle, WM_CLOSE, 0, 0);
-            }
-            else
-            {
-                ::ShowErrorMessageDialog(
-                    this->m_WindowHandle,
-                    winrt::hresult_error(HRESULT_FROM_WIN32(Error)));
-            }
+                ::NanaBox::CompleteDiskDialogOperation(Target, window, Error, Path, SuccessInstructionText, SuccessContentText);
+            });
         }));
     }
 

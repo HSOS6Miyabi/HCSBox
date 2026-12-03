@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #include "pch.h"
 #include "CheckpointArtifactRegistry.h"
+#include "CheckpointCatalog.h"
 #include "CheckpointArtifactFile.h"
 #include "CheckpointArtifactIdentity.h"
 #include "CheckpointArtifactCensus.h"
@@ -332,6 +333,12 @@ void NanaBox::CheckpointArtifactRegistry::ReleaseStoppedReferences(std::string c
     {
         if(entry->at("Role")=="Runtime")
         {
+            // Source absence cannot settle an accepted save whose original
+            // operation handle died with its host. Preserve the exact existing
+            // lease (RAM and every volume) while its protected journal remains.
+            auto pending=CheckpointCatalogStore(winrt::to_hstring(entry->at("Configuration").get<std::string>()).c_str()).ReadOperation();
+            if(pending.Exists&&pending.Value.at("Payload").value("ContinuationCapture",false))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The original production continuation journal remains unresolved. Source absence cannot authorize releasing RAM or disk references.");
             auto target=HcsNamespaceReferenceTarget::Parse(*entry); HcsSystem system;auto status=HcsNamespaceApi::Instance().Open(target.NamespaceId,target.KernelId,system.put());
             if(status!=HCS_E_SYSTEM_NOT_FOUND)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The stopped HCS identity has not been proved absent.");
         }

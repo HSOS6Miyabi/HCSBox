@@ -51,6 +51,7 @@ if ($WinFspSdkDirectory) { $frontendArguments.WinFspSdkDirectory = $WinFspSdkDir
 if (-not (Test-Path -LiteralPath (Join-Path $OutputDirectory 'nanabox-plan9-winfsp.exe') -PathType Leaf)) {
     throw 'The frontend builder did not produce the required executable.'
 }
+& (Join-Path $PSScriptRoot 'BuildHostedDeviceProbe.ps1') -Architecture $Architecture -OutputDirectory $OutputDirectory -MSBuildPath $MSBuildPath
 Copy-Item -LiteralPath (Join-Path $binaries 'NanaBox.exe') -Destination $OutputDirectory
 Copy-Item -LiteralPath (Join-Path $binaries 'NanaBox.DesktopHost.exe') -Destination $OutputDirectory
 Copy-Item -LiteralPath (Join-Path $binaries 'NanaBox.pri') -Destination (Join-Path $OutputDirectory 'resources.pri')
@@ -83,7 +84,7 @@ foreach ($dependency in $projectMetadata.SelectNodes("//*[local-name()='PackageR
 }
 # Relative names and content hashes only. Never package runtime catalogs,
 # credentials, guest configurations, logs or developer installation paths.
-$allowed = @('NanaBox.exe','NanaBox.DesktopHost.exe','resources.pri','nanabox-plan9-winfsp.exe','NanaBox.GuestFilesystem.Session.exe',
+$allowed = @('HostedDeviceProbe.exe','HostedDeviceProbe.package.json','NanaBox.exe','NanaBox.DesktopHost.exe','resources.pri','nanabox-plan9-winfsp.exe','NanaBox.GuestFilesystem.Session.exe',
     'Mile.Xaml.Styles.SunValley.xbf','RegisterGuestFilesystemMount.ps1','RegisterGuestFilesystemNamespace.ps1','InstallGuestFilesystemHost.ps1',
     'GuestFilesystemNamespace.md','GuestFilesystemDesktop.md','GuestFilesystemHostMaintenance.md','GuestFilesystem.md','License.md','GuestFilesystemThirdPartyNotices.md')
 $allowed += @($projectMetadata.SelectNodes("//*[local-name()='PackageReference']") | ForEach-Object {

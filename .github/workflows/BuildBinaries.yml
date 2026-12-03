@@ -123,6 +123,10 @@ jobs:
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HcsContainerTypedOptions.Tests.ps1
+    - name: Test combined container mappings and registry device options
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\ContainerTypedOptionsComposition.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ContainerTypedOptionsComposition')
     - name: Test HCN namespace container settings fixture
       shell: pwsh
       timeout-minutes: 3

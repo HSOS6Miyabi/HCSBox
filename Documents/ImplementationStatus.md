@@ -98,10 +98,41 @@ Native216 produced a linked x64 application executable from its captured
 `BAC822799B95491A12DCE994DF645A6252299D012E42F93ABD38AC73B30FA4AE`), but the
 full build/package failed during OCI license collection because the `cel.dev/expr
 v0.16.2` archive checksum was absent from the committed `OciLayerImport/go.sum`.
-No complete package was produced. OCI collector/checksum and related source fixes
-were made after that snapshot; Native216 is not a build witness for the current
-tree. The full OCI package and current integrated source still need a successful
-build.
+No complete package was produced. This is historical Native216 failure evidence,
+not a current release gate: the user subsequently canceled all license-check and
+download gates, and the license-check path was removed from main. Existing license
+notices remain. Native216 is not a build witness for the current tree.
+
+## Current Native217–219 evidence
+
+Native217 completed with all 21 package manifest entries validated. Its focused
+checkpoint UI sequence passed CurrentLeaf registration, then `uniqueStoppedCreate`
+returned `E_INVALIDARG`; this remains a failed scenario, not complete checkpoint
+acceptance. Root located the cause in `freshVirtualMachineRuntime`: its constructor
+did not load `m_Configuration`, leaving `ParentMutationGuard` with an empty name.
+The main-tree fix loads the configuration at fresh generation 0. Native219 R2 is
+the pending verification for that fix; do not attribute it to Native217.
+
+The `root_path` compatibility change is not the cause of this failure. QA observed
+ordinary paths working and the extended-path case reporting `DriveType=1`. Do not
+describe the defect as ordinary-path `GetAbsolutePath` behavior.
+
+Native218 linked, but packaging stopped when Windows PowerShell 5.1 did not support
+the builder's `Get-FileHash` usage; no complete package was produced. License
+collection/download is no longer a gate, as noted above.
+
+Commit `32ede22`'s Plan9 JSON string CI failure was fixed. Subsequent reported
+coverage includes resource validation (1192 keys / 728 bindings), welcome-page
+checks (64), post-About-removal checks (40), and typed MSVC coverage (58). Commit
+`1ac040d` was pushed with nine Opaque integration files. These CI/fixture results
+and the source integration do not replace native package or live workload evidence.
+
+The first Native219 run was canceled by root's critical patch before a natural
+terminal result. Native219 R2 did not verify the fix: a mid-run build-gate script
+change invalidated its fingerprint, while the prior input timestamps could not
+establish that the intended source revision was rebuilt. Native220 is planned to
+freshen the frozen source inputs before building; no Native220 result is recorded
+here.
 
 ## Integration after Native197
 

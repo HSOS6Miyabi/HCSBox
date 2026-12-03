@@ -37,6 +37,7 @@ if (-not $MSBuildPath) {
 }
 if (-not $MSBuildPath -or -not (Test-Path -LiteralPath $MSBuildPath -PathType Leaf)) { throw 'MSBuild was not found.' }
 $project = Join-Path $repository 'NanaBox\NanaBox.vcxproj'
+& (Join-Path $PSScriptRoot 'SyncNativeBuildInputs.ps1') -Architecture $Architecture
 $ociBuildArguments = @()
 if ($SkipOciHelper) { $ociBuildArguments += '/p:NanaBoxBuildOCIHelper=false' }
 & $MSBuildPath $project @ociBuildArguments /restore /t:Build /m:1 /nr:false /p:MultiProcessorCompilation=false /p:Configuration=Release "/p:Platform=$Architecture" /p:PreferredToolArchitecture=x64 /nologo /v:minimal

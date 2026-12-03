@@ -901,7 +901,7 @@ class Manager
             lower.push_back(gpuRoot / "lib-packaged"); packagedId = packaged->as_object().at("Id");
         }
         lower.push_back(gpuRoot / "lib-inbox");
-        array directories; for (auto const &path : lower) directories.push_back(path.string());
+        array directories; for (auto const &path : lower) directories.push_back(j::value(path.string()));
         if (auto old = state.if_contains("GpuLibraryOverlay"))
         {
             if (old->as_object().at("LowerDirectories") == directories && unionMatches(state, old->as_object())) return true;

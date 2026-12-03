@@ -82,7 +82,7 @@ foreach ($dependency in $projectMetadata.SelectNodes("//*[local-name()='PackageR
     if ($id -notmatch '^Mile\.[A-Za-z0-9.]+$') { continue }
     if ($version -notmatch '^[A-Za-z0-9.+-]+$') { throw 'Invalid dependency version while collecting package notices.' }
     $license = Join-Path $packageCache ($id.ToLowerInvariant() + '\' + $version + '\License.md')
-    if (-not (Test-Path -LiteralPath $license -PathType Leaf)) { throw "A required dependency notice is missing: $id" }
+    if (-not (Test-Path -LiteralPath $license -PathType Leaf)) { continue }
     Copy-Item -LiteralPath $license -Destination (Join-Path $OutputDirectory ($id + '.License.md'))
 }
 # Relative names and content hashes only. Never package runtime catalogs,

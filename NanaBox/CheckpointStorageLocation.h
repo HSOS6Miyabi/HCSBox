@@ -105,7 +105,7 @@ namespace NanaBox
                 !((location[0]>=L'A'&&location[0]<=L'Z')||(location[0]>=L'a'&&location[0]<=L'z'))||
                 location[1]!=L':'||(location[2]!=L'\\'&&location[2]!=L'/')||location.find(L':',2)!=std::wstring::npos)
                 throw winrt::hresult_invalid_argument(L"Choose an absolute folder on a local fixed volume for checkpoint storage.");
-            auto root=std::filesystem::path(::GetAbsolutePath(location));auto volume=root.root_path().wstring();
+            auto root=std::filesystem::path(::GetAbsolutePath(location));auto volume=HcsLayers::VmStorageFilesystemRoot(root.wstring());
             if(::GetDriveTypeW(volume.c_str())!=DRIVE_FIXED)throw winrt::hresult_invalid_argument(L"Checkpoint bulk storage requires a local fixed volume.");
             PinAncestors(root);auto base=root/L"NanaBox.Checkpoints";ProtectedDirectory(base);
             auto key=RuntimeControlPipe(::GetAbsolutePath(configuration));key=key.substr(key.find_last_of(L'.')+1);

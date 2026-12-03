@@ -6,6 +6,11 @@ namespace NanaBox::SettingsText
 {
     struct Entry { std::wstring_view Key; wchar_t const* English; wchar_t const* Chinese; };
     inline constexpr Entry Strings[] = {
+        {L"GpuLiveShareSource.Header", L"Linux GPU library source", L"Linux GPU \u5e93\u6765\u6e90"},
+        {L"GpuLiveShareAuto.Content", L"Automatic", L"\u81ea\u52a8"},
+        {L"GpuLiveShareInstalled.Content", L"Installed WSL", L"\u5df2\u5b89\u88c5\u7684 WSL"},
+        {L"GpuLiveShareInbox.Content", L"Windows inbox WSL", L"Windows \u5185\u7f6e WSL"},
+        {L"GpuLiveShareNote.Text", L"Selects the read-only Linux GPU bridge library share when host driver sharing is enabled. Automatic prefers a complete trusted installed WSL runtime, then Windows inbox WSL. Explicit selections fail if unavailable. Save and use Reload to apply to a running VM. This does not enable file exchange.", L"\u542f\u7528\u5bbf\u4e3b\u9a71\u52a8\u5171\u4eab\u65f6\uff0c\u9009\u62e9\u53ea\u8bfb\u7684 Linux GPU \u6865\u63a5\u5e93\u5171\u4eab\u3002\u81ea\u52a8\u6a21\u5f0f\u4f18\u5148\u9009\u62e9\u5b8c\u6574\u4e14\u53ef\u4fe1\u7684\u5df2\u5b89\u88c5 WSL \u8fd0\u884c\u65f6\uff0c\u5176\u6b21\u4f7f\u7528 Windows \u5185\u7f6e WSL\u3002\u663e\u5f0f\u9009\u62e9\u4e0d\u53ef\u7528\u65f6\u4f1a\u62a5\u9519\u3002\u4fdd\u5b58\u540e\u4f7f\u7528\u201c\u91cd\u65b0\u52a0\u8f7d\u201d\u5e94\u7528\u5230\u6b63\u5728\u8fd0\u884c\u7684\u865a\u62df\u673a\u3002\u6b64\u8bbe\u7f6e\u4e0d\u4f1a\u542f\u7528\u6587\u4ef6\u4ea4\u6362\u3002"},
         {L"CloneReview", L"Review clone plan", L"查看克隆计划"},
         {L"CloneContinue", L"Continue this clone", L"继续此克隆"},
         {L"CloneCreate", L"Create stopped clone", L"创建关闭状态的克隆"},

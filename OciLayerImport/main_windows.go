@@ -44,6 +44,9 @@ type request struct {
     ReceiptIdentity string
     Root directory
     Parents []directory
+    OpaqueWorkspace directory
+    OpaqueLeaseHandle uint64
+    OpaqueLeaseIdentity string
 }
 type receipt struct {
     Version uint32
@@ -97,7 +100,7 @@ func archiveReader(source *os.File) (io.Reader,io.Closer,error) {
 }
 // This pass writes nothing. The official base writer uses the canonical
 // UtilityVM/Files directory TAR entry to decide whether to postprocess UVM.
-func inspectArchive(source *os.File, base bool) (bool,error) {
+func inspectArchive(source *os.File, base bool, allowOpaque ...bool) (bool,error) {
     reader,closer,err := archiveReader(source); if err != nil { return false,err }
     if closer != nil { defer closer.Close() }
     input := tar.NewReader(reader); hasFiles,hasUVMData,hasUVMRoot := false,false,false; var total int64
@@ -109,8 +112,8 @@ func inspectArchive(source *os.File, base bool) (bool,error) {
         name := path.Clean(original)
         // hcsshim v0.13.0 treats every .wh. member as a single-path
         // tombstone. It cannot represent OCI opaque-directory semantics;
-        // reject before privileges/import rather than silently retain children.
-        if strings.EqualFold(path.Base(name),ociwclayer.WhiteoutPrefix+".wh..opq") {
+        // callers without a protected leased adapter must reject the marker.
+        if strings.EqualFold(path.Base(name),ociwclayer.WhiteoutPrefix+".wh..opq") && (len(allowOpaque)==0||!allowOpaque[0]) {
             return false,windows.ERROR_NOT_SUPPORTED
         }
         if strings.EqualFold(name,"UtilityVM") {
@@ -168,11 +171,12 @@ type importerEffects struct {
     ImportLayer func(context.Context,io.Reader,string,[]string) (int64,error)
     TemplateIdentity func(string) (string,error)
     TemplateEvidence func(string) (string,uint64,string,error)
+    PrepareOpaque func(request,*os.File) (*os.File,error)
 }
 func nativeImporterEffects() importerEffects {
     return importerEffects{VerifyDirectory:verifyDirectory,SourceIdentity:identity,
         EnablePrivileges:func()error{return winio.EnableProcessPrivileges([]string{winio.SeBackupPrivilege,winio.SeRestorePrivilege})},
-        ImportLayer:ociwclayer.ImportLayerFromTar,TemplateIdentity:utilityVMTemplate,TemplateEvidence:utilityVMTemplateEvidence}
+        ImportLayer:ociwclayer.ImportLayerFromTar,TemplateIdentity:utilityVMTemplate,TemplateEvidence:utilityVMTemplateEvidence,PrepareOpaque:prepareOpaqueArchive}
 }
 // Effects are injected by code, never by a request/environment switch. This is
 // the actual production workflow seam for tests without privilege or HCS calls.
@@ -188,9 +192,19 @@ func execute(req request, result *receipt, effects importerEffects) error {
     if len(expected)!=64||req.SourceDigest!="sha256:"+expected{return errors.New("invalid source digest")}
     digest:=sha256.New();if _,err=io.Copy(digest,source);err!=nil{return err}
     if hex.EncodeToString(digest.Sum(nil))!=expected{return errors.New("source digest mismatch")}
-    result.UtilityVMRequested,err=inspectArchive(source,len(req.Parents)==0);if err!=nil{return err}
+    opaque,err:=containsOpaqueArchive(source);if err!=nil{return err}
+    result.UtilityVMRequested,err=inspectArchive(source,len(req.Parents)==0,req.OpaqueWorkspace.Handle!=0);if err!=nil{return err}
     if err=effects.EnablePrivileges();err!=nil{return err}
-    reader,closer,err:=archiveReader(source);if err!=nil{return err};if closer!=nil{defer closer.Close()}
+    var reader io.Reader
+    if opaque {
+        if effects.PrepareOpaque==nil{return windows.ERROR_NOT_SUPPORTED}
+        result.EffectsSubmitted=true // Native parent export is an effect too.
+        expanded,err:=effects.PrepareOpaque(req,source);if err!=nil{return err};defer expanded.Close()
+        reader=expanded
+    } else {
+        input,closer,err:=archiveReader(source);if err!=nil{return err};if closer!=nil{defer closer.Close()}
+        reader=input
+    }
     result.EffectsSubmitted=true
     // This public Microsoft pipeline restores backup-stream security/links and
     // closes the base writer with ProcessBaseLayer followed by the required
@@ -215,6 +229,7 @@ func run() int {
     if req.SourceHandle==raw||req.ReceiptHandle==raw||req.Root.Handle==raw{return 2}
     for _,parent:=range req.Parents{if parent.Handle==raw{return 2}}
     if err=validateRequestCapabilities(req);err!=nil{return 2}
+    if err=validateOpaqueCapabilities(req,raw);err!=nil{return 2}
     output:=os.NewFile(uintptr(req.ReceiptHandle),"owned-receipt");if output==nil{return 2};defer output.Close()
     observed,err:=identity(windows.Handle(req.ReceiptHandle));if err!=nil||observed!=req.ReceiptIdentity{return 2}
     result:=receipt{Version:2,LibraryVersion:linkedLibraryVersion(),OperationId:req.OperationId,LayerId:req.LayerId,DirectoryIdentity:req.Root.Identity,SourceIdentity:req.SourceIdentity,SourceDigest:req.SourceDigest,ProcessId:uint32(os.Getpid())}

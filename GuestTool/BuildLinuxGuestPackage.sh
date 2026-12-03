@@ -7,11 +7,11 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --output) shift; [ "$#" -gt 0 ] || exit 2; output=$1 ;;
         --license-directory) shift; [ "$#" -gt 0 ] || exit 2; licenses=$1 ;;
-        *) echo 'Use --output DIRECTORY --license-directory DIRECTORY.' >&2; exit 2 ;;
+        *) echo 'Use --output DIRECTORY [--license-directory DIRECTORY].' >&2; exit 2 ;;
     esac
     shift
 done
-[ -n "$output" ] && [ -n "$licenses" ] || { echo 'Choose a fresh output directory and collected dependency notices.' >&2; exit 2; }
+[ -n "$output" ] || { echo 'Choose a fresh output directory.' >&2; exit 2; }
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repository=$(dirname -- "$source_dir")
 for tool in g++ go python3 readelf sha256sum; do command -v "$tool" >/dev/null || { echo "Missing build dependency: $tool" >&2; exit 1; }; done
@@ -24,28 +24,12 @@ macros=$(printf '#include <features.h>\n' | g++ -dM -E -x c++ -)
 if printf '%s\n' "$macros" | grep -Eq '__GLIBC__|__UCLIBC__|__BIONIC__'; then
     echo 'Use the musl build environment; guest packages must not inherit the builder glibc ABI.' >&2; exit 1
 fi
-python3 - "$output" "$licenses" <<'PY'
-import os, pathlib, re, stat, sys
+python3 - "$output" <<'PY'
+import pathlib, sys
 target=pathlib.Path(sys.argv[1]).absolute()
 for parent in [target,*target.parents]:
     if parent.is_symlink(): raise SystemExit('Package output cannot traverse links')
 if target.exists() and (not target.is_dir() or any(target.iterdir())): raise SystemExit('Use a fresh empty package output')
-required=['musl.COPYRIGHT','OpenSSL.LICENSE','GCC.COPYING3','GCC.COPYING.RUNTIME','Boost.LICENSE','nlohmann-json.LICENSE','Go.LICENSE']
-root=pathlib.Path(sys.argv[2])
-if not root.is_dir() or any(p.is_symlink() for p in [root,*root.absolute().parents]): raise SystemExit('Notices cannot traverse links')
-for path in root.iterdir():
-    if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_nlink!=1 or not re.fullmatch(r'[A-Za-z0-9._@-]+',path.name):
-        raise SystemExit('Only collected regular notice files are allowed')
-    if path.stat().st_size>1024*1024: raise SystemExit('A dependency notice exceeds its size limit')
-    fixed=set(required+['OpenSSL.NOTICE','DependencyVersions.json','NoticeSources.json'])
-    # The collector includes the selected transitive module graph. Valid Go
-    # module hosts are not limited to github.com and golang.org; retain the
-    # collector's safe encoded path + exact v-prefixed version + notice name.
-    module_notice=re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*_v[0-9][A-Za-z0-9._-]*\.(LICENSE|COPYING|NOTICE)[A-Za-z0-9._-]*',path.name,re.I)
-    if path.name not in fixed and not module_notice: raise SystemExit('Unrecognized dependency notice filename: '+path.name)
-for name in required:
-    path=root/name
-    if not path.is_file() or path.is_symlink() or not path.stat().st_size: raise SystemExit('A dependency notice is missing: '+name)
 target.mkdir(parents=True,exist_ok=True)
 (target/'bin').mkdir()
 (target/'licenses').mkdir()
@@ -70,11 +54,34 @@ cp "$source_dir/UninstallLinuxGuestPackage.sh" "$output/UninstallLinuxGuestPacka
 cp "$source_dir/GuestGpuEnvironmentCompatibility.sh" "$output/GuestGpuEnvironmentCompatibility.sh"
 cp "$source_dir/nanabox-guest-service.sh" "$output/nanabox-guest-service.sh"
 cp "$repository/License.md" "$output/License.md"
+cp "$repository/Documents/GuestFilesystemThirdPartyNotices.md" "$output/GuestFilesystemThirdPartyNotices.md"
 cp "$repository/Documents/LinuxGuestCompatibility.md" "$output/LinuxGuestCompatibility.md"
 cp "$repository/Documents/LinuxGuestLifecycle.md" "$output/LinuxGuestLifecycle.md"
 cp "$repository/Documents/GpuGuestDeployment.md" "$output/GpuGuestDeployment.md"
 cp "$repository/Documents/LinuxGuestInstallation.example.json" "$output/LinuxGuestInstallation.example.json"
-cp "$licenses"/* "$output/licenses/"
+# Optional caller-supplied notices are ordinary data; only filesystem safety is checked.
+if [ -n "$licenses" ]; then
+    python3 - "$licenses" "$output/licenses" <<'PY'
+import os, pathlib, re, stat, sys
+root=pathlib.Path(sys.argv[1]).absolute(); destination=pathlib.Path(sys.argv[2])
+if not root.is_dir() or any(p.is_symlink() for p in [root,*root.parents]):
+    raise SystemExit('Optional notices cannot traverse links')
+for path in root.iterdir():
+    if not re.fullmatch(r'[A-Za-z0-9._@-]+',path.name):
+        raise SystemExit('Unsafe optional notice filename')
+    descriptor=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(descriptor,'rb') as source:
+        before=os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_size>1024*1024:
+            raise SystemExit('Optional notices must be bounded regular files without links')
+        data=source.read(1024*1024+1)
+        after=os.fstat(source.fileno())
+        if len(data)>1024*1024 or (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+            raise SystemExit('Optional notice changed during copy')
+    with (destination/path.name).open('xb') as target:
+        target.write(data)
+PY
+fi
 printf '%s\n' "$architecture" > "$output/architecture.txt"
 python3 - "$output" "$architecture" <<'PY'
 import hashlib, json, pathlib, stat, sys

@@ -1,4 +1,4 @@
-﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsLayerRequest.h"
 #include "HcsNamespaceIdentity.h"
@@ -175,6 +175,43 @@ public:
         if (!acquire && found == refs.end()) return;
         Advance(revision);
         if (acquire) refs.push_back(consumer); else refs.erase(found);
+    }
+    // The exact pre-export parent rows are recorded in the OCI journal first.
+    // A failed/crashed helper cannot make these parents readable again.
+    void LeaseOCIParents(Json const& snapshots, std::string const& nonce, bool acquire, std::uint64_t revision)
+    {
+        (void)Id(nonce);
+        if (!snapshots.is_array() || snapshots.size() > 4096) throw winrt::hresult_invalid_argument();
+        auto saved = Value;
+        try
+        {
+            Advance(revision);
+            std::set<std::string> seen;
+            for (auto const& original : snapshots)
+            {
+                auto id = Id(original.at("Id"));
+                if (!seen.emplace(id).second || original.at("Kind") != "ReadOnly" || original.at("Phase") != "Ready" ||
+                    !original.at("References").empty()) throw winrt::hresult_access_denied();
+                auto leased = original;
+                leased["Phase"] = "Uncertain"; leased["Operation"] = "OCIParentExport";
+                leased["OperationId"] = nonce; leased["LastHResult"] = static_cast<std::uint32_t>(E_PENDING);
+                auto& row = Find(id);
+                if (acquire)
+                {
+                    if (row != original) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                    row = std::move(leased);
+                }
+                else
+                {
+                    // Idempotence covers a crash after restoring rows but before
+                    // publishing the completed OCI journal. Never overwrite drift.
+                    if (row != leased && row != original) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                    row = original;
+                }
+            }
+            Validate(Value);
+        }
+        catch (...) { Value = std::move(saved); throw; }
     }
     struct FilterIntent { bool Native; std::string OperationId; };
     // A filter owns the writable directory for its entire attachment lifetime.

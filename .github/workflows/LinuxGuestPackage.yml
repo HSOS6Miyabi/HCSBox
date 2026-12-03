@@ -34,6 +34,7 @@ on:
       - 'GuestTool/FilesystemServer/**'
       - 'GuestTool/*LinuxGuest*'
       - 'GuestTool/nanabox-guest-service.sh'
+      - 'Documents/GuestFilesystemThirdPartyNotices.md'
       - 'Documents/LinuxGuestCompatibility.md'
       - 'Documents/LinuxGuestLifecycle.md'
       - 'Documents/GpuGuestDeployment.md'
@@ -60,7 +61,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build native static package and collect redistribution notices
+      - name: Build native static package
         shell: bash
         run: |
           set -euo pipefail
@@ -74,14 +75,7 @@ jobs:
               /tmp/guest-linux-random-tests
               sh Tests/GuestLinuxCloseDescriptors.Tests.sh
               sh Tests/InstallLinuxGuestPackageHelpers.Tests.sh
-              musl_package=$(apk info --installed -v musl)
-              musl_version=$(printf "%s\n" "$musl_package" | sed -n "s/^musl-\([0-9]*\.[0-9]*\.[0-9]*\)-r[0-9]*$/\1/p")
-              if test -z "$musl_version"; then
-                printf "Cannot determine installed musl source version from: %s\n" "$musl_package" >&2
-                exit 1
-              fi
-              python3 GuestTool/CollectLinuxGuestLicenses.py --output /out/notices --musl-version "$musl_version"
-              sh GuestTool/BuildLinuxGuestPackage.sh --output /out/linux-guest --license-directory /out/notices
+              sh GuestTool/BuildLinuxGuestPackage.sh --output /out/linux-guest
               tar -czf /out/nanabox-linux-guest.tar.gz -C /out/linux-guest .
             '
           test "$(cat "$RUNNER_TEMP/linux-guest-output/linux-guest/architecture.txt")" = '${{ matrix.architecture }}'

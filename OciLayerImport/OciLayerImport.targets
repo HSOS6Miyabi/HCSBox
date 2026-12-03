@@ -7,13 +7,7 @@
     <NanaBoxOCIArchitecture Condition="'$(Platform)' == 'ARM64'">arm64</NanaBoxOCIArchitecture>
     <NanaBoxOCIHelperSource>$(MSBuildThisFileDirectory)</NanaBoxOCIHelperSource>
   </PropertyGroup>
-  <Target Name="CollectNanaBoxOCILicenses" Condition="'$(DesignTimeBuild)' != 'true' and '$(NanaBoxBuildOCIHelper)' != 'false'">
-    <Error Condition="!Exists('$(SystemRoot)\System32\WindowsPowerShell\v1.0\powershell.exe')" Text="Windows PowerShell is required to collect OCI dependency licenses at build time." />
-    <Exec WorkingDirectory="$(NanaBoxOCIHelperSource)"
-          EnvironmentVariables="GOOS=windows;GOARCH=$(NanaBoxOCIArchitecture);CGO_ENABLED=0;GOWORK=off;GOSUMDB=sum.golang.org"
-          Command="&quot;$(SystemRoot)\System32\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(NanaBoxOCIHelperSource)CollectLicenses.ps1&quot; -Go &quot;$(NanaBoxOCIHelperGo)&quot; -OutputDirectory &quot;$(OutDir)OciLayerImport.Licenses&quot;" />
-  </Target>
-  <Target Name="BuildNanaBoxOCIImportHelper" BeforeTargets="Build" DependsOnTargets="CollectNanaBoxOCILicenses"
+  <Target Name="BuildNanaBoxOCIImportHelper" BeforeTargets="Build"
           Condition="'$(DesignTimeBuild)' != 'true' and '$(NanaBoxBuildOCIHelper)' != 'false'"
           Inputs="$(NanaBoxOCIHelperSource)*.go;$(NanaBoxOCIHelperSource)go.mod;$(NanaBoxOCIHelperSource)go.sum"
           Outputs="$(OutDir)NanaBox.OciLayerImport.exe">

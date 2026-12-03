@@ -42,6 +42,9 @@ public:
     enum class OpenMode { Create, Existing };
     std::filesystem::path const& RootPath() const { return Root; }
     bool Exists()const noexcept{return RootPin.get()!=nullptr;}
+    // Duplicating this handle into an OCI helper retains the deny-share store
+    // lock if the broker exits while parent export/import work is still alive.
+    HANDLE OCILeaseLock() const noexcept { return Lock.get(); }
     explicit Store(OpenMode mode=OpenMode::Create)
     {
         HostCpuGroups::RequireAdministrator();

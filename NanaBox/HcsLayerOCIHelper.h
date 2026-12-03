@@ -194,7 +194,7 @@ class OCIHelper
 {
     std::filesystem::path Executable;
     std::vector<winrt::handle> Ancestors, Inherited;
-    winrt::handle ExecutablePin, Source, Root;
+    winrt::handle ExecutablePin, Source, Root, OpaqueWorkspace;
     std::vector<winrt::handle> ParentPins;
     HANDLE Duplicate(HANDLE original)
     {
@@ -262,6 +262,26 @@ public:
             request["Parents"].push_back(cap(witness, ParentPins.back().get()));
         }
         CheckpointArtifacts::CreationSecurity security;
+        if (journal.contains("OpaqueLease"))
+        {
+            auto workspacePath = store.RootPath() / (L"oci-" + std::wstring(winrt::to_hstring(journal.at("OperationId").get<std::string>())) + L".work");
+            // CREATE_NEW semantics: an existing directory is never enrolled or
+            // repaired. Leave every failed/uncertain workspace for recovery.
+            winrt::check_bool(::CreateDirectoryW(workspacePath.c_str(), &security.Attributes));
+            OpaqueWorkspace = RuntimeStorage::RequireProtectedStorage(workspacePath);
+            FILE_ID_INFO info{};
+            winrt::check_bool(::GetFileInformationByHandleEx(OpaqueWorkspace.get(), FileIdInfo, &info, sizeof(info)));
+            constexpr char hex[] = "0123456789abcdef";
+            auto identity = std::to_string(info.VolumeSerialNumber) + ":";
+            for (auto byte : info.FileId.Identifier) { identity += hex[byte >> 4]; identity += hex[byte & 15]; }
+            auto lockIdentity = CheckpointArtifacts::Inspect(store.OCILeaseLock()).Identity;
+            journal["OpaqueLease"]["Workspace"] = {{"Path", winrt::to_string(workspacePath.wstring())}, {"Identity", identity}};
+            journal["OpaqueLease"]["LockIdentity"] = lockIdentity;
+            request["OpaqueWorkspace"] = {{"Path", winrt::to_string(workspacePath.wstring())}, {"Identity", identity},
+                {"Handle", reinterpret_cast<std::uintptr_t>(Duplicate(OpaqueWorkspace.get()))}};
+            request["OpaqueLeaseHandle"] = reinterpret_cast<std::uintptr_t>(Duplicate(store.OCILeaseLock()));
+            request["OpaqueLeaseIdentity"] = lockIdentity;
+        }
         auto receiptPath = store.RootPath() / (L"oci-" + std::wstring(winrt::to_hstring(journal.at("OperationId").get<std::string>())) + L".receipt.json");
         winrt::handle receipt(::CreateFileW(receiptPath.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
             FILE_SHARE_READ, &security.Attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));

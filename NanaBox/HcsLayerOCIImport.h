@@ -36,11 +36,31 @@ inline nlohmann::json ExecuteOCIImport(nlohmann::json const& input)
         if (!alreadyReady && !selected.at("References").empty()) throw winrt::hresult_access_denied();
         auto journalPath = store.RootPath() / (L"oci-" + std::wstring(winrt::to_hstring(nonce)) + L".json");
         auto journal = Json::parse(RuntimeStorage::ReadProtectedText(journalPath, 65536));
-        if (!journal.is_object() || (journal.size() != 16 && !(journal.size() == 17 && journal.contains("HelperExit"))) || journal.at("Version") != 1 || journal.at("LayerId") != id ||
+        auto expectedJournalSize = 16U + (journal.contains("HelperExit") ? 1U : 0U) + (journal.contains("OpaqueLease") ? 1U : 0U);
+        if (!journal.is_object() || journal.size() != expectedJournalSize || journal.at("Version") != 1 || journal.at("LayerId") != id ||
             journal.at("OperationId") != nonce || journal.at("Parents") != selected.at("Parents") ||
             journal.at("HelperProtocol") != 1 || journal.at("HcsshimVersion") != "v0.13.0" ||
             !journal.at("ParentWitnesses").is_array() || journal.at("ParentWitnesses").size() != selected.at("Parents").size())
             throw winrt::hresult_access_denied();
+        if (journal.contains("OpaqueLease"))
+        {
+            auto const& lease = journal.at("OpaqueLease");
+            if (!lease.is_object() || lease.size() != 5 || lease.at("Version") != 1 ||
+                (lease.at("Phase") != "Intent" && lease.at("Phase") != "Completed") ||
+                !lease.at("ParentSnapshots").is_array() || lease.at("ParentSnapshots").size() < selected.at("Parents").size() || lease.at("ParentSnapshots").size() > 4096)
+                throw winrt::hresult_access_denied();
+            for (std::size_t index = 0; index < selected.at("Parents").size(); ++index)
+                if (lease.at("ParentSnapshots").at(index).at("Id") != selected.at("Parents").at(index))
+                    throw winrt::hresult_access_denied();
+            if (!lease.at("Workspace").is_null())
+            {
+                auto expectedPath = store.RootPath() / (L"oci-" + std::wstring(winrt::to_hstring(nonce)) + L".work");
+                if (lease.at("Workspace").size() != 2 || lease.at("Workspace").at("Path") != winrt::to_string(expectedPath.wstring()))
+                    throw winrt::hresult_access_denied();
+                LegacyCatalog::Identity(lease.at("Workspace").at("Identity"));
+                LegacyCatalog::Identity(lease.at("LockIdentity"));
+            }
+        }
         auto stage = journal.at("Stage").get<std::string>();
         if (stage != "Reserved" && stage != "DirectoryReady" && stage != "ImportIntent" && stage != "HelperStarted" &&
             stage != "HelperExited" && stage != "Completed" && stage != "Uncertain") throw winrt::hresult_access_denied();
@@ -101,7 +121,15 @@ inline nlohmann::json ExecuteOCIImport(nlohmann::json const& input)
         if (SUCCEEDED(result) && !alreadyReady)
         {
             FlushOCIReceipt(store, journal);
-            catalog.CompleteRecoveredOCIImport(id, nonce, revision); store.Publish(catalog);
+            if (journal.contains("OpaqueLease"))
+            {
+                catalog.LeaseOCIParents(journal.at("OpaqueLease").at("ParentSnapshots"), nonce, false,
+                    Unsigned(catalog.Snapshot().at("Revision"))); store.Publish(catalog);
+                journal["OpaqueLease"]["Phase"] = "Completed";
+                // Every parent is restored only after terminal exit + success
+                // receipt. The private workspace stays retained, never deleted.
+            }
+            catalog.CompleteRecoveredOCIImport(id, nonce, Unsigned(catalog.Snapshot().at("Revision"))); store.Publish(catalog);
             journal["Stage"] = "Completed"; journal["LastHResult"] = 0;
             auto stageRevision = Unsigned(journal.at("StageRevision"));
             if (stageRevision == UINT64_MAX) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW));
@@ -122,7 +150,7 @@ inline nlohmann::json ExecuteOCIImport(nlohmann::json const& input)
     auto const& parentInput = input.at("Parents");
     if (!parentInput.is_array() || parentInput.size() > 128) throw winrt::hresult_invalid_argument();
     std::vector<std::string> parents; std::set<std::string> unique;
-    std::vector<winrt::handle> parentPins; Json witnesses = Json::array();
+    std::vector<winrt::handle> parentPins; Json witnesses = Json::array(), opaqueParents = Json::array();
     for (auto const& value : parentInput)
     {
         auto parent = CanonicalNativeCheckpointId(value.get<std::string>());
@@ -131,10 +159,38 @@ inline nlohmann::json ExecuteOCIImport(nlohmann::json const& input)
         for (auto const& row : catalog.Snapshot().at("Layers")) if (row.at("Id") == parent) selected = row;
         if (selected.is_null() || selected.at("Kind") != "ReadOnly" || selected.at("Phase") != "Ready" || selected.at("Parents") != Json(parents))
             throw winrt::hresult_invalid_argument(L"Select the complete immutable parent chain from lowest to highest layer.");
+        if (!selected.at("References").empty()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        RequireBaseOSUnreferenced(store, parent, false);
+        OverlayCatalog::Read(store).RequireUnreferenced(parent, false);
+        LegacyCatalog::Read(store).RequireUnreferenced(parent, false);
+        opaqueParents.push_back(selected);
         RequireBaseOSLayerReadable(store, parent);
         CheckpointMaintenance::RequireDirectoryAllowed(store.LayerPath(parent).wstring());
         auto witness = store.ReadWitness(parent); parentPins.push_back(store.PinOwnedDirectory(witness));
         witnesses.push_back(witness); parents.push_back(parent);
+    }
+    // An immutable parent's descendants may still have active native users.
+    // Do not export any member of such a chain, even if the parent itself has
+    // no direct reference. Store's deny-share lock serializes these checks.
+    auto affectedIds = unique;
+    for (auto const& row : catalog.Snapshot().at("Layers"))
+    {
+        if (row.at("Phase") == "Deleted") continue;
+        bool descendant = false;
+        for (auto const& parent : row.at("Parents"))
+            if (affectedIds.count(parent.get<std::string>())) descendant = true;
+        if (!descendant || unique.count(row.at("Id").get<std::string>())) continue;
+        auto descendantId = row.at("Id").get<std::string>();
+        if (row.at("Phase") != "Ready" || row.at("Kind") != "ReadOnly" || !row.at("References").empty())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        RequireBaseOSUnreferenced(store, descendantId, false);
+        OverlayCatalog::Read(store).RequireUnreferenced(descendantId, false);
+        LegacyCatalog::Read(store).RequireUnreferenced(descendantId, false);
+        // Lease every immutable descendant too: after a helper failure an
+        // otherwise Ready child must not acquire consumers over this parent.
+        opaqueParents.push_back(row);
+        // Catalog order is topological; propagate through direct-only edges.
+        affectedIds.emplace(descendantId);
     }
     // Trusted helper/source preflight precedes catalog reservation and mutation.
     OCIHelper helper(store, archive);
@@ -146,12 +202,20 @@ inline nlohmann::json ExecuteOCIImport(nlohmann::json const& input)
         {"SourceDigest", digest}, {"Parents", parents}, {"ParentWitnesses", witnesses}, {"DirectoryWitness", nullptr},
         {"ReceiptIdentity", ""}, {"ProcessId", 0}, {"ProcessCreationTime", 0}, {"Stage", "Reserved"},
         {"StageRevision", 1}, {"LastHResult", 0}, {"HelperProtocol", 1}, {"HcsshimVersion", "v0.13.0"}};
+    journal["OpaqueLease"] = {{"Version", 1}, {"Phase", "Intent"}, {"ParentSnapshots", opaqueParents},
+        {"Workspace", nullptr}, {"LockIdentity", ""}};
+    // The original admission/journal cap also applies to export lease snapshots.
+    // A very deep chain may exceed it; reject before publishing native intent.
+    if (journal.dump().size() > 65536) throw winrt::hresult_invalid_argument();
     store.Publish(catalog); store.WriteMetadata(journalPath, journal);
+    catalog.LeaseOCIParents(opaqueParents, nonce, true, Unsigned(catalog.Snapshot().at("Revision")));
+    store.Publish(catalog);
     auto publish = [&](char const* stage)
     {
         auto current = Unsigned(journal.at("StageRevision"));
         if (current == UINT64_MAX) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW));
         journal["StageRevision"] = current + 1; journal["Stage"] = stage;
+        if (journal.dump().size() > 65536) throw winrt::hresult_invalid_argument();
         store.WriteMetadata(journalPath, journal);
         if (Json::parse(RuntimeStorage::ReadProtectedText(journalPath, 65536)) != journal)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
@@ -163,6 +227,13 @@ inline nlohmann::json ExecuteOCIImport(nlohmann::json const& input)
         CheckpointMaintenance::RequireDirectoryAllowed(store.LayerPath(id).wstring());
         result = helper.Run(store, journal, publish, receipt);
         auto pin = store.PinOwnedDirectory(journal.at("DirectoryWitness"));
+        if (SUCCEEDED(result))
+        {
+            // Run returns success only after the owned process is terminal and
+            // its receipt and content proof have been validated.
+            catalog.LeaseOCIParents(opaqueParents, nonce, false, Unsigned(catalog.Snapshot().at("Revision")));
+            store.Publish(catalog); journal["OpaqueLease"]["Phase"] = "Completed";
+        }
     }
     catch (...) { result = Mile::WinRT::ToHResultError().code(); }
     journal["LastHResult"] = static_cast<std::uint32_t>(result); publish(SUCCEEDED(result) ? "Completed" : "Uncertain");

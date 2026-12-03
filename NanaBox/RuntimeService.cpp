@@ -1318,12 +1318,16 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
     }
     if(Action=="NativeCheckpoint")
     {
+        char const* checkpointStage="parse checkpoint request";
+        try
+        {
         for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Id"&&key!="Request"&&
             key!="ExpectedInstance"&&key!="Root"&&key!="ServiceName")throw winrt::hresult_invalid_argument(L"Unexpected checkpoint management argument.");
         auto command=ParseNativeCheckpointRequest(Request.at("Request"));
         auto deadline=::GetTickCount64()+(command.Action==NativeCheckpointAction::List?command.PageTimeoutMilliseconds:300000);
         auto remaining=[&]()->DWORD
         {auto now=::GetTickCount64();if(now>=deadline)winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));return static_cast<DWORD>(deadline-now);};
+        checkpointStage="resolve registered checkpoint profile";
         auto id=CanonicalNativeCheckpointId(Request.at("Id").get<std::string>());
         auto service=OpenService(Store,SERVICE_QUERY_CONFIG|SERVICE_QUERY_STATUS);Json profile;unsigned count=0;
         Store.Edit([&](Json& data)
@@ -1336,6 +1340,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         if(profile.at("Name")!=configuration.Name)throw winrt::hresult_access_denied();
         if(command.Action!=NativeCheckpointAction::List&&!profile.value("PendingAction",std::string()).empty())
             throw winrt::hresult_error(E_PENDING,L"Finish the queued runtime action before checkpoint work.");
+        checkpointStage="verify checkpoint runtime owner";
         Worker worker;
         if(Adopt(Store,profile,worker,PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE)&&Alive(worker))
         {
@@ -1354,9 +1359,13 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The runtime owner is unavailable; it was not replaced for checkpoint work.");
         // Metadata reads and stopped storage transactions never launch a VM.
         // Mutations independently reacquire VM ownership and reject live HCS.
+        checkpointStage="construct stopped checkpoint runtime";
         VirtualMachineRuntime stopped(snapshot.wstring());
         (void)remaining();
+        checkpointStage="execute stopped checkpoint request";
         auto result=stopped.ExecuteNativeCheckpointRequest(Request.at("Request"),{});result["Instance"]=nullptr;return result;
+        }
+        catch(...) {RuntimeErrors::Rethrow("NativeCheckpoint",checkpointStage);}
     }
 
     if(Action=="RegisterWcowUtilityVm")

@@ -1,7 +1,8 @@
-﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HostNatDhcpSettings.h"
 #include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.Foundation.h>
 #include <functional>
 #include <memory>
@@ -206,78 +207,135 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
         (void)HostNatDhcp::Settings::Parse(result);
         return result;
     }
+    struct RunResult
+    {
+        Json Capabilities;
+        Json Result;
+        Json List;
+        std::string SelectedId;
+        winrt::hresult Failure{0};
+    };
+
+    void ApplyRunResult(winrt::hstring const& action, RunResult& data)
+    {
+        auto& result = data.Result;
+        auto& selectedId = data.SelectedId;
+        if(action==L"HostNatDhcpList")
+        {
+            Capabilities=std::move(data.Capabilities);
+            auto message=Capabilities.value("Available",false)
+                ? Label(L"Host commands available. DHCP also requires the runtime service and explicit authorization.",L"宿主命令可用。DHCP 还需要运行时服务及明确授权。")
+                : Label(L"Some host commands are unavailable. Saved configuration remains readable; unsupported actions are disabled. Missing commands: ",L"部分宿主命令不可用。仍可读取已保存配置；不支持的操作已禁用。缺少命令：");
+            if(!Capabilities.value("Available",false)) message=message+winrt::to_hstring(Capabilities.value("Missing",Json::array()).dump());
+            if(Capabilities.empty()) message=Label(L"Host capability discovery failed. Refresh to retry; saved configuration remains readable.",L"宿主能力探测失败。刷新可重试；仍可读取已保存配置。");
+            Availability.Text(message);
+        }
+        auto items = data.List.at("Items"); if (!items.is_array()) throw std::invalid_argument("Invalid network inventory");
+        if (action == L"HostNatDhcpCreate" && result.contains("Id")) selectedId=result.at("Id").get<std::string>();
+        Records = std::move(items); Networks.Items().Clear();
+        for (auto const& record : Records)
+        {
+            Item item;
+            item.Content(winrt::box_value(winrt::to_hstring(record.value("SwitchName",std::string{}) + " · " + record.value("State",std::string{}))));
+            Networks.Items().Append(item);
+        }
+        int selected=-1;
+        for(size_t index=0; index<Records.size(); ++index)
+            if(Records[index].at("Id").get<std::string>()==selectedId) selected=static_cast<int>(index);
+        if(selectedId.empty() && !Records.empty()) selected=0;
+        Networks.SelectedIndex(selected);
+        if(selected>=0) ShowRecord(Selected()); else Details.Children().Clear();
+        if(action==L"HostNatDhcpInspect") ShowInspection(result);
+        std::string state=result.value("State",std::string{});
+        if(result.contains("Record")) state=result.at("Record").value("State",std::string{});
+        if(action==L"HostNatDhcpList")
+            Status.Text(Label(L"Owned networks: ",L"受管网络：")+winrt::to_hstring(Records.size()));
+        else if(result.value("Deleted",false)) Status.Text(Label(L"The stopped network was deleted.",L"已删除停止的网络。"));
+        else Status.Text(Label(L"Completed. Reported state: ",L"已完成。报告状态：")+winrt::to_hstring(state.empty()?"Unknown":state));
+    }
+
+    void CompleteRun(winrt::hstring const& action, RunResult& data) noexcept
+    {
+        if (data.Failure.value >= 0)
+        {
+            try { ApplyRunResult(action, data); }
+            catch (...) { data.Failure = winrt::to_hresult(); }
+        }
+        Busy = false;
+        try
+        {
+            EnablePanel(Actions,true); UpdateAvailability(); Networks.IsEnabled(true);
+            if (data.Failure.value < 0)
+                Status.Text(Label(L"Operation failed. Inspect the owned network before retrying. Error: ",L"操作失败。请检查受管网络后重试。错误：") + winrt::to_hstring(static_cast<int32_t>(data.Failure)));
+        }
+        catch (...)
+        {
+            ::OutputDebugStringW(L"NanaBox: could not update the host NAT/DHCP controls.\n");
+        }
+    }
+
     winrt::fire_and_forget Run(winrt::hstring action, Json captured = nullptr)
     {
-        auto lifetime = shared_from_this();
         if (Busy) co_return;
-        winrt::apartment_context foreground;
-        Json arguments = Json::object();
-        winrt::hresult failure{0};
-        std::string selectedId;
+        auto owner = weak_from_this();
+        winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
+        decltype(Manage) manage;
+        Json arguments;
+        RunResult data;
         try
         {
             if(!Supported(action)) throw std::invalid_argument("Required host commands are unavailable");
+            dispatcher = Root.Dispatcher();
+            manage = Manage;
+            arguments = Json::object();
             if (!captured.is_null()) arguments = std::move(captured);
             else if (action == L"HostNatDhcpCreate") arguments["Settings"] = Configuration();
             else if (action != L"HostNatDhcpList")
             { auto record = Selected(); arguments["Id"] = record.at("Id"); arguments["ExpectedRevision"] = record.at("Revision"); }
-            if (arguments.contains("Id")) selectedId=arguments.at("Id").get<std::string>();
-            else if (Networks.SelectedIndex()>=0) selectedId=Selected().at("Id").get<std::string>();
+            if (arguments.contains("Id")) data.SelectedId=arguments.at("Id").get<std::string>();
+            else if (Networks.SelectedIndex()>=0) data.SelectedId=Selected().at("Id").get<std::string>();
             if(action==L"HostNatDhcpList") Capabilities=Json::object();
             Busy = true; EnablePanel(Form,false); EnablePanel(Actions,false); Networks.IsEnabled(false);
             Status.Text(Label(L"Working…", L"正在处理…"));
-            auto manage = Manage;
-            co_await winrt::resume_background();
-            Json capabilities=Json::object();
-            if(action==L"HostNatDhcpList")
-            {
-                try { capabilities=Json::parse(winrt::to_string(manage(L"HostNatDhcpCapabilities",L"{}"))); }
-                catch (...) { /* Preserve journal access when capability discovery fails. */ }
-            }
-            auto result = Json::parse(winrt::to_string(manage(action,winrt::to_hstring(arguments.dump()))));
-            auto list = action == L"HostNatDhcpList" ? result : Json::parse(winrt::to_string(manage(L"HostNatDhcpList",L"{}")));
-            co_await foreground;
-            if(action==L"HostNatDhcpList")
-            {
-                Capabilities=std::move(capabilities);
-                auto message=Capabilities.value("Available",false)
-                    ? Label(L"Host commands available. DHCP also requires the runtime service and explicit authorization.",L"宿主命令可用。DHCP 还需要运行时服务及明确授权。")
-                    : Label(L"Some host commands are unavailable. Saved configuration remains readable; unsupported actions are disabled. Missing commands: ",L"部分宿主命令不可用。仍可读取已保存配置；不支持的操作已禁用。缺少命令：");
-                if(!Capabilities.value("Available",false)) message=message+winrt::to_hstring(Capabilities.value("Missing",Json::array()).dump());
-                if(Capabilities.empty()) message=Label(L"Host capability discovery failed. Refresh to retry; saved configuration remains readable.",L"宿主能力探测失败。刷新可重试；仍可读取已保存配置。");
-                Availability.Text(message);
-            }
-            auto items = list.at("Items"); if (!items.is_array()) throw std::invalid_argument("Invalid network inventory");
-            if (action == L"HostNatDhcpCreate" && result.contains("Id")) selectedId=result.at("Id").get<std::string>();
-            Records = std::move(items); Networks.Items().Clear();
-            for (auto const& record : Records)
-            {
-                Item item;
-                item.Content(winrt::box_value(winrt::to_hstring(record.value("SwitchName",std::string{}) + " · " + record.value("State",std::string{}))));
-                Networks.Items().Append(item);
-            }
-            int selected=-1;
-            for(size_t index=0; index<Records.size(); ++index)
-                if(Records[index].at("Id").get<std::string>()==selectedId) selected=static_cast<int>(index);
-            if(selectedId.empty() && !Records.empty()) selected=0;
-            Networks.SelectedIndex(selected);
-            if(selected>=0) ShowRecord(Selected()); else Details.Children().Clear();
-            if(action==L"HostNatDhcpInspect") ShowInspection(result);
-            std::string state=result.value("State",std::string{});
-            if(result.contains("Record")) state=result.at("Record").value("State",std::string{});
-            if(action==L"HostNatDhcpList")
-                Status.Text(Label(L"Owned networks: ",L"受管网络：")+winrt::to_hstring(Records.size()));
-            else if(result.value("Deleted",false)) Status.Text(Label(L"The stopped network was deleted.",L"已删除停止的网络。"));
-            else Status.Text(Label(L"Completed. Reported state: ",L"已完成。报告状态：")+winrt::to_hstring(state.empty()?"Unknown":state));
         }
         catch (...)
         {
-            failure = winrt::to_hresult();
+            data.Failure = winrt::to_hresult();
+            CompleteRun(action, data);
+            co_return;
         }
-        co_await foreground;
-        if (failure.value < 0)
-            Status.Text(Label(L"Operation failed. Inspect the owned network before retrying. Error: ",L"操作失败。请检查受管网络后重试。错误：") + winrt::to_hstring(static_cast<int32_t>(failure)));
-        Busy=false; EnablePanel(Actions,true); UpdateAvailability(); Networks.IsEnabled(true);
+
+        try
+        {
+            co_await winrt::resume_background();
+            if(action==L"HostNatDhcpList")
+            {
+                data.Capabilities = Json::object();
+                try { data.Capabilities=Json::parse(winrt::to_string(manage(L"HostNatDhcpCapabilities",L"{}"))); }
+                catch (...) { /* Preserve journal access when capability discovery fails. */ }
+            }
+            data.Result = Json::parse(winrt::to_string(manage(action,winrt::to_hstring(arguments.dump()))));
+            data.List = action == L"HostNatDhcpList" ? data.Result : Json::parse(winrt::to_string(manage(L"HostNatDhcpList",L"{}")));
+        }
+        catch (...)
+        {
+            data.Failure = winrt::to_hresult();
+        }
+
+        try
+        {
+            // Queue delivery so the UI can finish handling any synchronous input first.
+            dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                [owner, action = std::move(action), data = std::move(data)]() mutable
+                {
+                    if (auto view = owner.lock()) view->CompleteRun(action, data);
+                });
+        }
+        catch (...)
+        {
+            // The window and its dispatcher can be closed while the host command runs.
+            ::OutputDebugStringW(L"NanaBox: could not queue the host NAT/DHCP result.\n");
+        }
     }
     void Action(wchar_t const* en, wchar_t const* zh, wchar_t const* action, bool confirm)
     {

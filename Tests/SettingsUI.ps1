@@ -482,7 +482,7 @@ function Set-StructuredProperties([string]$id,[string]$data) {
     Invoke-Control ($id+'_Clear')
     Set-PropertyChildren $id ($data | ConvertFrom-Json)
 }
-function Wait-Result([string]$id,[scriptblock]$predicate,[int]$seconds=90) {
+function Wait-Result([string]$id,[scriptblock]$predicate,[int]$seconds=90,[switch]$RawReport) {
     $until = [DateTime]::UtcNow.AddSeconds($seconds)
     $lastReport = ''
     do {
@@ -492,7 +492,7 @@ function Wait-Result([string]$id,[scriptblock]$predicate,[int]$seconds=90) {
             if (-not (Test-Path -LiteralPath $report)) { Start-Sleep -Milliseconds 100; continue }
             $raw = Read-NanaBoxUITestReport $report
             $lastReport = $raw
-            $result = $raw | ConvertFrom-Json
+            $result = if ($RawReport) { $raw } else { $raw | ConvertFrom-Json }
             if ($null -ne $result -and (& $predicate $result)) { return $result }
         } catch {}
         Start-Sleep -Milliseconds 250
@@ -2243,10 +2243,25 @@ try {
                 $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Kind -eq $kind -and
                     $v.Managed -eq $false -and $v.Id -eq $readOnlyId
             }
-            Confirm-Change 'HcnDelete'
-            $null = Wait-Result 'HcnResultTextBox' {
-                param($v)
-                $v.Success -eq $false -and $v.Operation -eq 'HcnDelete' -and $v.Error -like '*Resource is read-only.*'
+            if ($kind -eq 'Route') {
+                # The route guard rejects an unmanaged selection before confirmation or dispatch.
+                Invoke-Control 'HcnDelete'
+                $null = Wait-Result 'HcnResultTextBox' -RawReport -predicate {
+                    param($text)
+                    $text.Trim() -ceq 'Inspect the managed route before deleting it.'
+                }
+                Invoke-Control 'HcnInspect'
+                $null = Wait-Result 'HcnResultTextBox' {
+                    param($v)
+                    $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Kind -eq 'Route' -and
+                        $v.Managed -eq $false -and $v.Id -eq $readOnlyId
+                }
+            } else {
+                Confirm-Change 'HcnDelete'
+                $null = Wait-Result 'HcnResultTextBox' {
+                    param($v)
+                    $v.Success -eq $false -and $v.Operation -eq 'HcnDelete' -and $v.Error -like '*Resource is read-only.*'
+                }
             }
             Set-Check 'HcnExpertCheckBox' $true
             Set-Text 'HcnNameTextBox' 'Test resource'

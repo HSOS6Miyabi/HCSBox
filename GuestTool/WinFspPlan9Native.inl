@@ -359,7 +359,11 @@ class NativePlan9Filesystem
                 DirectoryFill fill{&owner,&file};auto result=Readdir(nullptr,&fill,FillDirectory,0,&file.Handle);
                 FspFileSystemReleaseDirectoryBuffer(&file.DirectoryBuffer);
                 if(fill.Error<0||result<0)
-                {FspFileSystemDeleteDirectoryBuffer(&file.DirectoryBuffer);return fill.Error<0?fill.Error:Errno(result);}
+                {
+                    FspFileSystemDeleteDirectoryBuffer(&file.DirectoryBuffer);
+                    if(fill.Error<0)return fill.Error;
+                    Require(result);
+                }
             }
             if(status<0)return status;
             FspFileSystemReadDirectoryBuffer(&file.DirectoryBuffer,marker,buffer,length,count);return 0;

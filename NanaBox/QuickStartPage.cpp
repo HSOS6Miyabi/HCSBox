@@ -27,6 +27,7 @@
 #include "HcsHostedContainerView.h"
 #include "HostCompute.h"
 #include "GuestFilesystemSessionClient.h"
+#include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
 #include <filesystem>
 #include <shellapi.h>
@@ -916,69 +917,138 @@ namespace winrt::NanaBox::implementation
         catch (...) { ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError()); }
     }
 
-    winrt::fire_and_forget QuickStartPage::StartWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
+    namespace
     {
-        auto lifetime = this->get_strong(); auto path = this->SelectedWorkspacePath();
-        auto running = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& entry)
-        { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path) && (entry.RuntimeState == "Running" || entry.RuntimeState == "Paused"); });
-        if (running != this->m_Workspaces.end())
+        winrt::fire_and_forget RunManagedWorkspaceAction(
+            nlohmann::json Request, winrt::Windows::UI::Core::CoreDispatcher Dispatcher,
+            std::function<void(HRESULT, winrt::hstring const&)> Complete,
+            std::shared_ptr<std::atomic_bool> RpcCompleted)
         {
-            try { this->LaunchWorkspace(path); } catch (...) { ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError()); }
-            co_return;
+            try
+            {
+                HRESULT Result = S_OK;
+                winrt::hstring Message;
+                try
+                {
+                    co_await winrt::resume_background();
+                    (void)::NanaBox::ExecuteRuntimeServiceAction(Request);
+                }
+                catch (...)
+                {
+                    auto Error = Mile::WinRT::ToHResultError();
+                    Result = Error.code();
+                    Message = Error.message();
+                }
+                if (RpcCompleted) RpcCompleted->store(true);
+
+                // Shutdown can reject or discard delivery. Nothing on the
+                // worker owns the page or needs to clean up its UI state.
+                (void)Dispatcher.TryRunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                    [Complete = std::move(Complete), Result, Message = std::move(Message)]() noexcept
+                    {
+                        try { Complete(Result, Message); } catch (...) {}
+                    });
+            }
+            catch (...)
+            {
+                if (RpcCompleted) RpcCompleted->store(true);
+                ::OutputDebugStringW(L"NanaBox: could not queue the workspace action result.\n");
+            }
         }
-        auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
-            [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
-        if (found == this->m_Workspaces.end())
-        {
-            try { this->LaunchWorkspace(path); }
-            catch (...) { ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError()); this->RefreshWorkspaces(true); }
-            co_return;
-        }
-        std::wstring identity;
-        try
-        {
-            identity = ::NanaBox::WorkspaceLaunchAdmission::Identity(path);
-            if (!this->m_LaunchAdmission.Acquire(identity)) co_return;
-        }
-        catch (...)
-        {
-            ::ShowErrorMessageDialog(this->m_WindowHandle, Mile::WinRT::ToHResultError());
-            co_return;
-        }
-        auto releaseAdmission = Mile::ScopeExitTaskHandler([&]() { this->m_LaunchAdmission.Release(identity); });
-        auto entry = *found; auto ui = winrt::apartment_context(); winrt::hresult_error error(S_OK);
-        this->WorkspaceStartButton().IsEnabled(false);
-        try
-        {
-            co_await winrt::resume_background();
-            (void)::NanaBox::ExecuteRuntimeServiceAction({{"Action", "Start"}, {"Root", winrt::to_string(entry.ServiceRoot)},
-                {"ServiceName", winrt::to_string(entry.ServiceName)}, {"Id", entry.ManagedId}});
-        }
-        catch (...) { error = Mile::WinRT::ToHResultError(); }
-        co_await ui;
-        if (FAILED(error.code())) ::ShowErrorMessageDialog(this->m_WindowHandle, error);
-        this->RefreshWorkspaces(true);
     }
-    winrt::fire_and_forget QuickStartPage::RefreshWorkspaceConfigurationClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
+
+    void QuickStartPage::BeginManagedWorkspaceAction(char const* Action, Workspace const& Entry,
+        std::shared_ptr<std::atomic_bool> RpcCompleted)
     {
-        auto lifetime = this->get_strong();
-        auto path = this->SelectedWorkspacePath();
-        auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
-            [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
-        if (found == this->m_Workspaces.end()) co_return;
-        auto entry = *found;
-        this->WorkspaceApplyConfigurationMenu().IsEnabled(false);
-        auto ui = winrt::apartment_context(); winrt::hresult_error error(S_OK);
+        auto Dispatcher = this->Dispatcher();
+        auto Weak = this->get_weak();
+        RunManagedWorkspaceAction({{"Action", Action}, {"Root", winrt::to_string(Entry.ServiceRoot)},
+            {"ServiceName", winrt::to_string(Entry.ServiceName)}, {"Id", Entry.ManagedId}},
+            Dispatcher, [Weak](HRESULT Result, winrt::hstring const& Message)
+            {
+                if (auto Page = Weak.get()) Page->CompleteWorkspaceAction(Result, Message, true);
+            }, std::move(RpcCompleted));
+    }
+
+    void QuickStartPage::CompleteWorkspaceAction(HRESULT Result, winrt::hstring const& Message, bool Refresh) noexcept
+    {
         try
         {
-            co_await winrt::resume_background();
-            (void)::NanaBox::ExecuteRuntimeServiceAction({{"Action", "RefreshConfiguration"}, {"Root", winrt::to_string(entry.ServiceRoot)},
-                {"ServiceName", winrt::to_string(entry.ServiceName)}, {"Id", entry.ManagedId}});
+            if (!::IsWindow(this->m_WindowHandle) || !this->IsLoaded()) return;
+            if (FAILED(Result))
+            {
+                try { ::ShowErrorMessageDialog(this->m_WindowHandle, winrt::hresult_error(Result, Message)); }
+                catch (...) {}
+            }
+            // An error dialog can pump messages while the page is closing.
+            if (Refresh && ::IsWindow(this->m_WindowHandle) && this->IsLoaded()) this->RefreshWorkspaces(true);
         }
-        catch (...) { error = Mile::WinRT::ToHResultError(); }
-        co_await ui;
-        if (FAILED(error.code())) ::ShowErrorMessageDialog(this->m_WindowHandle, error);
-        this->RefreshWorkspaces(true);
+        catch (...) {}
+    }
+
+    void QuickStartPage::ReportWorkspaceActionError(bool Refresh) noexcept
+    {
+        try
+        {
+            auto Error = Mile::WinRT::ToHResultError();
+            this->CompleteWorkspaceAction(Error.code(), Error.message(), Refresh);
+        }
+        catch (...) {}
+    }
+
+    void QuickStartPage::StartWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
+    {
+        bool RefreshOnError = false;
+        try
+        {
+            auto path = this->SelectedWorkspacePath();
+            auto running = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& entry)
+            { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path) && (entry.RuntimeState == "Running" || entry.RuntimeState == "Paused"); });
+            if (running != this->m_Workspaces.end())
+            {
+                this->LaunchWorkspace(path);
+                return;
+            }
+
+            auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
+                [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
+            if (found == this->m_Workspaces.end())
+            {
+                RefreshOnError = true;
+                this->LaunchWorkspace(path);
+                return;
+            }
+
+            auto identity = ::NanaBox::WorkspaceLaunchAdmission::Identity(path);
+            auto completed = std::make_shared<std::atomic_bool>(false);
+            if (!this->m_LaunchAdmission.Acquire(identity, completed)) return;
+            try
+            {
+                RefreshOnError = true;
+                this->WorkspaceStartButton().IsEnabled(false);
+                this->BeginManagedWorkspaceAction("Start", *found, std::move(completed));
+            }
+            catch (...)
+            {
+                // The worker never took ownership if setup failed here.
+                this->m_LaunchAdmission.Release(identity);
+                throw;
+            }
+        }
+        catch (...) { this->ReportWorkspaceActionError(RefreshOnError); }
+    }
+    void QuickStartPage::RefreshWorkspaceConfigurationClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
+    {
+        try
+        {
+            auto path = this->SelectedWorkspacePath();
+            auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
+                [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
+            if (found == this->m_Workspaces.end()) return;
+            this->WorkspaceApplyConfigurationMenu().IsEnabled(false);
+            this->BeginManagedWorkspaceAction("RefreshConfiguration", *found);
+        }
+        catch (...) { this->ReportWorkspaceActionError(true); }
     }
     winrt::fire_and_forget QuickStartPage::CloneWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {
@@ -1023,26 +1093,18 @@ namespace winrt::NanaBox::implementation
         catch(...){::ShowErrorMessageDialog(this->m_WindowHandle,Mile::WinRT::ToHResultError());}
         this->RefreshWorkspaces(true);
     }
-    winrt::fire_and_forget QuickStartPage::StopWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
+    void QuickStartPage::StopWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {
-        auto lifetime = this->get_strong();
-        auto path = this->SelectedWorkspacePath();
-        auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
-            [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
-        if (found == this->m_Workspaces.end()) co_return;
-        auto entry = *found;
-        this->WorkspaceStopButton().IsEnabled(false);
-        auto ui = winrt::apartment_context(); winrt::hresult_error error(S_OK);
         try
         {
-            co_await winrt::resume_background();
-            (void)::NanaBox::ExecuteRuntimeServiceAction({{"Action", "Stop"}, {"Root", winrt::to_string(entry.ServiceRoot)},
-                {"ServiceName", winrt::to_string(entry.ServiceName)}, {"Id", entry.ManagedId}});
+            auto path = this->SelectedWorkspacePath();
+            auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
+                [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
+            if (found == this->m_Workspaces.end()) return;
+            this->WorkspaceStopButton().IsEnabled(false);
+            this->BeginManagedWorkspaceAction("Stop", *found);
         }
-        catch (...) { error = Mile::WinRT::ToHResultError(); }
-        co_await ui;
-        if (FAILED(error.code())) ::ShowErrorMessageDialog(this->m_WindowHandle, error);
-        this->RefreshWorkspaces(true);
+        catch (...) { this->ReportWorkspaceActionError(true); }
     }
     void QuickStartPage::WorkspaceSettingsButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {

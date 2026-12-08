@@ -33,6 +33,42 @@ compilation, and copied helper bytes matching the package manifest exactly.
 This verifies helper reuse, not an end-to-end application build speedup. Neither
 this build nor source review establishes successful Windows GUI acceptance.
 
+## Current GUI acceptance failure (2026-12-09)
+
+The c05b3e8 Windows CI run completed with failures despite successful schema,
+production-helper and separate guest-tool workflows. The settings fixture waited
+for a confirmation during a read-only Route deletion, whose frontend requires
+an inspected managed-route snapshot before displaying that confirmation. The
+fixture is being corrected to check this preflight result directly. Separately,
+the welcome disk-creation sequence still terminated with 0xC0000602; the new
+ProcDump diagnostic artifact resolves the stowed failure to HRESULT
+0x80010100 in HostNatDhcpView::Run at its apartment return, followed by an
+unguarded second apartment return in the error path. Dispatcher-based UI
+completion now replaces both apartment returns, guards view lifetime, and
+contains callback errors. The welcome Start/RefreshConfiguration/Stop actions
+also queue weak-page UI completions; worker threads signal an atomic completion
+token while the launch-admission vector remains UI-thread-owned. Targeted
+checks passed: 21 launch-admission cases, 11 NAT/DHCP source-contract checks,
+20 compile-only lifecycle checks, and the corrected settings fixture parsed
+successfully. A new host build and actual GUI acceptance remain pending.
+Neither the owner-apartment
+change nor Native236 is accepted as a fix for this crash yet.
+
+## Guest filesystem reconnect retirement race (2026-12-09)
+
+The network provider now observes a completed old bootstrap until its instance
+retires, rather than immediately failing the first new WNet connection. Within
+the existing initialization deadline it revalidates the live grant and protected
+profile before attempting one start. A concurrent-start result is accepted only
+for the explicit already-exists result with an observable matching instance;
+readiness and live authorization are checked again before returning success.
+Directory enumeration discards partial buffers and routes disconnected transport
+errors through the existing callback status translation. File I/O is not replayed.
+Focused frontend/provider compilation succeeded in 24.723 seconds with the
+two changed source pins unchanged. Isolated lifecycle and callback checks are
+pending; this is not acceptance evidence for a real kernel-mounted reconnect
+or production guest.
+
 ## Current GPU diagnostic integration (2026-12-08)
 
 Linux live library inspection now reports a bounded static transitive ELF

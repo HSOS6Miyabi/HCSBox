@@ -39,19 +39,28 @@ Check ($unsupportedRoute.Contains('throw winrt::hresult_not_implemented(')) `
     'other NAT/DHCP mock actions fail explicitly as unsupported'
 
 $initializeStart = $view.IndexOf('void Initialize()')
+$applyStart = $view.IndexOf('void ApplyRunResult(')
 $runStart = $view.IndexOf('winrt::fire_and_forget Run(winrt::hstring action')
 $runEnd = $view.IndexOf('void Action(', $runStart)
-if ($initializeStart -lt 0 -or $runStart -lt 0 -or $runEnd -lt 0) {
+if ($initializeStart -lt 0 -or $applyStart -lt 0 -or $runStart -lt $applyStart -or $runEnd -lt 0) {
     throw 'HostNatDhcpView initialization/run flow could not be located.'
 }
 $initializeFlow = $view.Substring($initializeStart, $view.Length - $initializeStart)
-$runFlow = $view.Substring($runStart, $runEnd - $runStart)
+$runFlow = $view.Substring($applyStart, $runEnd - $applyStart)
+$runBody = $view.Substring($runStart, $runEnd - $runStart)
 Check ($initializeFlow.Contains('Run(L"HostNatDhcpList")')) 'view startup requests the inventory action'
-Check ($runFlow.Contains('manage(action,winrt::to_hstring(arguments.dump()))')) `
+Check ($runBody.Contains('manage(action,winrt::to_hstring(arguments.dump()))')) `
     'view passes the JSON request through the mock-compatible string callback'
-Check ($runFlow.Contains('list.at("Items"); if (!items.is_array())')) `
+Check ($runFlow.Contains('data.List.at("Items"); if (!items.is_array())')) `
     'view consumes Items as a JSON array'
 Check ($runFlow.Contains('Records.size()')) 'empty inventory is a valid zero-network state'
+Check ($runBody.Contains('auto owner = weak_from_this();') -and
+    $runBody.Contains('dispatcher.RunAsync(') -and
+    $runBody.Contains('if (auto view = owner.lock()) view->CompleteRun(action, data);')) `
+    'background result dispatch uses a weak owner and skips a destroyed view'
+Check (-not $runBody.Contains('apartment_context') -and
+    -not $runBody.Contains('resume_foreground')) `
+    'background operation returns to UI only through the dispatcher callback'
 
 if ($failures.Count) {
     Write-Output ("SettingsHostMock DHCP contract: {0} checks, {1} failed" -f $checks, $failures.Count)

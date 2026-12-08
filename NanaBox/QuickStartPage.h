@@ -5,6 +5,8 @@
 
 #include <Windows.h>
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <functional>
 #include <vector>
@@ -41,11 +43,11 @@ namespace winrt::NanaBox::implementation
         void WorkspaceSearchChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::TextChangedEventArgs const&);
         void RefreshWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void AddWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
-        winrt::fire_and_forget StartWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
-        winrt::fire_and_forget RefreshWorkspaceConfigurationClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        void StartWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        void RefreshWorkspaceConfigurationClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget CloneWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget WorkspaceDiagnosticsClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
-        winrt::fire_and_forget StopWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        void StopWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void WorkspaceSettingsButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void WorkspaceFolderButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void RemoveWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
@@ -116,6 +118,10 @@ namespace winrt::NanaBox::implementation
         std::wstring BrowseWorkspace();
         void LaunchWorkspace(std::wstring const& Path);
         void OpenWorkspaceSettings(std::wstring const& Path);
+        void BeginManagedWorkspaceAction(char const* Action, Workspace const& Entry,
+            std::shared_ptr<std::atomic_bool> RpcCompleted = {});
+        void CompleteWorkspaceAction(HRESULT Result, winrt::hstring const& Message, bool Refresh) noexcept;
+        void ReportWorkspaceActionError(bool Refresh) noexcept;
 
         HWND m_WindowHandle;
         std::wstring* m_ConfigurationFilePath;

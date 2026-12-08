@@ -70,6 +70,13 @@ int wmain(int ArgumentCount, wchar_t** Arguments)
         Check(Admission.Acquire(Identity), "release after launch failure permits retry");
         Admission.Release(Identity);
 
+        auto RpcCompleted = std::make_shared<std::atomic_bool>(false);
+        Check(Admission.Acquire(Identity, RpcCompleted), "atomic RPC acquisition succeeds");
+        Check(!Admission.Acquire(Identity), "unfinished atomic RPC suppresses reentry");
+        RpcCompleted->store(true);
+        Check(Admission.Acquire(Identity), "completed atomic RPC permits a new acquisition");
+        Admission.Release(Identity);
+
         wchar_t Image[32768]{};
         auto ImageLength = ::GetModuleFileNameW(nullptr, Image, ARRAYSIZE(Image));
         Check(ImageLength != 0 && ImageLength < ARRAYSIZE(Image), "fixture executable path is available");

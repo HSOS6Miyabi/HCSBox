@@ -3,6 +3,8 @@
 #include <Windows.h>
 #include <winrt/base.h>
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -18,6 +20,7 @@ class WorkspaceLaunchAdmission
         winrt::handle Child;
         ULONGLONG Started = 0;
         bool OwnerObserved = false;
+        std::shared_ptr<std::atomic_bool> RpcCompleted;
     };
     std::vector<Entry> Entries;
 
@@ -37,11 +40,14 @@ public:
         std::erase_if(Entries, [&](auto const& entry) { return Same(entry.Identity, identity); });
     }
 
-    bool Acquire(std::wstring const& identity)
+    bool Acquire(std::wstring const& identity, std::shared_ptr<std::atomic_bool> rpcCompleted = {})
     {
         auto expired = [](auto& entry)
         {
-            if (!entry.Child) return false; // An RPC/callback is still on the stack.
+            // Background RPCs only signal their own completion. The admission
+            // entries are always inspected and removed on the UI thread.
+            if (entry.RpcCompleted) return entry.RpcCompleted->load();
+            if (!entry.Child) return false; // A synchronous launch is still on the stack.
             if (::WaitForSingleObject(entry.Child.get(), 0) == WAIT_OBJECT_0) return true;
             winrt::handle owner(::OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, entry.OwnerMutex.c_str()));
             if (owner)
@@ -64,6 +70,7 @@ public:
             else ++current;
         if (std::any_of(Entries.begin(), Entries.end(), [&](auto const& entry) { return Same(entry.Identity, identity); })) return false;
         Entries.push_back({identity});
+        Entries.back().RpcCompleted = std::move(rpcCompleted);
         return true;
     }
 

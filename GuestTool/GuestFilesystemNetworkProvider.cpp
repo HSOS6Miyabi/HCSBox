@@ -92,12 +92,13 @@ namespace
             !::GetTokenInformation(token.Value,TokenSessionId,&session,sizeof(session),&bytes)||!session)
             throw Hosted::Failure("An ordinary interactive user is required");
     }
-    nlohmann::json Inventory();
-    nlohmann::json Resolve(std::wstring_view remote)
+    using Clock=std::chrono::steady_clock;
+    nlohmann::json Inventory(Clock::time_point limit=Clock::time_point::max());
+    nlohmann::json Resolve(std::wstring_view remote,Clock::time_point limit=Clock::time_point::max())
     {
         if(!Ours(remote)||remote.size()<=6)throw Hosted::Failure("Unknown guest resource",WN_BAD_NETNAME);
         auto end=remote.find(L'\\',6);auto alias=remote.substr(6,end==remote.npos?remote.size()-6:end-6);
-        auto inventory=Inventory();
+        auto inventory=Inventory(limit);
         for(auto const& item:inventory.at("Items"))
             if(Equal(alias,winrt::to_hstring(item.at("Alias").get<std::string>()).c_str()))return item;
         throw Hosted::Failure("Guest resource is unavailable",WN_BAD_NETNAME);
@@ -222,11 +223,11 @@ namespace
         }
         return mappings;
     }
-    nlohmann::json Inventory()
+    nlohmann::json Inventory(Clock::time_point limit)
     {
         OrdinaryCaller();auto mappings=Mappings();std::set<std::wstring> services,aliases;
         for(auto const& entry:mappings)services.emplace(entry.second.Service);
-        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+        auto deadline=(std::min)(limit,Clock::now()+std::chrono::seconds(30));
         auto items=nlohmann::json::array();
         for(auto const& service:services)
         {
@@ -462,27 +463,53 @@ DWORD APIENTRY NPAddConnection3(HWND,LPNETRESOURCEW resource,LPWSTR password,LPW
         if(!Equal(remote,share.Remote)&&!Equal(remote,share.Remote+L"\\"))return WN_BAD_NETNAME;
         ConnectionStage=L"validate protected share profile";auto mapping=Profile(item);
         ConnectionStage=L"load protected WinFsp runtime";auto module=WinFsp();
-        ConnectionStage=L"query bootstrap instance";
-        if(!Hosted::QueryBootstrap(module,mapping.Profile,mapping.Instance).InstancePresent)
-        {ConnectionStage=L"start ordinary-user bootstrap";StartProfile(module,mapping);}
-        // Match the existing bootstrap initialization contract; cold startup
-        // can legitimately outlive the old 15-second provider-only window.
-        auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(Hosted::BootstrapInitializationBudgetMilliseconds);
-        do
+        // Observe retirement and replacement within the same initialization
+        // budget. Start at most once, and only after Launcher reports absence.
+        auto deadline=Clock::now()+std::chrono::milliseconds(Hosted::BootstrapInitializationBudgetMilliseconds);
+        bool startAttempted=false;
+        while(Clock::now()<deadline)
         {
             ConnectionStage=L"observe bootstrap initialization";
             auto state=Hosted::QueryBootstrap(module,mapping.Profile,mapping.Instance);
-            if(!state.InstancePresent||state.Completed)return ConnectionFailure(WN_NET_ERROR);
-            ConnectionStage=L"query published WinFsp volume";
-            if(state.Initialized&&SharePublished(module,share.Remote))
+            if(!state.InstancePresent)
             {
-                // Re-resolve before reporting success, so a changed runtime or
-                // grant cannot be accepted using a previous discovery result.
-                ConnectionStage=L"revalidate connected share";
-                auto fresh=Resolve(remote);if(fresh!=item)return ERROR_RETRY;return WN_SUCCESS;
+                if(startAttempted)return ConnectionFailure(WN_NET_ERROR);
+                ConnectionStage=L"revalidate share before bootstrap start";
+                auto fresh=Resolve(remote,deadline);
+                if(fresh!=item)return ERROR_RETRY;
+                auto freshMapping=Profile(fresh);
+                if(Clock::now()>=deadline)break;
+                startAttempted=true;
+                ConnectionStage=L"start ordinary-user bootstrap";
+                try{StartProfile(module,freshMapping);}
+                catch(NanaBox::WinFsp::LauncherError const& error)
+                {
+                    // Another authorized caller may have started the same
+                    // protected instance after our absence check.
+                    if(error.Status<0||error.Error!=ERROR_ALREADY_EXISTS)throw;
+                    auto existing=Hosted::QueryBootstrap(module,mapping.Profile,mapping.Instance);
+                    if(!existing.InstancePresent||existing.Completed)throw;
+                }
+                continue;
             }
-            ::Sleep(500);
-        }while(std::chrono::steady_clock::now()<deadline);
+            if(state.Completed&&startAttempted)return ConnectionFailure(WN_NET_ERROR);
+            if(!state.Completed&&state.Initialized)
+            {
+                ConnectionStage=L"query published WinFsp volume";
+                if(SharePublished(module,share.Remote))
+                {
+                    ConnectionStage=L"revalidate connected share";
+                    auto fresh=Resolve(remote,deadline);
+                    if(fresh!=item)return ERROR_RETRY;
+                    auto ready=Hosted::QueryBootstrap(module,mapping.Profile,mapping.Instance);
+                    if(Clock::now()>=deadline)break;
+                    if(ready.InstancePresent&&ready.Initialized&&!ready.Completed&&SharePublished(module,share.Remote))
+                        return WN_SUCCESS;
+                }
+            }
+            auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now());
+            if(remaining.count()>0)::Sleep(static_cast<DWORD>((std::min)(remaining,std::chrono::milliseconds(500)).count()));
+        }
         ConnectionStage=L"wait for initialized bootstrap and published volume";
         return ConnectionFailure(ERROR_TIMEOUT);
     });

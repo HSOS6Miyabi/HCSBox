@@ -27,10 +27,13 @@
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cwchar>
 #include <map>
 #include <mutex>
 #include <set>
 #include <thread>
+#include <utility>
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
@@ -653,6 +656,9 @@ struct NanaBox::MirroredNetworking::Impl
     std::atomic<bool> ServiceDisconnected{false};
     HCN_CALLBACK HcnCallbackHandle = nullptr;
     HcnServiceCallbackApi HcnCallbacks;
+    std::uintptr_t HcnCallbackToken = 0, HostCallbackToken = 0;
+    std::atomic<HRESULT> HcnUnregisterError{S_OK};
+    std::atomic<DWORD> AddressCancelError{NO_ERROR}, RouteCancelError{NO_ERROR}, InterfaceCancelError{NO_ERROR};
     std::unique_ptr<HcnGuestNetworkNotificationRelay> GnsNotifications;
     std::uint64_t GnsNotificationCount=0;
     std::atomic<HRESULT> GnsCallbackStopStatus{S_OK};
@@ -680,31 +686,82 @@ struct NanaBox::MirroredNetworking::Impl
         Wake.notify_all();
     }
 
+    // Registration context is a never-reused token, so callbacks from an old
+    // HCN connection or a failed cancellation cannot reach a replacement owner.
+    struct CallbackRegistry
+    {
+        std::mutex Mutex;
+        std::map<std::uintptr_t, Impl*> Owners;
+        std::uintptr_t LastToken = 0;
+    };
+
+    static CallbackRegistry& HostCallbacks()
+    {
+        // Keep the table available to late system callbacks during process teardown.
+        static auto* const Registry = new CallbackRegistry;
+        return *Registry;
+    }
+
+    std::uintptr_t RegisterCallbackOwner()
+    {
+        auto& Registry = HostCallbacks();
+        std::lock_guard Lock(Registry.Mutex);
+        if (Registry.LastToken == UINTPTR_MAX) throw winrt::hresult_error(E_UNEXPECTED);
+        auto Token = ++Registry.LastToken;
+        Registry.Owners.emplace(Token, this);
+        return Token;
+    }
+
+    static void RevokeCallbackOwner(std::uintptr_t& Token) noexcept
+    {
+        if (!Token) return;
+        auto& Registry = HostCallbacks();
+        std::lock_guard Lock(Registry.Mutex);
+        Registry.Owners.erase(std::exchange(Token, 0));
+    }
+
+    static void RequestCallbackRefresh(void* Context, bool Disconnected = false) noexcept
+    {
+        auto& Registry = HostCallbacks();
+        std::lock_guard Lock(Registry.Mutex);
+        auto Owner = Registry.Owners.find(reinterpret_cast<std::uintptr_t>(Context));
+        if (Owner == Registry.Owners.end()) return;
+
+        // Keep the lookup protected through the wake, then release the registry.
+        // Teardown never holds Impl::Mutex while revoking or cancelling callbacks.
+        if (Disconnected) Owner->second->ServiceDisconnected.store(true);
+        Owner->second->RequestRefresh();
+    }
+
     static void CALLBACK HcnNotification(DWORD Type, void* Context, HRESULT, PCWSTR) noexcept
     {
-        auto Self = static_cast<Impl*>(Context);
-        if (Type == HcnNotificationServiceDisconnect) Self->ServiceDisconnected.store(true);
-        // Notifications can be delivered while the HCN operation is still executing.
-        // The callback never calls HCN/HCS or waits on the worker.
         if (Type == HcnNotificationServiceDisconnect ||
             Type == HcnNotificationNetworkCreate || Type == HcnNotificationNetworkPreDelete ||
             Type == HcnNotificationNetworkDelete)
-            Self->RequestRefresh();
+            RequestCallbackRefresh(Context, Type == HcnNotificationServiceDisconnect);
     }
 
     static void CALLBACK AddressChanged(void* Context, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) noexcept
     {
-        static_cast<Impl*>(Context)->RequestRefresh();
+        RequestCallbackRefresh(Context);
     }
 
     static void CALLBACK RouteChanged(void* Context, PMIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE) noexcept
     {
-        static_cast<Impl*>(Context)->RequestRefresh();
+        RequestCallbackRefresh(Context);
     }
 
     static void CALLBACK InterfaceChanged(void* Context, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) noexcept
     {
-        static_cast<Impl*>(Context)->RequestRefresh();
+        RequestCallbackRefresh(Context);
+    }
+
+    static void ReportCallbackCancellationFailure(wchar_t const* Operation, DWORD Code) noexcept
+    {
+        wchar_t Message[192]{};
+        ::swprintf_s(Message, ARRAYSIZE(Message),
+            L"NanaBox mirrored networking: %ls failed (0x%08lX).\n", Operation, static_cast<unsigned long>(Code));
+        ::OutputDebugStringW(Message);
     }
 
     void SubscribeHcn()
@@ -712,17 +769,34 @@ struct NanaBox::MirroredNetworking::Impl
         if (HcnCallbackHandle) return;
         HcnCallbacks = HcnServiceCallbackApi::Resolve();
         if (!HcnCallbacks) return;
-        winrt::check_hresult(HcnCallbacks.Register(HcnNotification, this, &HcnCallbackHandle));
+        HcnCallbackToken = RegisterCallbackOwner();
+        try
+        {
+            winrt::check_hresult(HcnCallbacks.Register(HcnNotification,
+                reinterpret_cast<void*>(HcnCallbackToken), &HcnCallbackHandle));
+            if (!HcnCallbackHandle) throw winrt::hresult_error(E_UNEXPECTED);
+        }
+        catch (...)
+        {
+            UnsubscribeHcn();
+            throw;
+        }
     }
 
     void UnsubscribeHcn() noexcept
     {
-        if (HcnCallbackHandle)
+        RevokeCallbackOwner(HcnCallbackToken);
+        if (auto Handle = std::exchange(HcnCallbackHandle, nullptr))
         {
-            HcnCallbacks.Unregister(HcnCallbackHandle);
-            HcnCallbackHandle = nullptr;
+            auto Status = HcnCallbacks.Unregister(Handle);
+            if (FAILED(Status))
+            {
+                HcnUnregisterError.store(Status);
+                ReportCallbackCancellationFailure(L"HcnUnregisterServiceCallback", static_cast<DWORD>(Status));
+            }
         }
     }
+
     void SubscribeGuestNotifications()
     {
         if(GnsNotifications)return;if(!Service)throw winrt::hresult_illegal_method_call();
@@ -736,18 +810,41 @@ struct NanaBox::MirroredNetworking::Impl
 
     void SubscribeHost()
     {
-        SubscribeHcn();
-        winrt::check_win32(::NotifyUnicastIpAddressChange(AF_UNSPEC, AddressChanged, this, FALSE, &AddressNotification));
-        winrt::check_win32(::NotifyRouteChange2(AF_UNSPEC, RouteChanged, this, FALSE, &RouteNotification));
-        winrt::check_win32(::NotifyIpInterfaceChange(AF_UNSPEC, InterfaceChanged, this, FALSE, &InterfaceNotification));
+        try
+        {
+            SubscribeHcn();
+            HostCallbackToken = RegisterCallbackOwner();
+            auto Context = reinterpret_cast<void*>(HostCallbackToken);
+            winrt::check_win32(::NotifyUnicastIpAddressChange(AF_UNSPEC, AddressChanged, Context, FALSE, &AddressNotification));
+            winrt::check_win32(::NotifyRouteChange2(AF_UNSPEC, RouteChanged, Context, FALSE, &RouteNotification));
+            winrt::check_win32(::NotifyIpInterfaceChange(AF_UNSPEC, InterfaceChanged, Context, FALSE, &InterfaceNotification));
+        }
+        catch (...)
+        {
+            UnsubscribeHost();
+            throw;
+        }
     }
 
     void UnsubscribeHost() noexcept
     {
+        RevokeCallbackOwner(HostCallbackToken);
         UnsubscribeHcn();
-        for (auto Handle : {AddressNotification, RouteNotification, InterfaceNotification})
-            if (Handle) ::CancelMibChangeNotify2(Handle);
-        AddressNotification = RouteNotification = InterfaceNotification = nullptr;
+        auto Cancel = [](HANDLE& Notification, std::atomic<DWORD>& Error, wchar_t const* Operation)
+        {
+            if (auto Handle = std::exchange(Notification, nullptr))
+            {
+                auto Result = ::CancelMibChangeNotify2(Handle);
+                if (Result != NO_ERROR)
+                {
+                    Error.store(Result);
+                    ReportCallbackCancellationFailure(Operation, Result);
+                }
+            }
+        };
+        Cancel(AddressNotification, AddressCancelError, L"CancelMibChangeNotify2 (address)");
+        Cancel(RouteNotification, RouteCancelError, L"CancelMibChangeNotify2 (route)");
+        Cancel(InterfaceNotification, InterfaceCancelError, L"CancelMibChangeNotify2 (interface)");
     }
 
     void StopWorker()
@@ -810,6 +907,13 @@ struct NanaBox::MirroredNetworking::Impl
             Result["DnsTunnel"] = {{"ConnectedChannels", Dns->Connected.load()},
                 {"ResolvedQueries", Dns->Queries.load()}, {"FailedQueries", Dns->Failures.load()}};
         Result["RuntimeId"] = GuidString(RuntimeId);
+        auto HcnError = HcnUnregisterError.load();
+        auto AddressError = AddressCancelError.load();
+        auto RouteError = RouteCancelError.load();
+        auto InterfaceError = InterfaceCancelError.load();
+        if (FAILED(HcnError) || AddressError || RouteError || InterfaceError)
+            Result["CallbackCancellationErrors"] = {{"HcnUnregisterHresult", static_cast<std::int32_t>(HcnError)},
+                {"AddressWin32", AddressError}, {"RouteWin32", RouteError}, {"InterfaceWin32", InterfaceError}};
         Result["Status"] = winrt::to_string(CurrentStatus);
         if (LastSuccessfulSync) Result["SecondsSinceLastSuccessfulSync"] = (::GetTickCount64() - LastSuccessfulSync) / 1000;
         return Result.dump(2);
@@ -959,12 +1063,13 @@ struct NanaBox::MirroredNetworking::Impl
     void ReconnectService()
     {
         Status(L"Reconnecting to HCN");
-        std::lock_guard PortLock(PortMutex);
-        UnsubscribeGuestNotifications();
         UnsubscribeHcn();
+        std::unique_lock PortLock(PortMutex, std::defer_lock);
         try
         {
             SubscribeHcn();
+            PortLock.lock();
+            UnsubscribeGuestNotifications();
             // HNS may have preserved the GNS object and reservations during
             // its restart. Reuse that session when the context is still valid.
             if (Service)
@@ -984,7 +1089,9 @@ struct NanaBox::MirroredNetworking::Impl
         }
         catch (...)
         {
+            if (!PortLock.owns_lock()) PortLock.lock();
             ReleaseGuestService();
+            PortLock.unlock();
             UnsubscribeHcn();
             throw;
         }

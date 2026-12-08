@@ -3,6 +3,25 @@
 Updated 2026-12-08. This is a handoff ledger, not a declaration that every
 HCS/HCN capability or production workload has passed acceptance.
 
+## Current retained build baseline (2026-12-08)
+
+Native234 completed in 167 seconds with 550 production inputs unchanged and
+22 host payloads verified. Its separately assembled package contains 24
+payloads including the previously verified namespace provider. The combined
+ZIP SHA256 is
+`51E61A70F0F72A59C0A651B65206F9AB27DAC462DF3BCEF58B05E8244184E39A`.
+It includes the HCN status-resource correction and owned-dialog capture changes.
+It has not been deployed or accepted as a fix for the observed UI crash.
+
+Native235 then compiled the DNS/NAT query changes successfully in 367 seconds,
+with 550 input pins unchanged and 22 host payloads verified. Its EXE SHA256 is
+`8022A1EB0DCA3F655BD16782CE67E3E1308FA3C936A5608B7BE5D4B3CD7E32DD`.
+It has not been deployed. Older Native231,
+232 and 233 candidate binaries were retired to the Recycle Bin after retaining
+their hashed build receipts and logs. Their entries below are historical build
+evidence, not available current deployment packages. Current deployed software
+and incremental build dependencies were preserved.
+
 ## Current GPU diagnostic integration (2026-12-08)
 
 Linux live library inspection now reports a bounded static transitive ELF
@@ -111,6 +130,18 @@ The focused pure-model fixture passed 76 checks plus 19 production wiring
 checks. Resource validation passed 1,235 bilingual keys and 762 XAML bindings.
 The model fixture is included in CI after dependency restore. Application build
 and native network acceptance remain separate; no network was created here.
+
+## Mirrored-network callback retirement (2026-12-08)
+
+HCN and IP Helper subscriptions now use separate, nonreused opaque tokens
+instead of direct instance pointers. Teardown revokes each token before calling
+native cancellation outside callback and instance locks. Already entered
+callbacks finish before revocation; late callbacks cannot resolve the retired
+owner. Partial subscription failures use the same cleanup path. Cancellation
+failures retain their actual HRESULT/Win32 diagnostics rather than implying
+native cancellation succeeded. Focused lock/lifetime review found no gap;
+compilation of this change and native callback acceptance remain pending.
+This is not a confirmed explanation for the earlier dialog crash.
 
 ## Build and integration baseline
 

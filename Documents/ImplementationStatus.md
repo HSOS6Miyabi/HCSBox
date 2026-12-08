@@ -33,6 +33,15 @@ compilation, and copied helper bytes matching the package manifest exactly.
 This verifies helper reuse, not an end-to-end application build speedup. Neither
 this build nor source review establishes successful Windows GUI acceptance.
 
+## Native237 compilation result (2026-12-09)
+
+Native237 stopped with a compilation failure after 543 seconds. The modified
+HostNatDhcpView header had lost its UTF-8 BOM, so the host compiler interpreted
+its Unicode strings using code page 936 and emitted C4819/C2001. The encoding
+has been restored byte-for-byte except for its encoding marker before the
+next incremental build. Native236 remains the
+latest terminal successful combined candidate; Native237 is not deployable.
+
 ## Current GUI acceptance failure (2026-12-09)
 
 The c05b3e8 Windows CI run completed with failures despite successful schema,
@@ -65,8 +74,11 @@ readiness and live authorization are checked again before returning success.
 Directory enumeration discards partial buffers and routes disconnected transport
 errors through the existing callback status translation. File I/O is not replayed.
 Focused frontend/provider compilation succeeded in 24.723 seconds with the
-two changed source pins unchanged. Isolated lifecycle and callback checks are
-pending; this is not acceptance evidence for a real kernel-mounted reconnect
+two changed source pins unchanged. An extracted production-loop fixture passed
+retirement, concurrent-start, changed-authority, second-disappearance and timeout
+cases. A real native callback against a loopback 9P server returned device-not-
+connected with an empty directory result after transport loss. These checks do
+not establish acceptance for a real kernel-mounted reconnect
 or production guest.
 
 ## Current GPU diagnostic integration (2026-12-08)

@@ -1,11 +1,19 @@
 """Drive the real NativePlan9Filesystem callbacks without creating a WinFsp volume."""
 import pathlib
+import socket
+import struct
 import subprocess
 import sys
+import threading
+import traceback
 
 from WinFspPlan9CallbackEnvironment import callback_environment
 
-from WinFspPlan9Integration import Node, P, Server
+from WinFspPlan9Integration import Message, Node, P, Server
+
+
+class ExpectedTransportClose(Exception):
+    pass
 
 
 class CallbackServer(Server):
@@ -102,13 +110,65 @@ class CallbackServer(Server):
         return False
 
 
+class DisconnectOnReaddirServer(CallbackServer):
+    """Synthetic peer that closes the socket on the first directory read."""
+    def __init__(self):
+        self.readdir_seen = threading.Event()
+        super().__init__()
+
+    def call(self, typ, r):
+        if typ == 40:
+            fid, _offset, _count = r.get("IQI")
+            if self.node(fid) is self.source:
+                self.readdir_seen.set()
+                raise ExpectedTransportClose()
+            r.pos = 0
+        return super().call(typ, r)
+
+    def serve(self):
+        try:
+            with self.listener.accept()[0] as connection:
+                connection.settimeout(30)
+                connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                while True:
+                    header = Server.receive(connection, 4)
+                    if header is None:
+                        break
+                    size = struct.unpack("<I", header)[0]
+                    assert 7 <= size <= 1024 * 1024
+                    request = Message(Server.receive(connection, size - 4))
+                    typ, tag = request.get("BH")
+                    try:
+                        if typ == 120:
+                            fid = request.get("I")
+                            self.node(fid)
+                            del self.fids[fid]
+                            body = b""
+                        else:
+                            body = self.call(typ, request)
+                        request.end()
+                        reply = typ + 1
+                    except ExpectedTransportClose:
+                        return
+                    except OSError as error:
+                        body = P("I", error.errno)
+                        reply = 7
+                    connection.sendall(P("I", 7 + len(body)))
+                    connection.sendall(P("BH", reply, tag) + body)
+        except Exception as error:
+            self.error = error
+            traceback.print_exc()
+        finally:
+            self.listener.close()
+
+
 def run(executable):
     executable = pathlib.Path(executable).resolve()
     if not executable.is_file():
         raise FileNotFoundError(executable)
 
     environment = callback_environment(executable)
-    server = CallbackServer()
+    server = DisconnectOnReaddirServer()
     try:
         result = subprocess.run([str(executable), str(server.port)], check=False, timeout=30, env=environment)
         if result.returncode:
@@ -120,6 +180,8 @@ def run(executable):
         raise AssertionError("Synthetic 9P server did not stop after callback fixture exit")
     if server.error is not None:
         raise AssertionError(f"Synthetic 9P server failed: {server.error!r}")
+    if not server.readdir_seen.is_set():
+        raise AssertionError("Native callback did not issue TREADDIR")
 
     moved_tree = server.destination.children.get("tree")
     if moved_tree is not server.source_tree:
@@ -147,6 +209,7 @@ def run(executable):
         raise AssertionError(f"unexpected guest unlink calls: {rendered!r}")
 
     print("Native WinFsp replace/open-FID callback fixture passed without a mount.")
+    print("Native WinFsp Readdir disconnect status fixture passed without a mount.")
 
 
 if __name__ == "__main__":

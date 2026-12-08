@@ -1,4 +1,4 @@
-// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HostNatDhcpSettings.h"
 #include <winrt/Windows.UI.Xaml.Controls.h>

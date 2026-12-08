@@ -134,6 +134,28 @@ int main(int argc,char** argv)
         Close(callbacks,&fakeFileSystem,sourceItem);
         Close(callbacks,&fakeFileSystem,sourceDeleteOnClose);
         Close(callbacks,&fakeFileSystem,replacedItem);
+
+        // The Python loopback peer closes the transport on this directory's
+        // first TREADDIR. The real WinFsp callback must preserve the broken
+        // wire status instead of returning the generic Guard/EIO status.
+        std::cerr<<"Readdir disconnect: opening test directory\n";
+        auto disconnectedDirectory=OpenPath(callbacks,&fakeFileSystem,const_cast<PWSTR>(L"\\src"),
+            FILE_DIRECTORY_FILE,FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES);
+        std::cerr<<"Readdir disconnect: invoking callback\n";
+        Check(callbacks.ReadDirectory!=nullptr,"WinFsp ReadDirectory callback is missing");
+        std::array<BYTE,8192> directoryBuffer{};
+        ULONG directoryCount=99;
+        auto directoryStatus=callbacks.ReadDirectory(&fakeFileSystem,disconnectedDirectory,
+            nullptr,nullptr,directoryBuffer.data(),static_cast<ULONG>(directoryBuffer.size()),&directoryCount);
+        std::cerr<<"Readdir disconnect: callback returned\n";
+        if(directoryStatus!=FspNtStatusFromWin32(ERROR_DEVICE_NOT_CONNECTED))
+            std::cerr<<"Readdir disconnect status actual=0x"<<std::hex<<static_cast<std::uint32_t>(directoryStatus)
+                <<" expected=0x"<<static_cast<std::uint32_t>(FspNtStatusFromWin32(ERROR_DEVICE_NOT_CONNECTED))
+                <<" count="<<std::dec<<directoryCount<<'\n';
+        Check(directoryStatus==FspNtStatusFromWin32(ERROR_DEVICE_NOT_CONNECTED),
+            "Readdir transport disconnect maps to ERROR_DEVICE_NOT_CONNECTED");
+        Check(directoryCount==0,"disconnected Readdir returns no partial directory entries");
+        Close(callbacks,&fakeFileSystem,disconnectedDirectory);
         std::cout<<"Native WinFsp replace/open-FID callbacks passed against synthetic 9P.\n";
         return 0;
     }

@@ -33,6 +33,7 @@ namespace
         bool Alive = true;
         bool ExitObserved = false;
         bool ControlCompletes = false;
+        bool HcsTerminationConfirmed = false;
         bool ForcedExitObserved = false;
         std::string Phase = "Running";
         std::string LastError;
@@ -52,13 +53,19 @@ namespace
         }
         if (policy.Stop == "TurnOff" || policy.ForceOnTimeout)
         {
-            owner.Commands.emplace_back("TerminateProcess");
-            if (owner.ForcedExitObserved)
+            owner.Commands.emplace_back("TerminateWorkerHcs");
+            if (owner.HcsTerminationConfirmed)
             {
-                owner.Alive = false;
-                owner.Phase = "Stopped";
-                return true;
+                owner.Commands.emplace_back("TerminateProcess");
+                if (owner.ForcedExitObserved)
+                {
+                    owner.Alive = false;
+                    owner.Phase = "Stopped";
+                    return true;
+                }
             }
+            owner.LastError = "Forced stop is unconfirmed.";
+            return false;
         }
         owner.LastError = "The virtual machine did not stop within its configured timeout.";
         return false;
@@ -95,15 +102,25 @@ int main()
     {
         FakeOwner owner;
         Policy policy; policy.ForceOnTimeout = true;
+        owner.HcsTerminationConfirmed = true;
         owner.ForcedExitObserved = true;
         Check(StopWithFakeOwner(policy, owner), "configured timeout force waits for observed process exit");
         Check(!owner.Alive && owner.Phase == "Stopped" &&
-            owner.Commands == std::vector<std::string>{"Shutdown", "TerminateProcess"},
+            owner.Commands == std::vector<std::string>{"Shutdown", "TerminateWorkerHcs", "TerminateProcess"},
             "forced transition reports stopped only after exit observation");
     }
     {
         FakeOwner owner;
         Policy policy; policy.ForceOnTimeout = true;
+        Check(!StopWithFakeOwner(policy, owner), "unconfirmed native termination leaves stop incomplete");
+        Check(owner.Alive && owner.Phase == "Running" && !owner.LastError.empty() &&
+            owner.Commands == std::vector<std::string>{"Shutdown", "TerminateWorkerHcs"},
+            "unconfirmed native termination retains the worker without killing it");
+    }
+    {
+        FakeOwner owner;
+        Policy policy; policy.ForceOnTimeout = true;
+        owner.HcsTerminationConfirmed = true;
         Check(!StopWithFakeOwner(policy, owner), "unconfirmed forced exit remains incomplete");
         Check(owner.Alive && owner.Phase == "Running" && !owner.LastError.empty(),
             "unconfirmed force retains actual running state and reports failure");
@@ -116,9 +133,10 @@ int main()
     {
         FakeOwner owner;
         Policy policy; policy.Stop = "TurnOff";
+        owner.HcsTerminationConfirmed = true;
         owner.ForcedExitObserved = true;
         Check(StopWithFakeOwner(policy, owner) &&
-            owner.Commands == std::vector<std::string>{"ForcePowerOff", "TerminateProcess"},
+            owner.Commands == std::vector<std::string>{"ForcePowerOff", "TerminateWorkerHcs", "TerminateProcess"},
             "TurnOff uses forced power command and confirms exit");
     }
 

@@ -1,6 +1,6 @@
 # Implementation and acceptance status
 
-Updated 2026-12-03. This is a handoff ledger, not a declaration that every
+Updated 2026-12-08. This is a handoff ledger, not a declaration that every
 HCS/HCN capability or production workload has passed acceptance.
 
 ## Build and integration baseline
@@ -414,6 +414,14 @@ unlink. The fixture now negotiates the existing protocol, checks delete
 admission and verifies deletion through a clone of the original open FID. Its
 real C++ callbacks passed against the synthetic 9P server without mounting a
 filesystem; no production deletion behavior was changed for this fixture fix.
+
+The Windows NativeAppend callback CI fixture then failed to load WinFsp with
+`C06D007E`: its child process did not receive the verified runtime DLL search
+directory. The runner now launches the child with the manifest-verified WinFsp
+runtime environment, and its PowerShell wrapper forwards an optional SDK path.
+The corrected fixture passed locally against a temporary loopback Go 9P server
+using Go 1.27.4 and the WinFsp 2.2.26323 SDK. This was a callback fixture without
+a mounted volume; it does not establish live guest or service behavior.
 
 Creation-only host-time-zone and battery options now have typed configuration,
 schema, UI and persistence. An explicit time-zone value requires HCS 2.4; omitted

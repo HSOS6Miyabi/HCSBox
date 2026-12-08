@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputDirectory)
+param(
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string]$WinFspSdkDirectory
+)
 
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
@@ -15,7 +18,8 @@ $nativeOutput = Join-Path $OutputDirectory 'native-callbacks'
 & (Join-Path $PSScriptRoot 'BuildWinFspPlan9CallbackTest.ps1') `
     -OutputDirectory $nativeOutput `
     -Source (Join-Path $PSScriptRoot 'WinFspPlan9NativeAppendCallbacks.Tests.cpp') `
-    -ExecutableName 'WinFspPlan9NativeAppendCallbacks.Tests.exe'
+    -ExecutableName 'WinFspPlan9NativeAppendCallbacks.Tests.exe' `
+    -WinFspSdkDirectory $WinFspSdkDirectory
 if ($LASTEXITCODE -ne 0) { throw "Native append callback build failed: $LASTEXITCODE" }
 
 $fixtureRoot = Join-Path $env:TEMP ('NanaBox-NativeAppend-' + [guid]::NewGuid().ToString('N'))
@@ -43,7 +47,8 @@ try {
         finally { $client.Dispose() }
     }
     if (-not $ready) { throw 'Guest filesystem test server did not accept loopback connections.' }
-    & (Join-Path $nativeOutput 'WinFspPlan9NativeAppendCallbacks.Tests.exe') $port
+    $executable = Join-Path $nativeOutput 'WinFspPlan9NativeAppendCallbacks.Tests.exe'
+    python (Join-Path $PSScriptRoot 'WinFspPlan9CallbackEnvironment.py') $executable $port
     if ($LASTEXITCODE -ne 0) { throw "Native append callback test failed: $LASTEXITCODE" }
 } finally {
     if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }

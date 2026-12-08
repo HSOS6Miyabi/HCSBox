@@ -62,8 +62,20 @@ function Get-VMProcessor { param($VM)
     }
     return $value
 }
-function Get-Command { [CmdletBinding()] param([string]$Name)
-    $command = Microsoft.PowerShell.Core\Get-Command -Name $Name -ErrorAction SilentlyContinue
+function Get-Command {
+    [CmdletBinding()] param([string]$Name,[System.Management.Automation.CommandTypes]$CommandType)
+    if ($Name -eq 'Hyper-V\Set-VMNetworkAdapter' -and ($CommandType -band [System.Management.Automation.CommandTypes]::Cmdlet)) {
+        $adapterCommand = Microsoft.PowerShell.Core\Get-Command -Name Set-VMNetworkAdapter -CommandType Function
+        return [pscustomobject]@{
+            Name=$adapterCommand.Name
+            CommandType=[System.Management.Automation.CommandTypes]::Cmdlet
+            Parameters=$adapterCommand.Parameters
+            ParameterSets=$adapterCommand.ParameterSets
+        }
+    }
+    $lookup = @{Name=$Name;ErrorAction='SilentlyContinue'}
+    if ($PSBoundParameters.ContainsKey('CommandType')) { $lookup.CommandType = $CommandType }
+    $command = Microsoft.PowerShell.Core\Get-Command @lookup
     if ($a.MockNoSet -and $Name -in @('Set-VMProcessor','Set-VM')) { return $null }
     if ($null -eq $command -or $Name -notin @('Set-VMProcessor','Set-VM') -or !$a.MockUnsupported) { return $command }
     $parameters = @{}; foreach ($key in $command.Parameters.Keys) { $parameters[$key] = $command.Parameters[$key] }
@@ -106,7 +118,11 @@ function Remove-VMNetworkAdapter { [CmdletBinding(SupportsShouldProcess)] param(
 function Connect-VMNetworkAdapter { [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter,$VMSwitch) Record-Call 'Connect-VMNetworkAdapter' $PSBoundParameters }
 function Disconnect-VMNetworkAdapter { [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter) Record-Call 'Disconnect-VMNetworkAdapter' $PSBoundParameters }
 function Set-VMNetworkAdapter {
-    [CmdletBinding(SupportsShouldProcess)] param($VMNetworkAdapter,[switch]$DynamicMacAddress,[string]$StaticMacAddress,[string]$DhcpGuard,[string]$RouterGuard,[string]$MacAddressSpoofing,[bool]$NotMonitoredInCluster,[string]$DeviceNaming)
+    [CmdletBinding(SupportsShouldProcess)] param(
+        [Parameter(ParameterSetName='ResourceObject')] $VMNetworkAdapter,
+        [switch]$DynamicMacAddress,[string]$StaticMacAddress,[string]$DhcpGuard,[string]$RouterGuard,
+        [string]$MacAddressSpoofing,[bool]$NotMonitoredInCluster,[string]$DeviceNaming
+    )
     Record-Call 'Set-VMNetworkAdapter' $PSBoundParameters
     if ($DynamicMacAddress) { $script:nic.DynamicMacAddressEnabled=$true }
     if ($PSBoundParameters.ContainsKey('StaticMacAddress')) { $script:nic.DynamicMacAddressEnabled=$false; $script:nic.MacAddress=$StaticMacAddress }

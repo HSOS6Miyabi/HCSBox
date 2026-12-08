@@ -22,21 +22,38 @@ $startIfRunningPattern = 'Start\s*==\s*"Start"\s*\|\|\s*\(\s*Start\s*==\s*"Start
 $startMatches = [regex]::Matches($service,$startIfRunningPattern)
 if ($startMatches.Count -lt 2) { throw 'RuntimeService startup/reconnect paths no longer bind StartIfRunning to WasRunning.' }
 
-$stopStart = $service.IndexOf('bool Stop(Worker const& Vm', [StringComparison]::Ordinal)
+$stopStart = $service.IndexOf('bool Stop(Catalog const& Store, Worker& Vm,', [StringComparison]::Ordinal)
+if ($stopStart -lt 0) { throw 'Could not locate the production Stop implementation.' }
 $stopEnd = $service.IndexOf('#include "RuntimeServiceRefresh.inl"', $stopStart, [StringComparison]::Ordinal)
-if ($stopStart -lt 0 -or $stopEnd -le $stopStart) { throw 'Could not isolate the production Stop implementation.' }
+if ($stopEnd -le $stopStart) { throw 'Could not locate the end of the production Stop implementation.' }
 $stop = $service.Substring($stopStart,$stopEnd-$stopStart)
+$previous = -1
 foreach ($required in @(
     'Policy.at("StopTimeoutSeconds")',
-    'Control(Vm, Command, Remaining)',
-    'WaitForSingleObject(Vm.Process.get()',
-    'Policy.at("ForceOnTimeout")',
-    'TerminateProcess(Vm.Process.get(), ERROR_TIMEOUT)',
-    'WaitForSingleObject(Vm.Process.get(), 30000) == WAIT_OBJECT_0'
-)) { if (-not $stop.Contains($required)) { throw "Production Stop implementation is missing expected behavior: $required" } }
+    'Control(Vm, Command, Remaining, &Vm.LastOwnerStatus)',
+    'WaitForSingleObject(Vm.Process.get(), Now >= Deadline ? 0 : static_cast<DWORD>(Deadline - Now)) == WAIT_OBJECT_0',
+    'Vm.Profile.contains("ForcedStopTarget") || Action == "TurnOff" || Policy.at("ForceOnTimeout").get<bool>()',
+    'auto Grace = ::GetTickCount64() + 30000',
+    'TerminateWorkerHcs(Store, Vm, Grace)',
+    'ObserveForcedTermination(Vm, Grace)',
+    'WaitForSingleObject(Vm.Process.get(), After < Grace ? static_cast<DWORD>(Grace - After) : 0)',
+    'if (!Vm.HcsTerminationConfirmed)',
+    'TerminateProcess(Vm.Process.get(), 0)',
+    'WaitForSingleObject(Vm.Process.get(), 5000)',
+    'if (Wait != WAIT_OBJECT_0)',
+    'return ConfirmForcedWorkerExit(Store, Vm)',
+    'Forced stop is unconfirmed (HRESULT ',
+    'Entry["LastError"] = Message',
+    'return false;'
+)) {
+    $position = $stop.IndexOf($required, $previous + 1, [StringComparison]::Ordinal)
+    if ($position -lt 0) { throw "Production Stop implementation is missing expected behavior or order: $required" }
+    $previous = $position
+}
 if (-not $service.Contains('The virtual machine did not stop within its configured timeout.') -or
-    -not $service.Contains('The runtime was retained after the stop timeout.')) {
-    throw 'RuntimeService no longer records a stop timeout/retained-owner failure.'
+    -not $service.Contains('if (Found != Workers.end() && !Stop(State.Store, Found->second, 0, &ControlFailure))') -or
+    -not $service.Contains('if (!ControlFailure.empty()) Vm["LastError"] = ControlFailure;')) {
+    throw 'RuntimeService no longer records a stop timeout or preserves a specific stop failure.'
 }
 
 $pendingAssignment = 'auto pendingCheckpoint=NanaBox::NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");'

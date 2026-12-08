@@ -4,6 +4,8 @@ import json
 import os
 import pathlib
 import struct
+import subprocess
+import sys
 
 
 def _require_callback_exports(runtime, image):
@@ -75,3 +77,11 @@ def callback_environment(executable):
     path_key = next((key for key in environment if key.upper() == "PATH"), "PATH")
     environment[path_key] = str(runtime.parent) + os.pathsep + environment.get(path_key, "")
     return environment
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit("usage: WinFspPlan9CallbackEnvironment.py <callback-executable> [arguments ...]")
+    executable = pathlib.Path(sys.argv[1]).resolve()
+    result = subprocess.run([str(executable), *sys.argv[2:]], env=callback_environment(executable))
+    raise SystemExit(result.returncode)

@@ -115,6 +115,34 @@ The welcome fixture also checks that the removed About entry stays absent.
 PowerShell parsing and call-contract review passed, including the final About
 fixture update; native compilation and Windows UI acceptance remain pending.
 
+Subsequent CI still reported a stowed exception. Its trace ended after the
+Create page was released and before its dedicated thread's forced termination;
+no Resize launch or dump was recorded. This does not identify the failing
+callback. For a live Mile XAML owner on the current thread, disk dialogs now
+queue asynchronously on that owner's dispatcher and use a child-identity-scoped
+message pump. They reuse the initialized apartment and do not force-terminate
+the owner thread. Completion also signals when the queued action is canceled.
+Standalone/non-XAML owners retain the prior isolated-thread compatibility path.
+Signed ProcDump monitoring now covers both welcome-process launches in CI, with
+matching binaries/symbols and scoped Windows error events on failure. Native
+compilation and GUI acceptance of this change remain pending.
+The actual child `WM_DESTROY` branch passed six MSVC-compiled checks with fake
+Win32 calls, including preservation of prior/owner quit messages and unchanged
+cross-thread/standalone behavior. The fixture creates no windows and is now in
+CI; its artifacts are retained rather than permanently deleted.
+
+## Helper build cache refinement (2026-12-08)
+
+RPC, WinFsp frontend and session helper outputs now have separate content-keyed
+cache entries. Shared compiler/SDK input hashing is reused within each snapshot;
+payload hashes are checked before reuse and changed inputs prevent publication.
+Unknown input closures fall back to compilation. Successful scratch cleanup
+requests the Recycle Bin after validating its exact path; failed builds or
+unavailable recycling retain scratch with a warning. No permanent-delete
+fallback is requested. Six build scripts passed parsing and input-closure
+review. Native236 is compiling this batch; build and warm-hit validation remain
+pending, and no speedup is claimed yet.
+
 ## Typed network DNS and NAT readback (2026-12-08)
 
 The guided ICS/NAT network form now offers opt-in DNS domain, ordered search

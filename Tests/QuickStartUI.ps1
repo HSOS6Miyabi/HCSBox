@@ -34,6 +34,37 @@ New-ItemProperty -Path $key -Name Folders -PropertyType MultiString -Value @($fo
 function Start-Welcome {
     Start-NanaBoxUITestProcess $Executable ('--test-quickstart "'+$testId+'" "'+$report+'"')
 }
+function Start-WelcomeCrashMonitor([int]$targetProcessId) {
+    if (-not $CrashDumpTool) { return }
+    $prefix = Join-Path $OutputDirectory "WelcomeCrash-$targetProcessId"
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = (Resolve-Path -LiteralPath $CrashDumpTool).Path
+    $start.Arguments = '-accepteula -ma -e -n 1 ' + $targetProcessId + ' "' + $prefix + '.dmp"'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $monitor = [Diagnostics.Process]::Start($start)
+    [pscustomobject]@{
+        Process = $monitor
+        Output = $monitor.StandardOutput.ReadToEndAsync()
+        Error = $monitor.StandardError.ReadToEndAsync()
+        Prefix = $prefix
+    }
+}
+function Stop-WelcomeCrashMonitor($monitor) {
+    if (-not $monitor) { return }
+    try {
+        if (-not $monitor.Process.WaitForExit(30000)) {
+            $monitor.Process.Kill()
+            $monitor.Process.WaitForExit()
+        }
+        [IO.File]::WriteAllText(($monitor.Prefix + '.procdump.stdout.log'),$monitor.Output.GetAwaiter().GetResult())
+        [IO.File]::WriteAllText(($monitor.Prefix + '.procdump.stderr.log'),$monitor.Error.GetAwaiter().GetResult())
+    } finally {
+        $monitor.Process.Dispose()
+    }
+}
 $process = Start-Welcome
 $crashMonitor = $null
 $captureFailures = New-Object 'System.Collections.Generic.List[string]'
@@ -209,24 +240,12 @@ function Capture-OwnedWindow([string]$Control,[string]$Name,[IntPtr]$handle = [I
     }
 }
 try {
+    $crashMonitor = Start-WelcomeCrashMonitor $process.Id
     Assert-Workspace 'RecentWorkspace0' 'Windows development'
     Assert-Workspace 'RecentWorkspace1' 'Linux workspace'
     Assert-Workspace 'RecentWorkspace2' 'Unavailable machine'
     Capture-Welcome 'welcome-recent'
-    if ($CrashDumpTool) {
-        $monitorStart = New-Object Diagnostics.ProcessStartInfo
-        $monitorStart.FileName = (Resolve-Path -LiteralPath $CrashDumpTool).Path
-        $monitorStart.Arguments = '-accepteula -ma -e -n 1 ' + $process.Id + ' "' + (Join-Path $OutputDirectory 'WelcomeCrash-full.dmp') + '"'
-        $monitorStart.UseShellExecute = $false
-        $monitorStart.CreateNoWindow = $true
-        $monitorStart.RedirectStandardOutput = $true
-        $monitorStart.RedirectStandardError = $true
-        $crashMonitor = [Diagnostics.Process]::Start($monitorStart)
-        $monitorOutput = $crashMonitor.StandardOutput.ReadToEndAsync()
-        $monitorError = $crashMonitor.StandardError.ReadToEndAsync()
-        Start-Sleep -Seconds 2
-        if ($crashMonitor.HasExited) { throw 'Welcome crash monitor could not attach.' }
-    }
+    if ($crashMonitor -and $crashMonitor.Process.HasExited) { throw 'Welcome crash monitor exited before disk and workspace actions.' }
     Select-Scope 'WorkspaceScopeFolder0'
     Wait-WorkspaceList 'Linux workspace'
     Select-Workspace 'RecentWorkspace0'
@@ -327,10 +346,15 @@ try {
     if (-not $process.CloseMainWindow()) { throw 'Could not close the welcome window after the launch callback' }
     if (-not $process.WaitForExit(15000)) { throw 'Welcome process did not exit after manual window close' }
     if (-not (Test-Path -LiteralPath $report) -or (Get-Content -LiteralPath $report -Raw) -ne $second) { throw 'Incorrect workspace selected for launch' }
+    $previousMonitor = $crashMonitor
+    $crashMonitor = $null
+    Stop-WelcomeCrashMonitor $previousMonitor
     $process = Start-Welcome
+    $crashMonitor = Start-WelcomeCrashMonitor $process.Id
     $pidCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$process.Id)
     Assert-Workspace 'RecentWorkspace0' 'Linux workspace'
     Assert-Workspace 'RecentWorkspace1' 'Unavailable machine'
+    if ($crashMonitor -and $crashMonitor.Process.HasExited) { throw 'Welcome crash monitor exited before restarted workspace actions.' }
     Invoke-ModalAction $process.Id 'WorkspaceClearButton' { Invoke-NativeDialogButton $process.Id 6 }
     $null = Find-Control 'WorkspaceEmptyText'
     if (Find-Control 'RecentWorkspace0' -Optional) { throw 'Clearing history left a workspace in the list' }
@@ -367,11 +391,7 @@ try {
         [void]$process.CloseMainWindow()
         if (-not $process.WaitForExit(5000)) { Stop-Process -Id $process.Id -Force }
     }
-    if ($crashMonitor) {
-        if (-not $crashMonitor.WaitForExit(30000)) { $crashMonitor.Kill(); $crashMonitor.WaitForExit() }
-        [IO.File]::WriteAllText((Join-Path $OutputDirectory 'procdump.stdout.log'),$monitorOutput.GetAwaiter().GetResult())
-        [IO.File]::WriteAllText((Join-Path $OutputDirectory 'procdump.stderr.log'),$monitorError.GetAwaiter().GetResult())
-        $crashMonitor.Dispose()
-    }
-    Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue
+    try { Stop-WelcomeCrashMonitor $crashMonitor }
+    catch { Write-Warning ("Unable to finish Welcome crash monitor: " + $_.Exception.Message) }
+    finally { Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue }
 }

@@ -79,14 +79,16 @@ int ShowXamlWindow(
     _In_opt_ HWND WindowHandle,
     _In_ int Width,
     _In_ int Height,
-    _In_ HWND ParentWindowHandle);
+    _In_ HWND ParentWindowHandle,
+    bool RunMessageLoop = true);
 
 int ShowXamlDialog(
     _In_opt_ HWND WindowHandle,
     _In_ int Width,
     _In_ int Height,
     _In_ LPVOID Content,
-    _In_ HWND ParentWindowHandle);
+    _In_ HWND ParentWindowHandle,
+    bool RunMessageLoop = true);
 
 void FitXamlDialogHeight(
     _In_ HWND WindowHandle,

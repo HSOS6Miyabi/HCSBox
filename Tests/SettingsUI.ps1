@@ -2267,18 +2267,34 @@ try {
                 $modification = switch ($kind) {
                     'Namespace' { '{"ResourceType":"Endpoint","RequestType":"Add","Settings":{"EndpointId":"85c8668e-36fe-447f-aae0-ba159a0142a7"}}' }
                     'LoadBalancer' { '{"HostComputeEndpoints":["85c8668e-36fe-447f-aae0-ba159a0142a7"],"FrontendVIPs":["192.0.2.101"],"PortMappings":[{"Protocol":6,"InternalPort":80,"ExternalPort":80}],"SchemaVersion":{"Major":2,"Minor":0}}' }
-                    default { '{"ResourceType":"Policy","RequestType":"Add","Settings":{"Policies":[]}}' }
+                    # The Network and Endpoint controls supply Policy and Update around the editor fields.
+                    default { '{"Policies":[]}' }
                 }
                 Set-StructuredProperties 'HcnSettingsEditor' $modification
                 Confirm-Change 'HcnModify'
-                $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnModify'}
+                $null = Wait-Result 'HcnResultTextBox' {
+                    param($v)
+                    $v.Success -and $v.Operation -eq 'HcnModify' -and $v.Kind -eq $kind -and $v.Id -eq $created.Id
+                }
                 Invoke-Control 'HcnInspect'
-                if ($kind -eq 'LoadBalancer') {
-                    $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.FrontendVIPs[0] -eq '192.0.2.101'}
-                } elseif ($kind -eq 'Namespace') {
-                    $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.RequestType -eq 'Update' -and $v.Properties.Settings.RequestType -eq 'Add'}
-                } else {
-                    $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.RequestType -eq 'Update' -and $v.Properties.Settings.RequestType -eq 'Add'}
+                $null = Wait-Result 'HcnResultTextBox' {
+                    param($v)
+                    if (-not ($v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Kind -eq $kind -and
+                        $v.Managed -and $v.Id -eq $created.Id)) { return $false }
+
+                    $properties = $v.Properties
+                    switch ($kind) {
+                        'LoadBalancer' { $properties.FrontendVIPs[0] -eq '192.0.2.101' }
+                        'Namespace' {
+                            $properties.ResourceType -eq 'Endpoint' -and $properties.RequestType -eq 'Add' -and
+                                $properties.Settings.EndpointId -eq '85c8668e-36fe-447f-aae0-ba159a0142a7'
+                        }
+                        default {
+                            $properties.ResourceType -eq 'Policy' -and $properties.RequestType -eq 'Update' -and
+                                $properties.Settings.Policies -is [array] -and $properties.Settings.Policies.Count -eq 0 -and
+                                @($properties.Settings.PSObject.Properties.Name).Count -eq 1
+                        }
+                    }
                 }
             } elseif ((Find-Control 'HcnModify').Current.IsEnabled) { throw 'SDN route modification must be disabled' }
             Confirm-Change 'HcnDelete'

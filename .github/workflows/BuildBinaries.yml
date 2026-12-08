@@ -41,6 +41,10 @@ jobs:
       run: |
         msbuild NanaBox\NanaBox.vcxproj /t:Restore /p:Configuration=Release /p:Platform=x64
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Test owned XAML child quit isolation without windows
+      shell: pwsh
+      timeout-minutes: 2
+      run: .\Tests\XamlChildQuitIsolation.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'XamlChildQuitIsolation')
     - name: Test GPU production helpers
       shell: pwsh
       run: |
@@ -230,9 +234,40 @@ jobs:
       shell: powershell
       timeout-minutes: 10
       run: |
-        $env:NANABOX_XAML_DIAGNOSTIC_LOG = Join-Path "$env:RUNNER_TEMP\NanaBox-UI\Welcome" ('xaml-unhandled-' + [guid]::NewGuid().ToString('N') + '.log')
-        $env:NANABOX_TEST_DISK_THREAD_LOG = Join-Path "$env:RUNNER_TEMP\NanaBox-UI\Welcome" ('disk-thread-stages-' + [guid]::NewGuid().ToString('N') + '.log')
-        & .\Tests\QuickStartUI.ps1 -Executable (Join-Path $env:RUNNER_TEMP 'NanaBox-Test\NanaBox.exe') -OutputDirectory "$env:RUNNER_TEMP\NanaBox-UI\Welcome"
+        $welcome = Join-Path $env:RUNNER_TEMP 'NanaBox-UI\Welcome'
+        $tools = Join-Path $env:RUNNER_TEMP 'NanaBox-Welcome-ProcDump'
+        New-Item -ItemType Directory -Force -Path $welcome, $tools | Out-Null
+        $archive = Join-Path $tools 'Procdump.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://download.sysinternals.com/files/Procdump.zip' -OutFile $archive
+        Expand-Archive -LiteralPath $archive -DestinationPath $tools -Force
+        $procDump = Join-Path $tools 'procdump64.exe'
+        $signature = Get-AuthenticodeSignature -LiteralPath $procDump
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation(?:,|$)') {
+          throw "The ProcDump download failed Microsoft signature verification: $($signature.Status)"
+        }
+        $env:NANABOX_XAML_DIAGNOSTIC_LOG = Join-Path $welcome ('xaml-unhandled-' + [guid]::NewGuid().ToString('N') + '.log')
+        $env:NANABOX_TEST_DISK_THREAD_LOG = Join-Path $welcome ('disk-thread-stages-' + [guid]::NewGuid().ToString('N') + '.log')
+        $welcomeStarted = Get-Date
+        try {
+          & .\Tests\QuickStartUI.ps1 -Executable (Join-Path $env:RUNNER_TEMP 'NanaBox-Test\NanaBox.exe') -OutputDirectory $welcome -CrashDumpTool $procDump
+        } catch {
+          $failure = $_
+          try {
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001; StartTime = $welcomeStarted } -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match '\bNanaBox\.exe\b' } |
+              ForEach-Object { $_.ToXml() } |
+              Out-File -LiteralPath (Join-Path $welcome 'welcome-application-events.log') -Encoding utf8
+            if (Get-ChildItem -LiteralPath $welcome -Filter 'WelcomeCrash-*.dmp') {
+              Copy-Item -LiteralPath 'Output\Binaries\Release\x64\NanaBox.pdb' -Destination $welcome
+              Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'NanaBox-Test\NanaBox.exe') -Destination $welcome
+            } else {
+              Write-Warning 'ProcDump produced no Welcome dump. Check its per-process logs and the Application events.'
+            }
+          } catch {
+            Write-Warning ("Unable to collect Welcome crash metadata: " + $_.Exception.Message)
+          }
+          throw $failure
+        }
     - name: Verify dialog button actions
       if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}
       shell: powershell

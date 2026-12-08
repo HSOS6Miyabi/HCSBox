@@ -7,6 +7,7 @@ param(
     [string]$WinFspSdkDirectory
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'RecycleGuestBuildScratch.ps1')
 # NetworkType must identify this provider, not SMB, WinFsp, or RDR2SAMPLE.
 # No type is selected implicitly. A development candidate is not evidence of
 # Microsoft allocation; the installer separately checks locally loaded types.
@@ -57,14 +58,12 @@ exit /b %errorlevel%
 "@
 [IO.File]::WriteAllText($batch,$content,[Text.UTF8Encoding]::new($false))
 & $env:ComSpec /d /c $batch
-if ($LASTEXITCODE -ne 0) { throw "Network provider build failed: $LASTEXITCODE" }
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "Retained network provider build scratch after failure at $intermediate."
+    throw "Network provider build failed: $LASTEXITCODE"
+}
 [ordered]@{Version=1;Architecture=$Architecture;NetworkType=$NetworkType;Name=[IO.Path]::GetFileName($dll);SHA256=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash} |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'GuestFilesystemNamespace.package.json') -Encoding utf8BOM
 # Compiler objects and command scripts never enter the distributable package.
-$resolvedIntermediate = [IO.Path]::GetFullPath($intermediate)
-if (-not $resolvedIntermediate.StartsWith($temporaryRoot,[StringComparison]::OrdinalIgnoreCase) -or
-    [IO.Path]::GetFileName($resolvedIntermediate) -notmatch '^NanaBoxNamespaceBuild-[a-f0-9]{32}$') {
-    throw 'Refusing cleanup outside the exact temporary build directory.'
-}
-Remove-Item -LiteralPath $resolvedIntermediate -Recurse -Force
+Send-GuestBuildScratchToRecycleBin $intermediate $temporaryRoot '^NanaBoxNamespaceBuild-[a-f0-9]{32}$'
 Write-Output $dll

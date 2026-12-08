@@ -21,8 +21,6 @@ $batch = Join-Path $OutputDirectory 'generate-rpc.cmd'
 $mp = if ($BuildParallelism -gt 1) { " /MP$BuildParallelism" } else { '' }
 $compile = if ($GenerateOnly) { '' } else {
 @"
-cd /d "$OutputDirectory"
-if errorlevel 1 exit /b %errorlevel%
 cl /nologo /c$mp /std:c++17 /EHsc /W4 /O2 /MT /GS /guard:cf /I"$OutputDirectory" /I"$PSScriptRoot" "$PSScriptRoot\GuestFilesystemRpcClient.cpp" "$PSScriptRoot\GuestFilesystemRpcMemory.cpp" "$PSScriptRoot\GuestFilesystemRpcServer.cpp"
 if errorlevel 1 exit /b %errorlevel%
 cl /nologo /c$mp /W3 /O2 /MT /GS /guard:cf /I"$OutputDirectory" "$OutputDirectory\NanaBox.GuestFilesystemRpc_c.c" "$OutputDirectory\NanaBox.GuestFilesystemRpc_s.c"
@@ -35,6 +33,8 @@ $content = @"
 @echo off
 chcp 65001 >nul
 call "$vcvars" >nul
+if errorlevel 1 exit /b %errorlevel%
+cd /d "$OutputDirectory"
 if errorlevel 1 exit /b %errorlevel%
 midl /nologo /env $Architecture /robust /Oicf /acf "$PSScriptRoot\GuestFilesystemRpc.acf" /client stub /server stub /prefix client NbgfsClient_ /prefix server NbgfsServer_ /h NanaBox.GuestFilesystemRpc.h /cstub NanaBox.GuestFilesystemRpc_c.c /sstub NanaBox.GuestFilesystemRpc_s.c /out "$OutputDirectory" "$source"
 if errorlevel 1 exit /b %errorlevel%

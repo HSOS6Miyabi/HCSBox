@@ -6,6 +6,7 @@ param(
     [ValidateRange(1, 8)][int]$BuildParallelism = 1
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'RecycleGuestBuildScratch.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 $native = Join-Path $repository 'NanaBox'
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
@@ -47,9 +48,9 @@ exit /b %errorlevel%
 "@
 [IO.File]::WriteAllText($batch,$content,[Text.UTF8Encoding]::new($false))
 & $env:ComSpec /d /c $batch
-if ($LASTEXITCODE -ne 0) { throw "Guest filesystem session build failed: $LASTEXITCODE" }
-$resolved = [IO.Path]::GetFullPath($temporary)
-if (-not $resolved.StartsWith($temporaryRoot,[StringComparison]::OrdinalIgnoreCase) -or
-    [IO.Path]::GetFileName($resolved) -notmatch '^NanaBoxGuestSessionBuild-[a-f0-9]{32}$') { throw 'Refusing cleanup outside the exact session build directory.' }
-Remove-Item -LiteralPath $resolved -Recurse -Force
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "Retained session build scratch after failure at $temporary."
+    throw "Guest filesystem session build failed: $LASTEXITCODE"
+}
+Send-GuestBuildScratchToRecycleBin $temporary $temporaryRoot '^NanaBoxGuestSessionBuild-[a-f0-9]{32}$'
 Write-Output $exe

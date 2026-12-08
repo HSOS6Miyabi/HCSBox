@@ -42,7 +42,8 @@ namespace NanaBox::HcsWorkflows
         struct Session
         {
             Api* Functions=nullptr;HCS_PROCESS Handle=nullptr;DWORD Pid=0;
-            std::string Id,RequestId; nlohmann::json Launch,Exit=nullptr;
+            std::string Id,RequestId,CreateTimestamp; nlohmann::json Launch,Exit=nullptr;
+            bool ControlOnly = false;
             std::unique_ptr<Operation> Creation,Control;ProcessStreams Streams;ProcessCallback Callback;
             HRESULT CreationStatus=E_PENDING,StreamStatus=E_PENDING,ControlStatus=S_OK;bool Created=false,Ready=false,Released=false,Exited=false;
             ~Session(){Callback.Remove();Streams.Stop();Control.reset();Creation.reset();if(Handle)Functions->Close(Handle);}
@@ -100,7 +101,8 @@ namespace NanaBox::HcsWorkflows
             Poll(session);return {{"SessionId",session.Id},{"RequestId",session.RequestId},{"ProcessId",session.Created?nlohmann::json(session.Pid):nlohmann::json(nullptr)},
                 {"ProcessCallbackRegistered",session.Callback.Registered()},{"ProcessCallbackStatus",static_cast<std::int32_t>(session.Callback.RegistrationStatus())},
                 {"ProcessExitHint",session.Callback.ExitHint()},{"ProcessServiceDisconnected",session.Callback.Disconnected()},
-                {"Created",session.Created},{"Ready",session.Ready},{"StreamStatus",static_cast<std::int32_t>(session.StreamStatus)},{"Starting",session.Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session.CreationStatus)},
+                {"Created",session.Created},{"Ready",session.Ready},{"ControlOnly",session.ControlOnly},
+                {"StreamsAvailable",session.Ready && !session.ControlOnly},{"CreateTimestamp",session.CreateTimestamp},{"StreamStatus",static_cast<std::int32_t>(session.StreamStatus)},{"Starting",session.Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session.CreationStatus)},
                 {"ControlPending",session.Control!=nullptr},{"ControlStatus",static_cast<std::int32_t>(session.ControlStatus)},
                 {"Released",session.Released},{"Exited",session.Exited},{"Exit",session.Exit},
                 {"CreationOperation",session.Creation?session.Creation->Inspect():nlohmann::json(nullptr)},
@@ -126,6 +128,87 @@ namespace NanaBox::HcsWorkflows
             }
             CheckEpoch();return list;
         }
+        [[noreturn]] static void StaleProcess()
+        {
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                L"The selected process exited, changed, or cannot be identified. Refresh the guest process list.");
+        }
+
+        void RequireCurrentProcess(DWORD pid, std::string const& stamp)
+        {
+            if (!HasProcessCreationTimestamp(stamp)) StaleProcess();
+            auto list = ProcessInventory();
+            bool found = false;
+            for (auto const& item : list)
+            {
+                if (item.at("ProcessId") != pid) continue;
+                if (found || item.value("CreateTimestamp", std::string()) != stamp) StaleProcess();
+                found = true;
+            }
+            if (!found) StaleProcess();
+        }
+
+        nlohmann::json QueryProcessHandle(HCS_PROCESS handle, DWORD pid)
+        {
+            Operation operation;
+            winrt::check_hresult(Functions.Properties(handle, operation.get(), L"{}"));
+            operation.MarkSubmitted();
+            Document document;
+            winrt::check_hresult(operation.Wait(5000, document));
+            auto status = document.Parse();
+            if (!status.is_object() || !status.contains("ProcessId") ||
+                Number(status.at("ProcessId"), UINT32_MAX) != pid ||
+                (status.contains("Exited") && !status.at("Exited").is_boolean()))
+                StaleProcess();
+            return status;
+        }
+
+        void RequireCurrentAttachedSession(Session const& session)
+        {
+            RequireCurrentProcess(session.Pid, session.CreateTimestamp);
+            if (QueryProcessHandle(session.Handle, session.Pid).value("Exited", false)) StaleProcess();
+        }
+
+        nlohmann::json AttachExisting(ProcessRequest const& request)
+        {
+            if (!request.Confirmed || !request.ProcessId || !HasProcessCreationTimestamp(request.CreateTimestamp))
+                throw winrt::hresult_invalid_argument(L"Select and confirm an identifiable guest process first.");
+
+            RequireCurrentProcess(request.ProcessId, request.CreateTimestamp);
+            for (auto const& [id, existing] : Sessions)
+            {
+                if (!existing->ControlOnly || existing->Released || !existing->Handle ||
+                    existing->Pid != request.ProcessId || existing->CreateTimestamp != request.CreateTimestamp)
+                    continue;
+                Poll(*existing);
+                if (existing->Exited) StaleProcess();
+                RequireCurrentAttachedSession(*existing);
+                return Summary(*existing);
+            }
+            if (Sessions.size() >= 64) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS));
+
+            auto session = std::make_unique<Session>();
+            session->Functions = &Functions;
+            session->Id = NewId();
+            session->Pid = request.ProcessId;
+            session->CreateTimestamp = request.CreateTimestamp;
+            session->ControlOnly = true;
+            // The provisional handle closes on any failed identity check.
+            winrt::check_hresult(Functions.Open(System, session->Pid, GENERIC_ALL, &session->Handle));
+            if (!session->Handle) throw winrt::hresult_error(E_UNEXPECTED);
+            RequireCurrentAttachedSession(*session);
+
+            session->CreationStatus = S_OK;
+            session->Created = true;
+            session->StreamStatus = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            session->Callback.Attach(session->Handle, Functions.SetCallback);
+            auto info = Summary(*session);
+            if (session->Exited) StaleProcess();
+            auto id = session->Id;
+            if (!Sessions.emplace(id, std::move(session)).second) throw winrt::hresult_error(E_UNEXPECTED);
+            return info;
+        }
+
         nlohmann::json InspectExisting(ProcessRequest const& request)
         {
             auto find=[&](nlohmann::json const& list)
@@ -169,12 +252,18 @@ namespace NanaBox::HcsWorkflows
                 for(auto& [id,session]:Sessions)
                 {
                     Poll(*session);result["Sessions"].push_back({{"SessionId",id},{"ProcessId",session->Created?nlohmann::json(session->Pid):nlohmann::json(nullptr)},
-                        {"Created",session->Created},{"Ready",session->Ready},{"StreamStatus",static_cast<std::int32_t>(session->StreamStatus)},{"Starting",session->Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session->CreationStatus)},
+                        {"Created",session->Created},{"Ready",session->Ready},{"ControlOnly",session->ControlOnly},
+                        {"StreamsAvailable",session->Ready && !session->ControlOnly},{"CreateTimestamp",session->CreateTimestamp},{"StreamStatus",static_cast<std::int32_t>(session->StreamStatus)},{"Starting",session->Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session->CreationStatus)},
                         {"Released",session->Released},{"Exited",session->Exited},{"ControlPending",session->Control!=nullptr}});
                 }
                 return result;
             }
             if(request.Action==ProcessAction::InspectExisting){result["Observation"]=InspectExisting(request);return result;}
+            if (request.Action == ProcessAction::AttachExisting)
+            {
+                result["Session"] = AttachExisting(request);
+                return result;
+            }
             if(request.Action==ProcessAction::Launch)
             {
                 auto existing=Requests.find(request.RequestId);
@@ -196,6 +285,21 @@ namespace NanaBox::HcsWorkflows
                 result["Session"]=Summary(created);return result;
             }
             auto found=Sessions.find(request.Session);if(found==Sessions.end())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));auto& session=*found->second;Poll(session);
+            if (session.ControlOnly && (request.Action == ProcessAction::Read || request.Action == ProcessAction::Write ||
+                request.Action == ProcessAction::CloseInput || request.Action == ProcessAction::Resize))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                    L"This attached session can control the process. Its original console and I/O streams are unavailable.");
+            if (request.Action == ProcessAction::QuerySession)
+            {
+                if (!session.Created || !session.Handle || session.Released)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+                auto status = QueryProcessHandle(session.Handle, session.Pid);
+                if (session.ControlOnly && !session.Exited && !status.value("Exited", false))
+                    RequireCurrentProcess(session.Pid, session.CreateTimestamp);
+                result["Properties"] = std::move(status);
+                result["Session"] = Summary(session);
+                return result;
+            }
             if(request.Action==ProcessAction::Read){result["Session"]=Summary(session);result["Streams"]=session.Streams.Read(request.StdoutOffset,request.StderrOffset);return result;}
             if(request.Action==ProcessAction::Release)
             {
@@ -209,6 +313,7 @@ namespace NanaBox::HcsWorkflows
             if(request.Action==ProcessAction::Write){result["Input"]=session.Streams.Write(request.Data,request.InputOffset);return result;}
             if(request.Action==ProcessAction::CloseInput){session.Streams.CloseInput();return result;}
             if(session.Control)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The prior process operation is still pending; refresh its status.");
+            if (session.ControlOnly) RequireCurrentAttachedSession(session);
             auto operation=std::make_unique<Operation>();HRESULT status=E_INVALIDARG;
             if(request.Action==ProcessAction::Terminate)status=Functions.Terminate(session.Handle,operation->get(),nullptr);
             else if(request.Action==ProcessAction::Resize)

@@ -476,7 +476,8 @@ inline Json Execute(Json const& input)
         if(found==Controllers().end()||found->second.Epoch!=item.at("Epoch").get<std::string>()||
             found->second.ControlId!=Id(input.at("ExpectedControlSession"))||request.RuntimeId!=item.at("RuntimeId").get<std::string>())
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-        if(request.Action==HcsWorkflows::ProcessAction::List||request.Action==HcsWorkflows::ProcessAction::Read||request.Action==HcsWorkflows::ProcessAction::InspectExisting)
+        if(request.Action==HcsWorkflows::ProcessAction::List||request.Action==HcsWorkflows::ProcessAction::Read||request.Action==HcsWorkflows::ProcessAction::InspectExisting||
+            request.Action==HcsWorkflows::ProcessAction::QuerySession)
         {auto result=Process(input,item,api,false);result["Revision"]=catalog.Revision();return result;}
         // Preserve the submitted process operation before mutation. Recovery
         // observes the container; it never retries a process launch or input.

@@ -1,6 +1,6 @@
 # Implementation and acceptance status
 
-Updated 2026-12-08. This is a handoff ledger, not a declaration that every
+Updated 2026-12-09. This is a handoff ledger, not a declaration that every
 HCS/HCN capability or production workload has passed acceptance.
 
 ## Current retained build baseline (2026-12-08)
@@ -32,6 +32,24 @@ not a speedup witness. With the host's exact environment restored, a separate
 compilation, and copied helper bytes matching the package manifest exactly.
 This verifies helper reuse, not an end-to-end application build speedup. Neither
 this build nor source review establishes successful Windows GUI acceptance.
+
+## Native238 and guest process reattachment (2026-12-09)
+
+Native238 compiled successfully in 260.727 seconds after restoring the header
+encoding. All 22 host payloads matched the manifest and the PDB was retained.
+The 577-input comparison found no application-code drift; only this ledger
+changed during the build. Its EXE SHA256 is
+`7FD7687612F2915153581D925EF1729A09744E5B702969996AB94C7669B6ACE7`.
+It contains the dispatcher and GuestFS fixes, but GUI acceptance remains pending.
+
+A subsequent source change adds explicit process reattachment to the shared
+HCS process manager. It verifies runtime, PID and creation timestamp around
+opening the process and retains the same handle for later controls. Attached
+sessions are control-only: query, signal, terminate and release are available;
+original console and stdio are not recreated. The UI requires an explicit
+inventory selection and confirmation. Process action results use weak-state
+dispatcher completion. This change is not in Native238; focused tests, the next
+host build and compatible native guest acceptance remain separate requirements.
 
 ## Native237 compilation result (2026-12-09)
 
@@ -79,7 +97,8 @@ retirement, concurrent-start, changed-authority, second-disappearance and timeou
 cases. A real native callback against a loopback 9P server returned device-not-
 connected with an empty directory result after transport loss. These checks do
 not establish acceptance for a real kernel-mounted reconnect
-or production guest.
+or production guest. The acebdd8 Windows 9P WinFsp CI workflow also completed
+successfully with the integrated native callback regression.
 
 ## Current GPU diagnostic integration (2026-12-08)
 

@@ -9,6 +9,11 @@ on:
     paths-ignore:
       - '*.md'
 
+# Keep validation focused on the newest revision of each branch or pull request.
+concurrency:
+  group: build-binaries-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   configuration-schema:
     runs-on: ubuntu-latest
@@ -115,6 +120,10 @@ jobs:
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HcsProcessCallbacks.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsProcessCallbacks')
+    - name: Test existing guest process control attachment
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\HcsProcessReattach.Tests.ps1 -DraftDirectory $PWD -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsProcessReattach')
     - name: Test virtual PCI configuration version production parser
       shell: pwsh
       timeout-minutes: 3

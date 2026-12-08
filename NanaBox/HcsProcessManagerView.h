@@ -3,6 +3,8 @@
 #include "HcsProcessManagement.h"
 #include "HcsProcessStreams.h"
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.UI.Core.h>
+#include <atomic>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <array>
 
@@ -17,7 +19,9 @@ namespace NanaBox
         {
             Controls::ContentDialog Dialog;Controls::ComboBox Action,Sessions,Processes,Signal;
             Controls::TextBox Application,Arguments,Directory,User,Environment,Input,Height,Width,Output;
-            Controls::CheckBox Console;Controls::TextBlock Note;
+            Controls::CheckBox Console, ConfirmAttach;
+            Controls::TextBlock Note, SessionNotice;
+            std::set<std::string> ControlOnlySessions;
             GuestProcessViewOperations Operations;std::string Runtime,LaunchNonce;Json PriorLaunch=nullptr;
             std::map<std::string,std::array<std::uint64_t,3>> Offsets;std::uint32_t NextPage=0;
             bool Closed=false,Busy=false,Chinese=false,Linux=false;
@@ -33,14 +37,50 @@ namespace NanaBox
                 {auto end=source.find('\n',start);auto line=source.substr(start,end==source.npos?source.npos:end-start);if(!line.empty()&&line.back()=='\r')line.pop_back();result.push_back(std::move(line));if(end==source.npos)break;start=end+1;}
                 return result;
             }
+            bool ConfirmableSelection() const
+            {
+                if (Processes.SelectedIndex() < 0) return false;
+                auto process = Json::parse(Selected(Processes));
+                return HcsWorkflows::HasProcessCreationTimestamp(process.value("CreateTimestamp", std::string()));
+            }
+
             void Form()
             {
                 auto action=Selected(Action);bool launch=action=="Launch",write=action=="Write",resize=action=="Resize";
                 auto visible=[](bool value){return value?Xaml::Visibility::Visible:Xaml::Visibility::Collapsed;};
                 for(auto const& field:{Application,Arguments,Directory,User,Environment})field.Visibility(visible(launch));Console.Visibility(visible(launch));
                 Height.Visibility(visible(launch||resize));Width.Visibility(visible(launch||resize));Input.Visibility(visible(write));Signal.Visibility(visible(action=="Signal"));
-                Processes.Visibility(visible(action=="InspectExisting"));Sessions.Visibility(visible(action!="List"&&action!="NextPage"&&action!="Launch"&&action!="InspectExisting"));
-                Dialog.IsPrimaryButtonEnabled(!Busy&&!Runtime.empty());
+                bool attach = action == "AttachExisting", inventory = attach || action == "InspectExisting";
+                bool useSession = action != "List" && action != "NextPage" && !launch && !inventory;
+                bool controlOnly = useSession && Sessions.SelectedIndex() >= 0 && ControlOnlySessions.contains(Selected(Sessions));
+                bool needsStreams = action == "Read" || write || action == "CloseInput" || resize;
+                Processes.Visibility(visible(inventory));
+                Sessions.Visibility(visible(useSession));
+                bool confirmable = attach && ConfirmableSelection();
+                bool unknownIdentity = attach && Processes.SelectedIndex() >= 0 && !confirmable;
+                SessionNotice.Visibility(visible(controlOnly || unknownIdentity));
+                if (unknownIdentity)
+                    SessionNotice.Text(Text(L"This process has no usable creation timestamp. Refresh the process list or select another process.",
+                        L"此进程没有可用的创建时间。请刷新进程列表或选择其他进程。"));
+                else if (controlOnly)
+                    SessionNotice.Text(Text(L"The original console and I/O are unavailable in this control-only session.",
+                        L"此会话仅可控制进程，无法恢复原控制台或输入输出。"));
+                ConfirmAttach.Visibility(visible(confirmable));
+                if (confirmable)
+                {
+                    auto selected = Json::parse(Selected(Processes));
+                    auto label = Text(L"Attach for process control (original console and I/O unavailable):",
+                        L"重新连接以控制进程（原控制台和输入输出不可用）：");
+                    Controls::TextBlock confirmation;
+                    confirmation.TextWrapping(Xaml::TextWrapping::Wrap);
+                    confirmation.Text(label + L"\n" + winrt::to_hstring(
+                        Runtime + " · " + selected.at("ProcessId").dump() + " · " +
+                        selected.value("ImageName", std::string()) + " · " + selected.at("CreateTimestamp").get<std::string>()));
+                    ConfirmAttach.Content(confirmation);
+                }
+                Dialog.IsPrimaryButtonEnabled(!Busy && !Runtime.empty() &&
+                    (!inventory || Processes.SelectedIndex() >= 0) && (!useSession || Sessions.SelectedIndex() >= 0) &&
+                    (!attach || (confirmable && ConfirmAttach.IsChecked().Value())) && !(controlOnly && needsStreams));
             }
             Json Request()
             {
@@ -59,8 +99,13 @@ namespace NanaBox
                     auto value=launch.Describe();if(LaunchNonce.empty()||PriorLaunch!=value){LaunchNonce=Id();PriorLaunch=value;}
                     request["RequestId"]=LaunchNonce;request["Launch"]=value;
                 }
-                else if(action=="InspectExisting")
-                {auto item=Json::parse(Selected(Processes));request["ProcessId"]=item.at("ProcessId");request["CreateTimestamp"]=item.at("CreateTimestamp");}
+                else if(action=="InspectExisting"||action=="AttachExisting")
+                {
+                    auto item=Json::parse(Selected(Processes));
+                    request["ProcessId"]=item.at("ProcessId");
+                    request["CreateTimestamp"]=item.at("CreateTimestamp");
+                    if(action=="AttachExisting")request["Confirmed"]=ConfirmAttach.IsChecked().Value();
+                }
                 else
                 {
                     auto session=Selected(Sessions);request["SessionId"]=session;auto& offsets=Offsets[session];
@@ -75,15 +120,28 @@ namespace NanaBox
             {auto text=winrt::to_string(box.Text());if(text.empty()||text.size()>4||text.find_first_not_of("0123456789")!=text.npos)throw winrt::hresult_invalid_argument();auto value=std::stoul(text);if(!value||value>1000)throw winrt::hresult_invalid_argument();return static_cast<std::uint16_t>(value);}
             static void Item(Controls::ComboBox const& box,winrt::hstring const& label,std::string const& tag)
             {Controls::ComboBoxItem item;item.Content(winrt::box_value(label));item.Tag(winrt::box_value(winrt::to_hstring(tag)));box.Items().Append(item);}
+            void AddSession(Json const& session)
+            {
+                auto id = session.at("SessionId").get<std::string>();
+                auto pid = session.at("ProcessId").is_null() ? "pending" : session.at("ProcessId").dump();
+                auto label = winrt::to_hstring(pid + " · " + id);
+                if (session.value("ControlOnly", false))
+                {
+                    ControlOnlySessions.insert(id);
+                    label = label + Text(L" · control only", L" · 仅控制");
+                }
+                Item(Sessions, label, id);
+            }
+
             void Fill(Json const& result,Json const& request)
             {
                 if(result.contains("Sessions"))
                 {
-                    auto prior=Sessions.SelectedIndex()>=0?Selected(Sessions):std::string();Sessions.Items().Clear();int selected=-1,index=0;
+                    auto prior=Sessions.SelectedIndex()>=0?Selected(Sessions):std::string();Sessions.Items().Clear();ControlOnlySessions.clear();int selected=-1,index=0;
                     for(auto const& session:result.at("Sessions"))
                     {
-                        auto id=session.at("SessionId").get<std::string>();auto pid=session.at("ProcessId").is_null()?"pending":session.at("ProcessId").dump();
-                        Item(Sessions,winrt::to_hstring(pid+" · "+id),id);if(id==prior)selected=index;++index;
+                        auto id=session.at("SessionId").get<std::string>();
+                        AddSession(session);if(id==prior)selected=index;++index;
                     }
                     if(Sessions.Items().Size())Sessions.SelectedIndex(selected>=0?selected:0);
                 }
@@ -91,7 +149,18 @@ namespace NanaBox
                 {
                     Processes.Items().Clear();for(auto const& process:result.at("Processes"))
                         if(process.contains("CreateTimestamp"))Item(Processes,winrt::to_hstring(process.at("ProcessId").dump()+" · "+process.value("ImageName",std::string())),process.dump());
-                    if(Processes.Items().Size())Processes.SelectedIndex(0);NextPage=result.at("NextOffset").get<std::uint32_t>();
+                    NextPage=result.at("NextOffset").get<std::uint32_t>();
+                }
+                if(request.at("Action")=="AttachExisting" && result.contains("Session"))
+                {
+                    auto const& session = result.at("Session");
+                    auto id = winrt::to_hstring(session.at("SessionId").get<std::string>());
+                    auto items = Sessions.Items();
+                    std::uint32_t index = 0;
+                    for (; index < items.Size(); ++index)
+                        if (winrt::unbox_value<winrt::hstring>(items.GetAt(index).as<Controls::ComboBoxItem>().Tag()) == id) break;
+                    if (index == items.Size()) AddSession(session);
+                    Sessions.SelectedIndex(static_cast<int>(index));
                 }
                 if(result.contains("Streams"))
                 {
@@ -107,41 +176,137 @@ namespace NanaBox
         state->Dialog.Title(winrt::box_value(state->Text(L"Guest processes",L"客体进程")));state->Dialog.XamlRoot(anchor.XamlRoot());
         state->Dialog.PrimaryButtonText(state->Text(L"Run selected action",L"执行所选操作"));state->Dialog.CloseButtonText(state->Text(L"Close",L"关闭"));state->Dialog.IsPrimaryButtonEnabled(false);
         state->Action.Header(winrt::box_value(state->Text(L"Action",L"操作")));
-        for(auto const& action:std::vector<std::pair<std::string,std::pair<wchar_t const*,wchar_t const*>>>{{"List",{L"Refresh processes and sessions",L"刷新进程与会话"}},{"NextPage",{L"Next process page",L"下一页进程"}},{"Launch",{L"Launch a guest process",L"启动客体进程"}},{"Read",{L"Read session output",L"读取会话输出"}},{"Write",{L"Send UTF-8 input",L"发送 UTF-8 输入"}},{"Signal",{L"Send signal",L"发送信号"}},{"Resize",{L"Resize console",L"调整控制台大小"}},{"CloseInput",{L"Close input after queued bytes",L"在已排队数据之后关闭输入"}},{"Terminate",{L"Terminate this process",L"终止此进程"}},{"Release",{L"Release host session handles",L"释放宿主会话句柄"}},{"InspectExisting",{L"Inspect selected guest process (read-only)",L"检查所选客体进程（只读）"}}})
+        for(auto const& action:std::vector<std::pair<std::string,std::pair<wchar_t const*,wchar_t const*>>>{{"List",{L"Refresh processes and sessions",L"刷新进程与会话"}},{"NextPage",{L"Next process page",L"下一页进程"}},{"Launch",{L"Launch a guest process",L"启动客体进程"}},{"Read",{L"Read session output",L"读取会话输出"}},{"Write",{L"Send UTF-8 input",L"发送 UTF-8 输入"}},{"Signal",{L"Send signal",L"发送信号"}},{"Resize",{L"Resize console",L"调整控制台大小"}},{"CloseInput",{L"Close input after queued bytes",L"在已排队数据之后关闭输入"}},{"Terminate",{L"Terminate this process",L"终止此进程"}},{"Release",{L"Release host session handles",L"释放宿主会话句柄"}},{"InspectExisting",{L"Inspect selected guest process (read-only)",L"检查所选客体进程（只读）"}},{"AttachExisting",{L"Attach to an existing guest process",L"连接到现有客体进程"}},{"QuerySession",{L"Query process session",L"查询进程会话"}}})
             State::Item(state->Action,state->Text(action.second.first,action.second.second),action.first);
-        state->Action.SelectedIndex(0);state->Sessions.Header(winrt::box_value(state->Text(L"Owned process session",L"本应用创建的进程会话")));state->Processes.Header(winrt::box_value(state->Text(L"Guest process",L"客体进程")));
+        state->Action.SelectedIndex(0);state->Sessions.Header(winrt::box_value(state->Text(L"Guest process session",L"客体进程会话")));state->Processes.Header(winrt::box_value(state->Text(L"Guest process",L"客体进程")));
         auto field=[](Controls::TextBox const& box,wchar_t const* label,int limit,bool multiline=false){box.Header(winrt::box_value(label));box.MaxLength(limit);box.AcceptsReturn(multiline);box.TextWrapping(Xaml::TextWrapping::Wrap);};
         field(state->Application,L"Guest executable",4096);field(state->Arguments,L"Arguments: one per line; no implicit shell",32768,true);field(state->Directory,L"Guest working directory (optional)",4096);field(state->User,L"Guest user (optional; no password)",1024);field(state->Environment,L"Environment: one NAME=value per line",32768,true);field(state->Input,L"UTF-8 input (newline must be entered explicitly)",8192,true);
         field(state->Height,L"Console height",4);field(state->Width,L"Console width",4);state->Height.Text(L"30");state->Width.Text(L"120");state->Console.Content(winrt::box_value(state->Text(L"Emulate console",L"模拟控制台")));state->Console.IsChecked(true);
         state->Output.IsReadOnly(true);state->Output.AcceptsReturn(true);state->Output.TextWrapping(Xaml::TextWrapping::Wrap);state->Output.MinHeight(180);state->Output.MaxHeight(340);
-        state->Note.Text(state->Text(L"Requires the Microsoft guest compute protocol supported by HCS. The NanaBox guest tool alone does not provide it. Executables and arguments run inside the selected guest; no shell is added. Output is bounded binary Base64 with byte offsets. Closing this dialog leaves the runtime and guest processes running. Terminate explicitly ends only the selected owned process; releasing handles may deliver EOF to it.",L"需要 HCS 支持的 Microsoft 客体计算协议；仅安装 NanaBox 客体工具并不提供此能力。程序与参数在所选客体中运行，不会隐式添加 shell。输出以有界 Base64 和字节偏移返回。关闭面板后运行时和客体进程继续运行。终止仅结束所选的本应用进程；释放句柄可能向其发送 EOF。"));state->Note.TextWrapping(Xaml::TextWrapping::Wrap);
+        state->Note.Text(state->Text(L"Requires the Microsoft guest compute protocol supported by HCS. Executables and arguments run inside the selected guest. Closing this dialog leaves the runtime and guest processes running. Terminate ends the process in the selected session. Releasing a launched session can deliver EOF.",L"需要 HCS 支持的 Microsoft 客体计算协议。程序与参数在所选客体中运行。关闭面板后运行时和客体进程继续运行。终止操作结束所选会话的进程。释放启动会话可能向进程发送 EOF。"));state->Note.TextWrapping(Xaml::TextWrapping::Wrap);
+        state->SessionNotice.TextWrapping(Xaml::TextWrapping::Wrap);
         Controls::StackPanel content;content.Spacing(8);content.MinWidth(520);
-        for(auto const& element:std::vector<Xaml::UIElement>{state->Note,state->Action,state->Sessions,state->Processes,state->Application,state->Arguments,state->Directory,state->User,state->Environment,state->Console,state->Height,state->Width,state->Input,state->Signal,state->Output})content.Children().Append(element);
+        for(auto const& element:std::vector<Xaml::UIElement>{state->Note,state->Action,state->Sessions,state->SessionNotice,state->Processes,state->ConfirmAttach,state->Application,state->Arguments,state->Directory,state->User,state->Environment,state->Console,state->Height,state->Width,state->Input,state->Signal,state->Output})content.Children().Append(element);
         Controls::ScrollViewer scroll;scroll.MaxHeight(680);scroll.Content(content);state->Dialog.Content(scroll);std::weak_ptr<State> weak=state;
-        state->Action.SelectionChanged([weak](auto const&,auto const&){if(auto value=weak.lock())value->Form();});
-        state->Dialog.PrimaryButtonClick([weak](auto const&,Controls::ContentDialogButtonClickEventArgs args)->winrt::fire_and_forget
+        auto resetConfirmation = [weak](auto const&, auto const&)
         {
-            args.Cancel(true);auto state=weak.lock();if(!state||state->Closed||state->Busy)co_return;auto deferral=args.GetDeferral();auto ui=winrt::apartment_context();state->Busy=true;state->Dialog.IsPrimaryButtonEnabled(false);state->Action.IsEnabled(false);
-            winrt::hstring error;
+            if (auto value = weak.lock()) { value->ConfirmAttach.IsChecked(false); value->Form(); }
+        };
+        state->Action.SelectionChanged(resetConfirmation);
+        state->Processes.SelectionChanged(resetConfirmation);
+        state->Sessions.SelectionChanged([weak](auto const&,auto const&){if(auto value=weak.lock())value->Form();});
+        state->ConfirmAttach.Checked([weak](auto const&,auto const&){if(auto value=weak.lock())value->Form();});
+        state->ConfirmAttach.Unchecked([weak](auto const&,auto const&){if(auto value=weak.lock())value->Form();});
+        struct ButtonCompletion
+        {
+            Controls::ContentDialogButtonClickDeferral Deferral{nullptr};
+            std::atomic<bool> Completed{false};
+
+            void Complete() noexcept
+            {
+                if (Completed.exchange(true) || !Deferral) return;
+                try { Deferral.Complete(); }
+                catch (...) { ::OutputDebugStringW(L"NanaBox: guest process button deferral closed.\n"); }
+            }
+
+            ~ButtonCompletion() { Complete(); }
+        };
+
+        auto finish = [weak](Json const& request, Json const& result, Json const& catalog,
+            winrt::hstring const& error, bool succeeded) noexcept
+        {
+            auto state = weak.lock();
+            if (!state || state->Closed) return;
+            state->Busy = false;
             try
             {
-                auto request=state->Request();co_await winrt::resume_background();auto result=state->Operations.Execute(request);
-                if(!result.value("Success",false))throw winrt::hresult_error(E_FAIL,winrt::to_hstring(result.value("Message",std::string("Process action failed"))));
-                // Rebuild inventory after launch so the returned owned session
-                // can be selected without typing an identifier.
-                Json catalog=nullptr;
-                if(request.at("Action")=="Launch")catalog=state->Operations.Execute({{"Version",1},{"Action","List"},{"ExpectedRuntimeId",state->Runtime}});
-                co_await ui;if(!state->Closed){if(!catalog.is_null())state->Fill(catalog,{{"Action","List"}});state->Fill(result,request);}
+                state->Action.IsEnabled(true);
+                if (succeeded)
+                {
+                    if (!catalog.is_null()) state->Fill(catalog, {{"Action", "List"}});
+                    state->Fill(result, request);
+                }
+                else state->Output.Text(error.empty() ? state->Text(L"Process action failed.", L"进程操作失败。") : error);
             }
-            catch(winrt::hresult_error const& failure){error=failure.message();}
-            catch(std::exception const& failure){error=winrt::to_hstring(failure.what());}
-            catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
-            co_await ui;if(!state->Closed){if(!error.empty())state->Output.Text(error);state->Busy=false;state->Action.IsEnabled(true);state->Form();}deferral.Complete();
+            catch (...) { ::OutputDebugStringW(L"NanaBox: could not display the guest process result.\n"); }
+            try { state->Form(); }
+            catch (...) { ::OutputDebugStringW(L"NanaBox: could not update the guest process dialog.\n"); }
+        };
+
+        auto dispatcher = anchor.Dispatcher();
+        state->Dialog.PrimaryButtonClick([weak, dispatcher, finish](
+            auto const&, Controls::ContentDialogButtonClickEventArgs args) -> winrt::fire_and_forget
+        {
+            // Copy handler captures before suspension. The dialog can release
+            // its event delegate while the native request is still running.
+            auto delivery = dispatcher;
+            auto publish = finish;
+            std::shared_ptr<ButtonCompletion> completion;
+            Json request, result, catalog;
+            winrt::hstring error;
+            bool started = false, succeeded = false;
+            try
+            {
+                args.Cancel(true);
+                decltype(GuestProcessViewOperations::Execute) execute;
+                {
+                    auto state = weak.lock();
+                    if (!state || state->Closed || state->Busy) co_return;
+                    completion = std::make_shared<ButtonCompletion>();
+                    completion->Deferral = args.GetDeferral();
+                    state->Busy = true;
+                    started = true;
+                    state->Dialog.IsPrimaryButtonEnabled(false);
+                    state->Action.IsEnabled(false);
+                    request = state->Request();
+                    if (request.at("Action") == "AttachExisting") state->ConfirmAttach.IsChecked(false);
+                    execute = state->Operations.Execute;
+                }
+
+                co_await winrt::resume_background();
+                result = execute(request);
+                if (!result.value("Success", false))
+                    throw winrt::hresult_error(E_FAIL, winrt::to_hstring(result.value("Message", std::string("Process action failed"))));
+                if (request.at("Action") == "Launch")
+                    catalog = execute({{"Version", 1}, {"Action", "List"}, {"ExpectedRuntimeId", request.at("ExpectedRuntimeId")}});
+                succeeded = true;
+            }
+            catch (winrt::hresult_error const& failure)
+            {
+                try { error = failure.message(); } catch (...) {}
+            }
+            catch (std::exception const& failure)
+            {
+                try { error = winrt::to_hstring(failure.what()); } catch (...) {}
+            }
+            catch (...) {}
+
+            if (!started) co_return;
+            try
+            {
+                // TryRunAsync also reports a dispatcher that shut down without
+                // running the callback. Only the UI delegate touches XAML.
+                if (co_await delivery.TryRunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                    [publish, completion, request = std::move(request), result = std::move(result),
+                        catalog = std::move(catalog), error = std::move(error), succeeded]() noexcept
+                    {
+                        publish(request, result, catalog, error, succeeded);
+                        completion->Complete();
+                    }))
+                    co_return;
+            }
+            catch (...) { ::OutputDebugStringW(L"NanaBox: could not queue the guest process result.\n"); }
+            completion->Complete();
         });
         auto unloaded=anchor.Unloaded(winrt::auto_revoke,[weak](auto const&,auto const&){if(auto value=weak.lock()){value->Closed=true;value->Dialog.Hide();}});
-        auto ui=winrt::apartment_context();co_await winrt::resume_background();auto binding=state->Operations.Bind();state->Runtime=CanonicalNativeCheckpointId(binding.at("RuntimeId").get<std::string>());
-        auto inventory=state->Operations.Execute({{"Version",1},{"Action","List"},{"ExpectedRuntimeId",state->Runtime}});co_await ui;
-        if(state->Closed||!anchor.IsLoaded())co_return;state->Linux=inventory.value("RuntimeOsType",std::string())=="Linux";
+        co_await winrt::resume_background();
+        auto binding = state->Operations.Bind();
+        auto runtime = CanonicalNativeCheckpointId(binding.at("RuntimeId").get<std::string>());
+        auto inventory = state->Operations.Execute({{"Version", 1}, {"Action", "List"}, {"ExpectedRuntimeId", runtime}});
+        co_await winrt::resume_foreground(dispatcher);
+        if (state->Closed || !anchor.IsLoaded()) co_return;
+        state->Runtime = std::move(runtime);
+        state->Linux=inventory.value("RuntimeOsType",std::string())=="Linux";
         for(auto const& signal:state->Linux?std::vector<std::string>{"SIGHUP","SIGINT","SIGTERM","SIGUSR1","SIGUSR2"}:std::vector<std::string>{"CtrlC","CtrlBreak","CtrlClose","CtrlLogOff","CtrlShutdown"})State::Item(state->Signal,winrt::to_hstring(signal),signal);
         state->Signal.SelectedIndex(0);state->Fill(inventory,{{"Action","List"}});state->Form();co_await state->Dialog.ShowAsync();state->Closed=true;
     }

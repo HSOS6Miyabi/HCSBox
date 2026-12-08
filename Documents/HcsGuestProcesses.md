@@ -24,10 +24,20 @@ paused, changing, and stale runtimes reject requests.
 
 ## Process identity and operation completion
 
-Only process handles created and retained by this runtime manager authorize
-signals, resizing and termination. Selecting another PID from the guest inventory
-permits a read-only observation, checked against its creation timestamp before
-and after opening the process. This does not adopt that PID for mutation.
+**Inspect selected guest process** provides a read-only observation. To control
+a process already running in the selected guest, choose **Attach to an existing
+guest process**, select the process explicitly, and confirm the displayed runtime,
+PID and creation timestamp. A reopened dialog retains existing sessions while
+the same runtime owner is alive. A new manager can attach again if the same
+runtime and guest process are still available.
+
+Attachment checks fresh process lists before and after opening a scoped HCS
+handle and checks that the handle reports the selected PID and a live process.
+A missing, default, ambiguous or changed creation timestamp prevents attachment.
+Query, signal, terminate and release use the retained handle. Signal and
+terminate also recheck the current process identity. Windows opens by PID, so
+these checks depend on the live HCS inventory identifying the process by its
+creation timestamp. The operating system and guest must support the operation.
 
 Launches include a nonce and canonical parameters. Retrying the same nonce returns
 the original session; changing its parameters is rejected. Each runtime retains
@@ -50,6 +60,10 @@ including offsets and binary output. Input accepts at most 16 KiB per request an
 64 KiB queued bytes. Its expected accepted offset prevents a retried send from
 silently duplicating data. Accepted and actually written offsets are separate.
 The dialog sends UTF-8 text; a newline must be entered explicitly.
+
+Attached sessions are control-only. They do not expose the original console,
+stdin, stdout or stderr, and they cannot resume pending input. Use **Query
+process session** for status. Release closes the host process handle.
 
 Closing input drains queued bytes before closing the host pipe. Releasing a
 session closes host handles and can deliver EOF to the guest process; it does not

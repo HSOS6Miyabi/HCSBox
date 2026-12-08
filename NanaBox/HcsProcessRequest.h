@@ -1,6 +1,8 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "NativeCheckpointRequest.h"
+#include <chrono>
+#include <string_view>
 #include <vector>
 
 namespace NanaBox::HcsWorkflows
@@ -72,12 +74,50 @@ namespace NanaBox::HcsWorkflows
             if(Console)result["ConsoleSize"]=nlohmann::json::array({Height,Width});return result;
         }
     };
-    enum class ProcessAction { List,Launch,Read,Write,Signal,Terminate,CloseInput,Resize,Release,InspectExisting };
+    inline bool HasProcessCreationTimestamp(std::string_view Value)
+    {
+        // HCS ProcessList reports DateTime values. Decline default epochs and
+        // require an ISO date and time before admitting control by inventory.
+        if (Value.size() < 19 || Value.size() > 128 || Value.find('\0') != Value.npos ||
+            Value.starts_with("0000-") || Value.starts_with("0001-01-01") ||
+            Value.starts_with("1601-01-01") || Value.starts_with("1970-01-01"))
+            return false;
+
+        constexpr std::string_view Shape = "0000-00-00T00:00:00";
+        for (std::size_t Index = 0; Index < Shape.size(); ++Index)
+        {
+            auto Ch = Value[Index];
+            if (Shape[Index] == '0' ? Ch < '0' || Ch > '9' : Ch != Shape[Index]) return false;
+        }
+
+        auto Digits = [Value](std::size_t Offset)
+        { return static_cast<unsigned>((Value[Offset] - '0') * 10 + Value[Offset + 1] - '0'); };
+        auto Date = std::chrono::year(static_cast<int>(Digits(0) * 100 + Digits(2))) /
+            std::chrono::month(Digits(5)) / std::chrono::day(Digits(8));
+        if (!Date.ok() || Digits(11) > 23 || Digits(14) > 59 || Digits(17) > 60) return false;
+
+        Value.remove_prefix(Shape.size());
+        if (Value.starts_with('.'))
+        {
+            Value.remove_prefix(1);
+            auto End = Value.find_first_not_of("0123456789");
+            if (Value.empty() || End == 0) return false;
+            if (End == Value.npos) return true;
+            Value.remove_prefix(End);
+        }
+        if (Value.empty() || Value == "Z") return true;
+        return Value.size() == 6 && (Value[0] == '+' || Value[0] == '-') && Value[3] == ':' &&
+            Value.substr(1, 2).find_first_not_of("0123456789") == Value.npos &&
+            Value.substr(4, 2).find_first_not_of("0123456789") == Value.npos;
+    }
+
+    enum class ProcessAction { List,Launch,Read,Write,Signal,Terminate,CloseInput,Resize,Release,InspectExisting,AttachExisting,QuerySession };
     struct ProcessRequest
     {
         ProcessAction Action=ProcessAction::List;std::string RuntimeId,Session,RequestId,Data,Signal,CreateTimestamp;
         ProcessLaunch Launch;std::uint64_t StdoutOffset=0,StderrOffset=0,InputOffset=0;std::uint32_t ProcessId=0,Offset=0;
         std::uint16_t Height=30,Width=120;
+        bool Confirmed = false;
     };
     inline ProcessRequest ParseProcessRequest(nlohmann::json const& value)
     {
@@ -91,11 +131,19 @@ namespace NanaBox::HcsWorkflows
             result.Action=ProcessAction::Launch;allowed.emplace("RequestId");allowed.emplace("Launch");
             result.RequestId=CanonicalNativeCheckpointId(value.at("RequestId").get<std::string>());result.Launch=ProcessLaunch::Parse(value.at("Launch"));
         }
-        else if(action=="InspectExisting")
+        else if(action=="InspectExisting"||action=="AttachExisting")
         {
-            result.Action=ProcessAction::InspectExisting;allowed.emplace("ProcessId");allowed.emplace("CreateTimestamp");
+            result.Action=action=="AttachExisting"?ProcessAction::AttachExisting:ProcessAction::InspectExisting;
+            allowed.emplace("ProcessId");allowed.emplace("CreateTimestamp");
             result.ProcessId=static_cast<std::uint32_t>(Number(value.at("ProcessId"),UINT32_MAX));if(!result.ProcessId)throw std::invalid_argument("Select a process from the current guest inventory");
             result.CreateTimestamp=value.at("CreateTimestamp").get<std::string>();Text(result.CreateTimestamp,128,false);
+            if (result.Action == ProcessAction::AttachExisting)
+            {
+                allowed.emplace("Confirmed");
+                result.Confirmed = value.value("Confirmed", false);
+                if (!result.Confirmed || !HasProcessCreationTimestamp(result.CreateTimestamp))
+                    throw std::invalid_argument("Select and confirm a process with a current creation timestamp.");
+            }
         }
         else
         {
@@ -113,6 +161,7 @@ namespace NanaBox::HcsWorkflows
                 static std::set<std::string> const known{"CtrlC","CtrlBreak","CtrlClose","CtrlLogOff","CtrlShutdown","SIGHUP","SIGINT","SIGTERM","SIGUSR1","SIGUSR2"};
                 if(!known.count(result.Signal))throw std::invalid_argument("Select a supported guest process signal");
             }
+            else if(action=="QuerySession")result.Action=ProcessAction::QuerySession;
             else if(action=="Terminate")result.Action=ProcessAction::Terminate;
             else if(action=="CloseInput")result.Action=ProcessAction::CloseInput;
             else if(action=="Release")result.Action=ProcessAction::Release;

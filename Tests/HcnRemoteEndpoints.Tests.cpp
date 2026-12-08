@@ -103,14 +103,15 @@ int main()
         "empty guided DNS fields are omitted");
     auto dns = BuildGuidedNetworkDns(" example.com. ",
         "\r\nxn--bcher-kva.example.\r\n\r\n second.example\n",
-        "\r\n 192.0.2.53 \r\n\r\n198.51.100.7\n");
+        "\r\n 192.0.2.53 \r\n\r\n2001:db8::53\n198.51.100.7\n");
     Check(dns.at("Domain") == "example.com.", "domain whitespace trimmed and trailing dot preserved");
     Check(dns.at("Search") == Json::array({"xn--bcher-kva.example.", "second.example"}),
         "CRLF and blank search lines preserve suffix order and Punycode/trailing dot");
-    Check(dns.at("ServerList") == Json::array({"192.0.2.53", "198.51.100.7"}),
-        "IPv4 DNS servers preserve input order");
-    Check(Throws([&] { (void)BuildGuidedNetworkDns("", "", "2001:db8::53"); }),
-        "non-IPv4 DNS server rejected");
+    Check(dns.at("ServerList") == Json::array({"192.0.2.53", "2001:db8::53", "198.51.100.7"}),
+        "IPv4 and IPv6 DNS servers preserve input order");
+    for (auto invalid : {"2001:db8::53/64", "2001:db8:::53", "[2001:db8::53]:53", "fe80::1%2", "dns.example"})
+        Check(Throws([&] { (void)BuildGuidedNetworkDns("", "", invalid); }),
+            "DNS servers require bare IP address literals");
     Check(Throws([&] { (void)BuildGuidedNetworkDns("", "", "192.0.2.999"); }),
         "out-of-range IPv4 DNS server rejected");
     Check(Throws([&] { (void)BuildGuidedNetworkDns("", "", "192.0.2.53:53"); }),

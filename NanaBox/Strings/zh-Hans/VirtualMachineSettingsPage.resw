@@ -361,8 +361,8 @@
   <data name="HcnNetworkDnsNote.Text" xml:space="preserve"><value>这些设置用于新建的 HCN 网络。ICS 仍使用其 DNS 代理。宿主 DNS 设置不受影响。</value></data>
   <data name="HcnNetworkDnsDomain.Header" xml:space="preserve"><value>DNS 域（可选）</value></data>
   <data name="HcnNetworkDnsSearch.Header" xml:space="preserve"><value>搜索后缀，每行一个（可选）</value></data>
-  <data name="HcnNetworkDnsServers.Header" xml:space="preserve"><value>IPv4 DNS 服务器，每行一个（可选）</value></data>
-  <data name="HcnNetworkDnsInvalid" xml:space="preserve"><value>请使用 ASCII 或 Punycode 输入 DNS 名称，使用 IPv4 格式输入服务器地址。每行输入一个搜索后缀或服务器地址。</value></data>
+  <data name="HcnNetworkDnsServers.Header" xml:space="preserve"><value>IPv4 或 IPv6 DNS 服务器地址，每行一个（可选）</value></data>
+  <data name="HcnNetworkDnsInvalid" xml:space="preserve"><value>请使用 ASCII 或 Punycode 输入 DNS 名称，使用 IPv4 或 IPv6 字面地址输入 DNS 服务器。每行输入一个搜索后缀或服务器地址。</value></data>
   <data name="HcnNetworkTransparentUnavailable.Text" xml:space="preserve"><value>透明网络暂未开放引导创建，需先支持指定上行网卡和宿主网络恢复。</value></data>
   <data name="HcnNetworkMode.Header" xml:space="preserve"><value>网络模式</value></data>
   <data name="HcnNetworkIcs.Content" xml:space="preserve"><value>共享互联网连接（ICS）</value></data>

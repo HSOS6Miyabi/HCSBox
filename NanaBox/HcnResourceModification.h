@@ -5,6 +5,11 @@
 #include <initializer_list>
 #include <string_view>
 #include <utility>
+#include <Windows.h>
+#include <in6addr.h>
+#include <ip2string.h>
+
+#pragma comment(lib, "ntdll.lib")
 
 namespace NanaBox::HcnResourceModification
 {
@@ -64,7 +69,19 @@ namespace NanaBox::HcnResourceModification
         }
         if (settings.contains("ServerList"))
             for (auto const& server : settings.at("ServerList"))
-                Ipv4(server.get<std::string>(), false);
+            {
+                auto const& address = server.get_ref<std::string const&>();
+                if (address.find(':') == std::string::npos)
+                    Ipv4(address, false);
+                else
+                {
+                    IN6_ADDR parsed{};
+                    PCSTR terminator = nullptr;
+                    auto start = address.c_str();
+                    Require(::RtlIpv6StringToAddressA(start, &terminator, &parsed) == 0 &&
+                        terminator == start + address.size(), "Expected an IPv6 address literal.");
+                }
+            }
     }
 
     inline std::string_view TrimDnsInput(std::string_view value)

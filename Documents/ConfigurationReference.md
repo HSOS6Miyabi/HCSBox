@@ -1406,13 +1406,13 @@ enter both unicast addresses in ascending order with the same first octet.
 Leave both MAC fields empty for the service default.
 
 Select **Specify network DNS settings** to enter a connection-specific DNS
-domain and ordered lists of search suffixes or IPv4 DNS servers. Enter one
-suffix or server per line. Use ASCII domain names or Punycode for
-internationalized names. Blank fields and blank lines are omitted. These
-entries populate the new network's HCN 2.0 `Dns` object. ICS keeps its DNS
-proxy enabled, and NanaBox makes no host DNS configuration changes. The
-guided form covers `Domain`, `Search`, and IPv4 `ServerList`. Advanced
-`Options` and IPv6 server entry are outside the guided form.
+domain, search suffixes, and DNS server addresses. Enter one suffix or server
+per line. Use ASCII domain names or Punycode for internationalized names.
+Enter each server as a bare IPv4 or IPv6 address. Blank fields and lines are
+omitted, and server order is preserved. The guided form writes `Domain`,
+`Search`, and `ServerList` to the new network's HCN 2.0 `Dns` object. Use the
+expert editor for `Options`. ICS keeps its DNS proxy enabled. DNS server
+reachability depends on the network mode and routing.
 [Microsoft HCN DNS schema](https://learn.microsoft.com/en-us/virtualization/api/hcn/hns_schema#dns).
 
 The guided form requests HCN schema 2.0 on Windows 10 version 1809, Windows

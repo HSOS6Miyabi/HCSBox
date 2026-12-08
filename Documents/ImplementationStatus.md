@@ -5,16 +5,17 @@ HCS/HCN capability or production workload has passed acceptance.
 
 ## Current retained build baseline (2026-12-08)
 
-Native236 is the latest retained combined candidate: 24 payloads, all staged
+Native239 is the latest retained combined candidate: 24 payloads, all staged
 payload hashes and all 25 ZIP entries verified. Its ZIP SHA256 is
-`5E886C49D8F6DC76BA62F79F46354722E1A03F43CEA9E980531888E40FACB4FD`.
+`87C5E20A9026BFC7A8DD92941D4B74A2F18BB8EB7336098EBBB60A4CF98BE76B`.
 The host EXE SHA256 is
-`865C197C0A141FF7A3E7A95010214F3189490C2F194300E3CB3249A6504A3020`.
-Build provenance records the frozen production inputs separately from the
-packaging-time commit. This candidate has not been deployed or accepted as a
-fix for the observed UI crash.
+`11D067A55F75AB498628068F03AB42A7C29E359B58C3A799439865E6D2A4CE76`.
+It includes the newly rebuilt namespace provider, rather than an older provider
+copied from a previous release. Build provenance records the production inputs
+separately from later source changes. This candidate has not been deployed or
+accepted as a fix for the observed UI crash.
 
-Native231 through Native235 and superseded combined candidates were sent to
+Native231 through Native236, Native238, and superseded combined candidates were sent to
 the Recycle Bin after retaining their build receipts and logs. Their entries
 below are historical evidence, not available deployment packages. Superseded
 Linux packages and disposable test compilation outputs were also recycled.
@@ -50,6 +51,25 @@ original console and stdio are not recreated. The UI requires an explicit
 inventory selection and confirmation. Process action results use weak-state
 dispatcher completion. This change is not in Native238; focused tests, the next
 host build and compatible native guest acceptance remain separate requirements.
+
+Native239 subsequently compiled the process-attachment change in 394.100 seconds.
+All 22 host payloads and the PDB were verified, with no application-input drift
+among 578 pinned inputs. Its combined 24-payload candidate and all 25 ZIP entries
+were verified; the superseded Native238 candidate was sent to the Recycle Bin
+after retaining receipts. Neither compatible native process control nor GUI
+acceptance is implied by these build results.
+
+## Remaining GUI fixes after acebdd8 (2026-12-09)
+
+The next CI run found the network mock lacked current NIC inspection, leaving
+MAC controls correctly disabled. The mock now returns current state and revision,
+normalizes MAC separators like the real backend, and the fixture explicitly
+selects Static mode before editing. Separately, the disk dialog was visible but
+blank while a nested loop ran inside a dispatcher callback. Owned Create/Resize
+dialogs now return to the regular message loop and retain their page until the
+exact child is destroyed; owner restoration checks its original identity.
+These changes are undergoing targeted checks and Native240 compilation. Actual
+GUI acceptance remains pending.
 
 ## Native237 compilation result (2026-12-09)
 

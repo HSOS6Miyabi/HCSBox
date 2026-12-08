@@ -13,3 +13,21 @@ Official source references (inspected revision ead9ff6519bd48d0195280689d5b41841
 - https://github.com/microsoft/WSL/blob/ead9ff6519bd48d0195280689d5b41841b9c5ca3/src/windows/service/exe/WslCoreVm.cpp (GPU share creation)
 - https://github.com/microsoft/WSL/blob/ead9ff6519bd48d0195280689d5b41841b9c5ca3/src/linux/init/main.cpp (packaged:inbox overlay and share mounts)
 - https://github.com/microsoft/WSL/blob/ead9ff6519bd48d0195280689d5b41841b9c5ca3/src/linux/init/WSLCInit.cpp (container GPU mounts and dynamic-loader registration)
+## Distinguishing driver projection from GPU execution
+
+A visible adapter or mounted driver directory is not workload evidence. Treat
+D3D12 device creation, workload completion and resource destruction as separate
+observations.
+
+[WSL issue 42168](https://github.com/microsoft/WSL/issues/42168) records a failure
+on WSL 3.0.5 / kernel 6.18.58.1 where GPU resource destruction waits in
+`dxgallocation_destroy` and `vmbus_teardown_gpadl`, blocking later adapter queries.
+It also reports that ordinary command timeouts did not stop tasks in this state.
+A matching stack identifies a useful investigation path, not proof of the same
+root cause or an Intel-specific defect. Capture existing task states and kernel
+records before attempting further GPU operations.
+
+[WSL issue 9281](https://github.com/microsoft/WSL/issues/9281) contains a separate
+UHD 630 report with an accelerated D3D12 renderer. That establishes a reported
+working configuration, not compatibility of every host, driver or kernel. Do
+not classify an entire GPU generation as unsupported from one failed probe.

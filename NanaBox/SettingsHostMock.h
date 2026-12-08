@@ -6,6 +6,7 @@
 #include "HcsGuestCrashRequest.h"
 #include "HcsWerReport.h"
 #include "GpuDeploymentMock.h"
+#include "VmmsNicState.h"
 #include "../GuestTool/GuestLinuxInstallationOptions.h"
 #include <Mile.Json.h>
 #include <map>
@@ -29,6 +30,7 @@ namespace NanaBox
             Json HostNics = Json::array();
             Json Creators = Json::array();
             Json Machines = Json::array();
+            std::uint64_t VmmsNicRevision = 0;
             Json HcsNamespaceProfiles = Json::array();
             std::uint64_t HcsNamespaceRevision = 0;
             std::map<std::string, Json> HcnObjects;
@@ -520,6 +522,11 @@ namespace NanaBox
             }
             else if (Action.starts_with("Vmms"))
             {
+                auto NextNicRevision = [&]
+                {
+                    auto Revision = std::to_string(++Data->VmmsNicRevision);
+                    return std::string(64 - Revision.size(), '0') + Revision;
+                };
                 std::string Selected;
                 if (Action == "VmmsCreate" || Action == "VmmsImportRegister" || Action == "VmmsImportCopy")
                 {
@@ -538,6 +545,21 @@ namespace NanaBox
                     auto It = Find(Data->Machines, Selected);
                     auto& Machine = *It;
                     auto& Snapshots = Data->Checkpoints.at(Selected);
+                    if (Action == "VmmsNicInspect")
+                    {
+                        auto Device = Find(Machine.at("Devices"), Text("DeviceId"));
+                        if (Device->at("Kind") != "Nic") throw winrt::hresult_invalid_argument();
+                        auto Vlan = Device->at("Vlan").get<unsigned>();
+                        Result["NicState"] = {{"VMId", Selected}, {"Id", Device->at("Id")},
+                            {"Revision", Device->at("NicRevision")},
+                            {"MacAddress", Device->at("MacAddress")},
+                            {"DynamicMacAddressEnabled", Device->at("DynamicMacAddressEnabled")},
+                            {"VlanMode", Vlan == 0 ? "Untagged" : "Access"}, {"VlanId", Vlan},
+                            {"DhcpGuard", Device->at("DhcpGuard")}, {"RouterGuard", Device->at("RouterGuard")},
+                            {"Spoofing", Device->at("Spoofing")},
+                            {"Supports", {{"Mac", true}, {"Vlan", true}, {"Guard", true}}}};
+                        return winrt::to_hstring(Result.dump());
+                    }
                     if (Action == "VmmsStart" || Action == "VmmsResume" || Action == "VmmsRestart") Machine["State"] = "Running";
                     else if (Action == "VmmsShutdown" || Action == "VmmsPowerOff") Machine["State"] = "Off";
                     else if (Action == "VmmsPause") Machine["State"] = "Paused";
@@ -647,7 +669,9 @@ namespace NanaBox
                         auto Id = Kind + ":" + NewId();
                         if (Kind == "Nic")
                         {
-                            Devices.push_back(Json{{"Id", Id}, {"Name", Text("Name")}, {"Kind", Kind}, {"SwitchName", ""}});
+                            Devices.push_back(Json{{"Id", Id}, {"Name", Text("Name")}, {"Kind", Kind}, {"SwitchName", ""},
+                                {"NicRevision", NextNicRevision()}, {"MacAddress", ""}, {"DynamicMacAddressEnabled", true},
+                                {"Vlan", 0}, {"DhcpGuard", false}, {"RouterGuard", false}, {"Spoofing", false}});
                         }
                         else
                         {
@@ -676,6 +700,11 @@ namespace NanaBox
                             (Action.starts_with("VmmsDvd") && Kind != "Dvd") ||
                             (Action.starts_with("VmmsNic") && Kind != "Nic") ||
                             (Action == "VmmsIntegration" && Kind != "Service")) throw winrt::hresult_invalid_argument();
+                        if (Action == "VmmsNicMac" || Action == "VmmsNicVlan" || Action == "VmmsNicGuard")
+                        {
+                            if (A.at("ExpectedNicRevision") != Device->at("NicRevision"))
+                                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                        }
                         if (Action == "VmmsDiskDetach" || Action == "VmmsDvdRemove" || Action == "VmmsNicRemove")
                             Devices.erase(Device);
                         else if (Action == "VmmsDiskQoS")
@@ -690,12 +719,26 @@ namespace NanaBox
                             (*Device)["SwitchName"] = "Test switch";
                         }
                         else if (Action == "VmmsNicDisconnect") (*Device)["SwitchName"] = "";
-                        else if (Action == "VmmsNicMac") (*Device)["MacAddress"] = Text("Mac");
+                        else if (Action == "VmmsNicMac")
+                        {
+                            auto Mac = Text("Mac");
+                            if (!Mac.empty() && !VmmsNicState::StaticMac(Mac)) throw winrt::hresult_invalid_argument();
+                            std::erase_if(Mac, [](char Ch) { return Ch == '-' || Ch == ':'; });
+                            (*Device)["MacAddress"] = Mac;
+                            (*Device)["DynamicMacAddressEnabled"] = Mac.empty();
+                        }
                         else if (Action == "VmmsNicRename") (*Device)["Name"] = Text("Name");
-                        else if (Action == "VmmsNicVlan") (*Device)["Vlan"] = A.at("Vlan");
+                        else if (Action == "VmmsNicVlan")
+                        {
+                            auto Vlan = VmmsNicState::Unsigned32(A, "Vlan", 4094);
+                            if (!Vlan) throw winrt::hresult_invalid_argument();
+                            (*Device)["Vlan"] = *Vlan;
+                        }
                         else if (Action == "VmmsNicGuard")
                             for (auto Key : {"DhcpGuard", "RouterGuard", "Spoofing"}) (*Device)[Key] = A.at(Key);
                         else if (Action == "VmmsIntegration") (*Device)["Enabled"] = A.at("Enabled");
+                        if (Kind == "Nic" && Action != "VmmsNicRemove")
+                            (*Device)["NicRevision"] = NextNicRevision();
                     }
                     else if (Action == "VmmsCheckpointCreate")
                         Snapshots.push_back(Json{{"Id", NewId()}, {"Name", Text("Name")}, {"MemoryMiB", Machine["MemoryMiB"]}});

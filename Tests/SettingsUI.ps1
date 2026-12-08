@@ -2329,6 +2329,17 @@ try {
         $null = Wait-Result 'VmmsResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcsSystemProperties' -and $v.Properties.Id -eq 'mock-hcs' -and $v.Properties.Query.PropertyTypes[0] -eq 'Statistics'}
         Invoke-Control 'VmmsListButton'
         $null = Wait-Result 'VmmsResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'VmmsList'}
+        function Wait-VmmsNicControl([string]$id) {
+            $until = [DateTime]::UtcNow.AddSeconds(15)
+            do {
+                try {
+                    $control = Find-Control $id -Optional
+                    if ($control -and $control.Current.IsEnabled) { return }
+                } catch [System.Windows.Automation.ElementNotAvailableException] {}
+                Start-Sleep -Milliseconds 100
+            } while ([DateTime]::UtcNow -lt $until)
+            throw "Current VMMS adapter settings did not enable $id."
+        }
         function Invoke-Vmms([string]$action) {
             Select-Choice 'VmmsActionComboBox' $action
             # Invoke() may return before the async confirmation handler publishes
@@ -2500,16 +2511,22 @@ try {
         Assert-Equal @($result.Details.Devices | Where-Object Kind -eq Nic)[0].SwitchName 'Test switch' 'NIC connected'
         Select-Choice 'VmmsActionComboBox' 'VmmsNicMac'
         $null = Select-ByName 'VmmsDevicesComboBox' 'Test NIC ('
+        Wait-VmmsNicControl 'VmmsNicMacModeComboBox'
+        if ((Find-Control 'VmmsNicMacTextBox').Current.IsEnabled) { throw 'Dynamic NIC MAC address must be read-only' }
+        Select-Choice 'VmmsNicMacModeComboBox' 'VmmsNicMacStatic'
+        Wait-VmmsNicControl 'VmmsNicMacTextBox'
         Set-Text 'VmmsNicMacTextBox' '00155D123456'
         $result = Invoke-Vmms 'VmmsNicMac'
         Assert-Equal @($result.Details.Devices | Where-Object Kind -eq Nic)[0].MacAddress '00155D123456' 'NIC MAC'
         Select-Choice 'VmmsActionComboBox' 'VmmsNicVlan'
         $null = Select-ByName 'VmmsDevicesComboBox' 'Test NIC ('
+        Wait-VmmsNicControl 'VmmsNicVlanTextBox'
         Set-Text 'VmmsNicVlanTextBox' '42'
         $result = Invoke-Vmms 'VmmsNicVlan'
         Assert-Equal @($result.Details.Devices | Where-Object Kind -eq Nic)[0].Vlan 42 'NIC VLAN'
         Select-Choice 'VmmsActionComboBox' 'VmmsNicGuard'
         $null = Select-ByName 'VmmsDevicesComboBox' 'Test NIC ('
+        Wait-VmmsNicControl 'VmmsNicSpoofCheckBox'
         Set-Check 'VmmsNicDhcpGuardCheckBox' $true
         Set-Check 'VmmsNicRouterGuardCheckBox' $true
         Set-Check 'VmmsNicSpoofCheckBox' $false

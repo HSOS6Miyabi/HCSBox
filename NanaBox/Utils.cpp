@@ -416,10 +416,11 @@ void SetForegroundWindowSimple(
     ::AttachThreadInput(ForegroundThreadId, CurrentThreadId, FALSE);
 }
 
-HWND CreateXamlWindow(
+static HWND CreateXamlWindowCore(
     _In_opt_ HWND ParentWindowHandle,
     _In_ DWORD ExtendedWindowStyle,
-    _In_ DWORD WindowStyle)
+    _In_ DWORD WindowStyle,
+    bool RestoreOwnerOnClose)
 {
     HWND WindowHandle = ::CreateWindowExW(
         ExtendedWindowStyle,
@@ -449,7 +450,6 @@ HWND CreateXamlWindow(
             _In_ DWORD_PTR dwRefData) -> LRESULT
     {
         UNREFERENCED_PARAMETER(uIdSubclass);
-        UNREFERENCED_PARAMETER(dwRefData);
 
         switch (uMsg)
         {
@@ -480,7 +480,7 @@ HWND CreateXamlWindow(
         case WM_NCDESTROY:
         {
             HWND ParentWindow = ::GetWindow(hWnd, GW_OWNER);
-            if (ParentWindow && ::IsWindow(ParentWindow) && !::IsWindowEnabled(ParentWindow))
+            if (dwRefData && ParentWindow && ::IsWindow(ParentWindow) && !::IsWindowEnabled(ParentWindow))
             {
                 ::EnableWindow(ParentWindow, TRUE);
                 // Activation is best effort; attaching input queues across the two UI
@@ -500,12 +500,20 @@ HWND CreateXamlWindow(
             lParam);
     },
         0,
-        0))
+        RestoreOwnerOnClose))
     {
         ::DestroyWindow(WindowHandle);
         return nullptr;
     }
     return WindowHandle;
+}
+
+HWND CreateXamlWindow(
+    _In_opt_ HWND ParentWindowHandle,
+    _In_ DWORD ExtendedWindowStyle,
+    _In_ DWORD WindowStyle)
+{
+    return ::CreateXamlWindowCore(ParentWindowHandle, ExtendedWindowStyle, WindowStyle, true);
 }
 
 HWND CreateXamlDialog(
@@ -1271,7 +1279,29 @@ namespace
         }
     };
 
-    winrt::handle RunDiskDialog(HWND owner, std::function<void(bool)> action)
+    struct DiskDialogCompletion
+    {
+        HWND Owner;
+        winrt::weak_ref<winrt::Windows::UI::Xaml::FrameworkElement> OwnerRoot;
+        winrt::handle Event{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+
+        ~DiskDialogCompletion() noexcept
+        {
+            if (Event) ::SetEvent(Event.get());
+        }
+
+        bool HasOriginalOwner() const
+        {
+            auto original = OwnerRoot.get();
+            auto current = XamlRoots.find(Owner);
+            return original && ::GetWindowThreadProcessId(Owner, nullptr) == ::GetCurrentThreadId() &&
+                current != XamlRoots.end() && current->second.get() == original;
+        }
+    };
+
+    using DiskDialogCompletionPtr = std::shared_ptr<DiskDialogCompletion>;
+
+    winrt::handle RunDiskDialog(HWND owner, std::function<void(DiskDialogCompletionPtr const&)> action)
     {
         auto found = XamlRoots.find(owner);
         auto root = found == XamlRoots.end()
@@ -1283,71 +1313,138 @@ namespace
         if (!root || ::GetWindowThreadProcessId(owner, nullptr) != ::GetCurrentThreadId() ||
             !::GetClassNameW(owner, ownerClass, ARRAYSIZE(ownerClass)) ||
             std::wstring_view(ownerClass) != L"Mile.Xaml.ContentWindow")
-            return winrt::handle(Mile::CreateThread([action = std::move(action)] { action(true); }));
+            return winrt::handle(Mile::CreateThread([action = std::move(action)] { action({}); }));
 
-        auto completed = std::make_shared<winrt::handle>(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
-        winrt::check_bool(bool(*completed));
+        auto completion = std::shared_ptr<DiskDialogCompletion>(
+            new DiskDialogCompletion{owner, winrt::make_weak(root)});
+        winrt::check_bool(bool(completion->Event));
         winrt::handle result;
-        winrt::check_bool(::DuplicateHandle(::GetCurrentProcess(), completed->get(),
+        winrt::check_bool(::DuplicateHandle(::GetCurrentProcess(), completion->Event.get(),
             ::GetCurrentProcess(), result.put(), 0, FALSE, DUPLICATE_SAME_ACCESS));
-        auto weakRoot = winrt::make_weak(root);
-        // Queue rather than calling inline: UIA Invoke and the click handler
-        // must return before a nested dialog starts accepting input.
-        auto queued = root.Dispatcher().RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
-            [owner, weakRoot, completed, action = std::move(action)]
+        // Let the invoker return, then present the dialog on the owner's normal
+        // message loop. It must be free to dispatch XAML layout and input.
+        std::weak_ptr<DiskDialogCompletion> pending = completion;
+        auto queued = root.Dispatcher().TryRunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+            [completion = std::move(completion), action = std::move(action)]() mutable
         {
-            auto finish = Mile::ScopeExitTaskHandler([&] { ::SetEvent(completed->get()); });
-            auto original = weakRoot.get();
-            auto current = XamlRoots.find(owner);
-            if (!original || !::IsWindow(owner) || !::IsWindowEnabled(owner) ||
-                current == XamlRoots.end() || current->second.get() != original) return;
-            try { action(false); }
+            auto running = std::move(completion);
+            try
+            {
+                if (running->HasOriginalOwner() && ::IsWindowEnabled(running->Owner))
+                    action(running);
+            }
             catch (...)
             {
-                auto error = winrt::hresult_error(winrt::to_hresult());
-                try { ::ShowErrorMessageDialog(owner, error); } catch (...) {}
+                auto error = winrt::to_hresult();
+                try
+                {
+                    if (running->HasOriginalOwner())
+                        ::ShowErrorMessageDialog(running->Owner, winrt::hresult_error(error));
+                }
+                catch (...) {}
             }
         });
-        // A dispatcher can close before invoking the delegate. Completion also
-        // covers cancellation/error, so a returned wait handle cannot be left
-        // unsignaled merely because its owner window closed while queued.
-        queued.Completed([completed](auto const&, auto) { ::SetEvent(completed->get()); });
+        queued.Completed([pending](auto const& operation, auto status)
+        {
+            try
+            {
+                if (status == winrt::Windows::Foundation::AsyncStatus::Completed && operation.GetResults())
+                    return;
+            }
+            catch (...) {}
+            if (auto completion = pending.lock()) ::SetEvent(completion->Event.get());
+        });
         return result;
     }
 
-    template<typename Page>
-    void PumpOwnedDiskDialog(HWND window, Page const& page)
+    struct OwnedDiskDialog
     {
-        auto ownsWindow = [&]
+        DiskDialogCompletionPtr Completion;
+        std::shared_ptr<DiskThreadStageLog> Diagnostic;
+        char const* Kind;
+        winrt::Windows::Foundation::IInspectable Page{nullptr};
+        bool RestoreOwner = false;
+        static constexpr UINT_PTR SubclassId = 0x4e42444c;
+
+        static LRESULT CALLBACK OnWindow(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+            UINT_PTR id, DWORD_PTR data)
         {
-            auto found = XamlRoots.find(window);
-            auto element = found == XamlRoots.end()
-                ? winrt::Windows::UI::Xaml::FrameworkElement{nullptr} : found->second.get();
-            return ::IsWindow(window) && ::GetWindowThreadProcessId(window, nullptr) == ::GetCurrentThreadId() &&
-                element && element.as<IUnknown>().get() == page.template as<IUnknown>().get();
-        };
-        // This pump ends when this exact child is destroyed, not when all
-        // content windows on the owner's thread have closed.
-        while (ownsWindow())
-        {
-            MSG message{};
-            auto status = ::GetMessageW(&message, nullptr, 0, 0);
-            if (status == -1) winrt::throw_last_error();
-            if (status == 0)
+            if (message != WM_NCDESTROY)
+                return ::DefSubclassProc(window, message, wparam, lparam);
+            auto lifetime = std::unique_ptr<OwnedDiskDialog>(reinterpret_cast<OwnedDiskDialog*>(data));
+            ::RemoveWindowSubclass(window, OnWindow, id);
+            auto result = ::DefSubclassProc(window, message, wparam, lparam);
+            if (lifetime->Diagnostic) lifetime->Diagnostic->Record("DialogDestroyed", S_OK, lifetime->Kind);
+            lifetime->Page = nullptr;
+            if (lifetime->Diagnostic) lifetime->Diagnostic->Record("AfterReleasePage", S_OK, lifetime->Kind);
+            try
             {
-                if (ownsWindow()) ::DestroyWindow(window);
-                ::PostQuitMessage(static_cast<int>(message.wParam));
-                break;
+                auto owner = lifetime->Completion->Owner;
+                if (lifetime->RestoreOwner && lifetime->Completion->HasOriginalOwner() &&
+                    !::IsWindowEnabled(owner))
+                {
+                    ::EnableWindow(owner, TRUE);
+                    ::SetForegroundWindow(owner);
+                }
             }
-            if (message.message == WM_SYSKEYDOWN && message.wParam == VK_F4)
-                ::SendMessageW(::GetAncestor(message.hwnd, GA_ROOT), message.message, message.wParam, message.lParam);
-            else
-            {
-                ::TranslateMessage(&message);
-                ::DispatchMessageW(&message);
-            }
+            catch (...) {}
+            return result;
         }
-    }
+
+        static OwnedDiskDialog* Find(HWND window)
+        {
+            DWORD_PTR data = 0;
+            return ::GetWindowSubclass(window, OnWindow, SubclassId, &data)
+                ? reinterpret_cast<OwnedDiskDialog*>(data) : nullptr;
+        }
+
+        static bool BindPage(HWND window, DiskDialogCompletionPtr const& completion,
+            winrt::Windows::Foundation::IInspectable const& page)
+        {
+            auto lifetime = Find(window);
+            if (!lifetime || lifetime->Completion != completion || !completion->HasOriginalOwner() ||
+                !::IsWindowEnabled(completion->Owner)) return false;
+            lifetime->Page = page;
+            lifetime->RestoreOwner = true;
+            return true;
+        }
+
+        static void CloseIncomplete(HWND window, DiskDialogCompletionPtr const& completion, bool presented) noexcept
+        {
+            if (!completion || presented) return;
+            auto lifetime = Find(window);
+            if (!lifetime || lifetime->Completion != completion) return;
+            try
+            {
+                auto root = XamlRoots.find(window);
+                if (root != XamlRoots.end())
+                {
+                    auto current = root->second.get();
+                    if (!current || current.as<IUnknown>().get() != lifetime->Page.as<IUnknown>().get())
+                        return;
+                }
+                ::DestroyWindow(window);
+            }
+            catch (...) {}
+        }
+
+        static HWND Create(HWND owner, DiskDialogCompletionPtr const& completion,
+            std::shared_ptr<DiskThreadStageLog> const& diagnostic, char const* kind)
+        {
+            if (!completion) return ::CreateXamlDialog(owner);
+            auto lifetime = std::unique_ptr<OwnedDiskDialog>(new OwnedDiskDialog{completion, diagnostic, kind});
+            auto window = ::CreateXamlWindowCore(owner, WS_EX_STATICEDGE | WS_EX_DLGMODALFRAME,
+                WS_CAPTION | WS_SYSMENU, false);
+            if (!window) return nullptr;
+            if (!::SetWindowSubclass(window, OnWindow, SubclassId, reinterpret_cast<DWORD_PTR>(lifetime.get())))
+            {
+                ::DestroyWindow(window);
+                winrt::throw_hresult(E_FAIL);
+            }
+            lifetime.release();
+            return window;
+        }
+    };
 
     template<typename Page>
     void ReleaseClosedDiskPage(HWND window, Page& page,
@@ -1431,8 +1528,9 @@ winrt::handle ShowNewVirtualHardDiskDialog(
 {
     auto diagnostic = DiskThreadStageLog::Open();
     if (diagnostic) diagnostic->Record("ThreadQueued");
-    return RunDiskDialog(ParentWindowHandle, [=](bool DedicatedThread)
+    return RunDiskDialog(ParentWindowHandle, [=](DiskDialogCompletionPtr const& Completion)
     {
+        bool DedicatedThread = !Completion;
         char const* stage = "ThreadStarted";
         if (diagnostic) diagnostic->Record(stage);
         try
@@ -1446,13 +1544,18 @@ winrt::handle ShowNewVirtualHardDiskDialog(
 
             stage = "BeforeCreateXamlDialog";
             if (diagnostic) diagnostic->Record(stage);
-            HWND WindowHandle = ::CreateXamlDialog(ParentWindowHandle);
+            HWND WindowHandle = OwnedDiskDialog::Create(ParentWindowHandle, Completion, diagnostic, "Create");
             auto created = WindowHandle ? S_OK : HRESULT_FROM_WIN32(::GetLastError());
             if (diagnostic) diagnostic->Record("AfterCreateXamlDialog", created);
             if (!WindowHandle)
             {
                 return;
             }
+            bool Presented = false;
+            auto CloseIncompleteDialog = Mile::ScopeExitTaskHandler([&]
+            {
+                OwnedDiskDialog::CloseIncomplete(WindowHandle, Completion, Presented);
+            });
 
             if (diagnostic) diagnostic->Track(WindowHandle, true);
 
@@ -1464,6 +1567,7 @@ winrt::handle ShowNewVirtualHardDiskDialog(
             if (diagnostic) diagnostic->Record(stage);
             InstanceType Window = winrt::make<ImplementationType>(WindowHandle);
             if (diagnostic) diagnostic->Record("AfterMakeNewPage");
+            if (Completion && !OwnedDiskDialog::BindPage(WindowHandle, Completion, Window)) return;
             stage = "BeforeShowXamlDialog";
             if (diagnostic) diagnostic->Record(stage);
             auto shown = ::ShowXamlDialog(
@@ -1473,8 +1577,12 @@ winrt::handle ShowNewVirtualHardDiskDialog(
                 winrt::get_abi(Window),
                 ParentWindowHandle,
                 DedicatedThread);
-            if (!DedicatedThread && shown >= 0) PumpOwnedDiskDialog(WindowHandle, Window);
             if (diagnostic) diagnostic->Record("AfterShowXamlDialog", shown < 0 ? E_FAIL : S_OK);
+            if (Completion)
+            {
+                Presented = shown >= 0;
+                return;
+            }
 
             // Do not call MileXamlThreadUninitialize instead, because it will cause
             // second time uninitialization in some Windows releases, which will
@@ -1482,11 +1590,8 @@ winrt::handle ShowNewVirtualHardDiskDialog(
             {
                 stage = "Teardown";
                 ReleaseClosedDiskPage(WindowHandle, Window, diagnostic, "Create");
-                if (DedicatedThread)
-                {
-                    if (diagnostic) diagnostic->Record("BeforeTerminateThread");
-                    ::TerminateThread(::GetCurrentThread(), 0);
-                }
+                if (diagnostic) diagnostic->Record("BeforeTerminateThread");
+                ::TerminateThread(::GetCurrentThread(), 0);
             }
         }
         catch (...)
@@ -1581,8 +1686,9 @@ winrt::handle ShowResizeVirtualHardDiskDialog(
 {
     auto diagnostic = DiskThreadStageLog::Open();
     if (diagnostic) diagnostic->Record("ThreadQueued", S_OK, "Resize");
-    return RunDiskDialog(ParentWindowHandle, [=](bool DedicatedThread)
+    return RunDiskDialog(ParentWindowHandle, [=](DiskDialogCompletionPtr const& Completion)
     {
+        bool DedicatedThread = !Completion;
         char const* stage = "ThreadStarted";
         if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
         try
@@ -1596,10 +1702,15 @@ winrt::handle ShowResizeVirtualHardDiskDialog(
 
             stage = "BeforeCreateXamlDialog";
             if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
-            HWND WindowHandle = ::CreateXamlDialog(ParentWindowHandle);
+            HWND WindowHandle = OwnedDiskDialog::Create(ParentWindowHandle, Completion, diagnostic, "Resize");
             auto created = WindowHandle ? S_OK : HRESULT_FROM_WIN32(::GetLastError());
             if (diagnostic) diagnostic->Record("AfterCreateXamlDialog", created, "Resize");
             if (!WindowHandle) return;
+            bool Presented = false;
+            auto CloseIncompleteDialog = Mile::ScopeExitTaskHandler([&]
+            {
+                OwnedDiskDialog::CloseIncomplete(WindowHandle, Completion, Presented);
+            });
             if (diagnostic) diagnostic->Track(WindowHandle, false);
 
             using InstanceType = winrt::NanaBox::ResizeVirtualHardDiskPage;
@@ -1608,20 +1719,22 @@ winrt::handle ShowResizeVirtualHardDiskDialog(
             if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
             InstanceType Window = winrt::make<ImplementationType>(WindowHandle);
             if (diagnostic) diagnostic->Record("AfterMakeNewPage", S_OK, "Resize");
+            if (Completion && !OwnedDiskDialog::BindPage(WindowHandle, Completion, Window)) return;
             stage = "BeforeShowXamlDialog";
             if (diagnostic) diagnostic->Record(stage, S_OK, "Resize");
             auto shown = ::ShowXamlDialog(WindowHandle, 480, 400, winrt::get_abi(Window), ParentWindowHandle, DedicatedThread);
-            if (!DedicatedThread && shown >= 0) PumpOwnedDiskDialog(WindowHandle, Window);
             if (diagnostic) diagnostic->Record("AfterShowXamlDialog", shown < 0 ? E_FAIL : S_OK, "Resize");
+            if (Completion)
+            {
+                Presented = shown >= 0;
+                return;
+            }
 
             stage = "Teardown";
             ReleaseClosedDiskPage(WindowHandle, Window, diagnostic, "Resize");
             // Preserve the old-Windows double-uninitialization workaround.
-            if (DedicatedThread)
-            {
-                if (diagnostic) diagnostic->Record("BeforeTerminateThread", S_OK, "Resize");
-                ::TerminateThread(::GetCurrentThread(), 0);
-            }
+            if (diagnostic) diagnostic->Record("BeforeTerminateThread", S_OK, "Resize");
+            ::TerminateThread(::GetCurrentThread(), 0);
         }
         catch (...)
         {

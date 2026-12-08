@@ -149,9 +149,12 @@ public static class NanaBoxNativeDialogs {
 }
 '@
 }
-function Invoke-NativeDialogButton([int]$processId,[int]$buttonId) {
+function Invoke-NativeDialogButton([int]$processId,[int]$buttonId,[IntPtr]$OwnerWindow = [IntPtr]::Zero) {
     $deadline = [DateTime]::UtcNow.AddSeconds(40)
     do {
+        if ($OwnerWindow -ne [IntPtr]::Zero -and -not [NanaBoxNativeDialogs]::IsWindow($OwnerWindow)) {
+            throw "Native picker owner closed while waiting for button $buttonId (process $processId, window $OwnerWindow)"
+        }
         $dialog = [NanaBoxNativeDialogs]::ClickDialogButton($processId,$buttonId)
         if ($dialog -ne [IntPtr]::Zero) {
             while ([NanaBoxNativeDialogs]::IsWindow($dialog) -and [DateTime]::UtcNow -lt $deadline) {
@@ -231,10 +234,10 @@ function Invoke-OwnedDialogControl([int]$processId,[string]$id) {
 
 # Invoke a control whose handler waits for a modal dialog, while the caller
 # locates and confirms the dialog using UI Automation.
-function Invoke-ModalAction([int]$processId,[string]$id,[scriptblock]$Confirm) {
+function Invoke-ModalAction([int]$processId,[string]$id,[scriptblock]$Confirm,[IntPtr]$Window = [IntPtr]::Zero) {
     Write-Host "Invoke modal action: $id"
-    $job = Start-Job -ArgumentList $processId,$id -ScriptBlock {
-        param([int]$targetProcessId,[string]$automationId)
+    $job = Start-Job -ArgumentList $processId,$id,$Window.ToInt64() -ScriptBlock {
+        param([int]$targetProcessId,[string]$automationId,[long]$windowHandle)
         $ErrorActionPreference = 'Stop'
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
         $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -244,7 +247,13 @@ function Invoke-ModalAction([int]$processId,[string]$id,[scriptblock]$Confirm) {
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $automationId)
         $deadline = [DateTime]::UtcNow.AddSeconds(20)
         do {
-            foreach ($window in $root.FindAll([System.Windows.Automation.TreeScope]::Children,$pidCondition)) {
+            $windows = if ($windowHandle) {
+                [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$windowHandle)
+            } else {
+                $root.FindAll([System.Windows.Automation.TreeScope]::Children,$pidCondition)
+            }
+            foreach ($window in $windows) {
+                if ($null -eq $window -or $window.Current.ProcessId -ne $targetProcessId) { continue }
                 $element = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$idCondition)
                 if ($null -eq $element) { continue }
                 $scroll = $null

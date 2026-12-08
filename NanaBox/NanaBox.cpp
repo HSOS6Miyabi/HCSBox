@@ -699,7 +699,7 @@ int WINAPI wWinMain(
                     CaptureStage = L"Validate owned dialog capture retry";
                     auto Owner = ::GetWindow(Window, GW_OWNER);
                     DWORD CurrentProcessId = 0, OwnerProcessId = 0;
-                    ::GetWindowThreadProcessId(Window, &CurrentProcessId);
+                    auto WindowThreadId = ::GetWindowThreadProcessId(Window, &CurrentProcessId);
                     if (Owner) ::GetWindowThreadProcessId(Owner, &OwnerProcessId);
                     DWORD Cloaked = 0, Affinity = WDA_NONE;
                     auto CloakStatus = ::DwmGetWindowAttribute(Window, DWMWA_CLOAKED, &Cloaked, sizeof(Cloaked));
@@ -713,7 +713,7 @@ int WINAPI wWinMain(
                         static_cast<unsigned>(CloakStatus), AffinityKnown, Affinity, AffinityError);
                     // A failed affinity query is not evidence that capture is
                     // allowed. Do not alter display-affinity or exclusion flags.
-                    if (::GetAncestor(Window, GA_ROOT) != Window || !Owner ||
+                    if (!WindowThreadId || ::GetAncestor(Window, GA_ROOT) != Window || !Owner ||
                         CurrentProcessId != ProcessId || OwnerProcessId != ProcessId ||
                         !::IsWindowVisible(Window) || ::IsIconic(Window) ||
                         FAILED(CloakStatus) || Cloaked || !AffinityKnown || Affinity != WDA_NONE) throw;
@@ -726,31 +726,39 @@ int WINAPI wWinMain(
                     if ((!OriginalStyle && ::GetLastError() != ERROR_SUCCESS) ||
                         (OriginalStyle & WS_EX_APPWINDOW)) throw;
                     bool StyleChanged = false;
+                    auto IsSameDialog = [&]() noexcept
+                    {
+                        DWORD LiveProcessId = 0;
+                        return ::GetWindowThreadProcessId(Window, &LiveProcessId) == WindowThreadId &&
+                            LiveProcessId == ProcessId && ::GetWindow(Window, GW_OWNER) == Owner;
+                    };
+                    // APPWINDOW affects taskbar eligibility. Keep the content
+                    // window's nonclient frame out of this capture retry.
+                    constexpr UINT RefreshStyle = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
                     auto RestoreStyle = [&]() noexcept
                     {
                         if (!StyleChanged) return true;
-                        if (!::IsWindow(Window)) return false;
-                        DWORD LiveProcessId = 0;
-                        ::GetWindowThreadProcessId(Window, &LiveProcessId);
-                        if (LiveProcessId != ProcessId) return false;
+                        if (!IsSameDialog()) return false;
                         ::SetLastError(ERROR_SUCCESS);
                         auto Previous = ::SetWindowLongPtrW(Window, GWL_EXSTYLE, OriginalStyle);
                         if (!Previous && ::GetLastError() != ERROR_SUCCESS) return false;
                         StyleChanged = false;
-                        return !!::SetWindowPos(Window, nullptr, 0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                        return ::SetWindowPos(Window, nullptr, 0, 0, 0, 0, RefreshStyle) && IsSameDialog();
                     };
                     auto Restore = Mile::ScopeExitTaskHandler([&]()
                     {
                         if (!RestoreStyle()) std::fprintf(stderr, "Owned capture test could not restore the dialog style.\n");
                     });
+                    CaptureStage = L"Set owned dialog capture style";
+                    if (!IsSameDialog()) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE));
                     ::SetLastError(ERROR_SUCCESS);
                     auto Previous = ::SetWindowLongPtrW(Window, GWL_EXSTYLE, OriginalStyle | WS_EX_APPWINDOW);
                     if (!Previous && ::GetLastError() != ERROR_SUCCESS) winrt::throw_last_error();
                     StyleChanged = true;
-                    winrt::check_bool(::SetWindowPos(Window, nullptr, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED));
+                    CaptureStage = L"Refresh owned dialog capture style";
+                    winrt::check_bool(::SetWindowPos(Window, nullptr, 0, 0, 0, 0, RefreshStyle));
                     winrt::check_hresult(::DwmFlush());
+                    if (!IsSameDialog()) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE));
                     std::fprintf(stderr, "Retrying owned test dialog capture with temporary APPWINDOW; owner and affinity unchanged.\n");
                     Stream = NanaBox::CaptureVirtualMachine(Window, nullptr, Deadline.get(), {}, {}, &CaptureStage);
                     CaptureStage = L"Restore owned dialog capture style";

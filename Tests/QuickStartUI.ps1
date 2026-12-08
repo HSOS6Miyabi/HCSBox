@@ -189,18 +189,23 @@ function Close-WindowContaining([string]$Id) {
     if (-not [NanaBoxNativeDialogs]::RequestClose($handle)) { throw "Cannot close owned window: $Id" }
     Wait-NativeWindowClosed $handle $Id
 }
-function Capture-OwnedWindow([string]$Control,[string]$Name) {
+function Capture-OwnedWindow([string]$Control,[string]$Name,[IntPtr]$handle = [IntPtr]::Zero) {
     if ($SkipOwnedCapture) {
         Write-Host "Skipped owned-window capture: $Name. Review the same production page with DialogsUI disk-create/disk-resize fixtures."
         return
     }
-    $handle = Find-OwnedWindowContaining $Control
+    if ($handle -eq [IntPtr]::Zero) { $handle = Find-OwnedWindowContaining $Control }
     Start-Sleep -Milliseconds 350
     try {
-        Save-NanaBoxWindowScreenshot $Executable $handle (Join-Path $OutputDirectory ($Name+'.png'))
+        $imagePath = Join-Path $OutputDirectory ($Name+'.png')
+        Save-NanaBoxWindowScreenshot $Executable $handle $imagePath
+        Assert-NanaBoxDialogScreenshot $imagePath
     } catch {
         $captureFailures.Add($Name+': '+$_.Exception.Message)
         Write-Warning ("Screenshot failed; continuing independent functional checks: " + $_.Exception.Message)
+    }
+    if (-not [NanaBoxNativeDialogs]::IsWindow($handle)) {
+        throw "Owned window closed during screenshot: $Name ($handle)"
     }
 }
 try {
@@ -254,6 +259,9 @@ try {
     Select-Workspace 'RecentWorkspace0'
     if (-not (Find-Control 'WorkspaceStartButton').Current.IsEnabled) { throw 'Valid workspace cannot be started' }
     $window = [System.Windows.Automation.AutomationElement]::FromHandle([NanaBoxNativeDialogs]::MainWindow($process.Id))
+    $aboutEntry = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,'QuickStartAboutButton')
+    if ($null -ne $window.FindFirst($desc,$aboutEntry)) { throw 'The welcome page exposed the removed About entry' }
     # UI Automation sizes are physical pixels; the test cases specify XAML DIPs.
     $dpiScale = [NanaBoxNativeDialogs]::GetDpiForWindow([NanaBoxNativeDialogs]::MainWindow($process.Id)) / 96.0
     if ($dpiScale -le 0) { throw 'Cannot query the test window DPI' }
@@ -270,33 +278,26 @@ try {
     Invoke-Control 'QuickStartCreateVirtualMachineButton'
     Close-WindowContaining 'NameTextBox'
     Invoke-Control 'QuickStartCreateVirtualHardDiskButton'
-    $null = Find-Control 'CreateButton'
-    Capture-OwnedWindow 'CreateButton' 'disk-create'
-    Invoke-ModalAction $process.Id 'FileNameBrowseButton' { Invoke-NativeDialogButton $process.Id 2 }
+    $diskWindow = Find-OwnedWindowContaining 'CreateButton'
+    Capture-OwnedWindow 'CreateButton' 'disk-create' $diskWindow
+    Invoke-ModalAction $process.Id 'FileNameBrowseButton' { Invoke-NativeDialogButton $process.Id 2 $diskWindow } -Window $diskWindow
     Invoke-Control 'CreateButton'
-    Capture-OwnedWindow 'CreateButton' 'disk-create-invalid'
+    Capture-OwnedWindow 'CreateButton' 'disk-create-invalid' $diskWindow
     $message = Find-Control 'DiskValidationMessage'
     if ([string]::IsNullOrWhiteSpace($message.Current.Name)) { throw 'Missing disk validation message' }
-    $diskWindow = Find-OwnedWindowContaining 'CreateButton'
     Invoke-Control 'CancelButton'
     Wait-NativeWindowClosed $diskWindow 'CreateButton'
     Invoke-Control 'QuickStartResizeVirtualHardDiskButton'
-    $null = Find-Control 'ResizeButton'
-    Capture-OwnedWindow 'ResizeButton' 'disk-resize'
-    Invoke-ModalAction $process.Id 'FileNameBrowseButton' { Invoke-NativeDialogButton $process.Id 2 }
+    $diskWindow = Find-OwnedWindowContaining 'ResizeButton'
+    Capture-OwnedWindow 'ResizeButton' 'disk-resize' $diskWindow
+    Invoke-ModalAction $process.Id 'FileNameBrowseButton' { Invoke-NativeDialogButton $process.Id 2 $diskWindow } -Window $diskWindow
     Invoke-Control 'ResizeButton'
-    Capture-OwnedWindow 'ResizeButton' 'disk-resize-invalid'
+    Capture-OwnedWindow 'ResizeButton' 'disk-resize-invalid' $diskWindow
     $message = Find-Control 'DiskValidationMessage'
     if ([string]::IsNullOrWhiteSpace($message.Current.Name)) { throw 'Missing disk validation message' }
-    $diskWindow = Find-OwnedWindowContaining 'ResizeButton'
     Invoke-Control 'CancelButton'
     Wait-NativeWindowClosed $diskWindow 'ResizeButton'
     Invoke-ModalAction $process.Id 'QuickStartCompactVirtualHardDiskButton' { Invoke-NativeDialogButton $process.Id 2 }
-    Invoke-Control 'QuickStartAboutButton'
-    $null = Find-Control 'AboutGitHubButton'
-    $aboutWindow = Find-OwnedWindowContaining 'AboutCancelButton'
-    Invoke-Control 'AboutCancelButton'
-    Wait-NativeWindowClosed $aboutWindow 'AboutCancelButton'
     Select-Workspace 'RecentWorkspace0'
     Invoke-Control 'WorkspaceSettingsButton'
     Close-WindowContaining 'NameTextBox'
@@ -349,7 +350,9 @@ try {
     Write-Host 'Verified workspace history, filtering, unavailable files, launch, settings, safe removal and persistent history, and all quick-start actions.'
  } catch {
     $failure = $_
-    if (-not $process.HasExited) {
+    if ($process.HasExited) {
+        Write-Warning ('Welcome process {0} exited with code 0x{1:X8} during the failed action.' -f $process.Id, $process.ExitCode)
+    } else {
         try { Capture-Welcome 'welcome-failure' } catch { Write-Warning $_ }
         foreach ($id in @('WorkspaceSelectedName','WorkspaceSelectedDetail','WorkspaceScopeBox','WorkspaceRemoveButton','WorkspaceStartButton')) {
             try {

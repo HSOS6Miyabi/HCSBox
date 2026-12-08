@@ -83,6 +83,19 @@ creation and external DHCP remain unavailable in this guided path pending
 explicit uplink identity binding and HCN-specific host-network recovery.
 No host network was created to validate this source change.
 
+## Owned-dialog CI follow-up (2026-12-08)
+
+Earlier Windows UI runs lost the resize dialog during owned-window capture;
+one run reported a stowed exception. The exact failing XAML callback remains
+unconfirmed. The capture-only retry now avoids forcing nonclient frame
+recalculation and checks the same process, thread and owner before changing or
+restoring its temporary taskbar style. Disk Browse is scoped to the original
+dialog HWND, and window loss is reported directly. Existing required screenshots,
+nonblack pixel checks, Browse, invalid-input and Cancel checks remain in place.
+The welcome fixture also checks that the removed About entry stays absent.
+PowerShell parsing and call-contract review passed, including the final About
+fixture update; native compilation and Windows UI acceptance remain pending.
+
 ## Build and integration baseline
 
 The local Native200 coherent-package build completed successfully (exit 0,

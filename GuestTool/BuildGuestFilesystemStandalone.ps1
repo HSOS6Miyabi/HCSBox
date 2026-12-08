@@ -52,6 +52,147 @@ function Get-ContentFingerprint([string[]]$Values, [string[]]$Files, [string[]]$
     } finally { $digest.Dispose() }
 }
 
+function Get-HelperDirectiveText([string]$Contents, [string]$Path) {
+    $splices = [Collections.Generic.List[int]]::new()
+    $removed = 0
+    foreach ($splice in [regex]::Matches($Contents, '\\(?:\r\n|\n|\r)')) {
+        $splices.Add($splice.Index - $removed)
+        $removed += $splice.Length
+    }
+    $contents = $Contents -replace '\\(?:\r\n|\n|\r)', ''
+    $tokens = @'
+(?sx)
+(?<raw> (?<![\w$]) (?:u8|u|U|L)? R" (?<delimiter>[\x21-\x7E-[()\\]]{0,16}) \( .*? \) \k<delimiter> " )
+| (?<invalidRaw> (?<![\w$]) (?:u8|u|U|L)? R" )
+| \b [0-9] (?:[\w.]|(?<=[eEpP])[+-]|'(?=\w))*
+| "(?:\\[^\r\n]|[^"\\\r\n])*"
+| '(?:\\[^\r\n]|[^'\\\r\n])*'
+| (?<comment> /\*.*?\*/ | //[^\r\n]* )
+'@
+    return [regex]::Replace($contents, $tokens, {
+        param($match)
+        if ($match.Groups['invalidRaw'].Success) { throw "Cannot parse C++ raw string in $Path" }
+        if ($match.Groups['raw'].Success) {
+            # C++ reverses line splicing within a raw token. If a splice
+            # could affect the detected token bounds, bypass the cache.
+            foreach ($position in $splices) {
+                if ($position -gt $match.Index -and $position -lt ($match.Index + $match.Length)) {
+                    throw "Cannot analyze a spliced C++ raw string in $Path"
+                }
+            }
+            # Leave a token marker so a trailing # cannot become a directive.
+            return $match.Value -replace '[^\r\n]', 'x'
+        }
+        if ($match.Groups['comment'].Success) { return ($match.Value -replace '[^\r\n]', ' ') }
+        return $match.Value
+    })
+}
+
+# Walk literal includes in all conditional branches. The full compiler and SDK
+# search trees are still hashed, while repository files are tracked by use.
+function Get-HelperSourceClosure([string[]]$Sources, [string[]]$SearchRoots, [string[]]$LocalRoots, [string[]]$GeneratedHeaders) {
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $localFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($source in $Sources) { $pending.Push($source) }
+    $coveredRoots = @($SearchRoots) + @($LocalRoots)
+    foreach ($root in $coveredRoots) {
+        if (-not [IO.Path]::IsPathFullyQualified($root)) { throw "Relative helper include root: $root" }
+    }
+    $sourceExtensions = @('', '.h', '.hh', '.hpp', '.hxx', '.inl', '.ipp', '.tpp', '.inc', '.idl', '.acf', '.cpp', '.c')
+    while ($pending.Count) {
+        $file = $pending.Pop()
+        if (-not $seen.Add($file)) { continue }
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unsupported helper include: $file"
+        }
+        $local = $false
+        foreach ($root in $LocalRoots) {
+            if ($item.FullName.StartsWith($root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                $local = $true
+                [void]$localFiles.Add($item.FullName)
+                break
+            }
+        }
+        $contents = Get-HelperDirectiveText ([IO.File]::ReadAllText($item.FullName)) $file
+        if ($item.Extension -in @('.idl', '.acf')) {
+            # MIDL emits these literal C strings into the generated header.
+            # Analyze their directives too, rather than rejecting SDK pragmas
+            # or silently overlooking an emitted include/include_alias.
+            $quotes = [regex]::Matches($contents, '\bcpp_quote\s*\(\s*("(?:\\[^\r\n]|[^"\\\r\n])*")\s*\)')
+            if ($quotes.Count -ne [regex]::Matches($contents, '\bcpp_quote\s*\(').Count) {
+                throw "Cannot decode MIDL cpp_quote in $file"
+            }
+            $emitted = [Collections.Generic.List[string]]::new()
+            foreach ($quote in $quotes) {
+                try { $text = ConvertFrom-Json -InputObject $quote.Groups[1].Value -ErrorAction Stop }
+                catch { throw "Unsupported MIDL cpp_quote escape in $file" }
+                if ($text -isnot [string]) { throw "Expected a literal MIDL cpp_quote in $file" }
+                $emitted.Add((Get-HelperDirectiveText $text $file))
+            }
+            $contents += "`n" + ($emitted -join "`n")
+        }
+        foreach ($definition in [regex]::Matches($contents, '(?m)^[ \t]*#[ \t]*define[ \t]+_STL_INTRIN_HEADER\b[ \t]*(.*)$')) {
+            if ($local -or $definition.Groups[1].Value.Trim() -cnotin @('<intrin.h>', '<intrin0.h>')) {
+                throw "Unsupported _STL_INTRIN_HEADER definition in $file"
+            }
+        }
+        if ($contents -match '(?im)^[ \t]*(?:#|%:|\?\?=)[ \t]*pragma[ \t]+include_alias\b') {
+            throw "Unsupported include_alias in $file"
+        }
+        $directives = [regex]::Matches($contents, '(?m)^[ \t]*(?:#|%:|\?\?=)[ \t]*(include(?:_next)?|import)\b[ \t]*(.*)$')
+        $includes = [Collections.Generic.List[string]]::new()
+        foreach ($directive in $directives) {
+            $operand = $directive.Groups[2].Value.Trim()
+            if ($directive.Groups[1].Value -ne 'include') { throw "Unsupported $($directive.Groups[1].Value) directive in $file" }
+            if ($operand -match '^"([^"]+)"|^<([^>]+)>') {
+                $name = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+                $includes.Add($name)
+            } elseif (-not $local -and $operand -match '^_STL_INTRIN_HEADER(?:\s*(?://.*)?)?$' -and
+                $item.DirectoryName -ieq $vcInclude) {
+                # yvals_core.h selects one of these names for the active target.
+                $includes.Add('intrin.h')
+                $includes.Add('intrin0.h')
+            } else { throw "Cannot resolve nonliteral helper include in $file" }
+        }
+        if ($item.Extension -in @('.idl', '.acf')) {
+            foreach ($import in [regex]::Matches($contents, '(?m)(?:^[ \t]*|(?<=[;{}])[ \t]*)import\s+([^;]+);')) {
+                $operands = $import.Groups[1].Value.Trim()
+                if ($operands -notmatch '^"[^"]+"(?:\s*,\s*"[^"]+")*$') { throw "Cannot resolve nonliteral MIDL import in $file" }
+                foreach ($name in [regex]::Matches($operands, '"([^"]+)"')) { $includes.Add($name.Groups[1].Value) }
+            }
+            if ($local -and $contents -match '(?im)\bimportlib\s*\(') {
+                throw "Cannot analyze MIDL input $file"
+            }
+        }
+        # Resolve each possible match, including an otherwise shadowed local
+        # header. The candidate list is rebuilt on every fingerprint.
+        $directories = @($item.DirectoryName) + @($localIncludeDirectories) + @($SearchRoots)
+        foreach ($include in $includes) {
+            if ([IO.Path]::IsPathRooted($include)) { throw "Absolute helper include in $file" }
+            $found = $include -in $GeneratedHeaders
+            foreach ($directory in $directories) {
+                $candidate = [IO.Path]::GetFullPath([IO.Path]::Combine($directory, $include))
+                if (-not [IO.File]::Exists($candidate)) { continue }
+                $bounded = $false
+                foreach ($root in $coveredRoots) {
+                    if ($candidate.StartsWith($root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                        $bounded = $true
+                        break
+                    }
+                }
+                if (-not $bounded) { throw "Uncovered helper include: $candidate" }
+                $found = $true
+                if ([IO.Path]::GetExtension($candidate) -in $sourceExtensions) { $pending.Push($candidate) }
+                else { [void]$localFiles.Add($candidate) }
+            }
+            if (-not $found -and $local) { throw "Unresolved helper include '$include' in $file" }
+        }
+    }
+    return @($localFiles)
+}
+
 function Get-StandaloneFingerprints {
     $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -110,28 +251,60 @@ set
     }
     $toolFiles = @($PSCommandPath, $vswhere, $env:ComSpec, (Join-Path $vs 'Common7\Tools\VsDevCmd.bat'),
         (Join-Path $repository 'global.json'), (Join-Path $PSScriptRoot 'RecycleGuestBuildScratch.ps1')) + @($toolLocations.Values)
-    $toolValues = @('GuestFilesystemHelper-v2', $Architecture, $BuildParallelism, $compiler.PATH,
+    $toolValues = @('GuestFilesystemHelper-v3', $Architecture, $BuildParallelism, $compiler.PATH,
         $compiler.INCLUDE, $compiler.LIB, $compiler.LIBPATH, $compiler.VCToolsInstallDir, $compiler.WindowsSdkDir,
         $compiler.WindowsSDKVersion, $compiler.UCRTVersion)
     $common = Get-ContentFingerprint -Values $toolValues -Files $toolFiles -Roots $searchRoots
 
-    # Cover local headers, IDLs, resources and build metadata conservatively.
     $localRoots = @($PSScriptRoot, $native, (Join-Path $repository 'NanaBox.Project'), (Join-Path $repository 'NanaBox.Core'))
-    $local = Get-ContentFingerprint -Values $common -Roots $localRoots -Extensions @(
-        '.h', '.hh', '.hpp', '.hxx', '.inl', '.ipp', '.tpp', '.inc', '.idl', '.acf', '.rc', '.rc2', '.def', '.manifest', '.lib', '.props', '.targets', '.vcxproj'
-    )
-    $rpc = Get-ContentFingerprint -Values @('rpc', $local) -Files @($rpcBuilder,
-        (Join-Path $PSScriptRoot 'GuestFilesystemRpcClient.cpp'), (Join-Path $PSScriptRoot 'GuestFilesystemRpcMemory.cpp'),
-        (Join-Path $PSScriptRoot 'GuestFilesystemRpcServer.cpp'))
-    $winfspRoots = @((Join-Path $WinFspSdkDirectory 'inc'), (Join-Path $WinFspSdkDirectory 'lib'))
-    $frontend = Get-ContentFingerprint -Values @('frontend', $local, $rpc) -Files @($frontendBuilder, (Join-Path $PSScriptRoot 'WinFspPlan9.cpp')) -Roots $winfspRoots
+    # MSVC quoted lookup can search the parent translation unit's include
+    # stack. Use all bounded project directories as a conservative superset.
+    $localIncludeDirectories = @($localRoots)
+    foreach ($root in $localRoots) {
+        $directories = Get-ChildItem -LiteralPath $root -Directory -Force -Recurse
+        foreach ($directory in $directories) {
+            if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Unresolved local include directory: $($directory.FullName)"
+            }
+            $localIncludeDirectories += $directory.FullName
+        }
+    }
+    $sdkIncludes = @($compiler.INCLUDE -split ';' | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_) })
+    $vcInclude = Join-Path $compiler.VCToolsInstallDir 'include'
+    $winfsp = (Resolve-Path -LiteralPath $WinFspSdkDirectory).ProviderPath
+    $winfspRoots = @((Join-Path $winfsp 'inc'), (Join-Path $winfsp 'lib'))
+    $winfspIncludes = @($winfspRoots[0], (Join-Path $winfspRoots[0] 'fuse'))
 
     [xml]$project = Get-Content -LiteralPath (Join-Path $native 'NanaBox.vcxproj') -Raw
     $jsonVersion = $project.SelectSingleNode("//*[local-name()='PackageReference' and @Include='Mile.Json']/*[local-name()='Version']").InnerText
     $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
-    $session = Get-ContentFingerprint -Values @('session', $local, $jsonVersion) -Files @($sessionBuilder,
-        (Join-Path $PSScriptRoot 'GuestFilesystemSessionAgent.cpp'), (Join-Path $PSScriptRoot 'GuestFilesystemRpcMemory.cpp'),
-        (Join-Path $native 'GuestFilesystemInventoryRpcClient.cpp')) -Roots (Join-Path $packages "mile.json\$jsonVersion\Source\Native")
+    $mileJson = Join-Path $packages "mile.json\$jsonVersion\Source\Native"
+
+    $rpcSources = @((Join-Path $PSScriptRoot 'GuestFilesystemRpcClient.cpp'), (Join-Path $PSScriptRoot 'GuestFilesystemRpcMemory.cpp'),
+        (Join-Path $PSScriptRoot 'GuestFilesystemRpcServer.cpp'), (Join-Path $PSScriptRoot 'GuestFilesystemRpc.idl'),
+        (Join-Path $PSScriptRoot 'GuestFilesystemRpc.acf'))
+    $frontendSources = @((Join-Path $PSScriptRoot 'WinFspPlan9.cpp'))
+    $sessionSources = @((Join-Path $PSScriptRoot 'GuestFilesystemSessionAgent.cpp'), (Join-Path $PSScriptRoot 'GuestFilesystemRpcMemory.cpp'),
+        (Join-Path $native 'GuestFilesystemInventoryRpcClient.cpp'), (Join-Path $native 'GuestFilesystemInventory.idl'),
+        (Join-Path $native 'GuestFilesystemInventory.acf'))
+    $rpcGenerated = @('NanaBox.GuestFilesystemRpc.h')
+    $sessionGenerated = @('NanaBox.GuestFilesystemInventory.h')
+    # Generated C stubs and headers also consume these SDK headers.
+    $midlHeaders = @('rpc.h', 'rpcndr.h', 'rpcproxy.h', 'rpcasync.h', 'wtypes.h')
+    $midlSources = foreach ($header in $midlHeaders) {
+        foreach ($include in $sdkIncludes) {
+            $candidate = Join-Path $include $header
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
+        }
+    }
+
+    $rpcFiles = @(Get-HelperSourceClosure ($rpcSources + $midlSources) $sdkIncludes $localRoots $rpcGenerated)
+    $frontendFiles = @(Get-HelperSourceClosure ($frontendSources + $midlSources) ($winfspIncludes + $sdkIncludes) $localRoots $rpcGenerated)
+    $sessionFiles = @(Get-HelperSourceClosure ($sessionSources + $midlSources) (@($mileJson) + $sdkIncludes) $localRoots $sessionGenerated)
+    # Keep hashing the complete external compiler, WinFsp and Mile.Json trees.
+    $rpc = Get-ContentFingerprint -Values @('rpc', $common) -Files (@($rpcBuilder) + $rpcFiles)
+    $frontend = Get-ContentFingerprint -Values @('frontend', $common, $rpc) -Files (@($frontendBuilder) + $frontendFiles) -Roots $winfspRoots
+    $session = Get-ContentFingerprint -Values @('session', $common, $jsonVersion) -Files (@($sessionBuilder) + $sessionFiles) -Roots $mileJson
     return @{Rpc=$rpc; Frontend=$frontend; Session=$session}
 }
 

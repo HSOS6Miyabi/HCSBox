@@ -743,4 +743,24 @@
     <ClInclude Include="HcsLayerOCIImport.h" />
   </ItemGroup>
   <Import Project="..\OciLayerImport\OciLayerImport.targets" />
+  <!-- Keep the package's native include path and resources. Compile its
+       implementation through the wrapper so only its quit call is scoped. -->
+  <Target Name="CompileMileXamlThroughNanaBoxQuitPolicy" BeforeTargets="BeforeClCompile"
+    DependsOnTargets="MileXamlBuildNativeSource">
+    <ItemGroup>
+      <_NanaBoxMileXamlSource Include="@(ClCompile)"
+        Condition="'%(ClCompile.Filename)%(ClCompile.Extension)' == 'Mile.Xaml.cpp'" />
+    </ItemGroup>
+    <Error Condition="'@(_NanaBoxMileXamlSource->Count())' != '1'"
+      Text="Expected exactly one native Mile.Xaml.cpp compilation item." />
+    <ItemGroup>
+      <ClCompile Remove="@(_NanaBoxMileXamlSource)" />
+      <ClCompile Include="$(MSBuildProjectDirectory)\MileXamlWithQuitPolicy.cpp">
+        <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      </ClCompile>
+    </ItemGroup>
+  </Target>
+  <ItemGroup>
+    <ClInclude Include="XamlQuitPolicy.h" />
+  </ItemGroup>
 </Project>

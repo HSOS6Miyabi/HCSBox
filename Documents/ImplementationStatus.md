@@ -5,17 +5,17 @@ HCS/HCN capability or production workload has passed acceptance.
 
 ## Current retained build baseline (2026-12-08)
 
-Native239 is the latest retained combined candidate: 24 payloads, all staged
+Native240 is the latest retained combined candidate: 24 payloads, all staged
 payload hashes and all 25 ZIP entries verified. Its ZIP SHA256 is
-`87C5E20A9026BFC7A8DD92941D4B74A2F18BB8EB7336098EBBB60A4CF98BE76B`.
+`890B5C107C83B66D316A8FC205611A0408F252FD3D7FDDF29A00487B6664EFB6`.
 The host EXE SHA256 is
-`11D067A55F75AB498628068F03AB42A7C29E359B58C3A799439865E6D2A4CE76`.
+`9E4ACFB5CAEB1CA40BFC8349C9E3DB4697385887A41491F89992082D03CCE4AE`.
 It includes the newly rebuilt namespace provider, rather than an older provider
 copied from a previous release. Build provenance records the production inputs
 separately from later source changes. This candidate has not been deployed or
 accepted as a fix for the observed UI crash.
 
-Native231 through Native236, Native238, and superseded combined candidates were sent to
+Native231 through Native236, Native238/239, and superseded combined candidates were sent to
 the Recycle Bin after retaining their build receipts and logs. Their entries
 below are historical evidence, not available deployment packages. Superseded
 Linux packages and disposable test compilation outputs were also recycled.
@@ -70,6 +70,47 @@ dialogs now return to the regular message loop and retain their page until the
 exact child is destroyed; owner restoration checks its original identity.
 These changes are undergoing targeted checks and Native240 compilation. Actual
 GUI acceptance remains pending.
+
+Native240 compiled these GUI fixes in 214.525 seconds. Its 22 host payloads,
+PDB, 24-payload combined candidate and all 25 ZIP entries passed hash checks.
+Among 579 pinned inputs there was no application-input drift. The prior
+Native239 candidate was recycled after retaining receipts. The new build does
+not prove actual XAML rendering or automation success.
+
+## Helper cache dependency closure follow-up (2026-12-09)
+
+Successive builds exposed that the common fingerprint hashed unrelated native
+UI headers, invalidating every helper component. The source now tracks each
+component's literal includes and MIDL imports separately, checks possible
+shadowing inputs, and preserves the complete external compiler/SDK/library and
+environment fingerprints. The tokenizer handles raw strings and comments;
+unprovable include syntax disables caching. Focused closure checks and a fresh
+cold/warm helper run are pending. The earlier Native236 warm result applies to
+the prior implementation and does not validate this change.
+
+## Source-scoped XAML quit policy (2026-12-09)
+
+The b1d9987 CI screenshots establish that Create now renders and displays its
+inline validation. After closing that child, the Welcome process still exited
+with code zero before Resize could start. The Mile.Xaml backend posts a
+thread-wide quit for a destroyed top-level content window; queue peeking cannot
+reliably attribute a deferred quit to that child.
+
+The project now compiles the pinned backend through a wrapper that redirects
+only its quit call. A thread-local scoped policy suppresses that vendor zero
+quit during verified same-thread owned-window destruction. Root destruction
+resets the scope, and application Win32 quit calls are untouched. The project
+item query verified one wrapper and zero original backend compilation items.
+Eight headless groups compiled the actual policy and WM_DESTROY branch,
+including genuine zero quit, nested root teardown and thread isolation. Actual
+GUI acceptance and Native241 compilation remain pending. The Settings fixture
+also now scrolls the virtualized navigation tree to locate offscreen rows.
+
+The closure cache's first functional cold/warm runs passed with identical helper
+bytes and no warm MIDL/C++ compilation. However, warm time was 69.615 seconds
+because dependency analysis remained expensive. A subsequent lookup change
+replaces inner PowerShell filesystem dispatch with equivalent .NET calls. Its
+new timing and unchanged-warm behavior are being measured; no speedup is claimed.
 
 ## Native237 compilation result (2026-12-09)
 

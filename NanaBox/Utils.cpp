@@ -1,5 +1,6 @@
 ﻿#include "Utils.h"
 #include "LocalizedText.h"
+#include "XamlQuitPolicy.h"
 
 #include <Mile.Helpers.h>
 #include <Mile.Xaml.h>
@@ -457,24 +458,14 @@ static HWND CreateXamlWindowCore(
         {
             HWND Owner = ::GetWindow(hWnd, GW_OWNER);
             wchar_t OwnerClass[64]{};
-            if (Owner && ::GetWindowThreadProcessId(Owner, nullptr) == ::GetCurrentThreadId() &&
+            bool SameThreadXamlOwner = Owner &&
+                ::GetWindowThreadProcessId(Owner, nullptr) == ::GetCurrentThreadId() &&
                 ::GetClassNameW(Owner, OwnerClass, ARRAYSIZE(OwnerClass)) &&
-                std::wstring_view(OwnerClass) == L"Mile.Xaml.ContentWindow")
-            {
-                // Mile.Xaml posts WM_QUIT for every destroyed top-level content
-                // window, including owned dialogs. A same-thread child must not
-                // end its still-live owner's loop. Preserve any earlier quit,
-                // or the quit needed when the owner was destroyed reentrantly.
-                MSG EarlierQuit{}, DialogQuit{};
-                bool HadEarlierQuit = !!::PeekMessageW(&EarlierQuit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
-                auto Result = ::DefSubclassProc(hWnd, uMsg, wParam, lParam);
-                bool HadDialogQuit = !!::PeekMessageW(&DialogQuit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
-                if (HadEarlierQuit) ::PostQuitMessage(static_cast<int>(EarlierQuit.wParam));
-                else if (HadDialogQuit && !::IsWindow(Owner))
-                    ::PostQuitMessage(static_cast<int>(DialogQuit.wParam));
-                return Result;
-            }
-            break;
+                std::wstring_view(OwnerClass) == L"Mile.Xaml.ContentWindow";
+            // Root destruction must post its own quit even when it is dispatched
+            // reentrantly during the teardown of a same-thread owned window.
+            NanaBox::ScopedMileXamlQuitPolicy QuitPolicy(SameThreadXamlOwner);
+            return ::DefSubclassProc(hWnd, uMsg, wParam, lParam);
         }
         case WM_CLOSE:
         case WM_NCDESTROY:

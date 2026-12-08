@@ -184,11 +184,14 @@ function Scroll($e) {
     if ($e.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$s)) { $s.ScrollIntoView() }
 }
 function Find-NavigationItem([string]$id) {
-    $navigation = Find-Control 'SettingsNavigation'
     $treeItemCondition = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::TreeItem)
+    $scrollPattern = [System.Windows.Automation.ScrollPattern]::Pattern
+    $scrollProviderCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty,$true)
     $expanded = @{}
+    $lastScroll = $null
     for ($pass = 0; $pass -lt 128; $pass++) {
         $item = Find-Control $id -Optional
         if ($item) {
@@ -225,16 +228,20 @@ function Find-NavigationItem([string]$id) {
         # If a collapsed parent hides the target from UIA, expand the next
         # visible tree item and search again. This follows the live tree rather
         # than assuming that every device lives directly under its category.
-        $items = $navigation.FindAll($desc,$treeItemCondition)
+        $navigation = Find-Control 'SettingsNavigation'
+        try { $items = $navigation.FindAll($desc,$treeItemCondition) }
+        catch [System.Windows.Automation.ElementNotAvailableException] { continue }
         $expandedOne = $false
         foreach ($candidate in $items) {
             try {
                 $pattern = $null
                 if (-not $candidate.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern) -or
                     $pattern.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Collapsed) { continue }
-                $runtimeId = [string]::Join(',', [string[]]$candidate.GetRuntimeId())
-                if ($expanded.ContainsKey($runtimeId)) { continue }
-                $expanded[$runtimeId] = $true
+                if ($null -ne $lastScroll -and $candidate.Current.IsOffscreen) { continue }
+                $nodeId = $candidate.Current.AutomationId
+                if (-not $nodeId) { $nodeId = [string]::Join(',', [string[]]$candidate.GetRuntimeId()) }
+                if ($expanded.ContainsKey($nodeId)) { continue }
+                $expanded[$nodeId] = $true
                 Scroll $candidate
                 $pattern.Expand()
                 $expandedOne = $true
@@ -242,8 +249,32 @@ function Find-NavigationItem([string]$id) {
                 break
             } catch [System.Windows.Automation.ElementNotAvailableException] {}
         }
-        if (-not $expandedOne) { break }
-        $navigation = Find-Control 'SettingsNavigation'
+        if ($expandedOne) { continue }
+
+        # The TreeView only exposes realized rows. Revisit the top and sweep
+        # its viewport after expansion, including rows above the prior selection.
+        try {
+            $scroll = $null
+            if (-not $navigation.TryGetCurrentPattern($scrollPattern,[ref]$scroll) -or
+                -not $scroll.Current.VerticallyScrollable) {
+                $scroll = $null
+                foreach ($provider in $navigation.FindAll($desc,$scrollProviderCondition)) {
+                    if ($provider.TryGetCurrentPattern($scrollPattern,[ref]$scroll) -and $scroll.Current.VerticallyScrollable) { break }
+                    $scroll = $null
+                }
+            }
+            if ($null -eq $scroll) { break }
+            if ($null -eq $lastScroll) {
+                $nextScroll = 0
+            } else {
+                $step = $scroll.Current.VerticalViewSize * 0.75
+                if ($lastScroll -ge 100 -or $step -le 0) { break }
+                $nextScroll = [Math]::Min(100,[Math]::Max($lastScroll,$scroll.Current.VerticalScrollPercent) + $step)
+            }
+            $scroll.SetScrollPercent(-1,$nextScroll)
+            $lastScroll = $nextScroll
+            Start-Sleep -Milliseconds 75
+        } catch [System.Windows.Automation.ElementNotAvailableException] { continue }
     }
     return (Find-Control $id -Optional)
 }

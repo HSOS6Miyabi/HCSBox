@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$QoSPolicyOnly,[switch]$CpuPagingOnly)
+param([switch]$QoSPolicyOnly,[switch]$CpuPagingOnly,[switch]$NumaOnly)
 $ErrorActionPreference = 'Stop'
 # Match the Windows PowerShell host used by the production VMMS bridge,
 # regardless of which PowerShell edition launches this test.
@@ -29,8 +29,9 @@ $script:inventory = @([pscustomobject]@{
     MemoryAssigned=0; Uptime=[timespan]::Zero; CheckpointType='Production'; ReplicationState='Disabled'
 })
 $script:checkpoint = [pscustomobject]@{Id=[guid]'038acb5a-e5e1-43b9-858e-24f1b47bb323';Name='Test checkpoint';CreationTime=[datetime]'2026-01-01';ParentSnapshotId=$null;SnapshotType='Standard'}
-$script:processor = [pscustomobject]@{Count=2;Maximum=100;Reserve=0;RelativeWeight=100;ExposeVirtualizationExtensions=$false;CompatibilityForMigrationEnabled=$false;CompatibilityForOlderOperatingSystemsEnabled=$true;HwThreadCountPerCore=0}
+$script:processor = [pscustomobject]@{Count=2;Maximum=100;Reserve=0;RelativeWeight=100;ExposeVirtualizationExtensions=$false;CompatibilityForMigrationEnabled=$false;CompatibilityForOlderOperatingSystemsEnabled=$true;HwThreadCountPerCore=0;MaximumCountPerNumaNode=8;MaximumCountPerNumaSocket=8}
 $script:processorReads = 0
+$script:mockNumaMemoryBytes = [int64]4GB
 function Import-Module { [CmdletBinding()] param([string]$Name)
     if ($Name -ne 'Hyper-V') { throw "Unexpected module: $Name" }
 }
@@ -76,13 +77,13 @@ function Get-Command {
     $lookup = @{Name=$Name;ErrorAction='SilentlyContinue'}
     if ($PSBoundParameters.ContainsKey('CommandType')) { $lookup.CommandType = $CommandType }
     $command = Microsoft.PowerShell.Core\Get-Command @lookup
-    if ($a.MockNoSet -and $Name -in @('Set-VMProcessor','Set-VM')) { return $null }
-    if ($null -eq $command -or $Name -notin @('Set-VMProcessor','Set-VM') -or !$a.MockUnsupported) { return $command }
+    if ($a.MockNoSet -and $Name -in @('Set-VMProcessor','Set-VM','Set-VMMemory')) { return $null }
+    if ($null -eq $command -or $Name -notin @('Set-VMProcessor','Set-VM','Set-VMMemory') -or !$a.MockUnsupported) { return $command }
     $parameters = @{}; foreach ($key in $command.Parameters.Keys) { $parameters[$key] = $command.Parameters[$key] }
     $parameters.Remove([string]$a.MockUnsupported)
     return [pscustomobject]@{Name=$command.Name;Parameters=$parameters}
 }
-function Get-VMMemory { param($VM) @{Startup=1GB;Minimum=512MB;Maximum=2GB;DynamicMemoryEnabled=$true;Buffer=20;Priority=50} }
+function Get-VMMemory { param($VM) [pscustomobject]@{Startup=1GB;Minimum=512MB;Maximum=2GB;DynamicMemoryEnabled=$(if ($a.MockStaticMemory) {$false} else {$true});Buffer=20;Priority=50;MaximumAmountPerNumaNodeBytes=$script:mockNumaMemoryBytes} }
 function Get-VMSnapshot { param($VM) $script:checkpoint }
 function Get-VMHardDiskDrive { param($VM,$VMSnapshot) [pscustomobject]@{Id='disk1';ControllerType='SCSI';ControllerNumber=0;ControllerLocation=0;Path='C:\test.vhdx';MinimumIOPS=0;MaximumIOPS=0;QoSPolicyID=$(if ($a.MockDiskPolicy) {$a.MockDiskPolicy} else {$null})} }
 function Get-StorageQosPolicy {
@@ -192,11 +193,12 @@ function Restore-VMSnapshot { [CmdletBinding(SupportsShouldProcess)] param($VMSn
 function Remove-VMSnapshot { [CmdletBinding(SupportsShouldProcess)] param($VMSnapshot) Record-Call 'Remove-VMSnapshot' $PSBoundParameters }
 function Export-VM { param($VM,[string]$Path) Record-Call 'Export-VM' $PSBoundParameters }
 function Move-VMStorage { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$DestinationStoragePath) Record-Call 'Move-VMStorage' $PSBoundParameters }
-function Set-VMProcessor { [CmdletBinding(SupportsShouldProcess)] param($VM,[int]$Count,[int]$Reserve,[int]$Maximum,[int]$RelativeWeight,[bool]$ExposeVirtualizationExtensions,[bool]$CompatibilityForMigrationEnabled,[bool]$CompatibilityForOlderOperatingSystemsEnabled,[long]$HwThreadCountPerCore)
+function Set-VMProcessor { [CmdletBinding(SupportsShouldProcess)] param($VM,[int]$Count,[int]$Reserve,[int]$Maximum,[int]$RelativeWeight,[bool]$ExposeVirtualizationExtensions,[bool]$CompatibilityForMigrationEnabled,[bool]$CompatibilityForOlderOperatingSystemsEnabled,[long]$HwThreadCountPerCore,[int]$MaximumCountPerNumaNode,[int]$MaximumCountPerNumaSocket)
     Record-Call 'Set-VMProcessor' $PSBoundParameters
-    foreach ($key in @('Reserve','Maximum','RelativeWeight','ExposeVirtualizationExtensions','CompatibilityForMigrationEnabled','CompatibilityForOlderOperatingSystemsEnabled','HwThreadCountPerCore')) { if ($PSBoundParameters.ContainsKey($key)) {$script:processor.$key=$PSBoundParameters[$key]} }
+    foreach ($key in @('Reserve','Maximum','RelativeWeight','ExposeVirtualizationExtensions','CompatibilityForMigrationEnabled','CompatibilityForOlderOperatingSystemsEnabled','HwThreadCountPerCore','MaximumCountPerNumaNode','MaximumCountPerNumaSocket')) { if ($PSBoundParameters.ContainsKey($key)) {$script:processor.$key=$PSBoundParameters[$key]} }
+    if ($a.MockReadbackMismatch -in @('MaximumCountPerNumaNode','MaximumCountPerNumaSocket')) { $key=[string]$a.MockReadbackMismatch; $script:processor.$key++ }
 }
-function Set-VMMemory { [CmdletBinding(SupportsShouldProcess)] param($VM,[bool]$DynamicMemoryEnabled,[long]$StartupBytes,[long]$MinimumBytes,[long]$MaximumBytes,[int]$Buffer,[int]$Priority) Record-Call 'Set-VMMemory' $PSBoundParameters }
+function Set-VMMemory { [CmdletBinding(SupportsShouldProcess)] param($VM,[bool]$DynamicMemoryEnabled,[long]$StartupBytes,[long]$MinimumBytes,[long]$MaximumBytes,[int]$Buffer,[int]$Priority,[long]$MaximumAmountPerNumaNodeBytes) Record-Call 'Set-VMMemory' $PSBoundParameters; if ($PSBoundParameters.ContainsKey('MaximumAmountPerNumaNodeBytes')) { $script:mockNumaMemoryBytes=$MaximumAmountPerNumaNodeBytes + [int64]$(if ($a.MockReadbackMismatch -eq 'MaximumAmountPerNumaNodeBytes') {1} else {0}) } }
 function Move-VM { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$DestinationHost,[switch]$IncludeStorage,[string]$DestinationStoragePath) Record-Call 'Move-VM' $PSBoundParameters; $script:inventory=@() }
 function Enable-VMReplication { [CmdletBinding(SupportsShouldProcess)] param($VM,[string]$ReplicaServerName,[int]$ReplicaServerPort,[string]$AuthenticationType,[int]$ReplicationFrequencySec,[int]$RecoveryHistory,[bool]$CompressionEnabled,[string]$CertificateThumbprint) Record-Call 'Enable-VMReplication' $PSBoundParameters }
 function Start-VMInitialReplication { [CmdletBinding(SupportsShouldProcess)] param($VM) Record-Call 'Start-VMInitialReplication' $PSBoundParameters }
@@ -220,6 +222,7 @@ try {
     function Test-Command([string]$Action,[hashtable]$Arguments,[string]$Command,[hashtable]$Expected,[bool]$Fails=$false,[bool]$CalledOnFailure=$false,[string]$ExpectedError='') {
         if ($QoSPolicyOnly -and $Action -notin @('VmmsInspect','VmmsDiskQoS')) { return }
         if ($CpuPagingOnly -and $Action -notin @('VmmsCpuPolicy','VmmsProcessorCompatibility','VmmsSmartPagingPath')) { return }
+        if ($NumaOnly -and $Action -notin @('VmmsNumaProcessor','VmmsNumaMemory')) { return }
         $script:count++
         $inputFile = Join-Path $temp "input-$script:count.json"
         $callFile = Join-Path $temp "calls-$script:count.jsonl"
@@ -408,6 +411,15 @@ try {
         Test-Command 'VmmsSmartPagingPath' @{Path=$temp;MockNoSet=$true} '' @{} $true
         Test-Command 'VmmsSmartPagingPath' @{Path=$temp;MockState='Running'} '' @{} $true
         Test-Command 'VmmsSmartPagingPath' @{Path=$temp;MockReadbackMismatch='SmartPagingFilePath'} 'Set-VM' @{VM=$vm;SmartPagingFilePath=$temp} $true $true
+    }
+    if ($NumaOnly) {
+        Test-Command 'VmmsNumaProcessor' @{MaximumCountPerNumaNode=4;MaximumCountPerNumaSocket=8;MockStaticMemory=$true} 'Set-VMProcessor' @{VM=$vm;MaximumCountPerNumaNode=4;MaximumCountPerNumaSocket=8}
+        Test-Command 'VmmsNumaMemory' @{MemoryMiB=3072;MockStaticMemory=$true} 'Set-VMMemory' @{VM=$vm;MaximumAmountPerNumaNodeBytes=[int64](3072 * 1MB)}
+        Test-Command 'VmmsNumaProcessor' @{MaximumCountPerNumaNode=4;MaximumCountPerNumaSocket=8;MockStaticMemory=$true;MockUnsupported='MaximumCountPerNumaNode'} '' @{} $true $false 'NUMA processor topology management is unsupported on this host.'
+        Test-Command 'VmmsNumaProcessor' @{MaximumCountPerNumaNode=4;MaximumCountPerNumaSocket=8;MockStaticMemory=$true;MockUnsupported='MaximumCountPerNumaSocket'} '' @{} $true $false 'NUMA processor topology management is unsupported on this host.'
+        Test-Command 'VmmsNumaMemory' @{MemoryMiB=3072;MockStaticMemory=$true;MockUnsupported='MaximumAmountPerNumaNodeBytes'} '' @{} $true $false 'NUMA memory topology management is unsupported on this host.'
+        Test-Command 'VmmsNumaMemory' @{MemoryMiB=3072;MockStaticMemory=$true;MockReadbackMismatch='MaximumAmountPerNumaNodeBytes'} 'Set-VMMemory' @{VM=$vm;MaximumAmountPerNumaNodeBytes=[int64](3072 * 1MB)} $true $true
+        Test-Command 'VmmsNumaProcessor' @{MaximumCountPerNumaNode=4;MaximumCountPerNumaSocket=8;MockStaticMemory=$true;MockReadbackMismatch='MaximumCountPerNumaSocket'} 'Set-VMProcessor' @{VM=$vm;MaximumCountPerNumaNode=4;MaximumCountPerNumaSocket=8} $true $true
     }
     Write-Host "$script:count VMMS production command cases passed."
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }

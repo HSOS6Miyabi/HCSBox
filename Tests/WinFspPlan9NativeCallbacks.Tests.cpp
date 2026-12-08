@@ -62,7 +62,8 @@ int main(int argc,char** argv)
         Check(port>0&&port<=65535,"synthetic 9P port is outside the TCP range");
 
         Context context(port,true,false,L"",L"");
-        context.P9.Connect("TestShare");
+        context.P9.Connect("root",true);
+        Check(context.P9.SupportsObjectDelete(),"synthetic 9P server did not negotiate opened-object deletion");
         NativePlan9Filesystem native(context);
         FSP_FILE_SYSTEM fakeFileSystem{};
         fakeFileSystem.UserContext=&native;
@@ -113,9 +114,13 @@ int main(int argc,char** argv)
         ReadEquals(callbacks,&fakeFileSystem,replacedItem,"old-target-item","read replaced target FID");
         ReadEquals(callbacks,&fakeFileSystem,sourceItem,replacement,"read renamed source FID");
 
-        // The source descendant's saved name must follow the directory rename:
-        // delete-on-close removes the moved child via its updated path.
+        // Delete disposition must be accepted before Cleanup, which has no
+        // status result. The moved child is removed through its opened FID.
+        Check(callbacks.CanDelete!=nullptr,"WinFsp CanDelete callback is missing");
+        CheckStatus(callbacks.CanDelete(&fakeFileSystem,sourceDeleteOnClose,
+            const_cast<PWSTR>(L"\\dst\\tree\\delete-on-close.bin")),"CanDelete callback for moved child");
         Cleanup(callbacks,&fakeFileSystem,sourceDeleteOnClose,FspCleanupDelete);
+        ReadEquals(callbacks,&fakeFileSystem,sourceDeleteOnClose,"source-delete","read deleted source FID");
 
         // The replaced directory's delete-on-close cleanup must likewise avoid
         // issuing Rmdir against the newly installed source directory.

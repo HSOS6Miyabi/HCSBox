@@ -408,6 +408,13 @@ policy; otherwise a normal WNet connection can establish a new session. Seven
 source assertions passed; actual WinFsp teardown/remount behavior still needs a
 normal integration run.
 
+The native rename/cleanup callback fixture initially failed because it still
+attached without negotiating opened-object deletion and expected a pathname
+unlink. The fixture now negotiates the existing protocol, checks delete
+admission and verifies deletion through a clone of the original open FID. Its
+real C++ callbacks passed against the synthetic 9P server without mounting a
+filesystem; no production deletion behavior was changed for this fixture fix.
+
 Creation-only host-time-zone and battery options now have typed configuration,
 schema, UI and persistence. An explicit time-zone value requires HCS 2.4; omitted
 options preserve existing documents. The schema suite passed 27 cases, and a

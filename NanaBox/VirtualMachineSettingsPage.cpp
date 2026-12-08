@@ -36,6 +36,7 @@
 #include "HcnDiagnosticView.h"
 #include "HcnNamespaceContainerView.h"
 #include "HcnLoadBalancerSettings.h"
+#include "HcnResourceModification.h"
 #include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointPolicyView.h"
 #include "NativeRuntimeLifecycleView.h"
@@ -1912,6 +1913,7 @@ namespace winrt::NanaBox::implementation
         ::BindVisibility(this->MirroredNetworkingCheckBox(), this->MirroredOptionsPanel());
         ::BindVisibility(this->NetworkExpertCheckBox(), this->NetworkExpertCheckBoxPanel());
         ::BindVisibility(this->HcnExpertCheckBox(), this->HcnExpertCheckBoxPanel());
+        ::BindVisibility(this->HcnNetworkDnsCheckBox(), this->HcnNetworkDnsPanel());
         this->HcnModifyResourceComboBox().SelectionChanged([Weak = this->get_weak()](winrt::IInspectable const&, winrt::SelectionChangedEventArgs const&)
         {
             if (auto Page = Weak.get())
@@ -5409,6 +5411,21 @@ namespace winrt::NanaBox::implementation
                         auto First = this->HcnNetworkMacStartTextBox().Text();
                         auto Last = this->HcnNetworkMacEndTextBox().Text();
                         if (!First.empty() || !Last.empty()) Settings["MacPool"] = ::BuildHcnMacPool(First, Last);
+                        if (this->HcnNetworkDnsCheckBox().IsChecked().Value())
+                        {
+                            try
+                            {
+                                auto Dns = ::NanaBox::HcnResourceModification::BuildGuidedNetworkDns(
+                                    winrt::to_string(this->HcnNetworkDnsDomainTextBox().Text()),
+                                    winrt::to_string(this->HcnNetworkDnsSearchTextBox().Text()),
+                                    winrt::to_string(this->HcnNetworkDnsServersTextBox().Text()));
+                                if (!Dns.empty()) Settings["Dns"] = std::move(Dns);
+                            }
+                            catch (std::invalid_argument const&)
+                            {
+                                throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnNetworkDnsInvalid"));
+                            }
+                        }
                     }
                     else if (Kind == "Endpoint" && Action == L"HcnCreate")
                     {

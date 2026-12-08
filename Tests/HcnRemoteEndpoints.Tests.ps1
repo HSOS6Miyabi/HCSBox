@@ -14,8 +14,9 @@ $nugetRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $
 $jsonInclude = Join-Path $nugetRoot (Join-Path 'mile.json' (Join-Path $versionNode.InnerText 'Source\Native'))
 $source = Join-Path $PSScriptRoot 'HcnRemoteEndpoints.Tests.cpp'
 $header = Join-Path $nativeInclude 'HcnEndpointKinds.h'
+$ownershipHeader = Join-Path $nativeInclude 'HcnNetworkOwnership.h'
 $modificationHeader = Join-Path $nativeInclude 'HcnResourceModification.h'
-foreach ($path in @($source, $header, $modificationHeader, (Join-Path $jsonInclude 'Mile.Json.h'))) {
+foreach ($path in @($source, $header, $ownershipHeader, $modificationHeader, (Join-Path $jsonInclude 'Mile.Json.h'))) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required endpoint fixture input not found: $path" }
 }
 
@@ -30,6 +31,8 @@ function Assert-EndpointSource([bool]$condition, [string]$description) {
     if (-not $condition) { throw "Production source check failed: $description" }
 }
 Assert-EndpointSource ($hostSource.Contains('EndpointApiExportsPresent(HcnResourceApi const& Api)') -and $hostSource.Contains('"HcnDeleteEndpoint"')) 'capability checks actual endpoint API exports'
+Assert-EndpointSource ($hostSource.Contains('HcnNetworkOwnership::NormalizeNetworkQuery(')) 'native network queries normalize omitted enum-zero Type'
+Assert-EndpointSource ($pageSource.Contains('HcnResourceModification::BuildGuidedNetworkDns(')) 'guided host-network DNS uses the typed DNS helper'
 Assert-EndpointSource ($hostSource.Contains('Action == "HcnEndpointCapabilities"') -and $hostSource.Contains('NanaBox::HcnEndpointKinds::Capability(HcnHostBuild(), EndpointApiExportsPresent(Api))')) 'endpoint capability action uses host build and exports'
 Assert-EndpointSource ($hostSource.Contains('NanaBox::HcnEndpointKinds::Describe(Properties)')) 'list and inspect classify live endpoint properties'
 Assert-EndpointSource ($hostSource.Contains('Arguments.contains("EndpointLocation")') -and $hostSource.Contains('NanaBox::HcnEndpointKinds::BuildCreate(std::move(Data)')) 'create requires an explicit typed location'

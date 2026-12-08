@@ -3,6 +3,8 @@
 #include "HcnNetworkOwnership.h"
 #include <stdexcept>
 #include <initializer_list>
+#include <string_view>
+#include <utility>
 
 namespace NanaBox::HcnResourceModification
 {
@@ -52,6 +54,81 @@ namespace NanaBox::HcnResourceModification
             Require((bits & (~mask & 0xffffffffUL))==0, "Subnet prefix must have zero host bits.");
         }
     }
+    inline void ValidateDns(Json const& settings)
+    {
+        Keys(settings, {"Domain", "Search", "ServerList", "Options"});
+        for (auto const& field : settings.items())
+        {
+            if (field.key() == "Domain") Text(field.value());
+            else Strings(field.value());
+        }
+        if (settings.contains("ServerList"))
+            for (auto const& server : settings.at("ServerList"))
+                Ipv4(server.get<std::string>(), false);
+    }
+
+    inline std::string_view TrimDnsInput(std::string_view value)
+    {
+        constexpr std::string_view whitespace = " \t\r\n";
+        auto first = value.find_first_not_of(whitespace);
+        if (first == std::string_view::npos) return {};
+        return value.substr(first, value.find_last_not_of(whitespace) - first + 1);
+    }
+
+    inline void ValidateGuidedDnsName(std::string_view name)
+    {
+        if (name.ends_with('.')) name.remove_suffix(1);
+        Require(!name.empty() && name.size() <= 253, "Invalid DNS name length.");
+        auto alphanumeric = [](char ch)
+        {
+            return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        };
+        for (;;)
+        {
+            auto dot = name.find('.');
+            auto label = name.substr(0, dot);
+            Require(!label.empty() && label.size() <= 63 &&
+                alphanumeric(label.front()) && alphanumeric(label.back()), "Invalid DNS name label.");
+            for (char ch : label)
+                Require(alphanumeric(ch) || ch == '-', "Use ASCII DNS names or their Punycode form.");
+            if (dot == std::string_view::npos) return;
+            name.remove_prefix(dot + 1);
+        }
+    }
+
+    inline Json BuildGuidedNetworkDns(std::string_view domain, std::string_view search,
+        std::string_view servers)
+    {
+        auto lines = [](std::string_view value)
+        {
+            Json result = Json::array();
+            while (!value.empty())
+            {
+                auto end = value.find_first_of("\r\n");
+                auto line = TrimDnsInput(value.substr(0, end));
+                if (!line.empty()) result.push_back(std::string(line));
+                if (end == std::string_view::npos) break;
+                value.remove_prefix(end + 1);
+            }
+            return result;
+        };
+
+        Json settings = Json::object();
+        domain = TrimDnsInput(domain);
+        if (!domain.empty())
+        {
+            ValidateGuidedDnsName(domain);
+            settings["Domain"] = std::string(domain);
+        }
+        auto suffixes = lines(search);
+        for (auto const& suffix : suffixes) ValidateGuidedDnsName(suffix.get_ref<std::string const&>());
+        if (!suffixes.empty()) settings["Search"] = std::move(suffixes);
+        auto addresses = lines(servers);
+        if (!addresses.empty()) settings["ServerList"] = std::move(addresses);
+        ValidateDns(settings);
+        return settings;
+    }
+
     inline void Subnet(Json const& value, bool ipSubnet)
     {
         if (ipSubnet) Keys(value, {"ID", "Name", "SchemaVersion", "IpAddressPrefix", "Flags"});
@@ -118,9 +195,7 @@ namespace NanaBox::HcnResourceModification
         else if (resource == "DNS")
         {
             Require(operation == "Update", "DNS supports Update only in this editor.");
-            Keys(settings, {"Domain", "Search", "ServerList", "Options"});
-            for (auto const& field : settings.items()) if(field.key() == "Domain") Text(field.value()); else Strings(field.value());
-            if(settings.contains("ServerList")) for(auto const& server:settings.at("ServerList")) Ipv4(server.get<std::string>(), false);
+            ValidateDns(settings);
         }
         else if (resource == "Extension")
         { Require(operation == "Update", "Extension supports Update only."); Keys(settings, {"Id", "IsEnabled"}); Guid(settings.at("Id")); Require(settings.at("IsEnabled").is_boolean(), "IsEnabled must be boolean."); }

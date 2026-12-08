@@ -1054,7 +1054,9 @@ NanaBox::HostNetworkInfo NanaBox::QueryHostNetwork(winrt::guid const& Id)
     ::CheckHcnCall(Status, Error);
     if (!Result) throw winrt::hresult_error(E_UNEXPECTED);
     winrt::hstring Raw(Result.get());
-    auto Json = nlohmann::json::parse(winrt::to_string(Raw));
+    auto Json = HcnNetworkOwnership::NormalizeNetworkQuery(
+        nlohmann::json::parse(winrt::to_string(Raw)));
+    Raw = winrt::to_hstring(Json.dump());
     return {Id, winrt::to_hstring(Json.value("Name", std::string())),
         winrt::to_hstring(Json.value("Type", std::string())),
         Json.value("Flags", 0u), Raw};

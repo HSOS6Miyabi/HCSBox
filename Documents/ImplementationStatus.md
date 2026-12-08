@@ -96,6 +96,22 @@ The welcome fixture also checks that the removed About entry stays absent.
 PowerShell parsing and call-contract review passed, including the final About
 fixture update; native compilation and Windows UI acceptance remain pending.
 
+## Typed network DNS and NAT readback (2026-12-08)
+
+The guided ICS/NAT network form now offers opt-in DNS domain, ordered search
+suffixes and IPv4 server lists without requiring JSON. Empty fields are omitted;
+ASCII/Punycode DNS labels and server addresses use the typed validator. This
+sets the created network's `Dns` object and does not change host DNS settings.
+Advanced DNS options and IPv6 servers remain outside the guided form.
+
+HCN query replies now normalize an absent network `Type` to enum-zero `NAT`,
+matching Microsoft's hcsshim implementation. Explicit values are preserved;
+creation requests and ownership validation retain their existing requirements.
+The focused pure-model fixture passed 76 checks plus 19 production wiring
+checks. Resource validation passed 1,235 bilingual keys and 762 XAML bindings.
+The model fixture is included in CI after dependency restore. Application build
+and native network acceptance remain separate; no network was created here.
+
 ## Build and integration baseline
 
 The local Native200 coherent-package build completed successfully (exit 0,

@@ -65,6 +65,60 @@ namespace
 int main()
 {
     using NanaBox::HcnResourceModification::Execute;
+    using NanaBox::HcnNetworkOwnership::MakeRecord;
+    using NanaBox::HcnNetworkOwnership::NormalizeNetworkQuery;
+
+    const std::string managedId = "11111111-2222-3333-4444-555555555555";
+    Json networkBase = {{"ID", managedId}, {"Name", "NanaBox.Managed.QueryFixture"}, {"Flags", 16u}};
+    auto omittedType = NormalizeNetworkQuery(networkBase);
+    Check(omittedType.at("Type") == "NAT" && !networkBase.contains("Type"),
+        "query normalization supplies NAT without mutating the original reply");
+    for (auto const& type : {"ICS", "Transparent"})
+    {
+        auto properties = networkBase;
+        properties["Type"] = type;
+        Check(NormalizeNetworkQuery(properties).at("Type") == type,
+            "query normalization preserves explicit network type");
+    }
+    for (auto const& badType : {Json(nullptr), Json(3), Json::object()})
+    {
+        auto properties = networkBase;
+        properties["Type"] = badType;
+        Check(NormalizeNetworkQuery(properties).at("Type") == badType,
+            "query normalization leaves malformed explicit Type untouched");
+    }
+    Check(MakeRecord(managedId, networkBase).is_null(), "ownership record still requires explicit Type");
+    auto validNetwork = networkBase;
+    validNetwork["Type"] = "NAT";
+    Check(MakeRecord(managedId, validNetwork).is_object(), "complete managed identity creates an ownership record");
+    auto missingId = validNetwork; missingId.erase("ID");
+    Check(MakeRecord(managedId, missingId).is_null(), "ownership record still requires ID");
+    auto missingFlags = validNetwork; missingFlags.erase("Flags");
+    Check(MakeRecord(managedId, missingFlags).is_null(), "ownership record still requires Flags");
+    auto mismatchedId = validNetwork; mismatchedId["ID"] = "22222222-2222-3333-4444-555555555555";
+    Check(MakeRecord(managedId, mismatchedId).is_null(), "ownership record still requires matching identity");
+
+    using NanaBox::HcnResourceModification::BuildGuidedNetworkDns;
+    Check(BuildGuidedNetworkDns(" \t", " \r\n \n\t", "\r\n \t\r\n").empty(),
+        "empty guided DNS fields are omitted");
+    auto dns = BuildGuidedNetworkDns(" example.com. ",
+        "\r\nxn--bcher-kva.example.\r\n\r\n second.example\n",
+        "\r\n 192.0.2.53 \r\n\r\n198.51.100.7\n");
+    Check(dns.at("Domain") == "example.com.", "domain whitespace trimmed and trailing dot preserved");
+    Check(dns.at("Search") == Json::array({"xn--bcher-kva.example.", "second.example"}),
+        "CRLF and blank search lines preserve suffix order and Punycode/trailing dot");
+    Check(dns.at("ServerList") == Json::array({"192.0.2.53", "198.51.100.7"}),
+        "IPv4 DNS servers preserve input order");
+    Check(Throws([&] { (void)BuildGuidedNetworkDns("", "", "2001:db8::53"); }),
+        "non-IPv4 DNS server rejected");
+    Check(Throws([&] { (void)BuildGuidedNetworkDns("", "", "192.0.2.999"); }),
+        "out-of-range IPv4 DNS server rejected");
+    Check(Throws([&] { (void)BuildGuidedNetworkDns("", "", "192.0.2.53:53"); }),
+        "malformed DNS server rejected");
+    Check(Throws([&] { (void)BuildGuidedNetworkDns("", "", "1" + std::string(64, 'a') + ".example"); }),
+        "oversized DNS label rejected");
+    Check(Throws([&] { (void)BuildGuidedNetworkDns("", "bad..example", ""); }),
+        "empty DNS suffix label rejected");
 
     std::uint32_t flags = 999;
     Check(ReadFlags(Json::object(), flags) && flags == 0, "missing Flags uses native local default");

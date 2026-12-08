@@ -8,6 +8,15 @@
 namespace NanaBox::HcnNetworkOwnership
 {
     using Json = nlohmann::json;
+    // HNS omits enum-zero NAT in native query replies. Normalize replies only;
+    // creation requests and persisted ownership records still require Type.
+    // Microsoft/hcsshim hcn/hcnnetwork.go uses the same NAT readback default.
+    inline Json NormalizeNetworkQuery(Json Properties)
+    {
+        if (Properties.is_object() && !Properties.contains("Type"))
+            Properties["Type"] = "NAT";
+        return Properties;
+    }
     // OS-free seam: never infer provenance from a display name.
     inline std::string GuidKey(std::string Text)
     {

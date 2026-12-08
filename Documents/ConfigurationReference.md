@@ -1405,13 +1405,29 @@ gateway must be a usable address within that subnet. For a custom MAC pool,
 enter both unicast addresses in ascending order with the same first octet.
 Leave both MAC fields empty for the service default.
 
+Select **Specify network DNS settings** to enter a connection-specific DNS
+domain and ordered lists of search suffixes or IPv4 DNS servers. Enter one
+suffix or server per line. Use ASCII domain names or Punycode for
+internationalized names. Blank fields and blank lines are omitted. These
+entries populate the new network's HCN 2.0 `Dns` object. ICS keeps its DNS
+proxy enabled, and NanaBox makes no host DNS configuration changes. The
+guided form covers `Domain`, `Search`, and IPv4 `ServerList`. Advanced
+`Options` and IPv6 server entry are outside the guided form.
+[Microsoft HCN DNS schema](https://learn.microsoft.com/en-us/virtualization/api/hcn/hns_schema#dns).
+
 The guided form requests HCN schema 2.0 on Windows 10 version 1809, Windows
-Server 2019, or later. The installed HCN service validates the request. Custom
-DNS, additional ranges, and advanced policies use the expert editor. NanaBox
+Server 2019, or later. The installed HCN service validates the request.
+Additional MAC ranges and advanced policies use the expert editor. NanaBox
 assigns the resource ID and managed name, requires persistence, and records
 ownership after reading back the created network.
 [Microsoft HCN JSON schema](https://learn.microsoft.com/en-us/windows-server/networking/technologies/hcn/hcn-json-document-schemas),
 [Microsoft HcnCreateNetwork requirements](https://learn.microsoft.com/en-us/virtualization/api/hcn/reference/hcncreatenetwork).
+
+HCN network query replies may omit the enum-zero NAT type. NanaBox normalizes
+only that absent readback field to `NAT`, matching
+[Microsoft hcsshim's network query handling](https://github.com/microsoft/hcsshim/blob/main/hcn/hcnnetwork.go).
+Creation requests still specify the type explicitly, and network ownership
+still requires the recorded ID, managed name and persistent flags.
 
 Guided Transparent and external DHCP remain unavailable. A future workflow
 must select a physical adapter by interface GUID from the host inventory and

@@ -172,6 +172,10 @@ jobs:
     - name: Restore project dependencies
       shell: pwsh
       run: msbuild BuildAllTargets.proj /t:Restore
+    - name: Test HCN query defaults and guided DNS model
+      shell: pwsh
+      timeout-minutes: 3
+      run: .\Tests\HcnRemoteEndpoints.Tests.ps1
     - name: Build x64 Release for functional tests
       id: functional_build
       shell: pwsh

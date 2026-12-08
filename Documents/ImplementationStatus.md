@@ -5,22 +5,33 @@ HCS/HCN capability or production workload has passed acceptance.
 
 ## Current retained build baseline (2026-12-08)
 
-Native234 completed in 167 seconds with 550 production inputs unchanged and
-22 host payloads verified. Its separately assembled package contains 24
-payloads including the previously verified namespace provider. The combined
-ZIP SHA256 is
-`51E61A70F0F72A59C0A651B65206F9AB27DAC462DF3BCEF58B05E8244184E39A`.
-It includes the HCN status-resource correction and owned-dialog capture changes.
-It has not been deployed or accepted as a fix for the observed UI crash.
+Native236 is the latest retained combined candidate: 24 payloads, all staged
+payload hashes and all 25 ZIP entries verified. Its ZIP SHA256 is
+`5E886C49D8F6DC76BA62F79F46354722E1A03F43CEA9E980531888E40FACB4FD`.
+The host EXE SHA256 is
+`865C197C0A141FF7A3E7A95010214F3189490C2F194300E3CB3249A6504A3020`.
+Build provenance records the frozen production inputs separately from the
+packaging-time commit. This candidate has not been deployed or accepted as a
+fix for the observed UI crash.
 
-Native235 then compiled the DNS/NAT query changes successfully in 367 seconds,
-with 550 input pins unchanged and 22 host payloads verified. Its EXE SHA256 is
-`8022A1EB0DCA3F655BD16782CE67E3E1308FA3C936A5608B7BE5D4B3CD7E32DD`.
-It has not been deployed. Older Native231,
-232 and 233 candidate binaries were retired to the Recycle Bin after retaining
-their hashed build receipts and logs. Their entries below are historical build
-evidence, not available current deployment packages. Current deployed software
-and incremental build dependencies were preserved.
+Native231 through Native235 and superseded combined candidates were sent to
+the Recycle Bin after retaining their build receipts and logs. Their entries
+below are historical evidence, not available deployment packages. Superseded
+Linux packages and disposable test compilation outputs were also recycled.
+Unmerged source, current deployed software and incremental build dependencies
+were preserved. Cleanup confirmed no remaining test runtime service or test VM;
+the production runtime and WSL remained running, and DSM returned HTTP 200.
+
+Native236 compiled the owner-dialog, callback-retirement and helper-cache batch
+successfully in 572 seconds; 22 host payloads and 575 production input pins
+matched their receipts. The first standalone cache check rebuilt all components:
+its process omitted the Go PATH setup used by the host build, while PATH is an
+input to the conservative compiler fingerprint. That run is retained as a miss,
+not a speedup witness. With the host's exact environment restored, a separate
+17.837-second check reported verified frontend/session hits, ran no MIDL/C++
+compilation, and copied helper bytes matching the package manifest exactly.
+This verifies helper reuse, not an end-to-end application build speedup. Neither
+this build nor source review establishes successful Windows GUI acceptance.
 
 ## Current GPU diagnostic integration (2026-12-08)
 
@@ -140,8 +151,10 @@ Unknown input closures fall back to compilation. Successful scratch cleanup
 requests the Recycle Bin after validating its exact path; failed builds or
 unavailable recycling retain scratch with a warning. No permanent-delete
 fallback is requested. Six build scripts passed parsing and input-closure
-review. Native236 is compiling this batch; build and warm-hit validation remain
-pending, and no speedup is claimed yet.
+review. Native236 compiled successfully, and its matching-environment helper
+check verified cache hits with identical payload hashes in 17.837 seconds,
+compared with the earlier 58.857-second cold helper invocation. These timings
+cover the standalone helper command only.
 
 ## Typed network DNS and NAT readback (2026-12-08)
 

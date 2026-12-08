@@ -1,7 +1,8 @@
 ﻿param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64',
-    [switch]$GenerateOnly
+    [switch]$GenerateOnly,
+    [ValidateRange(1, 8)][int]$BuildParallelism = 1
 )
 $ErrorActionPreference = 'Stop'
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
@@ -17,13 +18,14 @@ $vcvars = Join-Path $vs "VC\Auxiliary\Build\$environment"
 if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'The selected MSVC target toolchain is unavailable.' }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $batch = Join-Path $OutputDirectory 'generate-rpc.cmd'
+$mp = if ($BuildParallelism -gt 1) { " /MP$BuildParallelism" } else { '' }
 $compile = if ($GenerateOnly) { '' } else {
 @"
 cd /d "$OutputDirectory"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /c /std:c++17 /EHsc /W4 /O2 /MT /GS /guard:cf /I"$OutputDirectory" /I"$PSScriptRoot" "$PSScriptRoot\GuestFilesystemRpcClient.cpp" "$PSScriptRoot\GuestFilesystemRpcMemory.cpp" "$PSScriptRoot\GuestFilesystemRpcServer.cpp"
+cl /nologo /c$mp /std:c++17 /EHsc /W4 /O2 /MT /GS /guard:cf /I"$OutputDirectory" /I"$PSScriptRoot" "$PSScriptRoot\GuestFilesystemRpcClient.cpp" "$PSScriptRoot\GuestFilesystemRpcMemory.cpp" "$PSScriptRoot\GuestFilesystemRpcServer.cpp"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /c /W3 /O2 /MT /GS /guard:cf /I"$OutputDirectory" "$OutputDirectory\NanaBox.GuestFilesystemRpc_c.c" "$OutputDirectory\NanaBox.GuestFilesystemRpc_s.c"
+cl /nologo /c$mp /W3 /O2 /MT /GS /guard:cf /I"$OutputDirectory" "$OutputDirectory\NanaBox.GuestFilesystemRpc_c.c" "$OutputDirectory\NanaBox.GuestFilesystemRpc_s.c"
 if errorlevel 1 exit /b %errorlevel%
 lib /nologo /out:"$OutputDirectory\NanaBox.GuestFilesystemRpc.lib" GuestFilesystemRpcClient.obj GuestFilesystemRpcMemory.obj GuestFilesystemRpcServer.obj NanaBox.GuestFilesystemRpc_c.obj NanaBox.GuestFilesystemRpc_s.obj
 if errorlevel 1 exit /b %errorlevel%

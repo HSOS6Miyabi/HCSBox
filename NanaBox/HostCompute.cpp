@@ -2378,7 +2378,8 @@ try {
                 $readback = Get-VM -Id $vm.Id -ErrorAction Stop
                 if ($null -eq $readback.PSObject.Properties['SmartPagingFilePath'] -or [string]::IsNullOrEmpty([string]$readback.SmartPagingFilePath) -or ![string]::Equals([IO.Path]::GetFullPath([string]$readback.SmartPagingFilePath).TrimEnd('\'), [IO.Path]::GetFullPath($path).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Smart Paging directory readback failed.' }
             }
-            'VmmsNumaProcessor' {
+)PS"
+        LR"PS(            'VmmsNumaProcessor' {
                 if ($vm.State -ne 'Off') { throw 'Shut down the VM before changing virtual NUMA topology.' }
                 if ((Get-VMMemory -VM $vm).DynamicMemoryEnabled) { throw 'Virtual NUMA topology requires static VM memory.' }
                 $node = [int]$a.MaximumCountPerNumaNode; $socket = [int]$a.MaximumCountPerNumaSocket

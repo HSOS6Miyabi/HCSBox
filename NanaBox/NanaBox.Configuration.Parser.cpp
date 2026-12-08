@@ -1256,6 +1256,8 @@ nlohmann::json NanaBox::FromVirtualMachineConfiguration(
     if(Value.HasCheckpointSettings)Result["CheckpointSettings"]=NanaBox::SerializeCheckpointPolicy(Value.CheckpointSettings);
     if(Value.ComputeOptions.Configured)Result["HcsComputeOptions"]=NanaBox::FromHcsComputeOptions(Value.ComputeOptions);
     if(Value.GuestServices.Configured)Result["HcsGuestServices"]=NanaBox::FromHcsGuestServicesOptions(Value.GuestServices);
+    if (Value.HcsUseHostTimeZone.has_value()) Result["HcsUseHostTimeZone"] = *Value.HcsUseHostTimeZone;
+    if (Value.HcsBattery) Result["HcsBattery"] = true;
     if (Value.VirtualPMem.Configured) Result["VirtualPMem"] = NanaBox::FromVirtualPMemConfiguration(Value.VirtualPMem);
     if (Value.VirtualPci.Configured) Result["VirtualPci"] = NanaBox::FromVirtualPciConfiguration(Value.VirtualPci);
     if (Value.GuestFilesystemAccess.Enabled || !Value.GuestFilesystemAccess.ReadOnly ||
@@ -1476,6 +1478,16 @@ NanaBox::VirtualMachineConfiguration NanaBox::ToVirtualMachineConfiguration(
     {Result.HasCheckpointSettings=true;Result.CheckpointSettings=NanaBox::ParseCheckpointPolicy(Value.at("CheckpointSettings"));}
     if(Value.contains("HcsComputeOptions"))Result.ComputeOptions=NanaBox::ToHcsComputeOptions(Value.at("HcsComputeOptions"));
     if(Value.contains("HcsGuestServices"))Result.GuestServices=NanaBox::ToHcsGuestServicesOptions(Value.at("HcsGuestServices"));
+    if (auto TimeZone = Value.find("HcsUseHostTimeZone"); TimeZone != Value.end())
+    {
+        if (!TimeZone->is_boolean()) throw std::invalid_argument("HcsUseHostTimeZone must be a Boolean");
+        Result.HcsUseHostTimeZone = TimeZone->get<bool>();
+    }
+    if (auto Battery = Value.find("HcsBattery"); Battery != Value.end())
+    {
+        if (!Battery->is_boolean()) throw std::invalid_argument("HcsBattery must be a Boolean");
+        Result.HcsBattery = Battery->get<bool>();
+    }
     if (Value.contains("VirtualPMem")) Result.VirtualPMem = NanaBox::ToVirtualPMemConfiguration(Value.at("VirtualPMem"));
     if (Result.VirtualPMem.Configured) Result.Version = (std::max)(Result.Version, 8u);
     if (Value.contains("VirtualPci")) Result.VirtualPci = NanaBox::ToVirtualPciConfiguration(Value.at("VirtualPci"));

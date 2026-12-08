@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$WinFspSdkDirectory,
-    [ValidateSet('x64','arm64')][string]$Architecture = 'x64'
+    [ValidateSet('x64','arm64')][string]$Architecture = 'x64',
+    [ValidateRange(1, 8)][int]$BuildParallelism = 1
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
@@ -98,8 +99,8 @@ try {
         # until the new build has finished and its complete input closure matches.
         $staging = Join-Path $cache ('pending-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $staging | Out-Null
-        & (Join-Path $PSScriptRoot 'BuildWindowsPlan9.ps1') -Architecture $Architecture -OutputDirectory $staging -WinFspSdkDirectory $WinFspSdkDirectory
-        & (Join-Path $PSScriptRoot 'BuildGuestFilesystemSession.ps1') -Architecture $Architecture -OutputDirectory $staging
+        & (Join-Path $PSScriptRoot 'BuildWindowsPlan9.ps1') -Architecture $Architecture -OutputDirectory $staging -WinFspSdkDirectory $WinFspSdkDirectory -BuildParallelism $BuildParallelism
+        & (Join-Path $PSScriptRoot 'BuildGuestFilesystemSession.ps1') -Architecture $Architecture -OutputDirectory $staging -BuildParallelism $BuildParallelism
         if ((Get-InputFingerprint) -cne $fingerprint) { throw 'Build inputs changed during compilation; retry with stable sources.' }
         $hashes = [ordered]@{}
         foreach ($name in $names) { $hashes[$name] = (Get-FileHash -LiteralPath (Join-Path $staging $name) -Algorithm SHA256).Hash }

@@ -25,6 +25,8 @@ namespace NanaBox
                 if(!instances.emplace(id).second)throw std::invalid_argument("Network device instance IDs must be unique within the VM");
             }
         }
+        if (value.HcsUseHostTimeZone.has_value()) minor = (std::max)(minor, 4u);
+        // Battery is available in HCS 2.0, below the usual document baseline.
         ValidateVirtioSerialPorts(value.VirtioSerialPorts);
         if (!value.VirtioSerialPorts.empty() && minor < 2) minor = 2;
         if (value.VirtualPMem.Configured) minor = (std::max)(minor, ValidateVirtualPMem(value.VirtualPMem));
@@ -35,11 +37,14 @@ namespace NanaBox
     bool HasHcsConfigurationOptions(Configuration const& value)
     {
         if(value.ComputeOptions.Configured||value.GuestServices.Configured||value.VirtualPMem.Configured||value.VirtualPci.Configured||!value.VirtioSerialPorts.empty())return true;
+        if (value.HcsUseHostTimeZone.has_value() || value.HcsBattery) return true;
         for(auto const& adapter:value.NetworkAdapters)if(adapter.HcsOptions.Configured)return true;return false;
     }
     template<typename Configuration>
     bool SameRunningHcsCreationOptions(Configuration const& active,Configuration const& desired)
     {
+        if (active.HcsUseHostTimeZone != desired.HcsUseHostTimeZone ||
+            active.HcsBattery != desired.HcsBattery) return false;
         if (active.VirtualPMem.Configured != desired.VirtualPMem.Configured ||
             (active.VirtualPMem.Configured && FromVirtualPMemConfiguration(active.VirtualPMem) != FromVirtualPMemConfiguration(desired.VirtualPMem))) return false;
         if (active.VirtualPci.Configured != desired.VirtualPci.Configured ||

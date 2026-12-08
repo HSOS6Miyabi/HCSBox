@@ -37,8 +37,20 @@ start, stop or reconfigure a VM and does not change adapters, switches or bridge
 
 The package builder already builds the native host. Run it once for a complete
 host package rather than preceding it with a separate application build; doing
-both can repeat the expensive release link. Native compilation uses one MSBuild
-node with compiler multiprocessing and node reuse disabled.
+both can repeat the expensive release link. The package builder uses the
+incremental MSBuild build target with one MSBuild node. Set
+`-BuildParallelism 4` to allow up to four compiler processes in the native host
+and standalone guest filesystem compilation. The default is 1 and the accepted
+range is 1 through 8. Keep the same value between incremental builds because
+changing compiler options can recompile otherwise unchanged sources.
+
+A terminal transport failure retires the brokered UNC volume instead of keeping
+an unusable socket published. Existing handles can report disconnection; failed
+or interrupted writes are never replayed. After the old instance exits, an
+enabled, running session agent can remount according to the existing automatic
+mount policy. Without that agent, reconnect through the normal Windows network
+connection path. A connection attempted while the old instance is retiring can
+fail transiently and be retried afterward.
 
 The native `--guest-files-install-support` entry takes no extra paths or VM
 identities. It pins the installed executable, frontend, desktop helper and agent,

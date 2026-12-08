@@ -1359,6 +1359,22 @@ the documented host-information state override, bounded text additions and
 removal names. Retained preferences for an unchecked KVP declaration are not
 emitted. These choices do not assert live guest integration-component status.
 
+In Advanced, `HcsUseHostTimeZone` selects whether the guest uses the host's
+time zone. The default omits `VirtualMachine.GuestConnection.UseHostTimeZone`,
+while either explicit Boolean value requires a host that supports HCS schema
+2.4. Microsoft's version map lists 2.4 with Windows Server 2022 build 20348.169.
+[GuestConnection reference](https://learn.microsoft.com/en-us/virtualization/api/hcs/schemareference#guestconnection), [schema version map](https://learn.microsoft.com/en-us/virtualization/api/hcs/schemareference#schema-version-map)
+
+`HcsBattery` defaults to off. When enabled, NanaBox adds an empty
+`VirtualMachine.Devices.Battery` object so the virtual battery can forward host
+battery state to the guest. The device requires HCS schema 2.0, which the default
+NanaBox HCS schema version already covers.
+[Battery reference](https://learn.microsoft.com/en-us/virtualization/api/hcs/schemareference#battery)
+
+Both are version 5 configuration options that apply when the VM is created.
+Use one configuration source per field. An existing expert entry can be used
+with the corresponding typed option left at its default.
+
 Adapter `HcsOptions` supports an optional stable device `InstanceId`,
 `DisableInterruptBatching`, IOV offload weight, requested queue pairs and
 interrupt moderation (`Default`, `Adaptive`, `Off`, `Low`, `Medium`, `High`). The

@@ -28,6 +28,8 @@
       }, {
         "if": {"anyOf": [
           {"required": ["HcsComputeOptions"]}, {"required": ["HcsGuestServices"]},
+          {"required": ["HcsUseHostTimeZone"]},
+          {"required": ["HcsBattery"], "properties": {"HcsBattery": {"const": true}}},
           {"required": ["NetworkAdapters"], "properties": {"NetworkAdapters": {"contains": {"required": ["HcsOptions"]}}}}
         ]},
         "then": {"properties": {"Version": {"minimum": 5}}}
@@ -225,6 +227,8 @@
         "AdditionalHcsSettings": { "type": "object", "description": "Additional HCS VirtualMachine creation properties; managed settings cannot be overridden." },
         "HcsComputeOptions": {"$ref": "HcsTypedConfiguration.schema.json#/definitions/HcsComputeOptions"},
         "HcsGuestServices": {"$ref": "HcsTypedConfiguration.schema.json#/definitions/HcsGuestServicesOptions"},
+        "HcsUseHostTimeZone": {"type": "boolean", "description": "Explicitly select whether the guest uses the host time zone at VM creation. Requires HCS schema 2.4."},
+        "HcsBattery": {"type": "boolean", "default": false, "description": "Add a virtual battery that forwards host battery state to the guest. Requires HCS schema 2.0."},
         "VirtualPMem": {"$ref": "HcsTypedConfiguration.schema.json#/definitions/VirtualPMem"},
         "VirtualPci": {"$ref": "HcsTypedConfiguration.schema.json#/definitions/VirtualPci"},
         "CheckpointSettings": {

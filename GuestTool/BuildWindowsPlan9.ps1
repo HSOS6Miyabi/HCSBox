@@ -2,7 +2,8 @@
     [ValidateSet('x64','arm64')][string]$Architecture = 'x64',
     [string]$OutputDirectory = $PSScriptRoot,
     [string]$WinFspSdkDirectory,
-    [switch]$ValidateOnly
+    [switch]$ValidateOnly,
+    [ValidateRange(1, 8)][int]$BuildParallelism = 1
 )
 $ErrorActionPreference = 'Stop'
 $winfsp = if ($WinFspSdkDirectory) {
@@ -26,7 +27,7 @@ New-Item -ItemType Directory -Path $temporary | Out-Null
 Push-Location $temporary
 try {
     $rpc = Join-Path $temporary 'rpc'
-    & (Join-Path $PSScriptRoot 'BuildGuestFilesystemRpc.ps1') -OutputDirectory $rpc -Architecture $Architecture
+    & (Join-Path $PSScriptRoot 'BuildGuestFilesystemRpc.ps1') -OutputDirectory $rpc -Architecture $Architecture -BuildParallelism $BuildParallelism
     $rpcLibrary = Join-Path $rpc 'NanaBox.GuestFilesystemRpc.lib'
     $inc = Join-Path $winfsp 'inc'
     $fuse = Join-Path $inc 'fuse'

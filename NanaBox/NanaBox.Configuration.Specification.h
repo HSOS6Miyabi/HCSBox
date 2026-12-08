@@ -294,6 +294,8 @@ namespace NanaBox
         CheckpointPolicy CheckpointSettings;
         HcsComputeOptions ComputeOptions;
         HcsGuestServicesOptions GuestServices;
+        std::optional<bool> HcsUseHostTimeZone;
+        bool HcsBattery = false;
         VirtualPMemConfiguration VirtualPMem;
         VirtualPciConfiguration VirtualPci;
     };

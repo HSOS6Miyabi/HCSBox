@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('x64','arm64')][string]$Architecture = 'x64'
+    [ValidateSet('x64','arm64')][string]$Architecture = 'x64',
+    [ValidateRange(1, 8)][int]$BuildParallelism = 1
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
@@ -28,6 +29,7 @@ New-Item -ItemType Directory -Path $temporary | Out-Null
 $exe = Join-Path $OutputDirectory 'NanaBox.GuestFilesystem.Session.exe'
 $batch = Join-Path $temporary 'build.cmd'
 $cet = if ($Architecture -eq 'x64') { '/CETCOMPAT' } else { '' }
+$mp = if ($BuildParallelism -gt 1) { " /MP$BuildParallelism" } else { '' }
 $content = @"
 @echo off
 call "$vc" >nul
@@ -36,7 +38,7 @@ cd /d "$temporary"
 if errorlevel 1 exit /b %errorlevel%
 midl /nologo /env $Architecture /robust /Oicf /acf "$native\GuestFilesystemInventory.acf" /client stub /server none /prefix client NbgfiClient_ /h NanaBox.GuestFilesystemInventory.h /cstub NanaBox.GuestFilesystemInventory_c.c /out "$temporary" "$native\GuestFilesystemInventory.idl"
 if errorlevel 1 exit /b %errorlevel%
-cl /nologo /c /std:c++17 /EHsc /utf-8 /W4 /O2 /MT /GS /guard:cf /DUNICODE /D_UNICODE /I"$temporary" /I"$native" /I"$json" "$PSScriptRoot\GuestFilesystemSessionAgent.cpp" "$native\GuestFilesystemInventoryRpcClient.cpp" "$PSScriptRoot\GuestFilesystemRpcMemory.cpp"
+cl /nologo /c$mp /std:c++17 /EHsc /utf-8 /W4 /O2 /MT /GS /guard:cf /DUNICODE /D_UNICODE /I"$temporary" /I"$native" /I"$json" "$PSScriptRoot\GuestFilesystemSessionAgent.cpp" "$native\GuestFilesystemInventoryRpcClient.cpp" "$PSScriptRoot\GuestFilesystemRpcMemory.cpp"
 if errorlevel 1 exit /b %errorlevel%
 cl /nologo /c /W3 /O2 /MT /GS /guard:cf /I"$temporary" NanaBox.GuestFilesystemInventory_c.c
 if errorlevel 1 exit /b %errorlevel%

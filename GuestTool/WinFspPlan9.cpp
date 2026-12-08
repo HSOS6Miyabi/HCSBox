@@ -120,7 +120,8 @@ namespace
         SOCKET Socket=INVALID_SOCKET;
         std::unique_ptr<NanaBox::GuestFilesystemRpc::Connection> BrokerConnection;
         bool Trace=false;
-        bool Broken=false;
+        std::atomic<bool> Broken{false};
+        HANDLE TransportLost;
         unsigned TraceRecords=0;
         void TraceFrame(char const* direction,Bytes const& frame)
         {
@@ -152,7 +153,8 @@ namespace
         }
     public:
         Connection(unsigned port,bool loopback,GUID const* runtime=nullptr,bool trace=false,
-            std::wstring const& brokerEndpoint={},bool readOnly=true,std::wstring const& alias={}):Trace(trace)
+            std::wstring const& brokerEndpoint={},bool readOnly=true,std::wstring const& alias={},HANDLE transportLost=nullptr):
+            Trace(trace),TransportLost(transportLost)
         {
             WSADATA data{};
             if(WSAStartup(MAKEWORD(2,2),&data))throw ProtocolError("Winsock initialization failed");
@@ -215,11 +217,12 @@ namespace
         }
         ~Connection(){if(BrokerConnection)BrokerConnection.reset();else if(Socket!=INVALID_SOCKET)closesocket(Socket);WSACleanup();}
         Connection(Connection const&)=delete;
+        bool IsBroken()const noexcept{return Broken.load();}
         void Stage(char const* stage)
         {if(Trace)std::cerr<<"9P stage "<<stage<<'\n';}
         Bytes Exchange(Bytes const& request,std::uint32_t maximum)
         {
-            if(Broken)throw ProtocolError("The 9P connection is no longer usable");
+            if(IsBroken())throw ProtocolError("The 9P connection is no longer usable");
             // One budget covers the request, response header and response body.
             // Progress must not let an untrusted peer extend a callback forever.
             const auto deadline=::GetTickCount64()+5000;
@@ -239,6 +242,7 @@ namespace
             {
                 // A partial frame cannot be reused as the next response.
                 Broken=true;
+                if(TransportLost)SetEvent(TransportLost);
                 shutdown(Socket,SD_BOTH);
                 throw;
             }
@@ -247,7 +251,7 @@ namespace
 
     struct Context
     {
-        Handle Ready;
+        Handle Ready,TransportLost;
         Connection Wire;
         Client P9;
         bool ReadOnly,HcsServer;
@@ -260,13 +264,15 @@ namespace
         std::atomic<bool> StartFailed{false};
         Context(unsigned port,bool loopback,bool readOnly,std::wstring const& event,std::wstring const& busy,GUID const* runtime=nullptr,bool trace=false,std::wstring const& brokerEndpoint={},std::wstring const& alias={},std::wstring const& readyEvent={}):
             Ready(readyEvent.empty()?nullptr:OpenEventW(EVENT_MODIFY_STATE,FALSE,readyEvent.c_str())),
-            Wire(port,loopback,runtime,trace,brokerEndpoint,readOnly,alias),
+            TransportLost(brokerEndpoint.empty()?nullptr:CreateEventW(nullptr,TRUE,FALSE,nullptr)),
+            Wire(port,loopback,runtime,trace,brokerEndpoint,readOnly,alias,TransportLost.Value),
             P9([this](Bytes const& bytes,std::uint32_t max){return Wire.Exchange(bytes,max);},!loopback&&!runtime),
             ReadOnly(readOnly),HcsServer(!loopback&&!runtime),Stop(event.empty()?nullptr:OpenEventW(SYNCHRONIZE,FALSE,event.c_str())),
             Busy(busy.empty()?nullptr:OpenEventW(EVENT_MODIFY_STATE,FALSE,busy.c_str())),
             Done(CreateEventW(nullptr,TRUE,FALSE,nullptr))
         {
-            if(!Done.Value||(!readyEvent.empty()&&!Ready.Value)||(!event.empty()&&(!Stop.Value||!Busy.Value)))
+            if(!Done.Value||(!brokerEndpoint.empty()&&!TransportLost.Value)||
+                (!readyEvent.empty()&&!Ready.Value)||(!event.empty()&&(!Stop.Value||!Busy.Value)))
                 throw ProtocolError("Cannot open mount control events");
         }
         ~Context(){StopWatch();}
@@ -911,6 +917,7 @@ int wmain(int argc,wchar_t** argv)
             startupPhase=8;
             NativePlan9Filesystem filesystem(ctx,volumeAlias,CallerFileSecurity(readOnly,true,objectDelete));
             filesystem.Run();
+            if(ctx.Wire.IsBroken())return ERROR_DEVICE_NOT_CONNECTED;
             return ctx.StartFailed?startupFailure(9):0;
         }
         auto options=std::string("uid=-1,gid=-1,FileInfoTimeout=0,DirInfoTimeout=0,FileSystemName=NanaBox9P,volname=NanaBox9P-")+std::to_string(GetCurrentProcessId());

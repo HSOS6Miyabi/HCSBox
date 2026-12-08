@@ -359,6 +359,12 @@
   <data name="HcnSettings.Header" xml:space="preserve"><value>Network resource properties</value></data>
   <data name="HcnSettingsNote.Text" xml:space="preserve"><value>Use property groups and lists to configure advanced resource settings. Existing guided forms remain available for common operations.</value></data>
   <data name="HcsExtensionsNote.Text" xml:space="preserve"><value>Add optional system properties using the property editor. The host checks feature support when creating the virtual machine.</value></data>
+  <data name="HcsUseHostTimeZone.Header" xml:space="preserve"><value>Guest time zone (HCS 2.4)</value></data>
+  <data name="HcsUseHostTimeZoneDefault.Content" xml:space="preserve"><value>Use HCS default</value></data>
+  <data name="HcsUseHostTimeZoneOn.Content" xml:space="preserve"><value>Use host time zone</value></data>
+  <data name="HcsUseHostTimeZoneOff.Content" xml:space="preserve"><value>Keep guest time zone</value></data>
+  <data name="HcsBattery.Content" xml:space="preserve"><value>Forward host battery state (HCS 2.0)</value></data>
+  <data name="HcsGuestOptionsNote.Text" xml:space="preserve"><value>Applies the next time the virtual machine is created.</value></data>
   <data name="HcsExtensionsTitle.Text" xml:space="preserve"><value>Advanced HCS creation settings</value></data>
   <data name="HcsInventoryButton.Content" xml:space="preserve"><value>HCS inventory</value></data>
   <data name="HcsQueryTextBox.Header" xml:space="preserve"><value>Diagnostic query properties</value></data>

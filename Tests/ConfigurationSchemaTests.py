@@ -54,6 +54,16 @@ class ConfigurationSchemaTests(unittest.TestCase):
     def test_future_version_is_rejected(self):
         self.assert_invalid(vm_config(9))
 
+    def test_hcs_guest_timezone_and_battery_require_version_five(self):
+        # Explicit false is still a configured timezone choice, while battery
+        # is only persisted when enabled. Both are version-5 config features.
+        self.assert_invalid(vm_config(4, HcsUseHostTimeZone=False))
+        self.assert_invalid(vm_config(4, HcsUseHostTimeZone=True))
+        self.assert_valid(vm_config(5, HcsUseHostTimeZone=False))
+        self.assert_valid(vm_config(5, HcsUseHostTimeZone=True))
+        self.assert_invalid(vm_config(4, HcsBattery=True))
+        self.assert_valid(vm_config(5, HcsBattery=True))
+
     def test_version_eight_accepts_global_and_scoped_identity(self):
         self.assert_valid(vm_config(8, HcsIdentity=None))
         self.assert_valid(vm_config(8, HcsIdentity={

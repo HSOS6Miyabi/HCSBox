@@ -6,7 +6,8 @@ param(
     [string]$WinFspSdkDirectory,
     [string]$MSBuildPath,
     [switch]$SkipOciHelper,
-    [uint32]$NetworkType
+    [uint32]$NetworkType,
+    [ValidateRange(1, 8)][int]$BuildParallelism = 1
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
@@ -40,8 +41,9 @@ $project = Join-Path $repository 'NanaBox\NanaBox.vcxproj'
 & (Join-Path $PSScriptRoot 'SyncNativeBuildInputs.ps1') -Architecture $Architecture
 # Build the optional helper separately into a fresh directory below; never
 # collect a cached helper from the native application's output directory.
+# Mile.Project.Cpp.props enables /MP. The Visual C++ targets read CL_MPCount.
 $ociBuildArguments = @('/p:NanaBoxBuildOCIHelper=false')
-& $MSBuildPath $project @ociBuildArguments /restore /t:Build /m:1 /nr:false /p:MultiProcessorCompilation=false /p:Configuration=Release "/p:Platform=$Architecture" /p:PreferredToolArchitecture=x64 /nologo /v:minimal
+& $MSBuildPath $project @ociBuildArguments /restore /t:Build /m:1 /nr:false "/p:CL_MPCount=$BuildParallelism" /p:Configuration=Release "/p:Platform=$Architecture" /p:PreferredToolArchitecture=x64 /nologo /v:minimal
 if ($LASTEXITCODE -ne 0) { throw "Native host build failed: $LASTEXITCODE" }
 $binaries = Join-Path $repository "Output\Binaries\Release\$Architecture"
 foreach ($file in @('NanaBox.exe', 'NanaBox.DesktopHost.exe', 'NanaBox.pri')) {
@@ -67,7 +69,7 @@ if (-not $SkipOciHelper) {
 }
 # Copy only verified build outputs into the fresh package. The standalone cache
 # uses source, transitive header/search-directory and toolchain content hashes.
-$frontendArguments = @{Architecture=$Architecture.ToLowerInvariant(); OutputDirectory=$OutputDirectory}
+$frontendArguments = @{Architecture=$Architecture.ToLowerInvariant(); OutputDirectory=$OutputDirectory; BuildParallelism=$BuildParallelism}
 if ($WinFspSdkDirectory) { $frontendArguments.WinFspSdkDirectory = $WinFspSdkDirectory }
 & (Join-Path $PSScriptRoot 'BuildGuestFilesystemStandalone.ps1') @frontendArguments
 if (-not (Test-Path -LiteralPath (Join-Path $OutputDirectory 'nanabox-plan9-winfsp.exe') -PathType Leaf)) {

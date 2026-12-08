@@ -178,7 +178,8 @@ namespace
                 "networkadapters", "scsi", "gpu", "gpupartition", "plan9", "virtualsmb", "virtioserial", "virtualpmem"}}
         };
         std::set<std::string> Seen;
-        auto Reserved = Managed.find(LowerHcsKey(Path));
+        auto NormalizedPath = LowerHcsKey(Path);
+        auto Reserved = Managed.find(NormalizedPath);
         for (auto It = Additional.begin(); It != Additional.end(); ++It)
         {
             auto Key = LowerHcsKey(It.key());
@@ -197,7 +198,9 @@ namespace
             }
             if (Existing != Target.end())
             {
-                if (Existing.key() != It.key() || !Existing->is_object() || !It->is_object())
+                // A generated battery is an empty, fully managed device object.
+                if ((NormalizedPath == "virtualmachine/devices" && Key == "battery") ||
+                    Existing.key() != It.key() || !Existing->is_object() || !It->is_object())
                     throw std::invalid_argument("HCS property conflicts with a generated setting: " + Child);
                 MergeHcsSettings(*Existing, *It, Child, Depth + 1);
             }
@@ -915,6 +918,8 @@ std::string NanaBox::MakeHcsConfiguration(
             }
         }
     }
+    if (Configuration.HcsBattery)
+        Devices["Battery"] = nlohmann::json::object();
     VirtualMachine["Devices"] = Devices;
 
     if (Configuration.Tpm)
@@ -943,6 +948,8 @@ std::string NanaBox::MakeHcsConfiguration(
             ::GetAbsoluteUtf8Path(Configuration.SaveStateFile);
     }
 
+    if (Configuration.HcsUseHostTimeZone.has_value())
+        VirtualMachine["GuestConnection"]["UseHostTimeZone"] = *Configuration.HcsUseHostTimeZone;
     if(Configuration.GuestServices.Configured)VirtualMachine["Services"]=NanaBox::MakeHcsGuestServicesDocument(Configuration.GuestServices);
     if (!Configuration.AdditionalHcsSettings.empty())
     {
@@ -1772,6 +1779,9 @@ std::string NanaBox::SerializeConfiguration(
     (void)NanaBox::ValidateVirtualPci(Normalized.VirtualPci);
     NanaBox::RejectVirtualPciExpertSettings(Normalized.AdditionalHcsSettings);
     if(NanaBox::HasHcsConfigurationOptions(Normalized))Normalized.Version=(std::max)(Normalized.Version,5u);
+    if (!Normalized.AdditionalHcsSettings.empty() &&
+        (Normalized.HcsUseHostTimeZone.has_value() || Normalized.HcsBattery))
+        (void)NanaBox::MakeHcsConfiguration(Normalized);
     for (auto const& Adapter : Normalized.NetworkAdapters)
     {
         NanaBox::ValidateNetworkMacConfiguration(Adapter);

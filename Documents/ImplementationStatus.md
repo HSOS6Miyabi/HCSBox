@@ -389,6 +389,48 @@ plus 64 welcome keys and 40 bindings. The changes in this subsection are source
 updates, not a new installed or published binary. Existing running deployments
 were not restarted or updated for these changes.
 
+### Runtime recovery and typed guest options (2026-12-08)
+
+The forced-stop fallback now terminates the exact authenticated HCS runtime
+before treating a worker exit as confirmation. Pending operations retain their
+operation and system handles across timeout. A definite failure can be retried
+after revalidation; an unknown outcome after service restart is reconciled
+without blindly resubmitting. Once native termination is confirmed, a hung
+worker can be ended through its pinned process handle, followed by a scoped
+absence check. This path passed source review and compilation, not a new live
+forced-stop scenario.
+
+A terminal brokered filesystem transport failure now signals the dispatcher
+owner to retire the old volume. Old handles report disconnection, and local
+close bookkeeping still runs. Interrupted requests and writes are not replayed.
+An enabled, running session agent may remount under the existing automatic-mount
+policy; otherwise a normal WNet connection can establish a new session. Seven
+source assertions passed; actual WinFsp teardown/remount behavior still needs a
+normal integration run.
+
+Creation-only host-time-zone and battery options now have typed configuration,
+schema, UI and persistence. An explicit time-zone value requires HCS 2.4; omitted
+options preserve existing documents. The schema suite passed 27 cases, and a
+new focused version-boundary case also passed. Resource validation passed
+1,214 settings keys and 749 XAML bindings. The read-only Native231 CLI also
+confirmed stable round trips for the baseline and explicit false time zone plus
+battery configuration, and rejected a string used as the time-zone Boolean.
+Hosts lacking the required schema do
+not require a hardware test for these options.
+
+The guest-package builder accepts a compiler parallelism limit from 1 through 8
+while retaining the incremental Build target. Native230 built the new source;
+Native231 then rebuilt the final runtime refinement successfully in 167 seconds.
+All 22 host payloads matched their manifest and all 548 production inputs matched
+the captured source. An independent combined candidate contains those payloads
+and the unchanged, previously verified namespace provider (24 payloads total).
+These candidates have not replaced a running deployment or the published preview.
+
+Portable Linux workflow 48064303851 succeeded for both architectures on commit
+10733ae4e7745a24dc197f5ac297d06fb40c0c45. Both artifacts matched their published
+digests and passed all 16 checksum entries. The new systemd notification path
+has compiled successfully but has not been installed in a running guest.
+
 ### Published preview
 
 [HCSBox 2.0.1701.0 Preview](https://github.com/HSOS6Miyabi/HCSBox/releases/tag/v2.0.1701.0-preview.20261203)

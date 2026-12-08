@@ -485,14 +485,25 @@ namespace
         }
     };
     Context* Active = nullptr;
+    struct PendingHcsTermination
+    {
+        NanaBox::HcsSystem System;
+        NanaBox::HcsWorkflows::Operation Operation;
+    };
     struct Worker
     {
         Json Profile;
         winrt::handle Process, Ready;
         bool ReadyReported = false;
+        Json LastOwnerStatus;
+        std::unique_ptr<PendingHcsTermination> PendingTermination;
+        // This proof belongs to the process that observed the native result.
+        // An adopted worker with only a durable target starts with no retry authority.
+        bool TerminationFailedDefinitively = false;
+        bool HcsTerminationConfirmed = false;
     };
     bool Alive(Worker const& Vm) { return Vm.Process && ::WaitForSingleObject(Vm.Process.get(), 0) == WAIT_TIMEOUT; }
-    Json Control(Worker const& Vm, std::string const& Command, DWORD Timeout)
+    Json Control(Worker const& Vm, std::string const& Command, DWORD Timeout, Json* OwnerStatus = nullptr)
     {
         if (!Alive(Vm)) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_PROCESS_ABORTED));
         auto Deadline = ::GetTickCount64() + Timeout;
@@ -527,6 +538,7 @@ namespace
         if (Identity.at("ProcessId").get<DWORD>() != ::GetProcessId(Vm.Process.get()) ||
             Identity.at("ProcessCreationTime").get<std::uint64_t>() != Time)
             throw winrt::hresult_access_denied();
+        if (OwnerStatus) *OwnerStatus = Status;
         if (Command == "Status") return Status;
         try { return Call({{"Version", 1}, {"Command", Command}, {"ExpectedInstance", Identity}}, Remaining()); }
         catch (...)
@@ -651,43 +663,270 @@ namespace
         ::ReleaseMutex(Mutex.get()); return false;
     }
 
-    bool Stop(Worker const& Vm, ULONGLONG ServiceDeadline = 0, std::string* ControlFailure = nullptr)
+    template<class Configuration>
+    void RequireHostedRuntimeIdentity(Configuration const& Config, Json const& Status);
+
+    bool ConfirmForcedStop(Catalog const& Store, Json const& Profile)
     {
-        if (!Alive(Vm)) return true;
-        // Order: artifact/dependency lock precedes worker control. Child create
-        // and guest mount submission must hold the same store lock throughout.
+        auto Target = Profile.find("ForcedStopTarget");
+        if (Target == Profile.end()) return true;
+        auto Id = Profile.at("Id").get<std::string>();
+        try
         {
-            NanaBox::HcsLayers::Store HostedStore;
-            NanaBox::HostedSystems::Dependencies::Read(HostedStore).RequireParentQuiescent(
-                Vm.Profile.at("Id").get<std::string>());
+            NanaBox::HcsNamespaceIdentity Scope{Target->at("NamespaceId").get<std::string>(), {}};
+            auto KernelId = Target->at("KernelId").get<std::string>();
+            // Legacy global identities use the exact registered name as their HCS ID.
+            if (Scope.Scoped()) Scope.KernelId = KernelId;
+            NanaBox::HcsStoppedOwnership Ownership(Scope, KernelId);
+            Store.Patch(Id, [&](Json& Entry)
+            {
+                if (!Entry.contains("ForcedStopTarget") || Entry.at("ForcedStopTarget") != *Target)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                Entry.erase("ForcedStopTarget");
+                Entry["ProcessId"] = 0;
+                Entry["Phase"] = "Stopped";
+            });
+            return true;
         }
-        auto const& Policy = Vm.Profile.at("Policy");
-        auto Deadline = ::GetTickCount64() + Policy.at("StopTimeoutSeconds").get<ULONGLONG>() * 1000;
-        if (ServiceDeadline) Deadline = (std::min)(Deadline, ServiceDeadline);
-        auto Action = Policy.at("StopAction").get<std::string>();
-        auto Command = Action == "TurnOff" ? "ForcePowerOff" : Action == "Save" ? "Save" : "Shutdown";
-        auto Before = ::GetTickCount64();
-        DWORD Remaining = Before >= Deadline ? 0 : static_cast<DWORD>(Deadline - Before);
-        try { if (Remaining) Control(Vm, Command, Remaining); }
+        catch (...)
+        {
+            // Retain the target and the error so later cycles can verify exact
+            // absence even when the worker has exited or the service restarts.
+            auto Error = Mile::WinRT::ToHResultError();
+            Store.Patch(Id, [&](Json& Entry)
+            {
+                if (Entry.value("LastError", std::string()).empty())
+                    Entry["LastError"] = "Forced stop is unconfirmed: " + winrt::to_string(Error.message());
+            });
+            return false;
+        }
+    }
+
+    bool InconclusiveTerminationResult(HRESULT Result)
+    {
+        return Result == HCS_E_OPERATION_TIMEOUT || Result == HCS_E_OPERATION_PENDING ||
+            Result == HRESULT_FROM_WIN32(WAIT_TIMEOUT) || Result == E_PENDING;
+    }
+
+    bool ObserveForcedTermination(Worker& Vm, ULONGLONG Deadline)
+    {
+        if (!Vm.PendingTermination) return true;
+        auto Now = ::GetTickCount64();
+        auto Timeout = Now < Deadline ? static_cast<DWORD>(Deadline - Now) : 0;
+        NanaBox::HcsWorkflows::Document Document;
+        auto Result = Vm.PendingTermination->Operation.Wait(Timeout, Document);
+        if (InconclusiveTerminationResult(Result)) return false;
+        Vm.PendingTermination.reset();
+        Vm.HcsTerminationConfirmed = SUCCEEDED(Result) || Result == HCS_E_SYSTEM_NOT_FOUND ||
+            Result == HCS_E_SYSTEM_ALREADY_STOPPED;
+        if (FAILED(Result) && Result != HCS_E_SYSTEM_NOT_FOUND && Result != HCS_E_SYSTEM_ALREADY_STOPPED)
+        {
+            Vm.TerminationFailedDefinitively = true;
+            winrt::check_hresult(Result);
+        }
+        return true;
+    }
+
+    bool ConfirmForcedWorkerExit(Catalog const& Store, Worker& Vm)
+    {
+        try
+        {
+            if (!ObserveForcedTermination(Vm, 0)) return false;
+        }
         catch (...)
         {
             auto Error = Mile::WinRT::ToHResultError();
-            if (ControlFailure) *ControlFailure = "The stop request failed (HRESULT " +
-                std::to_string(static_cast<std::uint32_t>(Error.code())) + "): " + winrt::to_string(Error.message());
+            Store.Patch(Vm.Profile.at("Id").get<std::string>(), [&](Json& Entry)
+            {
+                Entry["LastError"] = "The native forced-stop operation failed (HRESULT " +
+                    std::to_string(static_cast<std::uint32_t>(Error.code())) + "): " + winrt::to_string(Error.message());
+            });
         }
-        if (!Alive(Vm)) return true;
-        auto Now = ::GetTickCount64();
-        if (::WaitForSingleObject(Vm.Process.get(), Now >= Deadline ? 0 : static_cast<DWORD>(Deadline - Now)) == WAIT_OBJECT_0) return true;
-        if (Action == "TurnOff" || Policy.at("ForceOnTimeout").get<bool>())
+        if (!ConfirmForcedStop(Store, Vm.Profile)) return false;
+        Vm.Profile.erase("ForcedStopTarget");
+        return true;
+    }
+
+    void TerminateWorkerHcs(Catalog const& Store, Worker& Vm, ULONGLONG Deadline)
+    {
+        // A recorded intent may already have reached HCS, even after service
+        // restart. Only observe the tracked operation or prove exact absence.
+        if (Vm.Profile.contains("ForcedStopTarget") && !Vm.TerminationFailedDefinitively) return;
+        auto Id = Vm.Profile.at("Id").get<std::string>();
+        (void)NanaBox::CanonicalNativeCheckpointId(Id);
+        auto Snapshot = Store.Root / (std::wstring(winrt::to_hstring(Id)) + L".7b");
+        if (::_wcsicmp(Snapshot.c_str(), winrt::to_hstring(Vm.Profile.at("SnapshotPath").get<std::string>()).c_str()))
+            throw winrt::hresult_access_denied();
+        auto SnapshotGuard = RequireProtectedStorage(Snapshot);
+        auto Config = NanaBox::DeserializeConfiguration(NanaBox::RuntimeStorage::ReadProtectedText(Snapshot, 16 * 1024 * 1024));
+        if (Config.Name != Vm.Profile.at("Name").get<std::string>())
+            throw winrt::hresult_access_denied();
+
+        auto const& Status = Vm.LastOwnerStatus;
+        if (Status.is_null() || Status.value("RestartPending", false) ||
+            Status.value("HcsMigrationTransition", false) || Status.value("HcsTemplateTransition", false))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY), L"The exact active HCS runtime could not be established.");
+
+        auto Scope = Config.HcsIdentity;
+        if (Config.WcowUtilityVm.Configured)
         {
-            // The final worker normally fences this transition. Recheck before
-            // the service's process-kill fallback as that bypasses worker code.
-            NanaBox::HcsLayers::Store HostedStore;
-            NanaBox::HostedSystems::Dependencies::Read(HostedStore).RequireParentQuiescent(Vm.Profile.at("Id").get<std::string>());
-            // The guest stop budget has elapsed. A separate bounded confirmation
-            // grace keeps the process handle pinned until forced exit is observed.
-            winrt::check_bool(::TerminateProcess(Vm.Process.get(), ERROR_TIMEOUT));
-            return ::WaitForSingleObject(Vm.Process.get(), 30000) == WAIT_OBJECT_0;
+            if (Vm.Profile.value("RuntimeRole", std::string()) != "WcowUtilityVm" ||
+                Vm.Profile.at("WcowConfiguration") != Config.WcowUtilityVm.Describe())
+                throw winrt::hresult_access_denied();
+            RequireHostedRuntimeIdentity(Config, Status);
+            Scope = NanaBox::HcsNamespaceIdentity::Parse(Status.at("HcsIdentity"));
+        }
+        else
+            NanaBox::RequireRuntimeHcsIdentity(Config, Status);
+        auto KernelId = Scope.KernelName(Config.Name);
+        auto RuntimeId = NanaBox::CanonicalNativeCheckpointId(
+            NanaBox::RuntimeInstanceFromStatus(Status).at("RuntimeId").get<std::string>());
+        Json Target{{"NamespaceId", Scope.NamespaceId}, {"KernelId", KernelId}, {"RuntimeId", RuntimeId}};
+        auto Previous = Vm.Profile.find("ForcedStopTarget");
+        if (Previous != Vm.Profile.end() && *Previous != Target)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                L"The retry must target the same managed HCS runtime.");
+
+        // Hold the hosted dependency fence through the native stop submission.
+        NanaBox::HcsLayers::Store HostedStore;
+        NanaBox::HostedSystems::Dependencies::Read(HostedStore).RequireParentQuiescent(Id);
+        NanaBox::HcsSystem System;
+        auto Open = NanaBox::HcsNamespaceApi::Instance().Open(Scope.NamespaceId, KernelId, System.put());
+        if (Open != HCS_E_SYSTEM_NOT_FOUND)
+        {
+            winrt::check_hresult(Open);
+            NanaBox::HcsWorkflows::Operation Query;
+            winrt::check_hresult(::HcsGetComputeSystemProperties(System.get(), Query.get(), L"{}"));
+            Query.MarkSubmitted();
+            NanaBox::HcsWorkflows::Document Document;
+            winrt::check_hresult(Query.Wait(5000, Document));
+            auto Properties = Document.Parse();
+            if (Properties.value("SystemType", std::string()) != "VirtualMachine" ||
+                NanaBox::CanonicalNativeCheckpointId(Properties.at("RuntimeId").get<std::string>()) !=
+                    NanaBox::CanonicalNativeCheckpointId(RuntimeId) ||
+                (Properties.contains("Id") && Properties.at("Id") != KernelId) || !Alive(Vm))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                    L"The opened HCS instance differs from the managed worker's runtime.");
+        }
+
+        std::unique_ptr<PendingHcsTermination> Pending;
+        if (Open != HCS_E_SYSTEM_NOT_FOUND)
+        {
+            Pending = std::make_unique<PendingHcsTermination>();
+            Pending->System = std::move(System);
+        }
+        if (::GetTickCount64() >= Deadline) throw winrt::hresult_error(HCS_E_OPERATION_TIMEOUT);
+        Store.Patch(Id, [&](Json& Entry)
+        {
+            if (Entry.at("SnapshotPath") != Vm.Profile.at("SnapshotPath") ||
+                Entry.contains("ForcedStopTarget") != (Previous != Vm.Profile.end()) ||
+                (Previous != Vm.Profile.end() && Entry.at("ForcedStopTarget") != Target))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            Entry["ForcedStopTarget"] = Target;
+            Entry["Phase"] = "Stopping";
+        });
+        Vm.Profile["ForcedStopTarget"] = std::move(Target);
+        Vm.TerminationFailedDefinitively = false;
+        Vm.HcsTerminationConfirmed = Open == HCS_E_SYSTEM_NOT_FOUND;
+        if (!Pending) return;
+
+        auto Result = ::HcsTerminateComputeSystem(Pending->System.get(), Pending->Operation.get(), nullptr);
+        if (Result == HCS_E_SYSTEM_NOT_FOUND)
+        {
+            Vm.HcsTerminationConfirmed = true;
+            return;
+        }
+        if (Result == HCS_E_SYSTEM_ALREADY_STOPPED)
+        {
+            Vm.HcsTerminationConfirmed = true;
+            return;
+        }
+        if (FAILED(Result))
+        {
+            Vm.TerminationFailedDefinitively = !InconclusiveTerminationResult(Result);
+            winrt::check_hresult(Result);
+        }
+        Pending->Operation.MarkSubmitted();
+        Vm.PendingTermination = std::move(Pending);
+        if (!ObserveForcedTermination(Vm, Deadline)) throw winrt::hresult_error(HCS_E_OPERATION_TIMEOUT);
+    }
+
+    bool Stop(Catalog const& Store, Worker& Vm, ULONGLONG ServiceDeadline = 0, std::string* ControlFailure = nullptr)
+    {
+        if (!Alive(Vm)) return ConfirmForcedWorkerExit(Store, Vm);
+        auto const& Policy = Vm.Profile.at("Policy");
+        auto Action = Policy.at("StopAction").get<std::string>();
+        if (!Vm.Profile.contains("ForcedStopTarget"))
+        {
+            // Order: artifact/dependency lock precedes worker control. Child create
+            // and guest mount submission must hold the same store lock throughout.
+            {
+                NanaBox::HcsLayers::Store HostedStore;
+                NanaBox::HostedSystems::Dependencies::Read(HostedStore).RequireParentQuiescent(
+                    Vm.Profile.at("Id").get<std::string>());
+            }
+            auto Deadline = ::GetTickCount64() + Policy.at("StopTimeoutSeconds").get<ULONGLONG>() * 1000;
+            if (ServiceDeadline) Deadline = (std::min)(Deadline, ServiceDeadline);
+            auto Command = Action == "TurnOff" ? "ForcePowerOff" : Action == "Save" ? "Save" : "Shutdown";
+            auto Before = ::GetTickCount64();
+            DWORD Remaining = Before >= Deadline ? 0 : static_cast<DWORD>(Deadline - Before);
+            try { if (Remaining) Control(Vm, Command, Remaining, &Vm.LastOwnerStatus); }
+            catch (...)
+            {
+                auto Error = Mile::WinRT::ToHResultError();
+                if (ControlFailure) *ControlFailure = "The stop request failed (HRESULT " +
+                    std::to_string(static_cast<std::uint32_t>(Error.code())) + "): " + winrt::to_string(Error.message());
+            }
+            if (!Alive(Vm)) return ConfirmForcedWorkerExit(Store, Vm);
+            auto Now = ::GetTickCount64();
+            if (::WaitForSingleObject(Vm.Process.get(), Now >= Deadline ? 0 : static_cast<DWORD>(Deadline - Now)) == WAIT_OBJECT_0)
+                return ConfirmForcedWorkerExit(Store, Vm);
+        }
+        if (Vm.Profile.contains("ForcedStopTarget") || Action == "TurnOff" || Policy.at("ForceOnTimeout").get<bool>())
+        {
+            try
+            {
+                // One bounded grace covers native termination and worker exit.
+                auto Grace = ::GetTickCount64() + 30000;
+                if (!Vm.Profile.contains("ForcedStopTarget") || Vm.TerminationFailedDefinitively)
+                {
+                    try { Vm.LastOwnerStatus = Control(Vm, "Status", 1000); }
+                    catch (...) {} // A hung worker may only have an earlier authenticated generation.
+                    TerminateWorkerHcs(Store, Vm, Grace);
+                }
+                else if (!ObserveForcedTermination(Vm, Grace))
+                    throw winrt::hresult_error(HCS_E_OPERATION_TIMEOUT);
+                auto After = ::GetTickCount64();
+                auto Wait = ::WaitForSingleObject(Vm.Process.get(), After < Grace ? static_cast<DWORD>(Grace - After) : 0);
+                if (Wait == WAIT_FAILED) winrt::throw_last_error();
+                if (Wait == WAIT_TIMEOUT)
+                {
+                    if (!Vm.HcsTerminationConfirmed)
+                        throw winrt::hresult_error(E_PENDING, L"Native HCS termination could not be confirmed.");
+                    // Use the existing process handle, which remains pinned to
+                    // this worker even if Windows reuses its PID after exit.
+                    if (!::TerminateProcess(Vm.Process.get(), 0))
+                    {
+                        auto Error = ::GetLastError();
+                        if (::WaitForSingleObject(Vm.Process.get(), 0) != WAIT_OBJECT_0)
+                            winrt::throw_hresult(HRESULT_FROM_WIN32(Error));
+                    }
+                    Wait = ::WaitForSingleObject(Vm.Process.get(), 5000);
+                    if (Wait == WAIT_FAILED) winrt::throw_last_error();
+                }
+                if (Wait != WAIT_OBJECT_0) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT),
+                    L"The worker did not exit after native HCS termination.");
+                return ConfirmForcedWorkerExit(Store, Vm);
+            }
+            catch (...)
+            {
+                auto Error = Mile::WinRT::ToHResultError();
+                auto Message = "Forced stop is unconfirmed (HRESULT " +
+                    std::to_string(static_cast<std::uint32_t>(Error.code())) + "): " + winrt::to_string(Error.message());
+                if (ControlFailure) *ControlFailure = ControlFailure->empty() ? Message : *ControlFailure + " " + Message;
+                Store.Patch(Vm.Profile.at("Id").get<std::string>(), [&](Json& Entry) { Entry["LastError"] = Message; });
+                return false;
+            }
         }
         return false;
     }
@@ -765,7 +1004,7 @@ namespace
                 State.Store.Patch(Id, [&](Json& Entry) { Entry["ProcessId"] = Pid; Entry["Phase"] = "Reconnecting"; });
                 continue;
             }
-            if (PossibleOwnedWorker(Vm))
+            if (Vm.contains("ForcedStopTarget") || PossibleOwnedWorker(Vm))
             {
                 Reconnecting[Id] = Vm;
                 State.Store.Patch(Id, [](Json& Entry) { Entry["Phase"] = "Reconnecting"; });
@@ -789,6 +1028,11 @@ namespace
                 }
                 else if (!PossibleOwnedWorker(Profile))
                 {
+                    if (!ConfirmForcedStop(State.Store, Profile))
+                    {
+                        ++Pending;
+                        continue;
+                    }
                     auto Start = Profile.at("Policy").value("StartAction", "Nothing");
                     if (ApplyStartupPolicy && (Start == "Start" || (Start == "StartIfRunning" && Profile.value("WasRunning", false))))
                         Delayed[Id] = ::GetTickCount64() + Profile.at("Policy").value("StartDelaySeconds", 0u) * 1000ULL;
@@ -828,7 +1072,7 @@ namespace
                             try { Attempt.Succeeded = Attempt.Result.get(); }
                             catch (...) { Attempt.Succeeded = false; }
                         }
-                    for (auto const& [Id, Vm] : Workers)
+                    for (auto& [Id, Vm] : Workers)
                     {
                         auto Found = Stops.find(Id);
                         if (Found != Stops.end())
@@ -837,10 +1081,12 @@ namespace
                             // Retry only a consumed failure in a fresh stop budget.
                             // In-flight and successful owners never get duplicate requests.
                             if (!RetryFailed || Attempt.Result.valid() || Attempt.Succeeded ||
-                                !Alive(Vm) || ::GetTickCount64() < Attempt.Deadline || Deadline <= Attempt.Deadline) continue;
+                                ::GetTickCount64() < Attempt.Deadline || Deadline <= Attempt.Deadline) continue;
                         }
-                        State.Store.Patch(Id, [&](Json& Data) { Data["WasRunning"] = Alive(Vm); });
-                        auto Result = std::async(std::launch::async, [&Vm, Deadline]() { return Stop(Vm, Deadline); });
+                        if (Found == Stops.end())
+                            State.Store.Patch(Id, [&](Json& Data) { Data["WasRunning"] = Alive(Vm); });
+                        auto Result = std::async(std::launch::async, [&Store = State.Store, &Vm, Deadline]()
+                        { return Stop(Store, Vm, Deadline); });
                         Stops.insert_or_assign(Id, StopAttempt{std::move(Result), Deadline, false});
                     }
                 };
@@ -854,13 +1100,16 @@ namespace
                 }
                 bool Stopped = Reconnecting.empty();
                 for (auto const& [Id, Attempt] : Stops) Stopped = Attempt.Succeeded && Stopped;
-                for (auto const& [Id, Vm] : Workers) if (!Alive(Vm)) State.Store.Patch(Id, [](Json& Entry)
+                for (auto const& [Id, Attempt] : Stops) if (Attempt.Succeeded) State.Store.Patch(Id, [](Json& Entry)
                 { Entry["ProcessId"] = 0; Entry["Phase"] = "Stopped"; });
                 if (Stopped) return;
                 // A failed ordinary stop must not drop the HCS owners. The OS
                 // owns the final preshutdown deadline; keep reporting pending.
                 for (auto const& [Id, Vm] : Workers) if (Alive(Vm)) State.Store.Patch(Id, [](Json& Entry)
-                { Entry["LastError"] = "The configured stop action did not complete; the runtime was retained."; });
+                {
+                    if (Entry.value("LastError", std::string()).empty())
+                        Entry["LastError"] = "The configured stop action did not complete; the runtime was retained.";
+                });
                 if (State.StopReason.load() != SERVICE_CONTROL_STOP)
                 {
                     for (;;)
@@ -869,7 +1118,8 @@ namespace
                         // Continue adopting it so late recovery still receives the stop.
                         if (::GetTickCount64() >= Deadline) Deadline = ::GetTickCount64() + Budget;
                         ScheduleStops(true);
-                        bool Any = !Reconnecting.empty() || std::any_of(Workers.begin(), Workers.end(), [](auto const& Entry) { return Alive(Entry.second); });
+                        bool Any = !Reconnecting.empty() || std::any_of(Stops.begin(), Stops.end(), [](auto const& Entry)
+                        { return Entry.second.Result.valid() || !Entry.second.Succeeded; });
                         if (!Any) return;
                         State.Report(SERVICE_STOP_PENDING); ::Sleep(1000);
                     }
@@ -892,6 +1142,7 @@ namespace
                 }
                 if (Found != Workers.end() && !Alive(Found->second))
                 {
+                    if (!ConfirmForcedWorkerExit(State.Store, Found->second)) continue;
                     DWORD Exit = 0; auto ExitKnown = ::GetExitCodeProcess(Found->second.Process.get(), &Exit);
                     State.Store.Patch(Id, [&](Json& Vm)
                     {
@@ -908,7 +1159,8 @@ namespace
                     Workers.erase(Found); Found = Workers.end();
                 }
                 if (Found != Workers.end()) Found->second.Profile["Policy"] = Profile.at("Policy");
-                if (Found != Workers.end() && !Found->second.ReadyReported && ::WaitForSingleObject(Found->second.Ready.get(), 0) == WAIT_OBJECT_0)
+                if (Found != Workers.end() && !Found->second.Profile.contains("ForcedStopTarget") &&
+                    !Found->second.ReadyReported && ::WaitForSingleObject(Found->second.Ready.get(), 0) == WAIT_OBJECT_0)
                 {
                     // Readiness alone does not identify the HCS instance. Publish the
                     // runtime identity only after a reply from the pinned worker.
@@ -920,6 +1172,7 @@ namespace
                         auto RuntimeId = Status.at("RuntimeId");
                         State.Store.Patch(Id, [&](Json& Vm)
                         { Vm["Phase"] = "Running"; Vm["WasRunning"] = true; Vm["RuntimeId"] = RuntimeId; });
+                        Found->second.LastOwnerStatus = std::move(Status);
                         Found->second.ReadyReported = true;
                     }
                     catch (...) {} // A busy owner must be retried, never replaced.
@@ -957,12 +1210,12 @@ namespace
                     Delayed.erase(Id);
                     State.Store.Patch(Id, [](Json& Vm) { Vm["WasRunning"] = false; });
                     std::string ControlFailure;
-                    if (Found != Workers.end() && !Stop(Found->second, 0, &ControlFailure))
+                    if (Found != Workers.end() && !Stop(State.Store, Found->second, 0, &ControlFailure))
                         State.Store.Patch(Id, [&](Json& Vm)
                         {
-                            Vm["LastError"] = ControlFailure.empty()
-                                ? "The virtual machine did not stop within its configured timeout."
-                                : ControlFailure + " The runtime was retained after the stop timeout.";
+                            if (!ControlFailure.empty()) Vm["LastError"] = ControlFailure;
+                            else if (Vm.value("LastError", std::string()).empty())
+                                Vm["LastError"] = "The virtual machine did not stop within its configured timeout.";
                         });
                 }
                 auto Scheduled = Delayed.find(Id);
@@ -1279,7 +1532,9 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                         }
                         catch (...) {} // Unknown never becomes a false stopped observation.
                     }
-                    if (profile.value("PendingAction", std::string()) == "Start" || profile.value("Phase", std::string()) == "Starting")
+                    if (profile.contains("ForcedStopTarget"))
+                    { row["State"] = "Stopping"; row["StateVerified"] = false; }
+                    else if (profile.value("PendingAction", std::string()) == "Start" || profile.value("Phase", std::string()) == "Starting")
                     { row["State"] = "Starting"; row["StateVerified"] = false; }
                     else if (profile.value("PendingAction", std::string()) == "Stop")
                     { row["State"] = "Stopping"; row["StateVerified"] = false; }

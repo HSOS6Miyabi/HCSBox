@@ -2329,6 +2329,13 @@
               <Button x:Name="HostCpuGroupsButton" x:Uid="/VirtualMachineSettingsPage/HostCpuGroupsButton" Content="Manage host CPU groups and VM assignment" Click="HostCpuGroupsClick" HorizontalAlignment="Stretch" ContentTemplate="{StaticResource SettingsActionTextTemplate}" AutomationProperties.AutomationId="HostCpuGroupsButton" />
               <Button x:Name="HcsNamespacesButton" x:Uid="/VirtualMachineSettingsPage/HcsNamespacesButton" Content="Manage HCS namespaces and VM identity" Click="HcsNamespacesClick" HorizontalAlignment="Stretch" ContentTemplate="{StaticResource SettingsActionTextTemplate}" AutomationProperties.AutomationId="HcsNamespacesButton" />
               <StackPanel x:Name="HcsTypedOptionsContainer" Spacing="12" AutomationProperties.AutomationId="HcsTypedOptionsContainer" />
+              <ComboBox x:Name="HcsUseHostTimeZoneComboBox" x:Uid="/VirtualMachineSettingsPage/HcsUseHostTimeZone" Header="Guest time zone (HCS 2.4)" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcsUseHostTimeZoneComboBox">
+                <ComboBoxItem x:Name="HcsUseHostTimeZoneDefault" x:Uid="/VirtualMachineSettingsPage/HcsUseHostTimeZoneDefault" Content="Use HCS default" />
+                <ComboBoxItem x:Name="HcsUseHostTimeZoneOn" x:Uid="/VirtualMachineSettingsPage/HcsUseHostTimeZoneOn" Content="Use host time zone" />
+                <ComboBoxItem x:Name="HcsUseHostTimeZoneOff" x:Uid="/VirtualMachineSettingsPage/HcsUseHostTimeZoneOff" Content="Keep guest time zone" />
+              </ComboBox>
+              <CheckBox x:Name="HcsBatteryCheckBox" x:Uid="/VirtualMachineSettingsPage/HcsBattery" Content="Forward host battery state (HCS 2.0)" ContentTemplate="{StaticResource SettingsActionTextTemplate}" AutomationProperties.AutomationId="HcsBatteryCheckBox" />
+              <TextBlock x:Name="HcsGuestOptionsNoteText" x:Uid="/VirtualMachineSettingsPage/HcsGuestOptionsNote" Text="Applies the next time the virtual machine is created." TextWrapping="Wrap" Opacity="0.75" />
               <TextBlock x:Name="SettingsLabel235" x:Uid="/VirtualMachineSettingsPage/HcsExtensionsTitle" Text="Advanced HCS creation settings" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
               <TextBox x:Name="HcsSchemaMinorTextBox" x:Uid="/VirtualMachineSettingsPage/HcsSchemaMinor" Header="HCS schema minor version (major 2)" Text="1" AutomationProperties.AutomationId="HcsSchemaMinorTextBox" />
               <CheckBox x:Name="HcsExtensionsExpertCheckBox" x:Uid="/VirtualMachineSettingsPage/HcsExtensionsExpert" Content="Additional system settings (expert)" AutomationProperties.AutomationId="HcsExtensionsExpertCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />

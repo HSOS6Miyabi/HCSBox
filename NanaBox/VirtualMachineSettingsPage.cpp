@@ -2577,6 +2577,10 @@ namespace winrt::NanaBox::implementation
             this->PopulateCompatibilityPolicies();
             this->HcsExtensionsSection().Visibility(this->m_MainWindow
                 ? winrt::Visibility::Collapsed : winrt::Visibility::Visible);
+            auto TimeZone = this->m_Configuration.HcsUseHostTimeZone;
+            this->HcsUseHostTimeZoneComboBox().SelectedIndex(
+                !TimeZone.has_value() ? 0 : (*TimeZone ? 1 : 2));
+            this->HcsBatteryCheckBox().IsChecked(this->m_Configuration.HcsBattery);
             this->HcsSchemaMinorTextBox().Text(winrt::to_hstring(this->m_Configuration.HcsSchemaMinor));
             this->m_SystemEditor->Load(this->m_Configuration.AdditionalHcsSettings.empty()
                 ? nlohmann::json::object() : nlohmann::json::parse(this->m_Configuration.AdditionalHcsSettings));
@@ -3076,6 +3080,9 @@ namespace winrt::NanaBox::implementation
                 auto HasPolicy = [&](char const* Name) { return std::find(Result.Policies.begin(), Result.Policies.end(), Name) != Result.Policies.end(); };
                 if (HasPolicy("ForceLegacyHcl") && HasPolicy("ForceCurrentHcl"))
                     ::InvalidSetting(::GetSettingsString(L"CompatibilityHclConflict"));
+                auto TimeZone = this->HcsUseHostTimeZoneComboBox().SelectedIndex();
+                Result.HcsUseHostTimeZone = TimeZone > 0 ? std::optional<bool>(TimeZone == 1) : std::nullopt;
+                Result.HcsBattery = this->HcsBatteryCheckBox().IsChecked().Value();
                 Result.HcsSchemaMinor = ::ReadSettingInteger<std::uint32_t>(this->HcsSchemaMinorTextBox());
                 if (!Result.HcsSchemaMinor || Result.HcsSchemaMinor > 65535)
                     ::InvalidSetting(::GetSettingsString(L"HcsSchemaMinor.Header"));

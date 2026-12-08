@@ -59,13 +59,20 @@ class NativePlan9Filesystem
     }
     static void Require(int result)
     {if(result<0)throw Failure{Errno(result)};}
-    template<typename F> static NTSTATUS Call(FSP_FILE_SYSTEM* fs,F operation)noexcept
+    template<typename F> static NTSTATUS Call(FSP_FILE_SYSTEM* fs,F operation,bool closing=false)noexcept
     {
-        try {auto& owner=Owner(fs);Request request(owner);return operation(owner);}
-        catch(Failure const& error){return error.Status;}
+        auto& owner=Owner(fs);
+        auto disconnected=FspNtStatusFromWin32(ERROR_DEVICE_NOT_CONNECTED);
+        try
+        {
+            Request request(owner);
+            if(!closing&&owner.State.Wire.IsBroken())return disconnected;
+            return operation(owner);
+        }
+        catch(Failure const& error){return owner.State.Wire.IsBroken()?disconnected:error.Status;}
         catch(RemoteError const& error){return Errno(-static_cast<int>(ErrorNumber(error.Number)));}
-        catch(std::bad_alloc const&){return FspNtStatusFromWin32(ERROR_NOT_ENOUGH_MEMORY);}
-        catch(...){return FspNtStatusFromWin32(ERROR_GEN_FAILURE);}
+        catch(std::bad_alloc const&){return owner.State.Wire.IsBroken()?disconnected:FspNtStatusFromWin32(ERROR_NOT_ENOUGH_MEMORY);}
+        catch(...){return owner.State.Wire.IsBroken()?disconnected:FspNtStatusFromWin32(ERROR_GEN_FAILURE);}
     }
     static std::string Name(PWSTR value)
     {
@@ -301,7 +308,7 @@ class NativePlan9Filesystem
         {
             auto file=static_cast<FileState*>(context);if(!file)return 0;
             Release(nullptr,&file->Handle);FspFileSystemDeleteDirectoryBuffer(&file->DirectoryBuffer);owner.Files.erase(file);delete file;return 0;
-        });
+        },true);
     }
     static NTSTATUS RenameFile(FSP_FILE_SYSTEM* fs,PVOID,PWSTR from,PWSTR to,BOOLEAN replace)
     {
@@ -418,12 +425,15 @@ public:
         Started=true;
         try {StartFilesystemWatch(State,[this]{SetEvent(Exit.Value);});}
         catch(...){State.StartFailed=true;throw;}
-        HANDLE events[]={Exit.Value,Filesystem->DispatcherThread};
-        auto wait=WaitForMultipleObjects(2,events,FALSE,INFINITE);
-        if(wait!=WAIT_OBJECT_0&&wait!=WAIT_OBJECT_0+1)throw ProtocolError("Cannot wait for UNC filesystem completion");
+        // A failed exchange retires this volume even with outstanding opens.
+        // Dispatcher shutdown stays on this thread, outside the failing callback.
+        HANDLE events[]={State.TransportLost.Value,Exit.Value,Filesystem->DispatcherThread};
+        auto wait=WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,INFINITE);
+        if(wait>=WAIT_OBJECT_0+ARRAYSIZE(events))
+            throw ProtocolError("Cannot wait for UNC filesystem completion");
         NTSTATUS result=0;FspFileSystemGetDispatcherResult(Filesystem,&result);
-        if(wait==WAIT_OBJECT_0+1&&result>=0)State.StartFailed=true;
+        if(wait==WAIT_OBJECT_0+2&&result>=0)State.StartFailed=true;
         FspFileSystemStopDispatcher(Filesystem);Started=false;State.StopWatch();
-        if(result<0)throw NanaBox::GuestFilesystemRpc::Error("UNC filesystem dispatcher failed",FspWin32FromNtStatus(result));
+        if(result<0&&!State.Wire.IsBroken())throw NanaBox::GuestFilesystemRpc::Error("UNC filesystem dispatcher failed",FspWin32FromNtStatus(result));
     }
 };

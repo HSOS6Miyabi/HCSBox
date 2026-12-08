@@ -359,6 +359,12 @@
   <data name="HcnSettings.Header" xml:space="preserve"><value>网络资源属性</value></data>
   <data name="HcnSettingsNote.Text" xml:space="preserve"><value>使用属性组和列表配置高级网络资源。常用操作仍可通过专用表单完成。</value></data>
   <data name="HcsExtensionsNote.Text" xml:space="preserve"><value>使用属性编辑器添加可选系统属性。创建虚拟机时，宿主机会检查相关功能是否受支持。</value></data>
+  <data name="HcsUseHostTimeZone.Header" xml:space="preserve"><value>客体时区（HCS 2.4）</value></data>
+  <data name="HcsUseHostTimeZoneDefault.Content" xml:space="preserve"><value>使用 HCS 默认值</value></data>
+  <data name="HcsUseHostTimeZoneOn.Content" xml:space="preserve"><value>使用宿主时区</value></data>
+  <data name="HcsUseHostTimeZoneOff.Content" xml:space="preserve"><value>保留客体时区</value></data>
+  <data name="HcsBattery.Content" xml:space="preserve"><value>转发宿主电池状态（HCS 2.0）</value></data>
+  <data name="HcsGuestOptionsNote.Text" xml:space="preserve"><value>在下次创建虚拟机时生效。</value></data>
   <data name="HcsExtensionsTitle.Text" xml:space="preserve"><value>HCS 高级创建设置</value></data>
   <data name="HcsInventoryButton.Content" xml:space="preserve"><value>查看 HCS 计算系统</value></data>
   <data name="HcsQueryTextBox.Header" xml:space="preserve"><value>诊断查询属性</value></data>

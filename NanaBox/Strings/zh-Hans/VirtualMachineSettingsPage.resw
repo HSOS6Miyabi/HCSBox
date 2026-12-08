@@ -350,7 +350,22 @@
   <data name="HcnKindNetwork.Content" xml:space="preserve"><value>网络</value></data>
   <data name="HcnKindRoute.Content" xml:space="preserve"><value>SDN 路由</value></data>
   <data name="HcnList.Content" xml:space="preserve"><value>刷新</value></data>
+  <data name="HcnLiveActive" xml:space="preserve"><value>资源列表会自动刷新。</value></data>
+  <data name="HcnLiveUnsupported" xml:space="preserve"><value>此 Windows 版本不支持自动刷新 HCN。请使用“刷新”更新资源列表。</value></data>
+  <data name="HcnLiveUnavailable" xml:space="preserve"><value>HCN 通知不可用。请使用“刷新”更新资源列表。</value></data>
+  <data name="HcnLiveReadFailed" xml:space="preserve"><value>自动刷新失败。请使用“刷新”更新资源列表。</value></data>
   <data name="HcnModify.Content" xml:space="preserve"><value>修改</value></data>
+  <data name="HcnNetworkSubnet.Header" xml:space="preserve"><value>IPv4 子网（CIDR）</value></data>
+  <data name="HcnNetworkGateway.Header" xml:space="preserve"><value>网关 IPv4 地址（可选）</value></data>
+  <data name="HcnNetworkTransparentUnavailable.Text" xml:space="preserve"><value>透明网络暂未开放引导创建，需先支持指定上行网卡和宿主网络恢复。</value></data>
+  <data name="HcnNetworkMode.Header" xml:space="preserve"><value>网络模式</value></data>
+  <data name="HcnNetworkIcs.Content" xml:space="preserve"><value>共享互联网连接（ICS）</value></data>
+  <data name="HcnNetworkNat.Content" xml:space="preserve"><value>网络地址转换（NAT）</value></data>
+  <data name="HcnNetworkMacStart.Header" xml:space="preserve"><value>起始 MAC 地址（可选）</value></data>
+  <data name="HcnNetworkMacEnd.Header" xml:space="preserve"><value>结束 MAC 地址（可选）</value></data>
+  <data name="HcnNetworkIcsNote" xml:space="preserve"><value>Windows 管理共享连接、DHCP 和 DNS 代理。</value></data>
+  <data name="HcnNetworkNatNote" xml:space="preserve"><value>NAT 使用您输入的 IPv4 子网。您也可指定网关。</value></data>
+  <data name="HcnNetworkMacRangeInvalid" xml:space="preserve"><value>请输入一个单播 MAC 地址范围的起止地址，确保首字节相同且结束地址不小于起始地址。</value></data>
   <data name="HcnName.Header" xml:space="preserve"><value>网络名称（创建网络时使用）</value></data>
   <data name="HcnNetworkId.Header" xml:space="preserve"><value>所属网络 ID（创建终结点时使用）</value></data>
   <data name="HcnResource.Header" xml:space="preserve"><value>资源</value></data>

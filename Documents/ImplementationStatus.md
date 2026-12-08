@@ -59,6 +59,30 @@ guest VM, broker authentication, UNC discovery or opened-object deletion
 negotiation. Existing formal guest mounts were not involved. This is mounted
 loopback evidence for that host snapshot, separate from callback-only fixtures.
 
+## HCN manager event refresh (2026-12-08)
+
+The HCN manager now subscribes while its page is loaded and active. Recognized
+service notifications invalidate its inventory; a debounced background read
+updates the resource picker without overwriting editor drafts or inspection
+results. Surviving resource selections retain their identity. Weak references,
+subscription generations and inventory revisions discard stale results after
+navigation, commands or window closure. Callback tokens are removed before
+unregistration, including when unregistration fails. Missing callback exports
+leave manual refresh available. This does not promise notifications for every
+policy or resource change. Focused lifecycle review found no stale callback or
+editor-overwrite gap. Native233 compiled this integration in 325 seconds with
+22 manifest entries verified and 550 production inputs unchanged. Resource
+validation found four status keys missing from both RESW files; those are now
+added; the resource recheck passed 1,229 bilingual keys and 757 XAML bindings.
+Native233 predates that resource fix.
+
+The guided network form additionally offers ICS or NAT creation. NAT reuses
+the IPv4 subnet/gateway validator; optional MAC pool bounds must both be valid
+unicast addresses in ascending order within the same first octet. Transparent
+creation and external DHCP remain unavailable in this guided path pending
+explicit uplink identity binding and HCN-specific host-network recovery.
+No host network was created to validate this source change.
+
 ## Build and integration baseline
 
 The local Native200 coherent-package build completed successfully (exit 0,

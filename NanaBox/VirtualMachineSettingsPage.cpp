@@ -36,6 +36,7 @@
 #include "HcnDiagnosticView.h"
 #include "HcnNamespaceContainerView.h"
 #include "HcnLoadBalancerSettings.h"
+#include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointPolicyView.h"
 #include "NativeRuntimeLifecycleView.h"
 #include "HcsVmGroupFileAccessView.h"
@@ -56,6 +57,8 @@
 #include <cwchar>
 #include <deque>
 #include <map>
+#include <mutex>
+#include <utility>
 #include <sstream>
 #include <string_view>
 #include <set>
@@ -627,7 +630,7 @@ namespace
         return true;
     }
 
-    winrt::hstring BuildNatNetworkSettings(winrt::hstring const& Subnet, winrt::hstring const& Gateway)
+    nlohmann::json BuildStaticIpv4Ipam(winrt::hstring const& Subnet, winrt::hstring const& Gateway)
     {
         using Json = nlohmann::json;
         auto PrefixText = winrt::to_string(Subnet);
@@ -653,9 +656,32 @@ namespace
                 throw winrt::hresult_invalid_argument(::GetSettingsString(L"InvalidIpv4Gateway"));
             SubnetSettings["Routes"] = Json::array({{{"NextHop", GatewayText}, {"DestinationPrefix", "0.0.0.0/0"}}});
         }
-        Json Settings = {{"Type", "NAT"}, {"SchemaVersion", {{"Major", 2}, {"Minor", 0}}},
-            {"Ipams", Json::array({{{"Type", "Static"}, {"Subnets", Json::array({SubnetSettings})}}})}};
+        return Json::array({{{"Type", "Static"}, {"Subnets", Json::array({SubnetSettings})}}});
+    }
+
+    winrt::hstring BuildNatNetworkSettings(winrt::hstring const& Subnet, winrt::hstring const& Gateway)
+    {
+        nlohmann::json Settings = {{"Type", "NAT"}, {"SchemaVersion", {{"Major", 2}, {"Minor", 0}}},
+            {"Ipams", BuildStaticIpv4Ipam(Subnet, Gateway)}};
         return winrt::to_hstring(Settings.dump());
+    }
+
+    nlohmann::json BuildHcnMacPool(winrt::hstring const& Start, winrt::hstring const& End)
+    {
+        std::string First, Last;
+        try
+        {
+            First = ::NanaBox::NormalizeNetworkMacAddress(winrt::to_string(Start));
+            Last = ::NanaBox::NormalizeNetworkMacAddress(winrt::to_string(End));
+        }
+        catch (std::invalid_argument const&)
+        {
+            throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnNetworkMacRangeInvalid"));
+        }
+        // An interval spanning different unicast first octets crosses a multicast block.
+        if (First > Last || First.compare(0, 2, Last, 0, 2) != 0)
+            throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnNetworkMacRangeInvalid"));
+        return {{"Ranges", nlohmann::json::array({{{"StartMacAddress", First}, {"EndMacAddress", Last}}})}};
     }
 
     std::wstring GetRelativeFilePath(
@@ -1411,7 +1437,87 @@ namespace winrt::NanaBox::implementation
         }
     }
 
-    VirtualMachineSettingsPage::~VirtualMachineSettingsPage() = default;
+    struct VirtualMachineSettingsPage::HcnLiveSubscription
+    {
+        // Use an opaque, never-reused token. If HCN cannot unregister the
+        // callback, a late notification still cannot reach a destroyed object.
+        struct CallbackTable
+        {
+            std::mutex Lock;
+            std::map<std::uintptr_t, HcnLiveSubscription*> Entries;
+            std::uintptr_t Next = 0;
+        };
+
+        static CallbackTable& Callbacks()
+        {
+            static auto* const Table = new CallbackTable;
+            return *Table;
+        }
+
+        HCN_CALLBACK Handle = nullptr;
+        ::NanaBox::HcnServiceCallbackApi Api;
+        std::uintptr_t Token = 0;
+        std::atomic<ULONGLONG> LatestChange{0};
+        std::atomic<bool> Disconnected{false};
+
+        static void CALLBACK Notify(DWORD Type, void* Context, HRESULT, PCWSTR) noexcept
+        {
+            switch (Type)
+            {
+            case HcnNotificationNetworkCreate:
+            case HcnNotificationNetworkDelete:
+            case HcnNotificationNamespaceCreate:
+            case HcnNotificationNamespaceDelete:
+            case HcnNotificationNetworkEndpointAttached:
+            case HcnNotificationNetworkEndpointDetached:
+            case HcnNotificationServiceDisconnect:
+                break;
+            default:
+                return;
+            }
+            auto& Table = Callbacks();
+            std::lock_guard Guard(Table.Lock);
+            auto Entry = Table.Entries.find(reinterpret_cast<std::uintptr_t>(Context));
+            if (Entry == Table.Entries.end()) return;
+            if (Type == HcnNotificationServiceDisconnect)
+                Entry->second->Disconnected.store(true);
+            Entry->second->Invalidate();
+        }
+
+        void Invalidate() noexcept { LatestChange.store(::GetTickCount64()); }
+
+        void Start(::NanaBox::HcnServiceCallbackApi Exports)
+        {
+            Api = Exports;
+            auto& Table = Callbacks();
+            {
+                std::lock_guard Guard(Table.Lock);
+                if (Table.Next == UINTPTR_MAX) throw winrt::hresult_error(E_UNEXPECTED);
+                Token = ++Table.Next;
+                Table.Entries.emplace(Token, this);
+            }
+            winrt::check_hresult(Api.Register(Notify, reinterpret_cast<void*>(Token), &Handle));
+            if (!Handle) throw winrt::hresult_error(E_UNEXPECTED);
+            Invalidate();
+        }
+
+        ~HcnLiveSubscription()
+        {
+            if (Token)
+            {
+                auto& Table = Callbacks();
+                std::lock_guard Guard(Table.Lock);
+                Table.Entries.erase(Token);
+            }
+            // HCN may wait for the callback here. The registry lock is released.
+            if (Handle) Api.Unregister(Handle);
+        }
+    };
+
+    VirtualMachineSettingsPage::~VirtualMachineSettingsPage()
+    {
+        this->StopHcnLiveRefresh();
+    }
 
 
     void VirtualMachineSettingsPage::SetOperationResult(std::wstring const& Id, winrt::hstring const& Raw)
@@ -1763,6 +1869,15 @@ namespace winrt::NanaBox::implementation
         this->m_NetworkEditor = std::make_shared<::NanaBox::StructuredSettingsEditor>(this->NetworkAdvancedSettingsEditor(), L"NetworkAdvancedSettingsEditor");
         this->m_HcnEditor = std::make_shared<::NanaBox::StructuredSettingsEditor>(this->HcnSettingsEditor(), L"HcnSettingsEditor");
         this->HcnResourceComboBox().PlaceholderText(::GetSettingsString(L"HcnResourcesNotLoaded"));
+        this->Loaded([Weak = this->get_weak()](auto const&, auto const&)
+        {
+            if (auto Page = Weak.get(); Page && Page->m_ActiveNavigation == L"TabHcn")
+                Page->StartHcnLiveRefresh();
+        });
+        this->Unloaded([Weak = this->get_weak()](auto const&, auto const&)
+        {
+            if (auto Page = Weak.get()) Page->StopHcnLiveRefresh();
+        });
         this->HcnGuidedPanel().Spacing(0);
         for (auto const& Child : this->HcnGuidedPanel().Children())
         {
@@ -1828,6 +1943,11 @@ namespace winrt::NanaBox::implementation
                 Page->HcnModifyControls().Visibility(Visible(Expert && (Kind == L"Network" || Kind == L"Endpoint")));
                 Page->HcnGuidedPanel().Visibility(Visible(!Expert));
                 Page->HcnNameTextBox().Visibility(Visible(Expert || Kind == L"Network"));
+                bool GuidedNetwork = Kind == L"Network" && !Expert;
+                bool Nat = Page->HcnNetworkModeComboBox().SelectedIndex() == 1;
+                Page->HcnNetworkCreatePanel().Visibility(Visible(GuidedNetwork));
+                Page->HcnNetworkStaticPanel().Visibility(Visible(Nat));
+                Page->HcnNetworkModeNote().Text(::GetSettingsString(Nat ? L"HcnNetworkNatNote" : L"HcnNetworkIcsNote"));
                 Page->HcnNetworkIdTextBox().Visibility(Visible(Expert));
                 Page->HcnParentNetworkPanel().Visibility(Visible(Kind == L"Endpoint"));
                 Page->HcnNamespacePanel().Visibility(Visible(Kind == L"Namespace"));
@@ -1837,6 +1957,7 @@ namespace winrt::NanaBox::implementation
             }
         };
         this->HcnKindComboBox().SelectionChanged([UpdateHcnForm](winrt::IInspectable const&, winrt::SelectionChangedEventArgs const&) { UpdateHcnForm(); });
+        this->HcnNetworkModeComboBox().SelectionChanged([UpdateHcnForm](winrt::IInspectable const&, winrt::SelectionChangedEventArgs const&) { UpdateHcnForm(); });
         this->HcnEndpointLocationComboBox().SelectionChanged([UpdateHcnForm](winrt::IInspectable const&, winrt::SelectionChangedEventArgs const&) { UpdateHcnForm(); });
         this->HcnExpertCheckBox().Checked([UpdateHcnForm](winrt::IInspectable const&, winrt::RoutedEventArgs const&) { UpdateHcnForm(); });
         this->HcnExpertCheckBox().Unchecked([UpdateHcnForm](winrt::IInspectable const&, winrt::RoutedEventArgs const&) { UpdateHcnForm(); });
@@ -1950,6 +2071,7 @@ namespace winrt::NanaBox::implementation
             if (Entry.Node != Node) continue;
             if (this->m_ActiveNavigationNode == Node) return;
             bool ChangingPage = this->m_ActiveNavigation != Entry.Id;
+            if (ChangingPage && this->m_ActiveNavigation == L"TabHcn") this->StopHcnLiveRefresh();
             this->m_ActiveNavigationNode = Node;
             this->m_ActiveNavigation = Entry.Id;
             this->m_SelectedNavigation = Entry.Id;
@@ -1995,6 +2117,7 @@ namespace winrt::NanaBox::implementation
             this->SelectHostNetworkContext(Entry.Id, ChangingPage);
             this->SectionHeading().Text(winrt::unbox_value<winrt::hstring>(Node.Content()));
             if (ChangingPage) Entry.Section.ChangeView(nullptr, 0.0, nullptr, true);
+            if (ChangingPage && Entry.Id == L"TabHcn" && this->IsLoaded()) this->StartHcnLiveRefresh();
             if (ChangingPage && !this->m_HostManagementRunning &&
                 (Entry.Id == L"TabHostNics" || Entry.Id == L"TabHostSwitches"))
             {
@@ -5015,6 +5138,107 @@ namespace winrt::NanaBox::implementation
     }
 
 
+    void VirtualMachineSettingsPage::StartHcnLiveRefresh()
+    {
+        if (this->m_HcnLiveSubscription || this->m_HostOperations->ReportTestResult) return;
+        auto Status = this->HcnLiveStatus();
+        Status.Visibility(winrt::Visibility::Visible);
+        auto Api = ::NanaBox::HcnServiceCallbackApi::Resolve();
+        if (!Api)
+        {
+            Status.Text(::GetSettingsString(L"HcnLiveUnsupported"));
+            return;
+        }
+        try
+        {
+            auto Subscription = std::make_unique<HcnLiveSubscription>();
+            Subscription->Start(Api);
+            this->m_HcnLiveSubscription = std::move(Subscription);
+            this->m_HcnLiveTimer = winrt::Windows::UI::Xaml::DispatcherTimer();
+            this->m_HcnLiveTimer.Interval(std::chrono::milliseconds(150));
+            this->m_HcnLiveTimer.Tick([Weak = this->get_weak()](auto const&, auto const&)
+            {
+                if (auto Page = Weak.get()) Page->PollHcnLiveRefresh();
+            });
+            this->m_HcnLiveTimer.Start();
+            Status.Text(::GetSettingsString(L"HcnLiveActive"));
+        }
+        catch (...)
+        {
+            this->StopHcnLiveRefresh();
+            Status.Text(::GetSettingsString(L"HcnLiveUnavailable"));
+        }
+    }
+
+    void VirtualMachineSettingsPage::StopHcnLiveRefresh() noexcept
+    {
+        ++this->m_HcnLiveGeneration;
+        this->m_HcnLiveReadRunning = false;
+        if (auto Timer = std::exchange(this->m_HcnLiveTimer, nullptr))
+            try { Timer.Stop(); } catch (...) {}
+        this->m_HcnLiveSubscription.reset();
+    }
+
+    void VirtualMachineSettingsPage::PollHcnLiveRefresh()
+    {
+        auto Subscription = this->m_HcnLiveSubscription.get();
+        if (!Subscription) return;
+        if (Subscription->Disconnected.load())
+        {
+            this->StopHcnLiveRefresh();
+            this->HcnLiveStatus().Text(::GetSettingsString(L"HcnLiveUnavailable"));
+            return;
+        }
+        if (this->m_HcnLiveReadRunning || this->m_HcnCommandPending || this->m_HcnResourceRunning ||
+            this->HcnResourceComboBox().IsDropDownOpen() || this->HcnKindComboBox().IsDropDownOpen())
+            return;
+        auto Latest = Subscription->LatestChange.load();
+        if (!Latest || ::GetTickCount64() - Latest < 300 ||
+            !Subscription->LatestChange.compare_exchange_strong(Latest, 0))
+            return;
+        using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
+        auto Choice = this->HcnKindComboBox().SelectedItem().try_as<Item>();
+        if (!Choice) return;
+        this->m_HcnLiveReadRunning = true;
+        this->ReadHcnLiveInventory(this->get_weak(), this->m_HostOperations,
+            winrt::to_string(winrt::unbox_value<winrt::hstring>(Choice.Tag())),
+            this->m_HcnLiveGeneration, this->m_HcnInventoryRevision);
+    }
+
+    winrt::fire_and_forget VirtualMachineSettingsPage::ReadHcnLiveInventory(
+        winrt::weak_ref<VirtualMachineSettingsPage> Weak,
+        std::shared_ptr<::NanaBox::SettingsHostOperations> Operations,
+        std::string Kind, std::uint64_t Generation, std::uint64_t Revision)
+    {
+        winrt::apartment_context Foreground;
+        using Json = nlohmann::json;
+        Json Items;
+        try
+        {
+            co_await winrt::resume_background();
+            auto Arguments = winrt::to_hstring(Json{{"Kind", Kind}}.dump());
+            auto Result = Json::parse(winrt::to_string(Operations->Manage(L"HcnList", Arguments)));
+            if (Result.value("Success", true)) Items = Result.at("Items");
+        }
+        catch (...) {}
+        try
+        {
+            co_await Foreground;
+            auto Page = Weak.get();
+            if (!Page || Page->m_HcnLiveGeneration != Generation || !Page->m_HcnLiveSubscription) co_return;
+            Page->m_HcnLiveReadRunning = false;
+            if (Page->m_HcnInventoryRevision != Revision || Page->m_HcnCommandPending || Page->m_HcnResourceRunning ||
+                Page->HcnResourceComboBox().IsDropDownOpen() || Page->HcnKindComboBox().IsDropDownOpen())
+            {
+                Page->m_HcnLiveSubscription->Invalidate();
+                co_return;
+            }
+            if (Items.is_array()) Page->UpdateHcnResourcePicker(Items, {}, true);
+            Page->HcnLiveStatus().Text(::GetSettingsString(Items.is_array() ? L"HcnLiveActive" : L"HcnLiveReadFailed"));
+        }
+        catch (...) {}
+    }
+
     void VirtualMachineSettingsPage::HcnResourceSelectionChanged(winrt::IInspectable const&,
         winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
     {
@@ -5030,6 +5254,8 @@ namespace winrt::NanaBox::implementation
     void VirtualMachineSettingsPage::HcnKindChanged(winrt::IInspectable const&,
         winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&)
     {
+        ++this->m_HcnInventoryRevision;
+        if (this->m_HcnLiveSubscription) this->m_HcnLiveSubscription->Invalidate();
         this->HcnResourceSelectionChanged(nullptr, nullptr);
         this->m_HcnLoadBalancerId.clear();
         this->m_HcnLoadBalancerProperties.clear();
@@ -5048,7 +5274,10 @@ namespace winrt::NanaBox::implementation
     winrt::fire_and_forget VirtualMachineSettingsPage::HcnResourceButtonClick(winrt::IInspectable const& Sender, winrt::RoutedEventArgs const&)
     {
         auto Lifetime = this->get_strong();
-        if (this->m_HcnResourceRunning) co_return;
+        if (this->m_HcnResourceRunning || this->m_HcnCommandPending) co_return;
+        this->m_HcnCommandPending = true;
+        ++this->m_HcnInventoryRevision;
+        auto Finish = Mile::ScopeExitTaskHandler([this]() { this->m_HcnCommandPending = false; });
         using Json = nlohmann::json;
         using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
         auto Selected = [](winrt::ComboBox const& Box)
@@ -5161,9 +5390,25 @@ namespace winrt::NanaBox::implementation
                     };
                     if (Kind == "Network" && Action == L"HcnCreate")
                     {
-                        Settings["Type"] = "ICS";
-                        Settings["IsolateSwitch"] = true;
-                        Settings["Flags"] = ::NanaBox::HcnNetworkFlags::EnableDns | ::NanaBox::HcnNetworkFlags::EnableDhcp;
+                        auto Mode = Selected(this->HcnNetworkModeComboBox());
+                        Settings["Type"] = Mode;
+                        if (Mode == "ICS")
+                        {
+                            Settings["IsolateSwitch"] = true;
+                            Settings["Flags"] = ::NanaBox::HcnNetworkFlags::EnableDns | ::NanaBox::HcnNetworkFlags::EnableDhcp;
+                        }
+                        else if (Mode == "NAT")
+                        {
+                            Settings["Ipams"] = ::BuildStaticIpv4Ipam(
+                                this->HcnNetworkSubnetTextBox().Text(), this->HcnNetworkGatewayTextBox().Text());
+                        }
+                        else
+                        {
+                            throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnNetworkTransparentUnavailable.Text"));
+                        }
+                        auto First = this->HcnNetworkMacStartTextBox().Text();
+                        auto Last = this->HcnNetworkMacEndTextBox().Text();
+                        if (!First.empty() || !Last.empty()) Settings["MacPool"] = ::BuildHcnMacPool(First, Last);
                     }
                     else if (Kind == "Endpoint" && Action == L"HcnCreate")
                     {
@@ -5249,6 +5494,71 @@ namespace winrt::NanaBox::implementation
             this->HcnResourceComboBox().IsEnabled(true);
             this->SetOperationResult(L"HcnResultTextBox", Mile::WinRT::ToHResultError().message());
         }
+    }
+
+    void VirtualMachineSettingsPage::UpdateHcnResourcePicker(
+        nlohmann::json const& Items, std::string const& Preferred, bool PreserveSelection)
+    {
+        using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
+        auto Box = this->HcnResourceComboBox();
+        auto Choices = Box.Items();
+        auto Selected = Box.SelectedItem();
+        auto IdOf = [](Item const& Choice) { return winrt::to_string(winrt::unbox_value<winrt::hstring>(Choice.Tag())); };
+        std::map<std::string, Item> Existing;
+        if (PreserveSelection)
+            for (auto const& Choice : Choices)
+            {
+                auto Value = Choice.as<Item>();
+                Existing.emplace(IdOf(Value), Value);
+            }
+        else Choices.Clear();
+
+        Item PreferredItem{nullptr};
+        std::set<std::string> CurrentIds;
+        for (auto const& Entry : Items)
+        {
+            auto Id = Entry.at("Id").get<std::string>();
+            CurrentIds.insert(Id);
+            auto Name = Entry.at("Name").get<std::string>();
+            if (Entry.value("Kind", std::string()) == "Endpoint")
+            {
+                auto Location = Entry.value("EndpointClassification", nlohmann::json::object()).value("Location", std::string("Unknown"));
+                auto Key = Location == "Remote" ? L"HcnEndpointRemoteLabel" : Location == "Local" ? L"HcnEndpointLocalLabel" : L"HcnEndpointUnknownLabel";
+                Name += " — " + winrt::to_string(::GetSettingsString(Key));
+            }
+            auto Content = winrt::to_hstring(Name + " (" + Id + ")");
+            auto Found = Existing.find(Id);
+            if (Found != Existing.end())
+            {
+                auto Item = Found->second;
+                if (winrt::unbox_value<winrt::hstring>(Item.Content()) != Content)
+                    Item.Content(winrt::box_value(Content));
+            }
+            else
+            {
+                Item NewItem;
+                NewItem.Tag(winrt::box_value(winrt::to_hstring(Id)));
+                NewItem.Content(winrt::box_value(Content));
+                winrt::AutomationProperties::SetAutomationId(NewItem, winrt::hstring(
+                    std::wstring(winrt::AutomationProperties::GetAutomationId(Box).c_str()) + L"_" + winrt::to_hstring(Id).c_str()));
+                Choices.Append(NewItem);
+                if (Id == Preferred) PreferredItem = NewItem;
+            }
+        }
+        if (PreserveSelection)
+        {
+            // Reuse every surviving picker item so an inspected selection keeps
+            // its identity and its editor state, even when other items change.
+            for (auto Index = Choices.Size(); Index > 0; --Index)
+                if (!CurrentIds.contains(IdOf(Choices.GetAt(Index - 1).as<Item>())))
+                    Choices.RemoveAt(Index - 1);
+            auto Desired = Selected && CurrentIds.contains(IdOf(Selected.as<Item>())) ? Selected : winrt::IInspectable{nullptr};
+            if (Box.SelectedItem() != Desired) Box.SelectedItem(Desired);
+        }
+        else if (PreferredItem) Box.SelectedItem(PreferredItem);
+        else if (Choices.Size()) Box.SelectedIndex(0);
+
+        Box.PlaceholderText(Choices.Size() ? winrt::hstring() : ::GetSettingsString(L"HcnResourcesEmpty"));
     }
 
     winrt::fire_and_forget VirtualMachineSettingsPage::RunHcnResourceOperation(
@@ -5338,31 +5648,9 @@ namespace winrt::NanaBox::implementation
                 }
                 if (Items.is_array())
                 {
-                    auto Box = this->HcnResourceComboBox();
-                    Box.Items().Clear();
-                    int Selection = -1;
-                    for (auto const& Entry : Items)
-                    {
-                        auto Id = Entry.at("Id").get<std::string>();
-                        winrt::Windows::UI::Xaml::Controls::ComboBoxItem Item;
-                        Item.Tag(winrt::box_value(winrt::to_hstring(Id)));
-                        auto DisplayName = Entry.at("Name").get<std::string>();
-                        if (Entry.value("Kind", std::string()) == "Endpoint")
-                        {
-                            auto Location = Entry.value("EndpointClassification", Json::object()).value("Location", std::string("Unknown"));
-                            auto Key = Location == "Remote" ? L"HcnEndpointRemoteLabel" : Location == "Local" ? L"HcnEndpointLocalLabel" : L"HcnEndpointUnknownLabel";
-                            DisplayName += " — " + winrt::to_string(::GetSettingsString(Key));
-                        }
-                        Item.Content(winrt::box_value(winrt::to_hstring(DisplayName + " (" + Id + ")")));
-                        if (Result.value("Id", std::string()) == Id) Selection = static_cast<int>(Box.Items().Size());
-                        winrt::AutomationProperties::SetAutomationId(Item, winrt::hstring(
-                            std::wstring(winrt::AutomationProperties::GetAutomationId(Box).c_str()) + L"_" + winrt::to_hstring(Id).c_str()));
-                        Box.Items().Append(Item);
-                    }
-                    if (Selection >= 0) Box.SelectedIndex(Selection);
-                    else if (Box.Items().Size()) Box.SelectedIndex(0);
-                    Box.PlaceholderText(Box.Items().Size() ? winrt::hstring()
-                        : ::GetSettingsString(L"HcnResourcesEmpty"));
+                    this->UpdateHcnResourcePicker(Items, Result.value("Id", std::string()), false);
+                    if (Action == L"HcnList" && this->m_HcnLiveSubscription)
+                        this->HcnLiveStatus().Text(::GetSettingsString(L"HcnLiveActive"));
                 }
                 if (Result.contains("EndpointCapability"))
                     this->HcnEndpointCapabilityText().Text(::GetSettingsString(

@@ -1908,6 +1908,7 @@
         <ScrollViewer Grid.Row="1" x:Name="SectionHcn" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <StackPanel Padding="24,12,24,20" Spacing="8" MaxWidth="920" HorizontalAlignment="Stretch">
             <TextBlock x:Name="SettingsLabel224" x:Uid="/VirtualMachineSettingsPage/HcnResourceNote" Text="Manage specialist virtual network resources. System-owned resources can be inspected but cannot be changed here. To create a normal virtual network, open Host networking." TextWrapping="Wrap" Opacity="0.75" />
+            <TextBlock x:Name="HcnLiveStatus" Visibility="Collapsed" TextWrapping="Wrap" Opacity="0.75" AutomationProperties.AutomationId="HcnLiveStatus" />
             <ComboBox x:Name="HcnKindComboBox" x:Uid="/VirtualMachineSettingsPage/HcnKind" Header="Resource type" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="HcnKindChanged" AutomationProperties.AutomationId="HcnKindComboBox">
               <ComboBoxItem x:Name="SettingsLabel225" x:Uid="/VirtualMachineSettingsPage/HcnKindNetwork" Content="Network" Tag="Network" AutomationProperties.AutomationId="HcnKindNetwork" />
               <ComboBoxItem x:Name="SettingsLabel226" x:Uid="/VirtualMachineSettingsPage/HcnKindEndpoint" Content="Endpoint" Tag="Endpoint" AutomationProperties.AutomationId="HcnKindEndpoint" />
@@ -1944,6 +1945,20 @@
               </StackPanel>
             </StackPanel>
             <StackPanel x:Name="HcnGuidedPanel" Spacing="8">
+              <StackPanel x:Name="HcnNetworkCreatePanel" Visibility="Collapsed" Spacing="8">
+                <ComboBox x:Name="HcnNetworkModeComboBox" x:Uid="/VirtualMachineSettingsPage/HcnNetworkMode" Header="Network mode" SelectedIndex="0" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnNetworkModeComboBox">
+                  <ComboBoxItem x:Name="HcnNetworkIcsChoice" x:Uid="/VirtualMachineSettingsPage/HcnNetworkIcs" Content="Shared internet connection (ICS)" Tag="ICS" />
+                  <ComboBoxItem x:Name="HcnNetworkNatChoice" x:Uid="/VirtualMachineSettingsPage/HcnNetworkNat" Content="Network address translation (NAT)" Tag="NAT" />
+                </ComboBox>
+                <TextBlock x:Name="HcnNetworkModeNote" TextWrapping="Wrap" />
+                <StackPanel x:Name="HcnNetworkStaticPanel" Visibility="Collapsed" Spacing="8">
+                  <TextBox x:Name="HcnNetworkSubnetTextBox" x:Uid="/VirtualMachineSettingsPage/HcnNetworkSubnet" Header="IPv4 subnet (CIDR)" PlaceholderText="192.0.2.0/24" AutomationProperties.AutomationId="HcnNetworkSubnetTextBox" />
+                  <TextBox x:Name="HcnNetworkGatewayTextBox" x:Uid="/VirtualMachineSettingsPage/HcnNetworkGateway" Header="Gateway IPv4 address (optional)" PlaceholderText="192.0.2.1" AutomationProperties.AutomationId="HcnNetworkGatewayTextBox" />
+                </StackPanel>
+                <TextBox x:Name="HcnNetworkMacStartTextBox" x:Uid="/VirtualMachineSettingsPage/HcnNetworkMacStart" Header="First MAC address (optional)" AutomationProperties.AutomationId="HcnNetworkMacStartTextBox" />
+                <TextBox x:Name="HcnNetworkMacEndTextBox" x:Uid="/VirtualMachineSettingsPage/HcnNetworkMacEnd" Header="Last MAC address (optional)" AutomationProperties.AutomationId="HcnNetworkMacEndTextBox" />
+                <TextBlock x:Name="HcnNetworkTransparentUnavailable" x:Uid="/VirtualMachineSettingsPage/HcnNetworkTransparentUnavailable" Text="Guided Transparent networking is unavailable pending explicit uplink binding and host-network recovery." TextWrapping="Wrap" Opacity="0.75" />
+              </StackPanel>
               <StackPanel x:Name="HcnParentNetworkPanel" Visibility="Collapsed" Spacing="4">
                 <ComboBox x:Name="HcnParentNetworkComboBox" x:Uid="/VirtualMachineSettingsPage/HcnParentNetwork" Header="Parent virtual network" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnParentNetworkComboBox">
                 </ComboBox>

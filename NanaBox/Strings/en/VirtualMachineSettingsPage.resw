@@ -350,7 +350,22 @@
   <data name="HcnKindNetwork.Content" xml:space="preserve"><value>Network</value></data>
   <data name="HcnKindRoute.Content" xml:space="preserve"><value>SDN route</value></data>
   <data name="HcnList.Content" xml:space="preserve"><value>Refresh</value></data>
+  <data name="HcnLiveActive" xml:space="preserve"><value>Resource list updates automatically.</value></data>
+  <data name="HcnLiveUnsupported" xml:space="preserve"><value>This Windows version does not support automatic HCN refresh. Use Refresh to update the resource list.</value></data>
+  <data name="HcnLiveUnavailable" xml:space="preserve"><value>HCN notifications are unavailable. Use Refresh to update the resource list.</value></data>
+  <data name="HcnLiveReadFailed" xml:space="preserve"><value>Automatic refresh failed. Use Refresh to update the resource list.</value></data>
   <data name="HcnModify.Content" xml:space="preserve"><value>Modify</value></data>
+  <data name="HcnNetworkSubnet.Header" xml:space="preserve"><value>IPv4 subnet (CIDR)</value></data>
+  <data name="HcnNetworkGateway.Header" xml:space="preserve"><value>Gateway IPv4 address (optional)</value></data>
+  <data name="HcnNetworkTransparentUnavailable.Text" xml:space="preserve"><value>Guided Transparent networking is unavailable pending explicit uplink binding and host-network recovery.</value></data>
+  <data name="HcnNetworkMode.Header" xml:space="preserve"><value>Network mode</value></data>
+  <data name="HcnNetworkIcs.Content" xml:space="preserve"><value>Shared internet connection (ICS)</value></data>
+  <data name="HcnNetworkNat.Content" xml:space="preserve"><value>Network address translation (NAT)</value></data>
+  <data name="HcnNetworkMacStart.Header" xml:space="preserve"><value>First MAC address (optional)</value></data>
+  <data name="HcnNetworkMacEnd.Header" xml:space="preserve"><value>Last MAC address (optional)</value></data>
+  <data name="HcnNetworkIcsNote" xml:space="preserve"><value>Windows manages the shared connection, DHCP, and DNS proxy.</value></data>
+  <data name="HcnNetworkNatNote" xml:space="preserve"><value>NAT uses the IPv4 subnet you enter. You can also specify a gateway.</value></data>
+  <data name="HcnNetworkMacRangeInvalid" xml:space="preserve"><value>Enter both ends of an ascending unicast MAC range with the same first octet.</value></data>
   <data name="HcnName.Header" xml:space="preserve"><value>Network name (network creation)</value></data>
   <data name="HcnNetworkId.Header" xml:space="preserve"><value>Parent network ID (endpoint creation)</value></data>
   <data name="HcnResource.Header" xml:space="preserve"><value>Resource</value></data>

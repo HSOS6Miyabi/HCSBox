@@ -1397,6 +1397,33 @@ The Hyper-V VM manager can also configure processor reservation, limit, weight a
 
 ## HCN resources
 
+In **HCN resources**, choose **Network** and enter a name to create a managed
+network. **Shared internet connection (ICS)** keeps the Windows-managed
+connection, DHCP, and DNS proxy. **NAT** uses static IPv4 IPAM. Enter an IPv4
+CIDR with the network address and a prefix length from 1 to 30. An optional
+gateway must be a usable address within that subnet. For a custom MAC pool,
+enter both unicast addresses in ascending order with the same first octet.
+Leave both MAC fields empty for the service default.
+
+The guided form requests HCN schema 2.0 on Windows 10 version 1809, Windows
+Server 2019, or later. The installed HCN service validates the request. Custom
+DNS, additional ranges, and advanced policies use the expert editor. NanaBox
+assigns the resource ID and managed name, requires persistence, and records
+ownership after reading back the created network.
+[Microsoft HCN JSON schema](https://learn.microsoft.com/en-us/windows-server/networking/technologies/hcn/hcn-json-document-schemas),
+[Microsoft HcnCreateNetwork requirements](https://learn.microsoft.com/en-us/virtualization/api/hcn/reference/hcncreatenetwork).
+
+Guided Transparent and external DHCP remain unavailable. A future workflow
+must select a physical adapter by interface GUID from the host inventory and
+revalidate its live identity and name before creation. The binding belongs in
+the network's Policies array: a NetAdapterName policy whose Settings contain
+NetworkAdapterName. The existing external-switch watchdog is scoped to
+New-VMSwitch. Transparent requires confirmed recovery coverage for HCN-created
+switch identity, host IP routes, DNS and protocol bindings, including partial
+failures, before offering the new creation action.
+[Microsoft HCN policy schema](https://learn.microsoft.com/en-us/virtualization/api/hcn/hns_schema#netadapternamenetworkpolicysetting),
+[Microsoft network driver topologies](https://learn.microsoft.com/en-us/virtualization/windowscontainers/container-networking/network-drivers-topologies).
+
 The HCN resources settings tab lists and inspects networks, endpoints, namespaces, load balancers and SDN routes using the installed HCN API. Create and modify resources with native HCN JSON settings; IDs are assigned by NanaBox. The separate network tab provides simplified network creation. For a standalone endpoint, choose the ID of a NanaBox-managed network, then use `{"SchemaVersion":{"Major":2,"Minor":0}}` with any required endpoint properties. A standalone endpoint is not automatically attached to a VM. Create a namespace with `{"Type":"Host"}` or `{"Type":"Guest"}`, then add or remove an endpoint using `{"ResourceType":"Endpoint","RequestType":"Add","Settings":{"EndpointId":"<managed endpoint GUID>"}}`. Network and endpoint policy modifications use `{"ResourceType":"Policy","RequestType":"Add","Settings":{"Policies":[...]}}`. Load balancers and routes use their native creation settings and `HostComputeEndpoints` containing managed endpoint IDs. Inspect existing resources to obtain settings and IDs. SDN route changes require deleting and recreating the route. Resource manager ownership of endpoints, namespaces, load balancers and routes is recorded in the local machine registry; unrelated system resources are read-only. The available HCN APIs and schema versions depend on Windows and the HCN service.
 
 ### Plan 9 guest mounts and advanced options

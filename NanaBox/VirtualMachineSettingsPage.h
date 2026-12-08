@@ -297,6 +297,19 @@ namespace winrt::NanaBox::implementation
         std::string m_HcnModifyId, m_HcnModifyKind, m_HcnModifyProperties;
         bool m_HcnResourceRunning = false;
         std::string m_HcnLoadBalancerId, m_HcnLoadBalancerProperties;
+        struct HcnLiveSubscription;
+        std::unique_ptr<HcnLiveSubscription> m_HcnLiveSubscription;
+        winrt::Windows::UI::Xaml::DispatcherTimer m_HcnLiveTimer{nullptr};
+        std::uint64_t m_HcnLiveGeneration = 0, m_HcnInventoryRevision = 0;
+        bool m_HcnLiveReadRunning = false, m_HcnCommandPending = false;
+        void StartHcnLiveRefresh();
+        void StopHcnLiveRefresh() noexcept;
+        void PollHcnLiveRefresh();
+        static winrt::fire_and_forget ReadHcnLiveInventory(
+            winrt::weak_ref<VirtualMachineSettingsPage> Weak,
+            std::shared_ptr<::NanaBox::SettingsHostOperations> Operations,
+            std::string Kind, std::uint64_t Generation, std::uint64_t Revision);
+        void UpdateHcnResourcePicker(nlohmann::json const& Items, std::string const& Preferred, bool PreserveSelection);
         winrt::fire_and_forget RunHcnResourceOperation(winrt::hstring Action, std::string Arguments);
         std::uint64_t m_VmmsSelectionGeneration = 0, m_VmmsNicGeneration = 0;
         bool m_UpdatingVmmsInventory = false;

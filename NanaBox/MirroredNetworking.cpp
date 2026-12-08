@@ -19,6 +19,7 @@
 #include "HostCompute.h"
 #include "Utils.h"
 #include "HcnGuestNetworkNotificationRelay.h"
+#include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointRequest.h"
 #include "HcsNamespaceApi.h"
 
@@ -651,6 +652,7 @@ struct NanaBox::MirroredNetworking::Impl
     std::atomic<bool> NetworkChanged{true};
     std::atomic<bool> ServiceDisconnected{false};
     HCN_CALLBACK HcnCallbackHandle = nullptr;
+    HcnServiceCallbackApi HcnCallbacks;
     std::unique_ptr<HcnGuestNetworkNotificationRelay> GnsNotifications;
     std::uint64_t GnsNotificationCount=0;
     std::atomic<HRESULT> GnsCallbackStopStatus{S_OK};
@@ -708,14 +710,16 @@ struct NanaBox::MirroredNetworking::Impl
     void SubscribeHcn()
     {
         if (HcnCallbackHandle) return;
-        winrt::check_hresult(::HcnRegisterServiceCallback(HcnNotification, this, &HcnCallbackHandle));
+        HcnCallbacks = HcnServiceCallbackApi::Resolve();
+        if (!HcnCallbacks) return;
+        winrt::check_hresult(HcnCallbacks.Register(HcnNotification, this, &HcnCallbackHandle));
     }
 
     void UnsubscribeHcn() noexcept
     {
         if (HcnCallbackHandle)
         {
-            ::HcnUnregisterServiceCallback(HcnCallbackHandle);
+            HcnCallbacks.Unregister(HcnCallbackHandle);
             HcnCallbackHandle = nullptr;
         }
     }

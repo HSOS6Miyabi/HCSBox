@@ -2227,12 +2227,27 @@ try {
         foreach ($kind in @('Network','Endpoint','Namespace','LoadBalancer','Route')) {
             Select-Choice 'HcnKindComboBox' "HcnKind$kind"
             Invoke-Control 'HcnList'
-            $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnList'}
-            $null = Select-ByName 'HcnResourceComboBox' 'System resource [read-only] ('
+            $inventory = Wait-Result 'HcnResultTextBox' {
+                param($v)
+                $v.Success -and $v.Operation -eq 'HcnList' -and $v.Items[0].Kind -eq $kind
+            }
+            $readOnlyResources = @($inventory.Items | Where-Object {
+                $_.Kind -eq $kind -and $_.Name -eq 'System resource [read-only]' -and $_.Managed -eq $false
+            })
+            if ($readOnlyResources.Count -ne 1) { throw "Expected one read-only fixture resource for $kind." }
+            $readOnlyId = $readOnlyResources[0].Id
+            $null = Select-ByGuidSuffix 'HcnResourceComboBox' $readOnlyId
             Invoke-Control 'HcnInspect'
-            $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and -not $v.Managed}
+            $null = Wait-Result 'HcnResultTextBox' {
+                param($v)
+                $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Kind -eq $kind -and
+                    $v.Managed -eq $false -and $v.Id -eq $readOnlyId
+            }
             Confirm-Change 'HcnDelete'
-            $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -eq $false -and $v.Operation -eq 'HcnDelete'}
+            $null = Wait-Result 'HcnResultTextBox' {
+                param($v)
+                $v.Success -eq $false -and $v.Operation -eq 'HcnDelete' -and $v.Error -like '*Resource is read-only.*'
+            }
             Set-Check 'HcnExpertCheckBox' $true
             Set-Text 'HcnNameTextBox' 'Test resource'
             Set-Text 'HcnNetworkIdTextBox' '85c8668e-36fe-447f-aae0-ba159a0142a7'

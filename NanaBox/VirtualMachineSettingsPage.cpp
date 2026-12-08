@@ -5637,6 +5637,7 @@ namespace winrt::NanaBox::implementation
             return Value;
         };
         auto NicSelectionGeneration = this->m_VmmsNicGeneration;
+        auto VmSelectionGeneration = this->m_VmmsSelectionGeneration;
         try
         {
             auto Action = winrt::unbox_value<winrt::hstring>(
@@ -5848,7 +5849,7 @@ namespace winrt::NanaBox::implementation
                     {
                         if (Action == L"VmmsPhysicalDiskAttach")
                         {
-                            Data["DiskUniqueId"] = Selected(this->VmmsPhysicalDisksComboBox());
+                            Data["PhysicalDiskIdentity"] = Selected(this->VmmsPhysicalDisksComboBox());
                             Data["ControllerType"] = Selected(this->VmmsControllerTypeComboBox());
                             Data["ControllerNumber"] = Number(this->VmmsControllerNumberTextBox(), 0, 3);
                             Data["ControllerLocation"] = Number(this->VmmsControllerLocationTextBox(), 0, 63);
@@ -5992,6 +5993,14 @@ namespace winrt::NanaBox::implementation
                     throw winrt::hresult_invalid_argument(L"Property query must be a JSON object.");
             }
             else if (Action != L"VmmsList" && Action != L"HcsInventory") throw winrt::hresult_invalid_argument();
+            if (Action == L"VmmsPhysicalDiskAttach")
+            {
+                if (this->m_VmmsRunning) co_return;
+                if (VmSelectionGeneration != this->m_VmmsSelectionGeneration ||
+                    Selected(this->VmmsMachinesComboBox()) != Data.at("Id").get<std::string>() ||
+                    Selected(this->VmmsPhysicalDisksComboBox()) != Data.at("PhysicalDiskIdentity").get<std::string>())
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"PhysicalDiskIdentityChanged"));
+            }
             if (Data.contains("ExpectedNicRevision"))
             {
                 if (NicSelectionGeneration != this->m_VmmsNicGeneration || this->m_VmmsNicSnapshot.empty() ||
@@ -6068,7 +6077,7 @@ namespace winrt::NanaBox::implementation
             {
                 this->m_UpdatingVmmsInventory = true;
                 auto FinishInventory = Mile::ScopeExitTaskHandler([&]() { this->m_UpdatingVmmsInventory = false; });
-                auto Fill = [](winrt::ComboBox const& Box, Json const& Items, std::string const& Preferred)
+                auto Fill = [](winrt::ComboBox const& Box, Json const& Items, std::string const& Preferred, bool SelectFirst = true)
                 {
                     Box.Items().Clear();
                     int Selection = -1;
@@ -6086,7 +6095,7 @@ namespace winrt::NanaBox::implementation
                         Box.Items().Append(Value);
                     }
                     if (Selection >= 0) Box.SelectedIndex(Selection);
-                    else if (Box.Items().Size()) Box.SelectedIndex(0);
+                    else if (SelectFirst && Box.Items().Size()) Box.SelectedIndex(0);
                 };
                 std::string Preferred;
                 if (Result.contains("SelectedId") && Result.at("SelectedId").is_string())
@@ -6167,7 +6176,7 @@ namespace winrt::NanaBox::implementation
                     for (auto& Source : Sources)
                         if (Source.at("Id") == "auto") Source["Name"] = winrt::to_string(::GetSettingsString(L"VmmsGpuAutomatic"));
                     Fill(this->VmmsGpuSourceComboBox(), Sources, "auto");
-                    Fill(this->VmmsPhysicalDisksComboBox(), Details.value("PhysicalDisks", Json::array()), "");
+                    Fill(this->VmmsPhysicalDisksComboBox(), Details.value("PhysicalDisks", Json::array()), "", false);
                     Fill(this->VmmsAssignableDevicesComboBox(), Details.value("AssignableDevices", Json::array()), "");
                 }
             }

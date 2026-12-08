@@ -11,6 +11,9 @@ protected-copy and managed-mount deployment modes. Static candidate closure is
 explicitly separate from loader/ABI compatibility and executed GPU proof.
 The injected-observer C++ fixture is included in GuestTool CI; native guest
 inspection and the rebuilt Linux packages still require validation.
+Its local native run passed 40 checks, including transitive missing edges,
+record/request bounds, cycles, incompatible candidates and null observations.
+These synthetic observations do not qualify actual mount trust or GPU execution.
 
 The separate typed Intel D3D12 probe records selected adapter properties and
 null-output capability preflight before actual device creation. Its workflow

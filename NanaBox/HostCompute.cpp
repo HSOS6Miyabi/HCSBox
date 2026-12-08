@@ -1861,6 +1861,135 @@ LR"PS(                catch { throw ('Renaming the host interface failed: ' + $f
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 )PS";
 
+    constexpr wchar_t VmmsPhysicalDiskIdentityScript[] = LR"PS(
+function Initialize-VmmsPhysicalDiskIdentity {
+    if ('NanaBoxVmmsPhysicalDisk' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class NanaBoxVmmsPhysicalDisk
+{
+    // winioctl.h. Match the whole-disk checks and stable identity encoding in PhysicalDiskPreflight.h.
+    const uint IOCTL_STORAGE_GET_DEVICE_NUMBER_EX = (0x2du << 16) | (0x421u << 2);
+    const uint IOCTL_DISK_GET_DISK_ATTRIBUTES = (7u << 16) | (0x3cu << 2);
+    const uint STORAGE_DEVICE_FLAGS_PAGE_83_DEVICEGUID = 4;
+    const uint FILE_DEVICE_DISK = 7;
+    const ulong DISK_ATTRIBUTE_OFFLINE = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct StorageDeviceNumber
+    {
+        public uint Version, Size, Flags, DeviceType, DeviceNumber;
+        public Guid DeviceGuid;
+        public uint PartitionNumber;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct DiskAttributes
+    {
+        public uint Version, Reserved;
+        public ulong Attributes;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFile(string path, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    static extern bool QueryNumber(SafeFileHandle disk, uint code, IntPtr input, uint inputSize,
+        out StorageDeviceNumber output, uint outputSize, out uint returned, IntPtr overlapped);
+
+    [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    static extern bool QueryAttributes(SafeFileHandle disk, uint code, IntPtr input, uint inputSize,
+        out DiskAttributes output, uint outputSize, out uint returned, IntPtr overlapped);
+
+    public static SafeFileHandle Open(uint number)
+    {
+        const uint FILE_READ_ATTRIBUTES = 0x80, FILE_SHARE_READ_WRITE = 3, OPEN_EXISTING = 3;
+        var path = @"\\.\PhysicalDrive" + number.ToString(CultureInfo.InvariantCulture);
+        var disk = CreateFile(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ_WRITE, IntPtr.Zero,
+            OPEN_EXISTING, 0, IntPtr.Zero);
+        if (disk.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return disk;
+    }
+
+    static StorageDeviceNumber ReadNumber(SafeFileHandle disk, uint number)
+    {
+        var size = (uint)Marshal.SizeOf(typeof(StorageDeviceNumber));
+        StorageDeviceNumber value;
+        uint returned;
+        if (!QueryNumber(disk, IOCTL_STORAGE_GET_DEVICE_NUMBER_EX, IntPtr.Zero, 0,
+            out value, size, out returned, IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (returned != size || value.Version != size || value.Size != size ||
+            value.DeviceType != FILE_DEVICE_DISK || value.DeviceNumber != number ||
+            (value.PartitionNumber != 0 && value.PartitionNumber != UInt32.MaxValue) ||
+            (value.Flags & ~STORAGE_DEVICE_FLAGS_PAGE_83_DEVICEGUID) != 0 || value.DeviceGuid == Guid.Empty)
+            throw new InvalidOperationException("The whole disk has no verified hardware identity.");
+        return value;
+    }
+
+    static StorageDeviceNumber Observe(SafeFileHandle disk, uint number)
+    {
+        var before = ReadNumber(disk, number);
+        var size = (uint)Marshal.SizeOf(typeof(DiskAttributes));
+        DiskAttributes value;
+        uint returned;
+        if (!QueryAttributes(disk, IOCTL_DISK_GET_DISK_ATTRIBUTES, IntPtr.Zero, 0,
+            out value, size, out returned, IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (returned != size || value.Version != size || (value.Attributes & DISK_ATTRIBUTE_OFFLINE) == 0)
+            throw new InvalidOperationException("Prepare the whole physical disk offline before attachment.");
+        var after = ReadNumber(disk, number);
+        if (before.DeviceGuid != after.DeviceGuid || before.Flags != after.Flags)
+            throw new InvalidOperationException("The disk identity changed. Inspect and select the intended disk again.");
+        return after;
+    }
+
+    static string Identity(StorageDeviceNumber value)
+    {
+        return "StorageDeviceGuid:v1:" +
+            BitConverter.ToString(value.DeviceGuid.ToByteArray()).Replace("-", "").ToLowerInvariant();
+    }
+
+    public static string Capture(uint number)
+    {
+        using (var disk = Open(number)) return Identity(Observe(disk, number));
+    }
+
+    public static void Revalidate(SafeFileHandle held, uint number, string expected)
+    {
+        using (var routed = Open(number))
+        {
+            var original = Observe(held, number);
+            var current = Observe(routed, number);
+            if (original.Flags != current.Flags || Identity(original) != expected || Identity(current) != expected)
+                throw new InvalidOperationException("The disk identity changed. Inspect and select the intended disk again.");
+        }
+    }
+}
+'@
+}
+
+function Get-KnownVmmsPhysicalDisks {
+    $disks = @(Get-Disk -ErrorAction Stop | Where-Object { $_.IsOffline -and !$_.IsBoot -and !$_.IsSystem })
+    if (!$disks.Count) { return }
+    Initialize-VmmsPhysicalDiskIdentity
+    foreach ($disk in $disks) {
+        try { $identity = [NanaBoxVmmsPhysicalDisk]::Capture([uint32]$disk.Number) }
+        catch { continue }
+        [pscustomobject]@{
+            Id=$identity; Name=([string]$disk.FriendlyName+' · Disk '+$disk.Number+' · '+$disk.Size+' bytes')
+            Number=$disk.Number; Size=$disk.Size; SerialNumber=[string]$disk.SerialNumber
+        }
+    }
+}
+)PS";
+
     constexpr wchar_t VmmsManagementScript[] = LR"PS(
 function Get-SelectedVM($id) {
     $items = @(Get-VM -Id ([guid]$id))
@@ -2137,11 +2266,8 @@ function Set-VerifiedNicState($vm, $group, $requested, $writeParameters) {
     }
     $physicalDisks = @(); $assignableDevices = @(); $passthroughErrors = @()
     try {
-        $physicalDisks = @(Get-Disk -ErrorAction Stop | Where-Object {
-            $_.IsOffline -and !$_.IsBoot -and !$_.IsSystem -and $_.UniqueId
-        } | ForEach-Object {
-            [pscustomobject]@{Id=[string]$_.UniqueId;Name=([string]$_.FriendlyName+' · Disk '+$_.Number+' · '+$_.Size+' bytes');Number=$_.Number;Size=$_.Size;SerialNumber=[string]$_.SerialNumber}
-        })
+        $physicalDisks = @(Get-KnownVmmsPhysicalDisks | Group-Object Id | Where-Object Count -eq 1 |
+            ForEach-Object { $_.Group[0] })
     } catch { $passthroughErrors += $_.Exception.Message }
     if (Get-Command Get-VMHostAssignableDevice -ErrorAction SilentlyContinue) {
         try {
@@ -2437,18 +2563,25 @@ try {
             'VmmsPhysicalDiskAttach' {
                 if ($vm.State -ne 'Off') { throw 'Shut down the VM before attaching a physical disk.' }
                 RequireSlot $vm $a.ControllerType ([int]$a.ControllerNumber) ([int]$a.ControllerLocation)
-                $uniqueId = [string]$a.DiskUniqueId
-                if (!$uniqueId -or $uniqueId.Length -gt 4096) { throw 'Select a physical disk from the inspected inventory.' }
-                $disks = @(Get-Disk -ErrorAction Stop | Where-Object { [string]$_.UniqueId -ceq $uniqueId })
-                if ($disks.Count -ne 1) { throw 'The selected physical disk is missing or ambiguous. Inspect again.' }
-                $disk = $disks[0]
-                if (!$disk.IsOffline -or $disk.IsBoot -or $disk.IsSystem) { throw 'Only an already offline non-system, non-boot disk can be passed through.' }
-                if (@(Get-VM | Get-VMHardDiskDrive | Where-Object { [string]::IsNullOrEmpty($_.Path) -and $_.DiskNumber -eq $disk.Number }).Count) {
-                    throw 'This physical disk is already assigned to a VM.'
+                $identity = [string]$a.PhysicalDiskIdentity
+                if ($identity -cnotmatch '\AStorageDeviceGuid:v1:[0-9a-f]{32}\z') {
+                    throw 'Inspect the VM and confirm the stable identity of an offline physical disk.'
                 }
-                # Never change host disk online state, partitioning, formatting,
-                # drive letters or mount points as a side effect of attachment.
-                Add-VMHardDiskDrive -VM $vm -ControllerType $a.ControllerType -ControllerNumber ([int]$a.ControllerNumber) -ControllerLocation ([int]$a.ControllerLocation) -DiskNumber $disk.Number -Confirm:$false | Out-Null
+                $candidates = @(Get-KnownVmmsPhysicalDisks | Where-Object Id -CEQ $identity)
+                if ($candidates.Count -ne 1) { throw 'The confirmed offline disk is missing or ambiguous. Inspect again.' }
+                $number = [uint32]$candidates[0].Number
+                $held = [NanaBoxVmmsPhysicalDisk]::Open($number)
+                try {
+                    if (@(Get-VM | Get-VMHardDiskDrive | Where-Object { [string]::IsNullOrEmpty($_.Path) -and $_.DiskNumber -eq $number }).Count) {
+                        throw 'This physical disk is already assigned to a VM.'
+                    }
+                    $current = Get-Disk -Number $number -ErrorAction Stop
+                    if (!$current.IsOffline -or $current.IsBoot -or $current.IsSystem) {
+                        throw 'Only an already offline non-system, non-boot disk can be passed through.'
+                    }
+                    [NanaBoxVmmsPhysicalDisk]::Revalidate($held, $number, $identity)
+                    Add-VMHardDiskDrive -VM $vm -ControllerType $a.ControllerType -ControllerNumber ([int]$a.ControllerNumber) -ControllerLocation ([int]$a.ControllerLocation) -DiskNumber $number -Confirm:$false | Out-Null
+                } finally { $held.Dispose() }
             }
 )PS"
         LR"PS(            'VmmsDdaAttach' {
@@ -3806,6 +3939,7 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
     bool HostNetwork = std::wstring_view(Action.c_str()).starts_with(L"HostNic") || Action == L"HostSwitchRename" || Action == L"SwitchDelete" || Action == L"HostSwitchUplinks";
     if (!Vmms && !hostNat) Script += NetworkSelectionScript;
     if(Vmms)Script+=CheckpointVmmsReferenceFunctions;
+    if (Vmms) Script += VmmsPhysicalDiskIdentityScript;
     Script += hostNat ? HostNatDhcp::ManagementScript : Vmms ? VmmsManagementScript : HostNetwork ? HostNetworkScript : ManagementScript;
     return winrt::to_hstring(nlohmann::json::parse(RunHostScript(Script, Vmms ? 30u * 60u * 1000u :
         (Action == L"SwitchCreate" || Action == L"HostSwitchUplinks" || Action == L"DisconnectedNetworkCreate") ? 180000u : 60000u)).dump());

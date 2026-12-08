@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include "GpuLinuxElfMetadata.h"
 #include "GuestLinuxGpuMountedTrust.h"
+#include "GuestLinuxGpuDependencyGraph.h"
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <fcntl.h>
@@ -115,6 +116,15 @@ namespace NanaBox::GuestLinux::GpuLibraries
             }
         for(auto path:{"/usr/lib/wsl/lib/nvidia-smi","/usr/bin/nvidia-smi","/usr/bin/vulkaninfo","/usr/bin/clinfo","/usr/bin/glxinfo","/usr/bin/rocminfo"})
         {auto observation=Observe(path,true);if(observation.value("Exposed",false))result["Tools"].push_back(std::move(observation));}
+        struct stat dxg{};
+        bool dxgPresent=::lstat("/dev/dxg",&dxg)==0;
+        int dxgError=dxgPresent?0:errno;
+        result["KernelInterfaceObservation"]={{"Path","/dev/dxg"},{"Present",dxgPresent},
+            {"CharacterDevice",dxgPresent && S_ISCHR(dxg.st_mode)},
+            {"SymbolicLink",dxgPresent && S_ISLNK(dxg.st_mode)},{"ErrorNumber",dxgError},
+            {"Opened",false},{"WorkloadProof",false}};
+        result["LinuxDependencies"]=DiagnoseLiveDependencies(result["Libraries"],
+            [](std::string const& path){return Observe(path.c_str(),false);});
         result["LibraryCandidatesFound"]=result["Libraries"].size();result["ToolCandidatesFound"]=result["Tools"].size();
         return result;
     }

@@ -8,6 +8,8 @@ on:
       - 'GuestTool/GuestLinuxPlatform.h'
       - 'GuestTool/GuestLinuxDevices.h'
       - 'GuestTool/GuestLinuxGpuLibraries.h'
+      - 'GuestTool/GuestLinuxGpuDependencyGraph.h'
+      - 'GuestTool/GuestLinuxGpuMountedTrust.h'
       - 'GuestTool/GuestLinuxGpuDependencies.h'
       - 'GuestTool/GpuLinuxElfMetadata.h'
       - 'GuestTool/GuestLinuxCapabilities.h'

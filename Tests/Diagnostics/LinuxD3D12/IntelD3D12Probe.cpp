@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <unistd.h>
+#include <vector>
 
 static_assert(sizeof(void*) == 8 && sizeof(GUID) == 16);
 static_assert(sizeof(D3D12_COMMAND_QUEUE_DESC) == 16);
@@ -31,6 +32,26 @@ static void result(char const* name, HRESULT hr) {
 template<class T> static void release_interface(T*& object) {
     if (!object) return;
     stage("release.before"); object->Release(); object = nullptr; stage("release.after");
+}
+static void adapter_property(IDXCoreAdapter* adapter, DXCoreAdapterProperty property, char const* name) {
+    stage("adapter.diagnostic-property.before");
+    if (!adapter->IsPropertySupported(property)) {
+        std::printf("{\"AdapterProperty\":\"%s\",\"Supported\":false}\n", name);
+        std::fflush(stdout); return;
+    }
+    size_t size = 0;
+    auto hr = adapter->GetPropertySize(property, &size);
+    result(name, hr);
+    if (FAILED(hr) || !size || size > 4096) { stage("adapter.diagnostic-property.size-unavailable"); return; }
+    std::vector<unsigned char> bytes(size);
+    hr = adapter->GetProperty(property, bytes.size(), bytes.data());
+    result(name, hr);
+    if (FAILED(hr)) return;
+    // Hex preserves exact UTF-8 and binary property bytes without unescaped JSON.
+    std::printf("{\"AdapterProperty\":\"%s\",\"Bytes\":%zu,\"Hex\":\"", name, bytes.size());
+    for (auto byte : bytes) std::printf("%02x", static_cast<unsigned>(byte));
+    std::printf("\"}\n"); std::fflush(stdout);
+    stage("adapter.diagnostic-property.after");
 }
 int main(int argc, char** argv) {
     if (argc != 3 || (std::strcmp(argv[2], "device") && std::strcmp(argv[2], "copy"))) { stage("error.mode-device-or-copy-required"); return 2; }
@@ -85,6 +106,10 @@ int main(int argc, char** argv) {
     }
     release_interface(factory);
     if (!selected) { stage("error.no-intel-hardware"); return 1; }
+    adapter_property(selected, DXCoreAdapterProperty::DriverVersion, "DriverVersion");
+    adapter_property(selected, DXCoreAdapterProperty::DriverDescription, "DriverDescription");
+    adapter_property(selected, DXCoreAdapterProperty::KmdModelVersion, "KmdModelVersion");
+    adapter_property(selected, DXCoreAdapterProperty::InstanceLuid, "InstanceLuid");
     stage("load.d3d12");
     void* d3d12 = dlopen("/usr/lib/wsl/lib/libd3d12.so", RTLD_NOW|RTLD_LOCAL);
     stage("load.d3d12.after");
@@ -92,6 +117,9 @@ int main(int argc, char** argv) {
     using CreateDeviceFunction = HRESULT (STDAPICALLTYPE *)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
     auto createDevice = reinterpret_cast<CreateDeviceFunction>(dlsym(d3d12, "D3D12CreateDevice"));
     if (!createDevice) { release_interface(selected); stage("error.symbol.d3d12"); return 1; }
+    stage("device.preflight.before");
+    hr = createDevice(selected, level, IID_ID3D12Device, nullptr);
+    result("device.preflight.after", hr);
     stage(level == D3D_FEATURE_LEVEL_11_0 ? "device.actual.11_0.before" : "device.actual.1_0_CORE.before");
     ID3D12Device* device = nullptr;
     hr = createDevice(selected, level, IID_ID3D12Device, reinterpret_cast<void**>(&device));

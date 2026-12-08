@@ -3,6 +3,21 @@
 Updated 2026-12-08. This is a handoff ledger, not a declaration that every
 HCS/HCN capability or production workload has passed acceptance.
 
+## Current GPU diagnostic integration (2026-12-08)
+
+Linux live library inspection now reports a bounded static transitive ELF
+dependency graph and a non-opening observation of `/dev/dxg`. It preserves
+protected-copy and managed-mount deployment modes. Static candidate closure is
+explicitly separate from loader/ABI compatibility and executed GPU proof.
+The injected-observer C++ fixture is included in GuestTool CI; native guest
+inspection and the rebuilt Linux packages still require validation.
+
+The separate typed Intel D3D12 probe records selected adapter properties and
+null-output capability preflight before actual device creation. Its workflow
+compiles on diagnostic changes without running GPU operations. These added
+observations have not been collected on hardware. Intel device creation and
+WSL teardown remain unresolved; NVIDIA's earlier result does not prove Intel.
+
 ## Build and integration baseline
 
 The local Native200 coherent-package build completed successfully (exit 0,

@@ -1455,3 +1455,20 @@ validation: a Windows 10 HCS test rejected adapter modification while the system
 was paused. The failed reconnect left the port detached and the guest running.
 Successful startup configuration does not establish support for live policy
 changes or live reconnect on other hosts.
+
+## Linux live GPU library diagnostics
+
+The guest GPU library inspection report includes `LinuxDependencies`, a bounded
+static walk of ELF `DT_NEEDED` entries from observed GPU libraries. It records
+each requesting file, matching trusted candidate and missing dependency. Search
+uses fixed system library directories, including `/usr/lib/wsl/lib`; it does not
+follow environment variables, RPATH or absolute dependency names. The walk is
+limited to 128 files and 512 dependency requests. Reaching either limit prevents
+the report from claiming a complete candidate closure.
+
+`StaticCandidateClosureVerified` describes candidate availability only. Loader
+resolution, ABI compatibility and GPU execution remain unverified. Inspection
+does not load these libraries, open `/dev/dxg`, or execute a GPU workload. The
+separate `KernelInterfaceObservation` reports the device node's presence and
+type. Existing protected copied-library and managed read-only mount trust rules
+remain applicable; this diagnostic does not require switching deployment modes.

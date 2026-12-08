@@ -76,6 +76,12 @@ namespace NanaBox
                 auto const& pending=Catalog.at("PendingOperation");
                 std::wstring report=Text(L"Pending operation: ",L"未完成操作：")+std::wstring(winrt::to_hstring(pending.at("Id").get<std::string>()).c_str());
                 report+=Text(L"\nLast journal phase: ",L"\n日志最后阶段：")+std::wstring(winrt::to_hstring(recovery.value("LastPhase",std::string())).c_str());
+                if(recovery.value("StoppedJournalReconcileAvailable",false))
+                {
+                    report+=Text(L"\nGuest thaw and catalog publication were confirmed. Once the runtime has exited, select Reconcile production journal to finish metadata recovery.",
+                        L"\n已确认客体解冻和目录发布。运行时退出后，选择“协调生产检查点日志”完成元数据恢复。");
+                    RecoveryDetails.Text(report);return;
+                }
                 if(recovery.value("PendingProductionSave",false))
                 {
                     report+=Text(L"\nThe accepted native save needs reconciliation in its original host process. Select Inspect pending production save, then Continue original guest execution. Pending or unknown native results keep the guest fenced. Recovery resumes the original execution and confirms guest thaw; it does not create a new checkpoint. Keep this process open. If its original token is lost, automatic recovery is refused.",
@@ -148,11 +154,15 @@ namespace NanaBox
                 if(hasPendingSave&&!pendingSave&&action!="Refresh")Dialog.IsPrimaryButtonEnabled(false);
                 RunButton.IsEnabled(Dialog.IsPrimaryButtonEnabled());
                 auto label=action=="InspectPendingProductionSave"?Text(L"Inspect pending production save",L"检查待完成生产保存"):
-                    action=="ReconcilePendingProductionSave"?Text(L"Continue original guest execution",L"继续原客体执行"):inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
+                    action=="ReconcilePendingProductionSave"?
+                        ((!recovery.is_null()&&recovery.value("StoppedJournalReconcileAvailable",false))?Text(L"Reconcile production journal",L"协调生产检查点日志"):
+                            Text(L"Continue original guest execution",L"继续原客体执行")):inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
                     action=="Delete"?Text(L"Delete selected checkpoint",L"删除所选检查点"):action=="DeleteSubtree"?Text(L"Delete selected subtree",L"删除所选子树"):
                     action=="DeleteCurrentLeaf"?Text(L"Delete current leaf and consolidate",L"删除当前叶并整理"):action=="Recover"?Text(L"Recover operation",L"恢复未完成操作"):Text(L"Refresh",L"刷新");
                 RunButton.Content(winrt::box_value(label));ShowRecovery();
-                Description.Text(pendingSave?Text(L"Use the original host process to inspect or reconcile the accepted native save. Continue only the exact original execution and confirm guest thaw. A pending or unknown result keeps the recovery fence. No new checkpoint is created.",L"使用原宿主进程检查或协调已接受的原生保存。仅继续精确的原执行并确认客体解冻。结果待完成或未知时保持恢复隔离，不创建新检查点。"):inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
+                Description.Text(pendingSave&&!recovery.is_null()&&recovery.value("StoppedJournalReconcileAvailable",false)?
+                    Text(L"Finish the recorded production journal after the runtime exits. This action does not start the VM.",
+                        L"运行时退出后完成已记录的生产检查点日志。此操作不会启动虚拟机。"):pendingSave?Text(L"Use the original host process to inspect or reconcile the accepted native save. Continue only the exact original execution and confirm guest thaw. A pending or unknown result keeps the recovery fence. No new checkpoint is created.",L"使用原宿主进程检查或协调已接受的原生保存。仅继续精确的原执行并确认客体解冻。结果待完成或未知时保持恢复隔离，不创建新检查点。"):inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
                     action=="Restore"?Text(L"Shut down the VM first. Restoring replaces its current disk and saved execution state. The VM remains stopped until you start it.",L"请先关闭虚拟机。还原会替换其当前磁盘和保存的执行状态，之后虚拟机保持关闭，直到你主动启动。"):
                     action=="Delete"?Text(L"Shut down the VM first. Remove only the selected restore point and preserve its descendants. Current contents are preserved. Cold disks are copied into independent files; RAM checkpoints retain their exact original bindings. Extra space is required, and original files are retained.",L"请先关闭虚拟机。仅删除所选还原点，其后代和当前内容均保留。冷磁盘复制到独立文件，含内存的检查点保留原有精确绑定。需要额外空间，原文件保留。"):
                     action=="DeleteSubtree"?Text(L"Shut down the VM first. Remove the selected restore point and ALL descendant restore points. The active VM's current contents remain intact even when its logical parent is removed. This requires extra copy space and does not immediately reclaim original files.",L"请先关闭虚拟机。删除所选还原点及其全部后代还原点。即使当前逻辑父节点被移除，虚拟机当前内容仍保留。操作需要额外复制空间，不会立即回收原文件。"):
@@ -389,7 +399,9 @@ namespace NanaBox
                 if(!state->Closed)
                 {
                     state->Fill(std::move(catalog));
-                    state->Result.Text((action=="InspectPendingProductionSave"||(result.contains("RecoveryContextAvailable")&&!result.value("RecoveryContextAvailable",true)))?state->Text(L"Native save inspection (original execution remains fenced):\n",L"原生保存检查（原执行继续保持隔离）：\n")+std::wstring(winrt::to_hstring(result.dump(2)).c_str()):result.contains("FenceRequired")?state->Text(result.value("FenceRequired",true)?L"Original execution or guest thaw remains unconfirmed. Keep the process open and inspect again.":L"Original guest execution continued and thaw was confirmed. Recovery created no new checkpoint.",result.value("FenceRequired",true)?L"原执行或客体解冻仍未确认。请保持进程运行并再次检查。":L"原客体执行已继续并确认解冻，恢复未创建新检查点。"):
+                    state->Result.Text(result.value("StoppedJournalReconciled",false)?
+                        state->Text(L"Production journal reconciled. The VM remains stopped.",L"已协调生产检查点日志，虚拟机仍处于停止状态。"):
+                        (action=="InspectPendingProductionSave"||(result.contains("RecoveryContextAvailable")&&!result.value("RecoveryContextAvailable",true)))?state->Text(L"Native save inspection (original execution remains fenced):\n",L"原生保存检查（原执行继续保持隔离）：\n")+std::wstring(winrt::to_hstring(result.dump(2)).c_str()):result.contains("FenceRequired")?state->Text(result.value("FenceRequired",true)?L"Original execution or guest thaw remains unconfirmed. Keep the process open and inspect again.":L"Original guest execution continued and thaw was confirmed. Recovery created no new checkpoint.",result.value("FenceRequired",true)?L"原执行或客体解冻仍未确认。请保持进程运行并再次检查。":L"原客体执行已继续并确认解冻，恢复未创建新检查点。"):
                         result.contains("Requirements")?state->Text(L"Saved processor requirements (this is not a host compatibility test):\n",L"保存的处理器要求（此项不是宿主兼容性测试）：\n")+std::wstring(winrt::to_hstring(result.at("Requirements").dump(2)).c_str()):
                         result.value("ArtifactMaintenancePending",false)?state->Text(L"The checkpoint operation completed. Storage retirement remains pending verification; review checkpoint storage maintenance.",L"检查点操作已完成。存储退役仍待验证，请审查检查点存储维护。"):
                         result.value("FellBackToStandard",false)?state->Text(L"Created using Standard fallback; RAM was captured.",L"已回退为标准检查点，并保存了内存。"):

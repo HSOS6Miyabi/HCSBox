@@ -2,6 +2,7 @@
 #pragma once
 #include <Mile.Json.h>
 #include "NativeCheckpointRecoveryPolicy.h"
+#include "NativeProductionHostRecovery.h"
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -54,8 +55,10 @@ namespace NanaBox
             result["CanAttemptStoppedRecovery"]=false;
             result["PendingProductionSave"]=true;
             result["SourceRuntimeEpoch"]=text(payload,"SourceRuntimeEpoch",38);
-            result["Status"]="OriginalProcessRecoveryRequired";
-            result["Reason"]="OriginalGuestThawCapabilityRequired";
+            bool thawRecorded=HasNativeProductionThawReceipt(operation);
+            result["StoppedJournalReconcileAvailable"]=thawRecorded;
+            result["Status"]=thawRecorded?"ThawRecordedJournalPending":"OriginalProcessRecoveryRequired";
+            result["Reason"]=thawRecorded?"CommittedCatalogAndGuestThawRecorded":"OriginalGuestThawCapabilityRequired";
             return result;
         }
         if(!online)

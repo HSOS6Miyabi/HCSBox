@@ -12,10 +12,23 @@ $nugetRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $
 $jsonInclude = Join-Path $nugetRoot (Join-Path 'mile.json' (Join-Path $jsonVersionNode.InnerText 'Source\Native'))
 $runtimeInclude = Join-Path $repository 'NanaBox'
 $source = Join-Path $PSScriptRoot 'NativeCheckpointRecoveryView.Tests.cpp'
+$managerViewPath = Join-Path $runtimeInclude 'NativeCheckpointManagerView.h'
+$managerView = Get-Content -LiteralPath $managerViewPath -Raw
+foreach ($contract in @(
+        'action=="ReconcilePendingProductionSave"?',
+        'recovery.value("StoppedJournalReconcileAvailable",false)',
+        'L"Reconcile production journal"',
+        'L"Continue original guest execution"',
+        'Json request={{"Version",1},{"Action",action}',
+        'if(action=="InspectPendingProductionSave"||action=="ReconcilePendingProductionSave")')) {
+    if (-not $managerView.Contains($contract)) { throw "Checkpoint UI recovery action contract is missing: $contract" }
+}
 foreach ($input in @((Join-Path $jsonInclude 'Mile.Json.h'), $source,
         (Join-Path $runtimeInclude 'NativeCheckpointListing.h'),
         (Join-Path $runtimeInclude 'NativeCheckpointRecoveryView.h'),
-        (Join-Path $runtimeInclude 'CheckpointTree.h'), (Join-Path $runtimeInclude 'CheckpointPolicy.h'))) {
+        (Join-Path $runtimeInclude 'NativeProductionHostRecovery.h'),
+        (Join-Path $runtimeInclude 'CheckpointTree.h'), (Join-Path $runtimeInclude 'CheckpointPolicy.h'),
+        $managerViewPath)) {
     if (-not (Test-Path -LiteralPath $input -PathType Leaf)) { throw "Required checkpoint recovery view test input not found: $input" }
 }
 $exe = Join-Path $OutputDirectory 'NativeCheckpointRecoveryView.Tests.exe'

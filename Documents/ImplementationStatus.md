@@ -9,8 +9,11 @@ Linux live library inspection now reports a bounded static transitive ELF
 dependency graph and a non-opening observation of `/dev/dxg`. It preserves
 protected-copy and managed-mount deployment modes. Static candidate closure is
 explicitly separate from loader/ABI compatibility and executed GPU proof.
-The injected-observer C++ fixture is included in GuestTool CI; native guest
-inspection and the rebuilt Linux packages still require validation.
+The injected-observer C++ fixture is included in GuestTool CI. Both portable
+Linux package architectures and the separate Intel diagnostic compiled from
+`bd2fb837`; downloaded manifests and checksums matched. GuestTool CI on Windows
+and Ubuntu passed after the fixture trailer correction in `4c7b59df`.
+Native guest inspection and GPU execution remain separate validation work.
 Its local native run passed 40 checks, including transitive missing edges,
 record/request bounds, cycles, incompatible candidates and null observations.
 These synthetic observations do not qualify actual mount trust or GPU execution.
@@ -20,6 +23,41 @@ null-output capability preflight before actual device creation. Its workflow
 compiles on diagnostic changes without running GPU operations. These added
 observations have not been collected on hardware. Intel device creation and
 WSL teardown remain unresolved; NVIDIA's earlier result does not prove Intel.
+
+## Production journal recovery after confirmed thaw (2026-12-08)
+
+The original checkpoint owner can now persist a receipt after native save,
+continuation startup, authenticated guest thaw and catalog publication have
+all been confirmed. The receipt binds the operation, exact configuration and
+distinct continuation epoch without storing guest thaw credentials. If the
+host then exits before journal retirement, explicit reconciliation can finish
+metadata bookkeeping once scoped HCS absence and VM ownership are confirmed.
+It does not start the VM, create a checkpoint or discard saved RAM/disk data.
+
+Source review confirmed the receipt phase is reachable from normal successful
+capture and accepted by the existing journal reader. Focused fixtures and the
+application build remain pending. Loss during native save, an unknown save
+result, or unconfirmed thaw still requires retaining the recovery fence and
+all referenced artifacts; this change does not recover those branches.
+
+The focused recovery fixture found that an empty authorized continuation string
+was accepted by the inspection predicate, although execution later refused it.
+The predicate now requires a nonempty string; the focused fixture rerun passed
+59 checks with source hashes unchanged before and after compilation. Native232
+compiled the preceding snapshot successfully in 268 seconds,
+with 22 package entries verified and 549 production input pins unchanged. Its
+receipt records that it predates this final predicate correction, so it is a
+build witness rather than the final corrected candidate.
+
+## Isolated WinFsp writable mount witness (2026-12-08)
+
+The Native231 filesystem host passed the positive writable integration path
+against a temporary local in-memory 9P server through a real WinFsp directory
+mount. The run covered UTF-8 paths, writes, random reads, flush, truncation,
+readback, rename, deletion and normal unmount. The fixture did not exercise a
+guest VM, broker authentication, UNC discovery or opened-object deletion
+negotiation. Existing formal guest mounts were not involved. This is mounted
+loopback evidence for that host snapshot, separate from callback-only fixtures.
 
 ## Build and integration baseline
 

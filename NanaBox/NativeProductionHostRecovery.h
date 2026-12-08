@@ -7,6 +7,23 @@
 
 namespace NanaBox
 {
+    inline constexpr char NativeProductionThawReceiptPhase[]="ContinuationThawRecorded";
+
+    // Only produced after saved continuation startup, exact native owner
+    // verification, authenticated guest thaw and a committed catalog.
+    inline bool HasNativeProductionThawReceipt(nlohmann::json const& operation)
+    {
+        if(operation.at("Phase")!=NativeProductionThawReceiptPhase)return false;
+        auto const& payload=operation.at("Payload");
+        return payload.at("PausedCutConfirmed")==true&&payload.at("ContinuationSaved")==true&&
+            payload.at("GuestThawConfirmed")==true&&payload.at("ThawRuntimeEpoch").is_string()&&
+            !payload.at("ThawRuntimeEpoch").get_ref<std::string const&>().empty()&&
+            payload.at("ThawConfigurationContent").is_string()&&
+            !payload.at("ThawConfigurationContent").get_ref<std::string const&>().empty()&&
+            payload.at("AuthorizedContinuationContent").is_string()&&
+            !payload.at("AuthorizedContinuationContent").get_ref<std::string const&>().empty();
+    }
+
     // Projection of the existing protected journal, not a new authority. HCS
     // exposes results by HCS_OPERATION handle, with no public reopen-by-id API.
     // An old operation id, source absence, and VMRS existence prove no result.
@@ -34,14 +51,17 @@ namespace NanaBox
                 disk.at("Parent").get<std::string>().empty()||!disk.contains("Child")||
                 !disk.at("Child").is_string()||disk.at("Child").get<std::string>().empty())
                 throw std::invalid_argument("The protected continuation disk journal is malformed");
+        bool thawRecorded=HasNativeProductionThawReceipt(operation);
         return {{"Version",1},{"Success",true},{"CatalogRevision",revision},
             {"SourceRuntimeEpoch",expectedEpoch},{"OperationId",operation.at("Id")},
             {"JournalPhase",operation.at("Phase")},{"RecoveryContextAvailable",false},
-            {"State","OriginalHostContextUnavailable"},{"NativeSaveOutcome","Unknown"},
-            {"Terminal",false},{"FenceRequired",true},{"GuestThawConfirmed",false},
+            {"State",thawRecorded?"ThawRecordedJournalPending":"OriginalHostContextUnavailable"},
+            {"NativeSaveOutcome",thawRecorded?"Succeeded":"Unknown"},
+            {"Terminal",thawRecorded},{"FenceRequired",true},{"GuestThawConfirmed",thawRecorded},
+            {"StoppedJournalReconcileAvailable",thawRecorded},
             {"AutomaticReconcileImplemented",false},{"CleanupAuthorized",false},
             {"RetainRamAndAllDiskReferences",true},{"JournalCreatedDiskCount",disks.size()},
-            {"Reason","OriginalNativeOperationAndGuestThawCapabilityUnavailable"},
-            {"RequiredAction","PreserveOriginalExecutionAndProtectedJournalForExplicitRecovery"}};
+            {"Reason",thawRecorded?"CommittedCatalogAndGuestThawRecorded":"OriginalNativeOperationAndGuestThawCapabilityUnavailable"},
+            {"RequiredAction",thawRecorded?"ReconcileAfterNativeOwnerExit":"PreserveOriginalExecutionAndProtectedJournalForExplicitRecovery"}};
     }
 }

@@ -8,11 +8,30 @@
 #include "FailedProductionSaveCleanup.h"
 #include "CheckpointGuestLease.h"
 #include "CheckpointStorageLocation.h"
+#include "HcsStoppedOwnership.h"
+#include <limits>
 #include <bcrypt.h>
 #include <array>
 #include <exception>
 #include <Mile.Helpers.h>
 #include <Mile.Helpers.CppBase.h>
+
+namespace
+{
+    // The normal original-process reconciliation can still finish when this
+    // extra read-only observation is unavailable. It simply leaves no receipt.
+    std::string ObserveProductionThawOwner(NanaBox::VirtualMachineConfiguration const& configuration,
+        std::string const& epoch)
+    {
+        try
+        {
+            auto owner=NanaBox::NativeProductionSavedState::Create(configuration,epoch);
+            owner->RequireOwnerState("Running");
+            return NanaBox::CanonicalNativeCheckpointId(epoch);
+        }
+        catch(...){return {};}
+    }
+}
 
 nlohmann::json NanaBox::VirtualMachineRuntime::CaptureProductionCheckpointWithContinuation(
     std::string const& name,CheckpointPolicy const& policy,std::string const& guestKind,ExitCallback exited,
@@ -101,7 +120,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureProductionCheckpointWithCo
     auto finishRecovery=[&]()
     {
         if(!recovery->Thawed)throw winrt::hresult_error(E_PENDING,L"Original guest thaw remains unconfirmed.");
-        journal.CompleteConfirmedThaw(m_PersistedConfigurationContent,recovery->ContinuationContent);
+        auto thawEpoch=recovery->SourceReleased&&recovery->Continued?
+            ObserveProductionThawOwner(m_Configuration,m_VirtualMachineGuid):std::string();
+        journal.CompleteConfirmedThaw(m_PersistedConfigurationContent,recovery->ContinuationContent,thawEpoch);
         save->ConfirmReconciled();m_PendingProductionState.reset();
     };
     std::string savedContent;
@@ -286,7 +307,45 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(st
     std::uint64_t revision,ExitCallback exited)
 {
     auto inspection=InspectPendingProductionSave(expectedEpoch,revision);
-    if(!inspection.value("RecoveryContextAvailable",false))return inspection;
+    if(!inspection.value("RecoveryContextAvailable",false))
+    {
+        if(!inspection.value("StoppedJournalReconcileAvailable",false))return inspection;
+        if(m_VirtualMachine||m_VirtualMachineRunning||m_VmMutex||m_PowerTransitionPending)
+            throw winrt::hresult_error(E_PENDING,L"The continuation still has a runtime owner. Retain the protected journal.");
+        auto const path=m_ConfigurationFilePath;
+        auto current=::ReadAllTextFromUtf8TextFile(path);
+        auto configuration=DeserializeConfiguration(current);
+        HcsStoppedOwnership owner(configuration);
+        CheckpointArtifactStore::Guard publication;
+        CheckpointCatalogStore store(path);
+        auto catalog=store.Read();auto pending=store.ReadOperation();
+        auto recorded=inspection.at("OperationId");
+        if(!catalog.Exists||catalog.Value.at("Revision")!=revision||!pending.Exists||
+            pending.Value.at("Id")!=recorded||catalog.Value.at("LastOperationId")!=recorded)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        auto source=inspection.at("SourceRuntimeEpoch").get<std::string>();
+        auto proof=InspectLostHostProductionSave(pending.Value,source,revision);
+        auto const& receipt=pending.Value.at("Payload");
+        auto base=pending.Value.at("BaseRevision").get<std::uint64_t>();
+        if(!proof.at("StoppedJournalReconcileAvailable").get<bool>()||
+            base==(std::numeric_limits<std::uint64_t>::max)()||revision!=base+1||
+            receipt.at("ThawConfigurationContent")!=current||
+            ::ReadAllTextFromUtf8TextFile(path)!=current||!configuration.SaveStateFile.empty()||
+            CanonicalNativeCheckpointId(receipt.at("ThawRuntimeEpoch").get<std::string>())==CanonicalNativeCheckpointId(source))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        auto continuation=DeserializeConfiguration(receipt.at("AuthorizedContinuationContent").get<std::string>());
+        if(continuation.SaveStateFile.empty())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        continuation.SaveStateFile.clear();
+        if(SerializeConfiguration(continuation)!=SerializeConfiguration(configuration))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        store.CompleteOperation(pending);
+        auto artifactsComplete=CompleteCheckpointArtifactPublication(path,pending);
+        return {{"Version",1},{"Success",true},{"StoppedJournalReconciled",true},
+            {"OriginalExecutionContinued",true},{"GuestThawConfirmed",true},{"NativeSaveSucceeded",true},
+            {"CheckpointCreatedByReconcile",false},{"Started",false},{"FenceRequired",false},
+            {"CatalogRevision",revision},{"ArtifactMaintenancePending",!artifactsComplete}};
+    }
     if(!exited)throw winrt::hresult_invalid_argument();
     auto save=m_PendingProductionState;auto context=save->Recovery;
     if(save->HasPendingOperation())return InspectPendingProductionSave(expectedEpoch,revision);
@@ -394,7 +453,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(st
         ThawGuestCheckpoint(winrt::guid(m_VirtualMachineGuid),lease.OriginalEpoch(),lease.Nonce(),lease.Token());
         lease.AcceptThaw({{"Thawed",true}});context->Thawed=true;
     }
-    context->Journal->CompleteConfirmedThaw(m_PersistedConfigurationContent,context->ContinuationContent);
+    auto thawEpoch=context->SourceReleased&&context->Continued&&SUCCEEDED(status)?
+        ObserveProductionThawOwner(m_Configuration,m_VirtualMachineGuid):std::string();
+    context->Journal->CompleteConfirmedThaw(m_PersistedConfigurationContent,context->ContinuationContent,thawEpoch);
     save->ConfirmReconciled();m_PendingProductionState.reset();m_PowerTransitionPending=false;
     return {{"Version",1},{"Success",true},{"OriginalExecutionContinued",true},{"GuestThawConfirmed",true},
         {"CheckpointCreatedByReconcile",false},{"NativeSaveSucceeded",SUCCEEDED(status)},{"FenceRequired",false}};

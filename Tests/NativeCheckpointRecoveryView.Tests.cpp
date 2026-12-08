@@ -210,6 +210,55 @@ namespace
         Check(stable.at("OnlineProductionStateSupported")==false&&stable.at("Checkpoints").size()==33,
             "stable capability is retained across a complete multi-page listing");
     }
+    Json LostHostThawReceipt()
+    {
+        return {{"Id","00000000-0000-4000-8000-000000000001"},{"Kind","Create"},
+            {"Phase",NanaBox::NativeProductionThawReceiptPhase},{"BaseRevision",12},
+            {"Payload",{{"ContinuationCapture",true},{"SourceRuntimeEpoch","source-epoch"},
+                {"CreatedDisks",Json::array()}, {"PausedCutConfirmed",true},
+                {"ContinuationSaved",true},{"GuestThawConfirmed",true},
+                {"ThawRuntimeEpoch","continuation-epoch"},
+                {"ThawConfigurationContent","thawed-config"},
+                {"AuthorizedContinuationContent","saved-continuation-config"}}}};
+    }
+    void TestLostHostProductionThawReceipt()
+    {
+        auto valid=LostHostThawReceipt();
+        auto report=NanaBox::InspectLostHostProductionSave(valid,"source-epoch",13);
+        Check(report.at("NativeSaveOutcome")=="Succeeded"&&report.at("Terminal")==true&&
+            report.at("GuestThawConfirmed")==true&&report.at("StoppedJournalReconcileAvailable")==true,
+            "complete committed thaw receipt enables stopped journal reconciliation");
+        Check(report.at("AutomaticReconcileImplemented")==false&&report.at("CleanupAuthorized")==false&&
+            report.at("RetainRamAndAllDiskReferences")==true,
+            "receipt authorizes metadata reconciliation only and retains RAM and disk references");
+
+        auto old=valid;old["Phase"]="ContinuationAwaitingThaw";old["Payload"].erase("ThawRuntimeEpoch");
+        auto oldReport=NanaBox::InspectLostHostProductionSave(old,"source-epoch",13);
+        Check(oldReport.at("NativeSaveOutcome")=="Unknown"&&oldReport.at("Terminal")==false&&
+            oldReport.at("StoppedJournalReconcileAvailable")==false&&oldReport.at("GuestThawConfirmed")==false,
+            "legacy awaiting-thaw journal remains unknown and cannot reconcile in a new process");
+
+        Check(Rejects([&]{(void)NanaBox::InspectLostHostProductionSave(valid,"different-source-epoch",13);}),
+            "receipt cannot be inspected under a different source runtime epoch");
+
+        for(auto const& [key,value]:std::vector<std::pair<std::string,Json>>{
+            {"PausedCutConfirmed",false},{"ContinuationSaved",false},{"GuestThawConfirmed",false},
+            {"ThawRuntimeEpoch",""},{"ThawConfigurationContent",""}})
+        {
+            auto incomplete=valid;incomplete["Payload"][key]=value;
+            auto result=NanaBox::InspectLostHostProductionSave(incomplete,"source-epoch",13);
+            Check(result.at("NativeSaveOutcome")=="Unknown"&&result.at("StoppedJournalReconcileAvailable")==false,
+                "receipt missing a required cut, save, thaw or continuation identity remains unknown");
+        }
+
+        auto missingAuthorized=valid;missingAuthorized["Payload"].erase("AuthorizedContinuationContent");
+        Check(Rejects([&]{(void)NanaBox::InspectLostHostProductionSave(missingAuthorized,"source-epoch",13);}),
+            "receipt missing authorized continuation content fails closed");
+        auto emptyAuthorized=valid;emptyAuthorized["Payload"]["AuthorizedContinuationContent"]="";
+        auto emptyReport=NanaBox::InspectLostHostProductionSave(emptyAuthorized,"source-epoch",13);
+        Check(emptyReport.at("NativeSaveOutcome")=="Unknown"&&emptyReport.at("StoppedJournalReconcileAvailable")==false,
+            "empty authorized continuation content does not claim the native save succeeded");
+    }
 }
 
 int main()
@@ -223,6 +272,7 @@ int main()
         TestMissingCutFieldsFailClosed();
         TestSafePreparedRetirementAndBounds();
         TestStateCaptureAndCapabilityListing();
+        TestLostHostProductionThawReceipt();
     }
     catch(std::exception const& error){++Failures;std::cerr<<"UNEXPECTED: "<<error.what()<<'\n';}
     std::cout<<"Native checkpoint recovery view checks: "<<Checks<<" checks, "<<Failures<<" failures\n";

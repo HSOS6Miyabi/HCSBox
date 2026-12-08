@@ -3,6 +3,7 @@
 #include "ConfigurationManager.h"
 #include "CheckpointDiskConsolidation.h"
 #include "CheckpointArtifactNative.h"
+#include "NativeProductionHostRecovery.h"
 #include <chrono>
 #include <algorithm>
 #include <optional>
@@ -100,7 +101,8 @@ namespace NanaBox
             Payload=payload;Payload["AuthorizedContinuationContent"]=savedContent;
             Operation=Store.AdvanceOperation(pending,"ContinuationAwaitingThaw",Payload);
         }
-        void CompleteConfirmedThaw(std::string const& currentContent,std::string const& continuationContent={})
+        void CompleteConfirmedThaw(std::string const& currentContent,std::string const& continuationContent={},
+            std::string const& exactThawEpoch={})
         {
             auto pending=Store.ReadOperation();auto original=DeserializeConfiguration(continuationContent.empty()?Before:continuationContent);
             original.SaveStateFile.clear();auto current=DeserializeConfiguration(currentContent);
@@ -116,6 +118,19 @@ namespace NanaBox
                 {
                     if(pending.Value.at("Id")!=Operation.Value.at("Id"))
                         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                    if(!exactThawEpoch.empty()&&!continuationContent.empty()&&
+                        pending.Value.at("Phase")=="ContinuationAwaitingThaw")
+                    {
+                        auto receipt=pending.Value.at("Payload");
+                        if(receipt.at("AuthorizedContinuationContent")!=continuationContent||
+                            receipt.at("PausedCutConfirmed")!=true||receipt.at("ContinuationSaved")!=true||
+                            CanonicalNativeCheckpointId(receipt.at("SourceRuntimeEpoch").get<std::string>())==exactThawEpoch)
+                            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                        receipt["GuestThawConfirmed"]=true;
+                        receipt["ThawRuntimeEpoch"]=exactThawEpoch;
+                        receipt["ThawConfigurationContent"]=currentContent;
+                        pending=Store.AdvanceOperation(pending,NativeProductionThawReceiptPhase,std::move(receipt));
+                    }
                     Store.CompleteOperation(pending);CompleteCheckpointArtifactPublication(Configuration,pending);
                 }
                 return;

@@ -163,7 +163,9 @@ jobs:
       run: .\Tests\ValidateSettingsResources.ps1
     - name: Test embedded Hyper-V management commands
       shell: powershell
-      run: .\Tests\VmmsCommands.ps1
+      run: |
+        .\Tests\VmmsCommands.ps1
+        .\Tests\VmmsCommands.ps1 -NumaOnly
     - uses: microsoft/setup-msbuild@v3
     - name: Clear local NuGet cache (workaround for failed restores on windows-latest)
       run: dotnet nuget locals all --clear

@@ -155,12 +155,38 @@ namespace
             {L"VmmsNicVlan", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicVlanRangePanel"}},
             {L"VmmsNicFeatures", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicProtectedCheckBox", L"VmmsNicGuestNamingCheckBox", L"VmmsNicFeaturesNote"}},
             {L"VmmsNicGuard", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicDhcpGuardCheckBox", L"VmmsNicRouterGuardCheckBox", L"VmmsNicSpoofCheckBox"}},
+            {L"VmmsNicBandwidth", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicBandwidthPanel"}},
+            {L"VmmsNicMirroring", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicMirroringComboBox"}},
+            {L"VmmsNicTeaming", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicTeamingCheckBox"}},
+            {L"VmmsNicVmq", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicVmqWeightTextBox"}},
+            {L"VmmsNicIpsec", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsNicStateNote", L"VmmsNicIpsecLimitTextBox"}},
             {L"VmmsIntegration", {L"SettingsLabel210", L"SettingsLabel211", L"VmmsDevicesComboBox", L"VmmsIntegrationEnabledCheckBox"}},
             {L"VmmsSecureBoot", {L"VmmsSecureBootCheckBox", L"VmmsSecureBootTemplateComboBox"}},
             {L"VmmsAutomaticActions", {L"VmmsAutomaticStartComboBox", L"VmmsAutomaticStopComboBox", L"VmmsAutomaticDelayTextBox"}},
             {L"VmmsCheckpointPolicy", {L"VmmsCheckpointTypeComboBox", L"VmmsAutomaticCheckpointsCheckBox"}},
         };
         return Fields;
+    }
+
+    using VmmsNicSnapshotState = ::NanaBox::VmmsNicState::State;
+    using VmmsNicAvailability = bool VmmsNicSnapshotState::*;
+
+    VmmsNicAvailability VmmsNicAvailabilityForAction(std::wstring_view Action)
+    {
+        using State = VmmsNicSnapshotState;
+        static const std::map<std::wstring_view, VmmsNicAvailability> Fields = {
+            {L"VmmsNicMac", &State::MacAvailable},
+            {L"VmmsNicVlan", &State::VlanAvailable},
+            {L"VmmsNicFeatures", &State::FeaturesAvailable},
+            {L"VmmsNicGuard", &State::GuardAvailable},
+            {L"VmmsNicBandwidth", &State::BandwidthAvailable},
+            {L"VmmsNicMirroring", &State::MirroringAvailable},
+            {L"VmmsNicTeaming", &State::TeamingAvailable},
+            {L"VmmsNicVmq", &State::VmqAvailable},
+            {L"VmmsNicIpsec", &State::IpsecAvailable},
+        };
+        auto It = Fields.find(Action);
+        return It == Fields.end() ? nullptr : It->second;
     }
 
     template<typename PageType>
@@ -4592,7 +4618,6 @@ namespace winrt::NanaBox::implementation
             else if (Action == L"SwitchCreate" || Action == L"HostSwitchUplinks")
             {
                 auto Type = Selected(this->ManagedSwitchTypeComboBox());
-                if (Type == "External" && !(co_await Confirm())) co_return;
                 Data = {{"Name", winrt::to_string(this->ManagedSwitchNameTextBox().Text())}, {"Type", Type}, {"Adapters", Json::array()},
                     {"Adapter", this->PhysicalAdaptersComboBox().SelectedItem() ? Selected(this->PhysicalAdaptersComboBox()) : ""}};
                 if (Type == "External")
@@ -4601,7 +4626,19 @@ namespace winrt::NanaBox::implementation
                         Data["Adapters"].push_back(winrt::to_string(winrt::unbox_value<winrt::hstring>(Member.as<winrt::Windows::UI::Xaml::Controls::ListViewItem>().Tag())));
                     if (Data["Adapters"].empty()) throw winrt::hresult_invalid_argument(::GetSettingsString(L"HostSwitchSelectUplinkError"));
                 }
-                if (Action == L"HostSwitchUplinks") Data["Id"] = this->m_SelectedHostSwitchId;
+                if (Action == L"HostSwitchUplinks")
+                {
+                    if (!this->HostSwitchUplinksApply().IsEnabled()) co_return;
+                    Data["Id"] = this->m_SelectedHostSwitchId;
+                    for (auto const& Switch : Json::parse(this->m_HostSwitchInventory))
+                        if (Switch.at("Id") == Data.at("Id"))
+                        {
+                            Data["ExpectedUplinkIds"] = Switch.value("UplinkIds", Json::array());
+                            break;
+                        }
+                    if (Data.value("ExpectedUplinkIds", Json::array()).empty()) co_return;
+                }
+                if (Type == "External" && !(co_await Confirm())) co_return;
             }
             else if (Action == L"SwitchDelete")
             {
@@ -4655,7 +4692,7 @@ namespace winrt::NanaBox::implementation
         auto Reset = Mile::ScopeExitTaskHandler([&]() { this->m_UpdatingHostSwitchForm = false; });
         auto Visible = [](bool Value) { return Value ? winrt::Visibility::Visible : winrt::Visibility::Collapsed; };
         bool Existing = !this->m_SelectedHostSwitchId.empty();
-        bool Team = false, Managed = false;
+        bool Team = false, Managed = false, UplinkIdentityKnown = false;
         nlohmann::json Uplinks = nlohmann::json::array();
         if (Existing)
             for (auto const& Switch : nlohmann::json::parse(this->m_HostSwitchInventory))
@@ -4666,6 +4703,7 @@ namespace winrt::NanaBox::implementation
                     Team = Switch.value("EmbeddedTeaming", false);
                     Managed = Switch.at("Name").get<std::string>().starts_with("NanaBox.Managed.");
                     Uplinks = Switch.value("UplinkIds", nlohmann::json::array());
+                    UplinkIdentityKnown = Switch.value("UplinkIdentityKnown", false) && !Uplinks.empty();
                     break;
                 }
         bool External = this->ManagedSwitchTypeComboBox().SelectedIndex() == 2;
@@ -4676,10 +4714,6 @@ namespace winrt::NanaBox::implementation
         this->HostSwitchRemoveGroup().Visibility(Visible(Existing));
         this->SettingsLabel117().IsEnabled(Managed);
         this->HostSwitchUplinkPanel().Visibility(Visible(External));
-        this->PhysicalAdaptersListView().IsEnabled(!Existing || Team);
-        this->HostSwitchUplinksApply().Visibility(Visible(Existing && External && Team));
-        this->HostSwitchUplinkStatus().Text(Existing && External && !Team
-            ? ::GetSettingsString(L"HostSwitchSingleUplinkNote") : winrt::hstring());
         if (Existing)
         {
             auto Selected = this->PhysicalAdaptersListView().SelectedItems();
@@ -4687,9 +4721,22 @@ namespace winrt::NanaBox::implementation
             for (auto const& Item : this->PhysicalAdaptersListView().Items())
             {
                 auto Id = winrt::to_string(winrt::unbox_value<winrt::hstring>(Item.as<winrt::Windows::UI::Xaml::Controls::ListViewItem>().Tag()));
-                if (std::find(Uplinks.begin(), Uplinks.end(), Id) != Uplinks.end()) Selected.Append(Item);
+                if (UplinkIdentityKnown && std::find(Uplinks.begin(), Uplinks.end(), Id) != Uplinks.end()) Selected.Append(Item);
             }
+            UplinkIdentityKnown = UplinkIdentityKnown && Selected.Size() == Uplinks.size();
+            if (!UplinkIdentityKnown) Selected.Clear();
         }
+        this->PhysicalAdaptersListView().IsEnabled(!Existing || (Team && UplinkIdentityKnown));
+        this->HostSwitchUplinksApply().Visibility(Visible(Existing && External && Team));
+        this->HostSwitchUplinksApply().IsEnabled(Existing && External && Team && UplinkIdentityKnown);
+        winrt::hstring Status;
+        if (Existing && External && !Team)
+            Status = ::GetSettingsString(L"HostSwitchSingleUplinkNote");
+        else if (Existing && External && !UplinkIdentityKnown)
+            Status = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE
+                ? L"无法识别所有当前的 SET 成员。请刷新交换机和物理适配器列表。"
+                : L"All current SET members must be identified before editing. Refresh the switch and physical adapter lists.";
+        this->HostSwitchUplinkStatus().Text(Status);
     }
 
     void VirtualMachineSettingsPage::SelectHostNetworkContext(std::wstring const& Id, bool Changed)
@@ -5401,13 +5448,22 @@ namespace winrt::NanaBox::implementation
         ++this->m_VmmsNicGeneration;
         this->m_VmmsNicSnapshot.clear();
         for (auto Box : {this->VmmsNicProtectedCheckBox(), this->VmmsNicGuestNamingCheckBox(),
-            this->VmmsNicDhcpGuardCheckBox(), this->VmmsNicRouterGuardCheckBox(), this->VmmsNicSpoofCheckBox()})
+            this->VmmsNicDhcpGuardCheckBox(), this->VmmsNicRouterGuardCheckBox(), this->VmmsNicSpoofCheckBox(),
+            this->VmmsNicTeamingCheckBox()})
         { Box.IsEnabled(false); Box.IsChecked(nullptr); }
         this->VmmsNicMacModeComboBox().IsEnabled(false);
         this->VmmsNicMacModeComboBox().SelectedIndex(-1);
         this->VmmsNicMacTextBox().IsEnabled(false); this->VmmsNicMacTextBox().Text(L"");
         this->VmmsNicVlanSlider().IsEnabled(false); this->VmmsNicVlanTextBox().IsEnabled(false);
         this->VmmsNicVlanTextBox().Text(L"");
+        for (auto Box : {this->VmmsNicMinimumBandwidthTextBox(), this->VmmsNicMaximumBandwidthTextBox(),
+            this->VmmsNicVmqWeightTextBox(), this->VmmsNicIpsecLimitTextBox()})
+        {
+            Box.IsEnabled(false);
+            Box.Text(L"");
+        }
+        this->VmmsNicMirroringComboBox().IsEnabled(false);
+        this->VmmsNicMirroringComboBox().SelectedIndex(-1);
         this->VmmsNicStateNote().Text(::GetSettingsString(L"VmmsNicStateInspect.Text"));
     }
 
@@ -5478,8 +5534,41 @@ namespace winrt::NanaBox::implementation
             this->VmmsNicVlanSlider().IsEnabled(State.VlanAvailable);
             this->VmmsNicVlanTextBox().IsEnabled(State.VlanAvailable);
             if (State.VlanAvailable) this->VmmsNicVlanTextBox().Text(winrt::to_hstring(*State.VlanId));
+            this->VmmsNicMinimumBandwidthTextBox().IsEnabled(State.BandwidthAvailable);
+            this->VmmsNicMaximumBandwidthTextBox().IsEnabled(State.BandwidthAvailable);
+            if (State.BandwidthAvailable)
+            {
+                this->VmmsNicMinimumBandwidthTextBox().Text(winrt::hstring(::NanaBox::NetworkBandwidthText(static_cast<std::uint64_t>(*State.MinimumBandwidth))));
+                this->VmmsNicMaximumBandwidthTextBox().Text(winrt::hstring(::NanaBox::NetworkBandwidthText(static_cast<std::uint64_t>(*State.MaximumBandwidth))));
+            }
+            auto MirrorMode = this->VmmsNicMirroringComboBox();
+            MirrorMode.IsEnabled(State.MirroringAvailable);
+            if (State.MirroringAvailable)
+            {
+                int Index = 0;
+                for (auto const& Entry : MirrorMode.Items())
+                {
+                    auto Tag = winrt::unbox_value<winrt::hstring>(
+                        Entry.as<winrt::Windows::UI::Xaml::Controls::ComboBoxItem>().Tag());
+                    if (winrt::to_string(Tag) == *State.PortMirroring)
+                    {
+                        MirrorMode.SelectedIndex(Index);
+                        break;
+                    }
+                    ++Index;
+                }
+            }
+            Load(this->VmmsNicTeamingCheckBox(), State.AllowTeaming, State.TeamingAvailable);
+            this->VmmsNicVmqWeightTextBox().IsEnabled(State.VmqAvailable);
+            if (State.VmqAvailable)
+                this->VmmsNicVmqWeightTextBox().Text(winrt::to_hstring(*State.VmqWeight));
+            this->VmmsNicIpsecLimitTextBox().IsEnabled(State.IpsecAvailable);
+            if (State.IpsecAvailable)
+                this->VmmsNicIpsecLimitTextBox().Text(winrt::to_hstring(*State.IpsecOffloadMaximumSecurityAssociation));
             this->VmmsNicStateNote().Text(::GetSettingsString(State.FeaturesAvailable && State.GuardAvailable &&
-                State.MacAvailable && State.VlanAvailable ? L"VmmsNicStateLoaded" : L"VmmsNicStatePartial"));
+                State.MacAvailable && State.VlanAvailable && State.BandwidthAvailable && State.MirroringAvailable &&
+                State.TeamingAvailable && State.VmqAvailable && State.IpsecAvailable
+                ? L"VmmsNicStateLoaded" : L"VmmsNicStatePartial"));
         }
         catch (...)
         { this->ResetVmmsNicControls(); this->VmmsNicStateNote().Text(::GetSettingsString(L"VmmsNicStateUnavailable")); }
@@ -5490,6 +5579,10 @@ namespace winrt::NanaBox::implementation
     {
         if (this->m_UpdatingVmmsInventory) return;
         ++this->m_VmmsSelectionGeneration;
+        // A new selection has no inspected NUMA values yet.
+        this->VmmsNumaProcessorsTextBox().Text(L"");
+        this->VmmsNumaSocketsTextBox().Text(L"");
+        this->VmmsNumaMemoryTextBox().Text(L"");
         this->ResetVmmsNicControls();
         this->VmmsMigrationCompatibilityCheckBox().IsChecked(nullptr);
         this->VmmsOlderOsCompatibilityCheckBox().IsChecked(nullptr);
@@ -5568,6 +5661,7 @@ namespace winrt::NanaBox::implementation
             if (Action == L"Execute")
             {
                 Action = winrt::to_hstring(Selected(this->VmmsActionComboBox()));
+                auto NicAvailability = ::VmmsNicAvailabilityForAction(Action.c_str());
                 Confirmation = winrt::unbox_value<winrt::hstring>(this->VmmsActionComboBox().SelectedItem().as<Item>().Content()).c_str();
                 if (Action == L"VmmsCreate")
                 {
@@ -5783,16 +5877,15 @@ namespace winrt::NanaBox::implementation
                     else if (Action == L"VmmsDiskDetach" || Action == L"VmmsDiskQoS" ||
                         Action == L"VmmsDvdMount" || Action == L"VmmsDvdRemove" ||
                         Action == L"VmmsNicRemove" || Action == L"VmmsNicRename" || Action == L"VmmsNicConnect" ||
-                        Action == L"VmmsNicDisconnect" || Action == L"VmmsNicMac" ||
-                        Action == L"VmmsNicVlan" || Action == L"VmmsNicGuard" || Action == L"VmmsNicFeatures" || Action == L"VmmsIntegration")
+                        Action == L"VmmsNicDisconnect" || NicAvailability || Action == L"VmmsIntegration")
                     {
                         Data["DeviceId"] = Selected(this->VmmsDevicesComboBox());
-                        if (Action == L"VmmsNicMac" || Action == L"VmmsNicVlan" || Action == L"VmmsNicFeatures" || Action == L"VmmsNicGuard")
+                        if (NicAvailability)
                         {
                             if (this->m_VmmsNicSnapshot.empty()) throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicStateUnavailable"));
                             auto State = ::NanaBox::VmmsNicState::Read(Json::parse(this->m_VmmsNicSnapshot), Data.at("Id").get<std::string>(), Data.at("DeviceId").get<std::string>());
-                            bool Available = State.Valid && (Action == L"VmmsNicMac" ? State.MacAvailable : Action == L"VmmsNicVlan" ? State.VlanAvailable : Action == L"VmmsNicFeatures" ? State.FeaturesAvailable : State.GuardAvailable);
-                            if (!Available) throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicStateUnavailable"));
+                            if (!State.Valid || !(State.*NicAvailability))
+                                throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicStateUnavailable"));
                             Data["ExpectedNicRevision"] = State.Revision;
                         }
                         if (Action == L"VmmsNicRename")
@@ -5835,6 +5928,29 @@ namespace winrt::NanaBox::implementation
                             Data["RouterGuard"] = this->VmmsNicRouterGuardCheckBox().IsChecked().Value();
                             Data["Spoofing"] = this->VmmsNicSpoofCheckBox().IsChecked().Value();
                         }
+                        else if (Action == L"VmmsNicBandwidth")
+                        {
+                            auto ParseBandwidth = [](winrt::TextBox const& Box)
+                            {
+                                try { return ::NanaBox::ParseNetworkBandwidth(Box.Text().c_str()); }
+                                catch (std::invalid_argument const&)
+                                { throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicBandwidthInvalid")); }
+                            };
+                            auto Minimum = ParseBandwidth(this->VmmsNicMinimumBandwidthTextBox());
+                            auto Maximum = ParseBandwidth(this->VmmsNicMaximumBandwidthTextBox());
+                            if (Minimum % 8 || Maximum % 8 || (Maximum && Maximum < Minimum))
+                                throw winrt::hresult_invalid_argument(::GetSettingsString(L"VmmsNicBandwidthInvalid"));
+                            Data["MinimumBandwidth"] = std::to_string(Minimum);
+                            Data["MaximumBandwidth"] = std::to_string(Maximum);
+                        }
+                        else if (Action == L"VmmsNicMirroring")
+                            Data["PortMirroring"] = Selected(this->VmmsNicMirroringComboBox());
+                        else if (Action == L"VmmsNicTeaming")
+                            Data["AllowTeaming"] = this->VmmsNicTeamingCheckBox().IsChecked().Value();
+                        else if (Action == L"VmmsNicVmq")
+                            Data["VmqWeight"] = Number(this->VmmsNicVmqWeightTextBox(), 0, 100);
+                        else if (Action == L"VmmsNicIpsec")
+                            Data["IpsecOffloadMaximumSecurityAssociation"] = Number(this->VmmsNicIpsecLimitTextBox(), 0, UINT32_MAX);
                         else if (Action == L"VmmsIntegration")
                             Data["Enabled"] = this->VmmsIntegrationEnabledCheckBox().IsChecked().Value();
                         Confirmation += L"\n" + std::wstring(winrt::unbox_value<winrt::hstring>(this->VmmsDevicesComboBox().SelectedItem().as<Item>().Content()).c_str());
@@ -5976,6 +6092,21 @@ namespace winrt::NanaBox::implementation
                 {
                     auto const& Details = Result.at("Details");
                     auto Processor = Details.value("Processor", Json::object());
+                    // Missing/null properties remain unknown; never display a guessed zero or another VM's value.
+                    auto LoadNuma = [](winrt::TextBox const& Box, Json const& Owner, char const* Key, std::uint64_t Unit)
+                    {
+                        Box.Text(L"");
+                        if (!Owner.is_object() || !Owner.contains(Key)) return;
+                        auto const& Value = Owner.at(Key);
+                        if (!Value.is_number_integer() || (!Value.is_number_unsigned() && Value.get<std::int64_t>() <= 0)) return;
+                        auto Number = Value.get<std::uint64_t>();
+                        // Do not round a byte value into a different editable MiB limit.
+                        if (Number > 0 && Number % Unit == 0)
+                            Box.Text(winrt::to_hstring(Number / Unit));
+                    };
+                    LoadNuma(this->VmmsNumaProcessorsTextBox(), Processor, "MaximumCountPerNumaNode", 1);
+                    LoadNuma(this->VmmsNumaSocketsTextBox(), Processor, "MaximumCountPerNumaSocket", 1);
+                    LoadNuma(this->VmmsNumaMemoryTextBox(), Details.value("Memory", Json::object()), "MaximumAmountPerNumaNodeBytes", 1024ULL * 1024ULL);
                     auto LoadCompatibility = [&](winrt::CheckBox const& Box, char const* Supported, char const* Value)
                     {
                         bool Available = Processor.is_object() && Processor.value(Supported, false) &&

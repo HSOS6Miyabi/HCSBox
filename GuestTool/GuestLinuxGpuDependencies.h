@@ -95,7 +95,7 @@ inline nlohmann::json DiagnoseLinuxDependencies(Manifest const &manifest,
                 // DT_NEEDED pathnames outside the known package projection are
                 // reported unresolved rather than read from arbitrary paths.
                 if (Component(needed))
-                    for (auto directory : {"/lib", "/lib64", "/usr/lib", "/usr/lib64",
+                    for (auto directory : {"/usr/lib/wsl/lib", "/lib", "/lib64", "/usr/lib", "/usr/lib64",
                         "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu",
                         "/lib/aarch64-linux-gnu", "/usr/lib/aarch64-linux-gnu"})
                     {

@@ -1304,6 +1304,22 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcnEndpointCapabilityAdmitted" xml:space="preserve"><value>Native endpoint creation prerequisites are met (schema 2.0, Windows 10 1809 / Server 2019 or newer, required exports). This does not verify network acceptance; HCN may reject the operation.</value></data>
   <data name="HcnEndpointCapabilityUnavailable" xml:space="preserve"><value>Native endpoint creation prerequisites are unavailable or could not be verified. Creation is rejected before invoking HCN.</value></data>
   <data name="HcnEndpointReadbackUnverified" xml:space="preserve"><value>Endpoint creation was applied, but its requested location could not be verified. Inspect the recorded endpoint before retrying; do not create a duplicate.</value></data>
+  <data name="VmmsNicBandwidth.Content" xml:space="preserve"><value>Set adapter bandwidth limits</value></data>
+  <data name="VmmsNicMirroring.Content" xml:space="preserve"><value>Set adapter port mirroring</value></data>
+  <data name="VmmsNicTeaming.Content" xml:space="preserve"><value>Set adapter teaming permission</value></data>
+  <data name="VmmsNicVmq.Content" xml:space="preserve"><value>Set adapter VMQ weight</value></data>
+  <data name="VmmsNicIpsec.Content" xml:space="preserve"><value>Set adapter IPsec offload limit</value></data>
+  <data name="VmmsNicMinimumBandwidthTextBox.Header" xml:space="preserve"><value>Minimum bandwidth (Mbps)</value></data>
+  <data name="VmmsNicMaximumBandwidthTextBox.Header" xml:space="preserve"><value>Maximum bandwidth (Mbps)</value></data>
+  <data name="VmmsNicBandwidthNote.Text" xml:space="preserve"><value>Use 0 to clear a limit. Rates must convert to a whole number of bytes per second.</value></data>
+  <data name="VmmsNicMirroringComboBox.Header" xml:space="preserve"><value>Port mirroring mode</value></data>
+  <data name="VmmsNicMirrorNone.Content" xml:space="preserve"><value>None</value></data>
+  <data name="VmmsNicMirrorSource.Content" xml:space="preserve"><value>Source</value></data>
+  <data name="VmmsNicMirrorDestination.Content" xml:space="preserve"><value>Destination</value></data>
+  <data name="VmmsNicTeamingCheckBox.Content" xml:space="preserve"><value>Allow teaming in the guest</value></data>
+  <data name="VmmsNicVmqWeightTextBox.Header" xml:space="preserve"><value>Virtual machine queue (VMQ) weight (0–100, 0 disables)</value></data>
+  <data name="VmmsNicIpsecLimitTextBox.Header" xml:space="preserve"><value>Maximum IPsec offload security associations (0 disables)</value></data>
+  <data name="VmmsNicBandwidthInvalid" xml:space="preserve"><value>Enter minimum and maximum rates in Mbps that convert to whole bytes per second. A nonzero maximum must be at least the minimum.</value></data>
   <data name="VmmsNicStateInspect.Text" xml:space="preserve"><value>Select a network adapter to read its current settings. Unavailable settings remain disabled.</value></data>
   <data name="VmmsNicStateLoading" xml:space="preserve"><value>Reading the selected adapter. Editing is disabled until its current settings are available.</value></data>
   <data name="VmmsNicStateUnavailable" xml:space="preserve"><value>The selected adapter settings could not be read or are unsupported. Select it again to refresh; unavailable groups cannot be applied.</value></data>

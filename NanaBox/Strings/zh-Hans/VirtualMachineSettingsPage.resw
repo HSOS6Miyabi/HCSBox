@@ -1304,6 +1304,22 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcnEndpointCapabilityAdmitted" xml:space="preserve"><value>已满足原生端点创建前提（架构 2.0、Windows 10 1809 / Server 2019 或更新版本，以及所需导出）。这不证明网络可接受该配置；HCN 仍可能拒绝操作。</value></data>
   <data name="HcnEndpointCapabilityUnavailable" xml:space="preserve"><value>原生端点创建前提不可用或无法核实。将在调用 HCN 前拒绝创建。</value></data>
   <data name="HcnEndpointReadbackUnverified" xml:space="preserve"><value>端点创建已应用，但未能验证请求的位置。重试前请检查已登记端点，避免重复创建。</value></data>
+  <data name="VmmsNicBandwidth.Content" xml:space="preserve"><value>设置网卡带宽限制</value></data>
+  <data name="VmmsNicMirroring.Content" xml:space="preserve"><value>设置网卡端口镜像</value></data>
+  <data name="VmmsNicTeaming.Content" xml:space="preserve"><value>设置网卡组合权限</value></data>
+  <data name="VmmsNicVmq.Content" xml:space="preserve"><value>设置网卡 VMQ 权重</value></data>
+  <data name="VmmsNicIpsec.Content" xml:space="preserve"><value>设置网卡 IPsec 卸载上限</value></data>
+  <data name="VmmsNicMinimumBandwidthTextBox.Header" xml:space="preserve"><value>最小带宽 (Mbps)</value></data>
+  <data name="VmmsNicMaximumBandwidthTextBox.Header" xml:space="preserve"><value>最大带宽 (Mbps)</value></data>
+  <data name="VmmsNicBandwidthNote.Text" xml:space="preserve"><value>输入 0 以清除相应限制。带宽换算为每秒字节数后必须为整数。</value></data>
+  <data name="VmmsNicMirroringComboBox.Header" xml:space="preserve"><value>端口镜像模式</value></data>
+  <data name="VmmsNicMirrorNone.Content" xml:space="preserve"><value>无</value></data>
+  <data name="VmmsNicMirrorSource.Content" xml:space="preserve"><value>源</value></data>
+  <data name="VmmsNicMirrorDestination.Content" xml:space="preserve"><value>目标</value></data>
+  <data name="VmmsNicTeamingCheckBox.Content" xml:space="preserve"><value>允许在来宾系统中组成网卡组合</value></data>
+  <data name="VmmsNicVmqWeightTextBox.Header" xml:space="preserve"><value>虚拟机队列 (VMQ) 权重（0–100，0 表示禁用）</value></data>
+  <data name="VmmsNicIpsecLimitTextBox.Header" xml:space="preserve"><value>IPsec 卸载安全关联数上限（0 表示禁用）</value></data>
+  <data name="VmmsNicBandwidthInvalid" xml:space="preserve"><value>请以 Mbps 输入最小和最大带宽，换算后的每秒字节数须为整数。最大值非零时不得小于最小值。</value></data>
   <data name="VmmsNicStateInspect.Text" xml:space="preserve"><value>选择网卡以读取当前设置。不可用的设置保持禁用。</value></data>
   <data name="VmmsNicStateLoading" xml:space="preserve"><value>正在读取所选网卡。取得当前设置前不能编辑。</value></data>
   <data name="VmmsNicStateUnavailable" xml:space="preserve"><value>无法读取所选网卡设置，或宿主不支持。请重新选择以刷新；不可用的设置组不能应用。</value></data>

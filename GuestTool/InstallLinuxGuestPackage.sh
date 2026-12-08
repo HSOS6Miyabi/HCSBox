@@ -240,8 +240,10 @@ if [ "$backend" = systemd ]; then
 Description=NanaBox portable guest services
 After=local-fs.target
 [Service]
-Type=simple
-ExecStart=/opt/nanabox-gns/nanabox-guest-supervisor --serve
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=30
+ExecStart=/opt/nanabox-gns/nanabox-guest-supervisor --serve-systemd
 ExecStop=/opt/nanabox-gns/nanabox-guest-supervisor --stop
 Restart=on-failure
 RestartSec=5

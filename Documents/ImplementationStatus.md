@@ -356,6 +356,39 @@ extractor now recognizes both `PS` and `NBVMNIC` raw-string delimiters.
 
 ## Recent implementation and runtime evidence
 
+### Follow-up implementation (2026-12-08)
+
+VMMS adapter settings now expose absolute bandwidth limits, port mirroring,
+guest teaming permission, VMQ weight and IPsec offload limits. Each group uses
+the native cmdlet's available parameters and inspected adapter properties,
+includes its values in the inspected revision, and reads the values back after
+an update. Configuration and UI support do not establish effective hardware
+offload on a particular adapter.
+Nine focused mock assertions passed for bandwidth parsing, supported parameter
+metadata, stale revisions, preserved minimum weight and readback mismatches.
+
+NUMA inputs are populated from inspected processor and memory properties rather
+than example defaults. Missing or nonrepresentable values remain blank, and
+NUMA setters check cmdlet support and verify readback. The existing 23 mocked
+CPU/compatibility/paging cases passed; they do not cover the new NUMA actions.
+
+SET inventory resolves physical members by GUID rather than matching interface
+descriptions. Unresolved membership disables replacement; replacement also
+requires the inspected member IDs to remain unchanged. Focused PowerShell mocks
+passed duplicate-description, invalid-member and stale-selection cases without
+calling native networking APIs.
+
+The Linux systemd unit now uses a bounded notify startup. The supervisor signals
+only its validated startup/initial-fork milestone; this is not transport or
+protocol readiness. Static review passed, but Linux build and runtime validation
+of this change are still pending. Offline GPU dependency inspection now includes
+the managed WSL library location through the existing trusted observation path.
+
+Bilingual resource validation passed 1,208 settings keys and 743 XAML bindings,
+plus 64 welcome keys and 40 bindings. The changes in this subsection are source
+updates, not a new installed or published binary. Existing running deployments
+were not restarted or updated for these changes.
+
 ### Published preview
 
 [HCSBox 2.0.1701.0 Preview](https://github.com/HSOS6Miyabi/HCSBox/releases/tag/v2.0.1701.0-preview.20261203)
@@ -414,10 +447,10 @@ A CUDA PTX kernel changed a value from 41 to 42, and all cleanup calls succeeded
 
 The same guest enumerated the Intel hardware adapter through typed DXCore calls.
 Actual D3D12 device creation returned `0x887A0004` at both `11_0` and `1_0_CORE`;
-no queue or copy was submitted and neither run timed out. Intel D3D12 workload
-support is therefore unavailable on this tested legacy host/guest combination,
-not inferred from enumeration or missing probe output. This does not establish
-video codec or application acceleration support.
+no queue or copy was submitted and neither run timed out. The cause of that
+device-creation failure remains unresolved. These probe results do not establish
+that Intel D3D12 workloads are unavailable on this host/guest combination.
+Video codec and application acceleration support were not tested.
 
 ### Linux package manifest compatibility
 

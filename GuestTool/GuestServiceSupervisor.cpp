@@ -6,7 +6,9 @@
 #include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -14,6 +16,8 @@
 #include <unistd.h>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <thread>
@@ -37,6 +41,30 @@ namespace
         Fd(Fd&& other)noexcept:Value(other.Value){other.Value=-1;}
         Fd& operator=(Fd&& other)noexcept{if(this!=&other){if(Value>=0)::close(Value);Value=other.Value;other.Value=-1;}return *this;}
     };
+    void NotifySystemdReady()
+    {
+        auto path=std::getenv("NOTIFY_SOCKET");
+        if(!path)throw std::runtime_error("systemd startup requires NOTIFY_SOCKET");
+
+        sockaddr_un address{};
+        address.sun_family=AF_UNIX;
+        auto length=std::strlen(path);
+        bool abstract=path[0]=='@';
+        auto pathBytes=abstract?length:length+1;
+        if(length<2||(!abstract&&path[0]!='/')||pathBytes>sizeof(address.sun_path))
+            throw std::runtime_error("Invalid systemd NOTIFY_SOCKET address");
+        std::memcpy(address.sun_path,path,length);
+        if(abstract)address.sun_path[0]='\0';
+        auto addressLength=static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+pathBytes);
+
+        Fd socket(::socket(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0));
+        if(socket.Value<0)Fail("Cannot create systemd readiness socket");
+        constexpr char message[]="READY=1";
+        auto sent=::sendto(socket.Value,message,sizeof(message)-1,MSG_NOSIGNAL,
+            reinterpret_cast<sockaddr const*>(&address),addressLength);
+        if(sent<0)Fail("Cannot notify systemd of supervisor readiness");
+        if(sent!=static_cast<ssize_t>(sizeof(message)-1))throw std::runtime_error("Incomplete systemd readiness notification");
+    }
     void Protected(int fd,bool directory,bool privateFile=false)
     {
         struct stat value{};if(::fstat(fd,&value))Fail("Cannot inspect service storage");
@@ -196,7 +224,7 @@ namespace
         }
         catch(...){/* A child that exits before publication remains unverified. */}
     }
-    int Serve(int ready=-1)
+    int Serve(int ready=-1,bool notifySystemd=false)
     {
         auto components=Components();
         auto directory=OpenDirectory(Directory,true);if(::fchmod(directory.Value,0700))Fail("Cannot protect service runtime directory");
@@ -205,7 +233,30 @@ namespace
         auto epoch=Epoch(),stop="stop-"+epoch;::signal(SIGTERM,Signal);::signal(SIGINT,Signal);::signal(SIGPIPE,SIG_IGN);
         Json state={{"Version",1},{"Epoch",epoch},{"SupervisorPid",::getpid()},{"Phase","Starting"},{"TransportReady",false},{"Components",Json::array()}};
         state["SupervisorIdentity"]=NanaBox::GuestLinux::ServiceIdentity::Observe(::getpid(),"Supervisor");
-        Publish(directory.Value,state,epoch);for(auto& item:components)Spawn(item);
+        Publish(directory.Value,state,epoch);
+        bool startupFailed=false;
+        try
+        {
+            for(auto& item:components)
+            {
+                if(notifySystemd&&Stopping)break;
+                Spawn(item);
+            }
+            if(notifySystemd)
+            {
+                if(Stopping||Flag(directory.Value,stop))
+                    throw std::runtime_error("Guest supervisor stopped before systemd startup was confirmed");
+                // Only the supervisor startup milestone is reported to systemd.
+                NotifySystemdReady();
+            }
+        }
+        catch(std::exception const& error)
+        {
+            if(!notifySystemd)throw;
+            std::cerr<<error.what()<<'\n';
+            startupFailed=true;
+            Stopping=1;
+        }
         if(ready>=0){char value='1';if(::write(ready,&value,1)!=1)Stopping=1;::close(ready);}
         bool signalled=false;auto published=Clock::time_point{};
         for(;;)
@@ -243,7 +294,7 @@ namespace
                     cleaned=cleaned&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
                 }
                 state["CleanupSucceeded"]=cleaned;state["Phase"]=cleaned?"Stopped":"CleanupRequired";Publish(directory.Value,state,epoch);
-                if(cleaned){::unlinkat(directory.Value,stop.c_str(),0);return 0;}
+                if(cleaned){::unlinkat(directory.Value,stop.c_str(),0);return startupFailed?1:0;}
                 std::this_thread::sleep_for(std::chrono::seconds(5));
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -285,10 +336,11 @@ int main(int count,char** arguments)
 {
     try
     {
-        if(count!=2)throw std::runtime_error("Use --serve, --start, --stop, --status, --sync-install or --diagnose-platform");auto action=std::string(arguments[1]);
+        if(count!=2)throw std::runtime_error("Use --serve, --serve-systemd, --start, --stop, --status, --sync-install or --diagnose-platform");auto action=std::string(arguments[1]);
         if(action=="--diagnose-platform"){std::cout<<NanaBox::GuestLinux::Capabilities::Inspect().dump(2)<<'\n';return 0;}
         if(::geteuid())throw std::runtime_error("Guest service lifecycle control requires root");
         ::umask(0077);if(action=="--serve")return Serve();if(action=="--start")return Start();if(action=="--stop")return Stop();
+        if(action=="--serve-systemd")return Serve(-1,true);
         if(action=="--sync-install")return SyncInstallation();
         if(action=="--status"){RequireInstallationOwner();auto directory=OpenDirectory(Directory);auto state=ReadState(directory.Value);state["SupervisorRunning"]=Running(directory.Value);std::cout<<state.dump(2)<<'\n';return 0;}
         throw std::runtime_error("Unknown guest service lifecycle action");

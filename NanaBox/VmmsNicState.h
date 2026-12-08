@@ -1,8 +1,11 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcnNetworkOwnership.h"
+#include <charconv>
+#include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace NanaBox::VmmsNicState
 {
@@ -13,11 +16,40 @@ namespace NanaBox::VmmsNicState
         std::string VMId, Id, Revision, MacAddress, VlanMode;
         std::optional<bool> ProtectedNetwork, GuestDeviceNaming, DhcpGuard, RouterGuard, Spoofing, DynamicMac;
         std::optional<unsigned> VlanId;
+        bool BandwidthAvailable = false, MirroringAvailable = false, TeamingAvailable = false;
+        bool VmqAvailable = false, IpsecAvailable = false;
+        std::optional<std::int64_t> MinimumBandwidth, MaximumBandwidth;
+        std::optional<std::string> PortMirroring;
+        std::optional<bool> AllowTeaming;
+        std::optional<std::uint32_t> VmqWeight, IpsecOffloadMaximumSecurityAssociation;
     };
     inline bool Revision(std::string const& value)
     { if (value.size() != 64) return false; for (auto c : value) if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false; return true; }
     inline std::optional<bool> Boolean(Json const& object, char const* key)
     { if (!object.is_object() || !object.contains(key) || !object.at(key).is_boolean()) return {}; return object.at(key).get<bool>(); }
+    inline std::optional<std::int64_t> Bandwidth(std::string_view text)
+    {
+        if (text.empty() || text.front() < '0' || text.front() > '9') return {};
+        std::int64_t value = 0;
+        auto end = text.data() + text.size();
+        auto parsed = std::from_chars(text.data(), end, value);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || value % 8 != 0) return {};
+        return value;
+    }
+    inline bool Mirroring(std::string_view value)
+    {
+        return value == "None" || value == "Source" || value == "Destination";
+    }
+    inline std::optional<std::uint32_t> Unsigned32(Json const& object, char const* key, std::uint32_t maximum)
+    {
+        auto item = object.find(key);
+        if (item == object.end() || !item->is_number_integer() ||
+            (!item->is_number_unsigned() && item->get<std::int64_t>() < 0))
+            return {};
+        auto value = item->get<std::uint64_t>();
+        if (value > maximum) return {};
+        return static_cast<std::uint32_t>(value);
+    }
     inline bool StaticMac(std::string const& text)
     {
         if (text.size()!=12 && text.size()!=17) return false;
@@ -56,6 +88,24 @@ namespace NanaBox::VmmsNicState
             if ((result.VlanMode=="Untagged" && id==0) || (result.VlanMode=="Access" && id>=1)) result.VlanId=id;
         }
         result.VlanAvailable=available("Vlan") && result.VlanId.has_value();
+        auto readBandwidth = [&](char const* name) -> std::optional<std::int64_t> {
+            auto item = value.find(name);
+            if (item == value.end() || !item->is_string()) return {};
+            return Bandwidth(item->get_ref<std::string const&>());
+        };
+        result.MinimumBandwidth = readBandwidth("MinimumBandwidth");
+        result.MaximumBandwidth = readBandwidth("MaximumBandwidth");
+        result.BandwidthAvailable = available("Bandwidth") && result.MinimumBandwidth && result.MaximumBandwidth;
+        if (auto item = value.find("PortMirroring"); item != value.end() && item->is_string() &&
+            Mirroring(item->get_ref<std::string const&>()))
+            result.PortMirroring = item->get<std::string>();
+        result.MirroringAvailable = available("Mirroring") && result.PortMirroring.has_value();
+        result.AllowTeaming = Boolean(value, "AllowTeaming");
+        result.TeamingAvailable = available("Teaming") && result.AllowTeaming.has_value();
+        result.VmqWeight = Unsigned32(value, "VmqWeight", 100);
+        result.VmqAvailable = available("Vmq") && result.VmqWeight.has_value();
+        result.IpsecOffloadMaximumSecurityAssociation = Unsigned32(value, "IpsecOffloadMaximumSecurityAssociation", UINT32_MAX);
+        result.IpsecAvailable = available("Ipsec") && result.IpsecOffloadMaximumSecurityAssociation.has_value();
         return result;
     }
 }

@@ -21,6 +21,7 @@
 #include <Mile.Json.h>
 #include "NetworkPortSettings.h"
 #include "NetworkPortCimSettings.h"
+#include "VmmsNicState.h"
 #include "CheckpointArtifactRegistry.h"
 #include "CheckpointVmmsExposure.h"
 #include "HostComputeCpuGroupManagement.h"
@@ -1681,6 +1682,30 @@ function HostSwitch($id) {
     if ($items.Count -ne 1) { throw 'Select an existing virtual switch.' }
     return $items[0]
 }
+function HostSwitchUplinkMembers($switch, $physical) {
+    if ($switch.SwitchType -ne 'External') { return }
+    if ($switch.EmbeddedTeamingEnabled) {
+        try { $teams = @(Get-VMSwitchTeam -VMSwitch $switch -ErrorAction Stop) }
+        catch { return }
+        if ($teams.Count -ne 1) { return }
+        $ids = @($teams[0].NetAdapterInterfaceGuid)
+    } else {
+        $ids = @($switch.NetAdapterInterfaceGuid)
+        if ($ids.Count -ne 1) { return }
+    }
+
+    # Emit members only after every reported GUID maps to a distinct physical adapter.
+    $seen = @{}
+    $members = @(foreach ($id in $ids) {
+        $guid = [guid]::Empty
+        if (!([guid]::TryParse([string]$id, [ref]$guid)) -or $guid -eq [guid]::Empty -or $seen.ContainsKey($guid)) { return }
+        $match = @($physical | Where-Object { $_.InterfaceGuid -eq $guid })
+        if ($match.Count -ne 1) { return }
+        $seen[$guid] = $true
+        $match[0]
+    })
+    return $members
+}
 function HostName($name) {
     if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 128 -or $name -match '[\x00-\x1f]') { throw 'Enter a name of 1 to 128 characters.' }
     return [string]$name.Trim()
@@ -1724,17 +1749,32 @@ try {
             $switch = HostSwitch $a.Id
             if (-not $switch.EmbeddedTeamingEnabled) { throw 'This switch was created without SET. Create a SET switch to use multiple uplinks.' }
             foreach ($nic in @(Get-VMNetworkAdapter -ManagementOS | Where-Object SwitchId -eq $switch.Id)) { AssertHostNicSafe $nic }
+            if (!@($a.Adapters | Where-Object { $_ }).Count) { throw 'Select physical adapters by identity.' }
             $adapters = @(SelectPhysicalUplinks $a $switch)
-            $oldDescriptions = @($switch.NetAdapterInterfaceDescriptions)
+            $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+            $oldMembers = @(HostSwitchUplinkMembers $switch $physical)
+            if (!$oldMembers.Count) { throw 'Hyper-V could not identify all current SET members. Refresh the switch and physical adapter lists.' }
+            $oldIds = @($oldMembers | ForEach-Object { [guid]$_.InterfaceGuid })
+            $expectedIds = @($a.ExpectedUplinkIds | ForEach-Object { [guid]$_ })
+            if ($expectedIds.Count -ne $oldIds.Count -or @(Compare-Object $oldIds $expectedIds).Count) {
+                throw 'The SET members changed since the switch was loaded. Refresh the switch list before applying changes.'
+            }
             foreach ($adapter in $adapters) {
-                if ($adapter.InterfaceDescription -notin $oldDescriptions) {
-                    if (HasPhysicalHostConfiguration $adapter) { throw 'A new SET member already carries host addresses, routes, or static DNS. Move that host configuration before adding it.' }
+                if ([guid]$adapter.InterfaceGuid -notin $oldIds -and (HasPhysicalHostConfiguration $adapter)) {
+                    throw 'A new SET member already carries host addresses, routes, or static DNS. Move that host configuration before adding it.'
                 }
             }
-            try { Set-VMSwitchTeam -VMSwitch $switch -NetAdapterName @($adapters | ForEach-Object Name) -Confirm:$false }
+            try { Set-VMSwitchTeam -VMSwitch $switch -NetAdapterName @($adapters | ForEach-Object Name) -Confirm:$false -ErrorAction Stop }
             catch {
                 $failure = $_
-                try { Set-VMSwitchTeam -VMSwitch $switch -NetAdapterInterfaceDescription $oldDescriptions -Confirm:$false }
+                try {
+                    $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+                    $restore = @($physical | Where-Object { [guid]$_.InterfaceGuid -in $oldIds })
+                    if (@($restore.InterfaceGuid | Select-Object -Unique).Count -ne $oldIds.Count -or $restore.Count -ne $oldIds.Count) {
+                        throw 'One or more original physical adapters are unavailable.'
+                    }
+                    Set-VMSwitchTeam -VMSwitch $switch -NetAdapterName @($restore | ForEach-Object Name) -Confirm:$false -ErrorAction Stop
+                }
                 catch { throw ('SET update failed: ' + $failure.Exception.Message + '; restoring members failed: ' + $_.Exception.Message) }
                 throw $failure
             }
@@ -1813,9 +1853,8 @@ LR"PS(                catch { throw ('Renaming the host interface failed: ' + $f
     $physical = @(Get-NetAdapter -Physical)
     $switches = @(Get-VMSwitch | ForEach-Object {
         $switch = $_
-        $descriptions = @($switch.NetAdapterInterfaceDescriptions)
-        if (-not $descriptions.Count) { $descriptions = @($switch.NetAdapterInterfaceDescription) }
-        [pscustomobject]@{Id=[string]$switch.Id; Name=$switch.Name; Type=[string]$switch.SwitchType; EmbeddedTeaming=[bool]$switch.EmbeddedTeamingEnabled; UplinkIds=@($physical | Where-Object InterfaceDescription -in $descriptions | ForEach-Object { [string]$_.InterfaceGuid })}
+        $members = @(HostSwitchUplinkMembers $switch $physical)
+        [pscustomobject]@{Id=[string]$switch.Id; Name=$switch.Name; Type=[string]$switch.SwitchType; EmbeddedTeaming=[bool]$switch.EmbeddedTeamingEnabled; UplinkIdentityKnown=($members.Count -gt 0); UplinkIds=@($members | ForEach-Object { [string]$_.InterfaceGuid })}
     })
     [Console]::WriteLine((ConvertTo-Json -Depth 8 -Compress -InputObject @{Items=$items;Switches=$switches}))
     exit 0
@@ -1938,9 +1977,37 @@ function Read-NicBoolean($value) {
     if ($value -is [bool]) { return $value }
     return $null
 }
+function Read-NicBandwidth($value) {
+    $rate = [long]0
+    if ($null -ne $value -and [long]::TryParse([string]$value, [ref]$rate) -and $rate -ge 0 -and ($rate % 8) -eq 0) {
+        return [string]$rate
+    }
+    return $null
+}
+function Read-NicUInt32($value, [uint32]$maximum) {
+    $number = [uint32]0
+    if ($null -ne $value -and [uint32]::TryParse([string]$value, [ref]$number) -and $number -le $maximum) {
+        return $number
+    }
+    return $null
+}
 function Describe-NicState($vm,$nic) {
     $command = Get-Command Set-VMNetworkAdapter -ErrorAction SilentlyContinue
     $parameters = if ($command) { $command.Parameters } else { @{} }
+    $nativeCommand = Get-Command Hyper-V\Set-VMNetworkAdapter -CommandType Cmdlet -ErrorAction SilentlyContinue
+    $adapterParameters = @()
+    if ($nativeCommand) {
+        $adapterParameters = @($nativeCommand.ParameterSets | Where-Object { $_.Name -eq 'ResourceObject' } | ForEach-Object { $_.Parameters.Name })
+    }
+    $bandwidth = $nic.BandwidthSetting
+    $minimum = Read-NicBandwidth $bandwidth.MinimumBandwidthAbsolute
+    $maximum = Read-NicBandwidth $bandwidth.MaximumBandwidth
+    $minimumWeight = Read-NicUInt32 $bandwidth.MinimumBandwidthWeight 100
+    $mirror = if ([string]$nic.PortMirroring -cin @('None','Source','Destination')) { [string]$nic.PortMirroring } else { $null }
+    $team = if ($nic.AllowTeaming -is [bool]) { $nic.AllowTeaming } else { Read-NicOnOff $nic.AllowTeaming }
+    $vmq = Read-NicUInt32 $nic.VmqWeight 100
+    $ipsec = Read-NicUInt32 $nic.IPsecOffloadMaxSA ([uint32]::MaxValue)
+    $canSetAdapter = 'VMNetworkAdapter' -in $adapterParameters
     $protected = Read-NicBoolean $nic.ClusterMonitored
     $naming = Read-NicOnOff $nic.DeviceNaming
     $dhcp = Read-NicOnOff $nic.DhcpGuard
@@ -1964,18 +2031,57 @@ function Describe-NicState($vm,$nic) {
         Guard=($parameters.ContainsKey('DhcpGuard') -and $parameters.ContainsKey('RouterGuard') -and $parameters.ContainsKey('MacAddressSpoofing') -and $null -ne $dhcp -and $null -ne $router -and $null -ne $spoof)
         Mac=($parameters.ContainsKey('DynamicMacAddress') -and $parameters.ContainsKey('StaticMacAddress') -and $null -ne $dynamic -and $null -ne $mac -and ($dynamic -or ($mac -match '^[0-9a-fA-F]{12}$' -and $mac -ne '000000000000' -and -not ([Convert]::ToInt32($mac.Substring(0,2),16) -band 1))))
         Vlan=($null -ne $vlanId -and $null -ne (Get-Command Set-VMNetworkAdapterVlan -ErrorAction SilentlyContinue))
+        Bandwidth=($canSetAdapter -and 'MinimumBandwidthAbsolute' -in $adapterParameters -and 'MaximumBandwidth' -in $adapterParameters -and $null -ne $minimum -and $null -ne $maximum -and $null -ne $minimumWeight)
+        Mirroring=($canSetAdapter -and 'PortMirroring' -in $adapterParameters -and $null -ne $mirror)
+        Teaming=($canSetAdapter -and 'AllowTeaming' -in $adapterParameters -and $null -ne $team)
+        Vmq=($canSetAdapter -and 'VmqWeight' -in $adapterParameters -and $null -ne $vmq)
+        Ipsec=($canSetAdapter -and 'IPsecOffloadMaximumSecurityAssociation' -in $adapterParameters -and $null -ne $ipsec)
     }
     $state = [ordered]@{VMId=[string]$vm.Id;Id=('Nic:'+[string]$nic.Id);Name=[string]$nic.Name;SwitchId=[string]$nic.SwitchId;ProtectedNetwork=$protected;GuestDeviceNaming=$naming;DhcpGuard=$dhcp;RouterGuard=$router;Spoofing=$spoof;DynamicMacAddressEnabled=$dynamic;MacAddress=$mac;VlanMode=$vlanMode;VlanId=$vlanId;VlanError=$vlanError;Supports=$supports}
+    $state.MinimumBandwidth = $minimum
+    $state.MaximumBandwidth = $maximum
+    $state.MinimumBandwidthWeight = $minimumWeight
+    $state.PortMirroring = $mirror
+    $state.AllowTeaming = $team
+    $state.VmqWeight = $vmq
+    $state.IpsecOffloadMaximumSecurityAssociation = $ipsec
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $state.Revision = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($state | ConvertTo-Json -Depth 8 -Compress))))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
     return [pscustomobject]$state
 }
-function Require-NicState($vm,$nic,$group) {
+function Require-NicState($vm,$nic,$group,[switch]$PassThru) {
     if ([string]$a.ExpectedNicRevision -notmatch '^[0-9a-f]{64}$') { throw 'Inspect the selected adapter before changing its settings.' }
     $state = Describe-NicState $vm $nic
     if ($state.Revision -cne [string]$a.ExpectedNicRevision) { throw 'The adapter changed after inspection. Inspect it again before applying settings.' }
     if (-not $state.Supports[$group]) { throw 'The selected adapter cannot expose or change this settings group on this host.' }
+    if ($PassThru) { return $state }
+}
+function Set-VerifiedNicState($vm, $group, $requested, $writeParameters) {
+    $nic = Select-Device @(Get-VMNetworkAdapter -VM $vm -ErrorAction Stop) $a.DeviceId Nic
+    $before = Require-NicState $vm $nic $group -PassThru
+
+    if ($group -ceq 'Bandwidth') {
+        # Only touch the changed rate. Reapplying an unchanged minimum can fail in weight mode.
+        if ($requested.MinimumBandwidth -ceq $before.MinimumBandwidth) {
+            $writeParameters.Remove('MinimumBandwidthAbsolute')
+            $requested['MinimumBandwidthWeight'] = $before.MinimumBandwidthWeight
+        }
+        if ($requested.MaximumBandwidth -ceq $before.MaximumBandwidth) {
+            $writeParameters.Remove('MaximumBandwidth')
+        }
+    }
+    if ($writeParameters.Count) {
+        Hyper-V\Set-VMNetworkAdapter -VMNetworkAdapter $nic @writeParameters -Confirm:$false -ErrorAction Stop | Out-Null
+    }
+    $updated = Describe-NicState $vm (Select-Device @(Get-VMNetworkAdapter -VM $vm -ErrorAction Stop) $a.DeviceId Nic)
+    if (-not $updated.Supports[$group]) { throw 'Hyper-V cannot read back these settings. Refresh the selected adapter before retrying.' }
+    foreach ($key in $requested.Keys) {
+        if ($null -eq $updated.$key -or $requested[$key] -cne $updated.$key) {
+            throw "Hyper-V readback for $key differs from the requested or preserved value. Refresh the selected adapter before retrying."
+        }
+    }
+    return $updated
 }
 )NBVMNIC"
         LR"PS(function Describe-Devices($vm) {
@@ -2072,7 +2178,7 @@ function Require-NicState($vm,$nic,$group) {
         GpuInventoryErrors=$gpuErrors
         Switches=@(Get-VMSwitch | ForEach-Object { [pscustomobject]@{Id=[string]$_.Id;Name=$_.Name;State=[string]$_.SwitchType} })
         Processor=@{Count=$cpu.Count; Maximum=$cpu.Maximum; Reserve=$cpu.Reserve; RelativeWeight=$cpu.RelativeWeight; ExposeVirtualizationExtensions=$cpu.ExposeVirtualizationExtensions; MaximumCountPerNumaNode=$cpu.MaximumCountPerNumaNode; MaximumCountPerNumaSocket=$cpu.MaximumCountPerNumaSocket; CompatibilityForMigrationEnabled=$cpu.CompatibilityForMigrationEnabled; CompatibilityForOlderOperatingSystemsEnabled=$cpu.CompatibilityForOlderOperatingSystemsEnabled; HwThreadCountPerCore=$cpu.HwThreadCountPerCore; CompatibilityForMigrationSupported=$processorSupport.CompatibilityForMigrationEnabled; CompatibilityForOlderOperatingSystemsSupported=$processorSupport.CompatibilityForOlderOperatingSystemsEnabled; HwThreadCountPerCoreSupported=$processorSupport.HwThreadCountPerCore}
-        Memory=@{Startup=$memory.Startup; Minimum=$memory.Minimum; Maximum=$memory.Maximum; DynamicMemoryEnabled=$memory.DynamicMemoryEnabled; Buffer=$memory.Buffer; Priority=$memory.Priority}
+        Memory=@{Startup=$memory.Startup; Minimum=$memory.Minimum; Maximum=$memory.Maximum; DynamicMemoryEnabled=$memory.DynamicMemoryEnabled; Buffer=$memory.Buffer; Priority=$memory.Priority; MaximumAmountPerNumaNodeBytes=$memory.MaximumAmountPerNumaNodeBytes}
         Checkpoints=@(Get-VMSnapshot -VM $vm | ForEach-Object { [pscustomobject]@{Id=[string]$_.Id; Name=$_.Name; CreationTime=[string]$_.CreationTime; ParentId=[string]$_.ParentSnapshotId; Type=[string]$_.SnapshotType} })
         Disks=@(Get-VMHardDiskDrive -VM $vm | Select-Object ControllerType,ControllerNumber,ControllerLocation,Path,DiskNumber)
         NetworkAdapters=@(Get-VMNetworkAdapter -VM $vm | Select-Object Name,SwitchName,MacAddress,IPAddresses,Status,ClusterMonitored,DeviceNaming)
@@ -2277,14 +2383,22 @@ try {
                 if ((Get-VMMemory -VM $vm).DynamicMemoryEnabled) { throw 'Virtual NUMA topology requires static VM memory.' }
                 $node = [int]$a.MaximumCountPerNumaNode; $socket = [int]$a.MaximumCountPerNumaSocket
                 if ($node -lt 1 -or $node -gt 2048 -or $socket -lt 1 -or $socket -gt 2048) { throw 'NUMA processor and socket limits must be between 1 and 2048.' }
+                $command = Get-Command Set-VMProcessor -ErrorAction Stop
+                if (!$command.Parameters.ContainsKey('MaximumCountPerNumaNode') -or !$command.Parameters.ContainsKey('MaximumCountPerNumaSocket')) { throw 'NUMA processor topology management is unsupported on this host.' }
                 Set-VMProcessor -VM $vm -MaximumCountPerNumaNode $node -MaximumCountPerNumaSocket $socket -Confirm:$false | Out-Null
+                $readback = Get-VMProcessor -VM $vm -ErrorAction Stop
+                if ($null -eq $readback.MaximumCountPerNumaNode -or $null -eq $readback.MaximumCountPerNumaSocket -or $readback.MaximumCountPerNumaNode -ne $node -or $readback.MaximumCountPerNumaSocket -ne $socket) { throw 'NUMA processor topology readback failed.' }
             }
             'VmmsNumaMemory' {
                 if ($vm.State -ne 'Off') { throw 'Shut down the VM before changing the virtual NUMA memory limit.' }
                 if ((Get-VMMemory -VM $vm).DynamicMemoryEnabled) { throw 'Virtual NUMA memory topology requires static VM memory.' }
                 $memoryMiB = [uint64]$a.MemoryMiB
                 if ($memoryMiB -lt 32 -or $memoryMiB -gt 16777216) { throw 'The virtual NUMA memory limit is out of range.' }
+                $command = Get-Command Set-VMMemory -ErrorAction Stop
+                if (!$command.Parameters.ContainsKey('MaximumAmountPerNumaNodeBytes')) { throw 'NUMA memory topology management is unsupported on this host.' }
                 Set-VMMemory -VM $vm -MaximumAmountPerNumaNodeBytes ([int64]($memoryMiB * 1MB)) -Confirm:$false | Out-Null
+                $readback = Get-VMMemory -VM $vm -ErrorAction Stop
+                if ($null -eq $readback.MaximumAmountPerNumaNodeBytes -or $readback.MaximumAmountPerNumaNodeBytes -ne [int64]($memoryMiB * 1MB)) { throw 'NUMA memory topology readback failed.' }
             }
 )PS"
         LR"PS(            'VmmsGpuAdd' {
@@ -2459,6 +2573,34 @@ try {
                 $router = if ($a.RouterGuard) {'On'} else {'Off'}
                 $spoof = if ($a.Spoofing) {'On'} else {'Off'}
                 Set-VMNetworkAdapter -VMNetworkAdapter $nic -DhcpGuard $dhcp -RouterGuard $router -MacAddressSpoofing $spoof -Confirm:$false | Out-Null
+            }
+)PS"
+        LR"PS(            'VmmsNicBandwidth' {
+                $minimum = Read-NicBandwidth $a.MinimumBandwidth
+                $maximum = Read-NicBandwidth $a.MaximumBandwidth
+                if ($null -eq $minimum -or $null -eq $maximum -or ($maximum -ne '0' -and [long]$minimum -gt [long]$maximum)) {
+                    throw 'Specify nonnegative bandwidth values in multiples of eight bits per second, with minimum no greater than a nonzero maximum.'
+                }
+                $result.NicState = Set-VerifiedNicState $vm Bandwidth @{MinimumBandwidth=$minimum;MaximumBandwidth=$maximum} @{MinimumBandwidthAbsolute=[long]$minimum;MaximumBandwidth=[long]$maximum}
+            }
+            'VmmsNicMirroring' {
+                if ($a.PortMirroring -cnotin @('None','Source','Destination')) { throw 'Invalid port mirroring mode.' }
+                $result.NicState = Set-VerifiedNicState $vm Mirroring @{PortMirroring=$a.PortMirroring} @{PortMirroring=$a.PortMirroring}
+            }
+            'VmmsNicTeaming' {
+                if ($a.AllowTeaming -isnot [bool]) { throw 'Allow teaming must be Boolean.' }
+                $teaming = if ($a.AllowTeaming) {'On'} else {'Off'}
+                $result.NicState = Set-VerifiedNicState $vm Teaming @{AllowTeaming=$a.AllowTeaming} @{AllowTeaming=$teaming}
+            }
+            'VmmsNicVmq' {
+                $weight = Read-NicUInt32 $a.VmqWeight 100
+                if ($null -eq $weight) { throw 'Specify a VMQ weight from 0 through 100.' }
+                $result.NicState = Set-VerifiedNicState $vm Vmq @{VmqWeight=$weight} @{VmqWeight=$weight}
+            }
+            'VmmsNicIpsec' {
+                $associations = Read-NicUInt32 $a.IpsecOffloadMaximumSecurityAssociation ([uint32]::MaxValue)
+                if ($null -eq $associations) { throw 'Specify an unsigned 32-bit IPsec security association limit.' }
+                $result.NicState = Set-VerifiedNicState $vm Ipsec @{IpsecOffloadMaximumSecurityAssociation=$associations} @{IPsecOffloadMaximumSecurityAssociation=$associations}
             }
             'VmmsIntegration' {
                 $service = Select-Device @(Get-VMIntegrationService -VM $vm) $a.DeviceId Service
@@ -3469,6 +3611,37 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
         return winrt::to_hstring(ExecuteHcnDiagnosticManagement(Data).dump());
     if(lower.starts_with(L"vmms")&&lower!=L"vmmslist"&&lower!=L"vmmsinspect"&&lower!=L"vmmsnicinspect"&&lower!=L"vmmsreferenceinventory")
         RequireCheckpointVmmsMutationAllowed();
+    if (Action == L"VmmsNicBandwidth" || Action == L"VmmsNicMirroring" || Action == L"VmmsNicTeaming" ||
+        Action == L"VmmsNicVmq" || Action == L"VmmsNicIpsec")
+    {
+        auto revision = Data.find("ExpectedNicRevision");
+        if (revision == Data.end() || !revision->is_string() || !VmmsNicState::Revision(revision->get_ref<std::string const&>()))
+            throw winrt::hresult_invalid_argument(L"Inspect the selected adapter before changing its settings.");
+        if (Action == L"VmmsNicBandwidth")
+        {
+            auto readRate = [&](char const* key) -> std::optional<std::int64_t> {
+                auto item = Data.find(key);
+                if (item == Data.end() || !item->is_string()) return {};
+                return VmmsNicState::Bandwidth(item->get_ref<std::string const&>());
+            };
+            auto minimum = readRate("MinimumBandwidth");
+            auto maximum = readRate("MaximumBandwidth");
+            if (!minimum || !maximum || (*maximum && *minimum > *maximum))
+                throw winrt::hresult_invalid_argument(L"Specify nonnegative bandwidth values in multiples of eight bits per second, with minimum no greater than a nonzero maximum.");
+        }
+        if (Action == L"VmmsNicMirroring")
+        {
+            auto mode = Data.find("PortMirroring");
+            if (mode == Data.end() || !mode->is_string() || !VmmsNicState::Mirroring(mode->get_ref<std::string const&>()))
+                throw winrt::hresult_invalid_argument(L"Invalid port mirroring mode.");
+        }
+        if (Action == L"VmmsNicTeaming" && !VmmsNicState::Boolean(Data, "AllowTeaming").has_value())
+            throw winrt::hresult_invalid_argument(L"Allow teaming must be Boolean.");
+        if (Action == L"VmmsNicVmq" && !VmmsNicState::Unsigned32(Data, "VmqWeight", 100))
+            throw winrt::hresult_invalid_argument(L"Specify a VMQ weight from 0 through 100.");
+        if (Action == L"VmmsNicIpsec" && !VmmsNicState::Unsigned32(Data, "IpsecOffloadMaximumSecurityAssociation", UINT32_MAX))
+            throw winrt::hresult_invalid_argument(L"Specify an unsigned 32-bit IPsec security association limit.");
+    }
     if (Action == L"VmmsProcessorCompatibility")
     {
         bool selected = false;

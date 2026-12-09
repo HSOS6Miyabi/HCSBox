@@ -1,3 +1,8 @@
+## Native255 build follow-up (2026-12-09)
+
+The official incremental host build at source revision 0b5e1ed completed successfully in 167147 ms without Clean. Its 22 raw package payloads match their manifest and all 588 production input pins match the frozen source snapshot. Host EXE SHA256: B80A46812140762BF132A9529CAC2C54CD22A2351DEDBBAC0D4AB29179267A6E. Official packaged frontend SHA256: 616F406AFDAF67744ABC6EF4F0A89F360BA8EE6E3B8BC5441DCC8E9D4B7955F0, matching its content-addressed standalone build record. The native UNC regression executable has identical source inputs but a different build fingerprint; its scoped results are reused, not represented as a rerun of the final binary. The separate Windows filesystem server SHA256 is BBE697B2F8BF1CA0B25A1DAD1E8DD4588326F16377B37C7FF0E2F454F69A4454.
+
+Native255 is a candidate, not an automatic upgrade of existing running deployments. Installed desktop SessionAgent/COM/broker/Hyper-V socket acceptance remains outstanding. No existing guest deployment was changed by this build. Earlier passed functional checks were not rerun.
 ## Native UNC component fixes (2026-12-09)
 
 An isolated native WinFsp UNC fixture passed read-only access, basic writable access, Unicode names, rename and access checks. New failures found afterward were verified separately: truncation now tolerates reasserting the existing rounded allocation after EOF shrinks; it still rejects actual allocation growth. The targeted truncation check passed.

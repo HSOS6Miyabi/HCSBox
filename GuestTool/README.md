@@ -16,6 +16,8 @@ sudo sh InstallLinuxGuest.sh --enable-file-exchange
 
 Add `--allow-clock-set` to enable manual clock synchronization. Run the same command to upgrade or change permissions. Uninstall with `sudo sh UninstallLinuxGuest.sh`; exchanged files are preserved.
 
+Linux guest administrators can permit automatic cache reclaim with `--allow-cache-reclaim` or `"AllowCacheReclaim": true` in the portable package installation profile. Reclaim also requires enabling the VM's host setting. GuestTool samples CPU activity every 10 seconds and drops clean page cache and reclaimable slab once per qualifying two-minute idle period while the host renews its authorization. Returning freed memory to the host depends on the VM's Hyper-V memory support. [WSL idle detection and reclaim](https://github.com/microsoft/WSL/blob/9920f35a0e98b0f77c0e1109e94c622a779ee24b/src/linux/init/util.cpp#L3594-L4038)
+
 On a Windows guest, run as administrator:
 
 ```powershell

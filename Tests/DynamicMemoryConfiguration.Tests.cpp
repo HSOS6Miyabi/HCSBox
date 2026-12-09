@@ -161,6 +161,47 @@ namespace
             DisabledSaved.at("DynamicMemory").at("MaximumMiB") == 633,
             "disabled odd singleton bounds remain accepted and round-trip unchanged");
     }
+
+    void TestAutoMemoryReclaim()
+    {
+        auto Omitted = BaseConfiguration();
+        auto Default = NanaBox::ToVirtualMachineConfiguration(Omitted);
+        Check(Default.AutoMemoryReclaim == NanaBox::AutoMemoryReclaimMode::Disabled,
+            "omitted AutoMemoryReclaim defaults to Disabled");
+        auto DefaultSaved = NanaBox::FromVirtualMachineConfiguration(Default);
+        Check(!DefaultSaved.contains("AutoMemoryReclaim"),
+            "default Disabled mode is omitted from serialized configuration");
+        Check(NanaBox::FromVirtualMachineConfiguration(NanaBox::ToVirtualMachineConfiguration(DefaultSaved)) == DefaultSaved,
+            "omitted Disabled mode remains stable across parser roundtrip");
+
+        auto Enabled = BaseConfiguration();
+        Enabled["AutoMemoryReclaim"] = "DropCache";
+        auto EnabledParsed = NanaBox::ToVirtualMachineConfiguration(Enabled);
+        Check(EnabledParsed.AutoMemoryReclaim == NanaBox::AutoMemoryReclaimMode::DropCache,
+            "DropCache parses to enabled enum value");
+        auto EnabledSaved = NanaBox::FromVirtualMachineConfiguration(EnabledParsed);
+        Check(EnabledSaved.at("AutoMemoryReclaim") == "DropCache",
+            "DropCache serializes by exact string");
+        Check(NanaBox::FromVirtualMachineConfiguration(NanaBox::ToVirtualMachineConfiguration(EnabledSaved)) == EnabledSaved,
+            "DropCache remains stable across parser roundtrip");
+
+        auto Disabled = BaseConfiguration();
+        Disabled["AutoMemoryReclaim"] = "Disabled";
+        Check(NanaBox::ToVirtualMachineConfiguration(Disabled).AutoMemoryReclaim == NanaBox::AutoMemoryReclaimMode::Disabled,
+            "explicit Disabled string parses");
+        auto WrongType = BaseConfiguration();
+        WrongType["AutoMemoryReclaim"] = true;
+        Check(Rejects([&] { (void)NanaBox::ToVirtualMachineConfiguration(WrongType); }),
+            "rejects boolean mode");
+        auto NullMode = BaseConfiguration();
+        NullMode["AutoMemoryReclaim"] = nullptr;
+        Check(Rejects([&] { (void)NanaBox::ToVirtualMachineConfiguration(NullMode); }),
+            "rejects null mode");
+        auto UnknownMode = BaseConfiguration();
+        UnknownMode["AutoMemoryReclaim"] = "FreePages";
+        Check(Rejects([&] { (void)NanaBox::ToVirtualMachineConfiguration(UnknownMode); }),
+            "rejects unknown mode string");
+    }
 }
 
 int main()
@@ -168,6 +209,7 @@ int main()
     TestEnabledConfigurationRoundTrips();
     TestDefaultsAndInclusiveBounds();
     TestStrictValidation();
+    TestAutoMemoryReclaim();
     std::cout << Cases << " dynamic-memory configuration checks; " << Failures << " failed\n";
     return Failures ? 1 : 0;
 }

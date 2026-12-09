@@ -183,13 +183,14 @@ namespace
         std::vector<Component> result;
         auto add=[&](char const* name,char const* path,std::vector<std::string> args)
         {Component item;item.Name=name;item.Path=path;item.Arguments=std::move(args);item.Image=OpenFile(path,O_RDONLY);result.emplace_back(std::move(item));};
-        auto core=configuration.value("Core",Json::object());Fields(core,{"Enabled","FileExchange","AllowClockSet","CheckpointQuiesce","AllowShutdown","AllowGpuManagement"});
+        auto core=configuration.value("Core",Json::object());Fields(core,{"Enabled","FileExchange","AllowClockSet","CheckpointQuiesce","AllowShutdown","AllowGpuManagement","AllowCacheReclaim"});
         if(Option(core,"Enabled",true))
         {
             std::vector<std::string> args{"--serve"};if(Option(core,"FileExchange")){auto exchange=OpenDirectory("/var/lib/nanabox-gns/exchange",true);args.insert(args.end(),{"--exchange-root","/var/lib/nanabox-gns/exchange"});}
             if(Option(core,"AllowClockSet"))args.emplace_back("--allow-clock-set");if(Option(core,"CheckpointQuiesce"))args.emplace_back("--allow-checkpoint-quiesce");
             if(Option(core,"AllowShutdown"))args.emplace_back("--allow-shutdown");
             if(Option(core,"AllowGpuManagement"))args.emplace_back("--allow-gpu-management");
+            if(Option(core,"AllowCacheReclaim"))args.emplace_back("--allow-cache-reclaim");
             add("Core","/opt/nanabox-gns/nanabox-guest-tool",std::move(args));
         }
         auto network=configuration.value("Network",Json::object());Fields(network,{"Enabled"});

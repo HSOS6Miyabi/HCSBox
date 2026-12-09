@@ -243,6 +243,12 @@ namespace NanaBox
         std::string Name;
     };
 
+    enum class AutoMemoryReclaimMode
+    {
+        Disabled,
+        DropCache,
+    };
+
     struct DynamicMemoryConfiguration
     {
         static constexpr std::uint64_t MinimumSupportedMiB = 32;
@@ -312,6 +318,7 @@ namespace NanaBox
         WcowCreator::Configuration WcowUtilityVm;
         std::uint64_t MemorySize = 0;
         DynamicMemoryConfiguration DynamicMemory;
+        AutoMemoryReclaimMode AutoMemoryReclaim = AutoMemoryReclaimMode::Disabled;
         std::uint64_t ProcessorLimit = 0;
         std::uint64_t ProcessorWeight = 0;
         bool AllowMemoryOvercommit = true;

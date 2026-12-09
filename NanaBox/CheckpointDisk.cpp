@@ -67,12 +67,13 @@ namespace
         Type.DeviceId = VIRTUAL_STORAGE_TYPE_DEVICE_UNKNOWN;
         Type.VendorId = VIRTUAL_STORAGE_TYPE_VENDOR_UNKNOWN;
         OPEN_VIRTUAL_DISK_PARAMETERS Parameters{};
-        Parameters.Version = OPEN_VIRTUAL_DISK_VERSION_1;
-        Parameters.Version1.RWDepth = 0;
+        Parameters.Version = OPEN_VIRTUAL_DISK_VERSION_2;
+        Parameters.Version2.GetInfoOnly = TRUE;
+        Parameters.Version2.ReadOnly = TRUE;
         HANDLE Raw = nullptr;
-        auto Error = ::OpenVirtualDisk(&Type, Path.c_str(), VIRTUAL_DISK_ACCESS_GET_INFO,
+        auto Error = ::OpenVirtualDisk(&Type, Path.c_str(), VIRTUAL_DISK_ACCESS_NONE,
             OPEN_VIRTUAL_DISK_FLAG_NONE, &Parameters, &Raw);
-        if(Error!=ERROR_SUCCESS)throw winrt::hresult_error(HRESULT_FROM_WIN32(Error),L"Checkpoint disk OpenVirtualDisk(GET_INFO) failed.");
+        if(Error!=ERROR_SUCCESS)throw winrt::hresult_error(HRESULT_FROM_WIN32(Error),L"Checkpoint disk OpenVirtualDisk(information-only) failed.");
         return winrt::handle(Raw);
     }
 

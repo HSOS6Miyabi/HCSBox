@@ -75,6 +75,7 @@
 #include "GuestLinuxGpuPackage.h"
 #include "GuestLinuxGpuMaintenance.h"
 #include "GuestMemoryTelemetry.h"
+#include "GuestCacheReclaim.h"
 #include "GuestNetworkInventory.h"
 
 namespace
@@ -696,6 +697,7 @@ namespace
         bool UnicodeInput;
         bool GpuManagement;
         NanaBox::GuestCheckpoint::Quiescer Checkpoint;
+        NanaBox::GuestCacheReclaim::Controller CacheReclaim;
 #ifndef _WIN32
         NanaBox::GuestLinux::ShutdownController Shutdown;
         std::string ShutdownReplyNonce;
@@ -703,8 +705,9 @@ namespace
         std::unique_ptr<Network> Net;
     public:
         Agent(fs::path const& root, bool clock, bool network = false, fs::path const& loopback = {},
-            bool unicodeInput = false, bool checkpointQuiesce = false, bool allowShutdown = false,bool gpuManagement=false) : Clock(clock), UnicodeInput(unicodeInput && !network),GpuManagement(gpuManagement&&!network),
-            Checkpoint(checkpointQuiesce && !network)
+            bool unicodeInput = false, bool checkpointQuiesce = false, bool allowShutdown = false,
+            bool gpuManagement = false, bool allowCacheReclaim = false) : Clock(clock), UnicodeInput(unicodeInput && !network),GpuManagement(gpuManagement&&!network),
+            Checkpoint(checkpointQuiesce && !network), CacheReclaim(allowCacheReclaim && !network)
 #ifndef _WIN32
             ,Shutdown(allowShutdown && !network)
 #endif
@@ -764,9 +767,9 @@ namespace
                     result["Capabilities"]["GuestToolShutdown"]=Shutdown.Query();
 #endif
                 }
-                else if (resource == "GuestMemory")
+                else if (resource == "GuestMemory" && action == "QueryMemory")
                 {
-                    if (Net || action != "QueryMemory") GuestFail("Unsupported guest memory operation");
+                    if (Net) GuestFail("Unsupported guest memory operation");
                     Fields(settings, {"SampleNonce"});
                     auto nonce = settings.at("SampleNonce").get<std::string>();
                     if (!HexString(nonce, 32) || nonce.find_first_not_of('0') == nonce.npos)
@@ -775,6 +778,24 @@ namespace
                     result = {{"TotalBytes", sample.TotalBytes}, {"AvailableBytes", sample.AvailableBytes},
                         {"BootId", sample.BootId}, {"SampleNonce", nonce},
                         {"HotAddGranularityBytes", sample.HotAddGranularityBytes}};
+                }
+                else if (resource == "GuestMemory")
+                {
+                    const bool renew = action == "RenewCacheReclaim";
+                    if (Net || (!renew && action != "QueryCacheReclaim")) GuestFail("Unsupported guest memory operation");
+                    if (renew) Fields(settings, {"Nonce", "Mode", "LeaseSeconds"});
+                    else Fields(settings, {"Nonce"});
+                    auto nonce = settings.at("Nonce").get<std::string>();
+                    if (!NanaBox::GuestCacheReclaim::ValidNonce(nonce)) GuestFail("Invalid cache reclaim nonce");
+                    if (renew)
+                    {
+                        constexpr auto lease = NanaBox::GuestCacheReclaim::LeaseSeconds;
+                        Integer(settings.at("LeaseSeconds"), lease, lease);
+                        auto mode = settings.at("Mode").get<std::string>();
+                        if (mode != "Disabled" && mode != "DropCache") GuestFail("Unsupported cache reclaim mode");
+                        result = CacheReclaim.Renew(nonce, mode == "DropCache");
+                    }
+                    else result = CacheReclaim.Query(nonce);
                 }
                 else if(resource=="GuestGpuDeployment")
                 {
@@ -1114,7 +1135,7 @@ namespace
         for(std::size_t i=0;i<6;++i)vm.Data4[2+i]=static_cast<unsigned char>(number(24+2*i,2));
         auto resource=request.at("ResourceType").get<std::string>();
         unsigned port=resource=="Plan9Shares"?27456u:
-            (resource=="Heartbeat"||resource=="GuestInformation"||resource=="TimeSync"||
+            (resource=="Heartbeat"||resource=="GuestInformation"||resource=="TimeSync"||resource=="GuestMemory"||
                 resource=="FileExchange"||resource=="KeyboardInput"||resource=="Checkpoint"||resource=="GuestLifecycle"||resource=="GuestGpuDeployment"?27457u:27453u);
         WSADATA data{};
         if(WSAStartup(MAKEWORD(2,2),&data))GuestFail("WSAStartup failed");
@@ -1261,6 +1282,7 @@ namespace
     bool AllowCheckpointQuiesce = false;
     bool AllowShutdown = false;
     bool AllowGpuManagement = false;
+    bool AllowCacheReclaim = false;
     bool NetworkMode = false;
     bool DnsMode = false;
     bool BindMode = false;
@@ -1399,6 +1421,14 @@ int main(int argc, char** argv)
                 AllowGpuManagement=true;
 #endif
             }
+            else if (arg == "--allow-cache-reclaim")
+            {
+#ifdef _WIN32
+                GuestFail("Cache reclaim opt-in is Linux-only");
+#else
+                AllowCacheReclaim = true;
+#endif
+            }
             else if (arg == "--service") service = true;
             else if (arg == "--network") NetworkMode = true;
             else if (arg == "--dns-tunnel") DnsMode = true;
@@ -1410,6 +1440,7 @@ int main(int argc, char** argv)
         if (AllowCheckpointQuiesce && NetworkMode) GuestFail("Checkpoint quiescing requires the guest integration service");
         if(AllowShutdown&&NetworkMode)GuestFail("Guest-tool shutdown requires the core integration service");
         if(AllowGpuManagement&&NetworkMode)GuestFail("GPU package maintenance requires the core integration service");
+        if (AllowCacheReclaim && NetworkMode) GuestFail("Cache reclaim requires the core integration service");
         if (AllowUnicodeInput && (!service || NetworkMode))
             GuestFail("Unicode input requires the Windows interactive integration service");
 #ifdef _WIN32
@@ -1423,7 +1454,8 @@ int main(int argc, char** argv)
         if (service) GuestFail("Use --serve with systemd");
         signal(SIGTERM, OnSignal); signal(SIGINT, OnSignal);
 #endif
-        Agent agent(ExchangeRoot, AllowClock, NetworkMode, LoopbackState, false, AllowCheckpointQuiesce,AllowShutdown,AllowGpuManagement);
+        Agent agent(ExchangeRoot, AllowClock, NetworkMode, LoopbackState, false, AllowCheckpointQuiesce,
+            AllowShutdown, AllowGpuManagement, AllowCacheReclaim);
         Serve(agent, NetworkMode, DnsMode, BindMode);
         return 0;
     }

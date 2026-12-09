@@ -37,9 +37,13 @@ namespace NanaBox::CheckpointConsolidation
     inline winrt::handle Open(std::wstring const& path)
     {
         VIRTUAL_STORAGE_TYPE type{VIRTUAL_STORAGE_TYPE_DEVICE_UNKNOWN,VIRTUAL_STORAGE_TYPE_VENDOR_UNKNOWN};
-        OPEN_VIRTUAL_DISK_PARAMETERS parameters{};parameters.Version=OPEN_VIRTUAL_DISK_VERSION_1;
+        // V2 information-only opens can inspect a live VHDX without acquiring
+        // the V1 virtual-disk access rights that some attached disks reject.
+        // ACCESS_NONE is required for V2; GetInfoOnly prevents mutation.
+        OPEN_VIRTUAL_DISK_PARAMETERS parameters{};parameters.Version=OPEN_VIRTUAL_DISK_VERSION_2;
+        parameters.Version2.GetInfoOnly=TRUE;parameters.Version2.ReadOnly=TRUE;
         HANDLE raw=nullptr;winrt::check_hresult(HRESULT_FROM_WIN32(::OpenVirtualDisk(&type,path.c_str(),
-            VIRTUAL_DISK_ACCESS_GET_INFO,OPEN_VIRTUAL_DISK_FLAG_NONE,&parameters,&raw)));return winrt::handle(raw);
+            VIRTUAL_DISK_ACCESS_NONE,OPEN_VIRTUAL_DISK_FLAG_NONE,&parameters,&raw)));return winrt::handle(raw);
     }
     inline std::wstring Parent(HANDLE disk)
     {

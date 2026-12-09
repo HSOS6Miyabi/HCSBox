@@ -10,6 +10,7 @@ on:
       - 'Tests/Plan9ClientTests.cpp'
       - 'Tests/GuestNetworkInventory.Tests.cpp'
       - 'Tests/GuestMemoryTelemetry.Tests.*'
+      - 'Tests/GuestCacheReclaim.Tests.*'
       - 'Tests/GuestLinuxCloseDescriptorsTests.cpp'
       - 'Tests/GuestLinuxCloseDescriptors.Tests.sh'
       - 'Tests/GuestLinuxGpuProjection.Tests.cpp'
@@ -29,6 +30,7 @@ on:
       - 'Tests/Plan9ClientTests.cpp'
       - 'Tests/GuestNetworkInventory.Tests.cpp'
       - 'Tests/GuestMemoryTelemetry.Tests.*'
+      - 'Tests/GuestCacheReclaim.Tests.*'
       - 'Tests/GuestLinuxCloseDescriptorsTests.cpp'
       - 'Tests/GuestLinuxCloseDescriptors.Tests.sh'
       - 'Tests/GuestLinuxGpuProjection.Tests.cpp'
@@ -126,6 +128,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get install -y nlohmann-json3-dev libssl-dev
+          sh Tests/GuestCacheReclaim.Tests.sh
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I . Tests/GuestLinuxGpuDependencyGraph.Tests.cpp -o /tmp/nanabox-gpu-dependency-graph-tests
           /tmp/nanabox-gpu-dependency-graph-tests
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I GuestTool Tests/GuestLinuxGpuProjection.Tests.cpp -lcrypto -o /tmp/nanabox-gpu-projection-tests
@@ -150,6 +153,8 @@ jobs:
           path: |
             GuestTool/GuestTool.cpp
             GuestTool/GuestNetwork.h
+            GuestTool/GuestMemoryTelemetry.h
+            GuestTool/GuestCacheReclaim.h
             GuestTool/WindowsUnicodeInput.h
             GuestTool/DnsTunnel.h
             GuestTool/LoopbackRouting.h

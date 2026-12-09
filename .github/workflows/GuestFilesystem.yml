@@ -3,6 +3,10 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'GuestTool/GuestTool.cpp'
+      - 'GuestTool/GuestCacheReclaim.h'
+      - 'NanaBox/GuestCacheReclaimClient.h'
+      - 'Tests/GuestCacheReclaim.Tests.*'
       - 'GuestTool/FilesystemServer/**'
       - 'GuestTool/BuildGuestFilesystemServer.ps1'
       - 'GuestTool/*GuestFilesystem*'
@@ -92,6 +96,10 @@ on:
       - '.gitattributes'
   pull_request:
     paths:
+      - 'GuestTool/GuestTool.cpp'
+      - 'GuestTool/GuestCacheReclaim.h'
+      - 'NanaBox/GuestCacheReclaimClient.h'
+      - 'Tests/GuestCacheReclaim.Tests.*'
       - 'GuestTool/FilesystemServer/**'
       - 'GuestTool/BuildGuestFilesystemServer.ps1'
       - 'GuestTool/*GuestFilesystem*'

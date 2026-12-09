@@ -22,6 +22,7 @@
 #include "WcowUtilityVmBinding.h"
 #include "WcowParentPublicationNative.h"
 #include "HcsDynamicMemory.h"
+#include "GuestCacheReclaimController.h"
 #include <map>
 #include <Mile.Helpers.h>
 #include <Shlwapi.h>
@@ -31,6 +32,7 @@ NanaBox::VirtualMachineRuntime::DynamicMemoryTransition::DynamicMemoryTransition
     VirtualMachineRuntime& Runtime, bool RequireSettled) : Runtime(Runtime)
 {
     if (Runtime.m_DynamicMemory) Runtime.m_DynamicMemory->SetSuspended(true, RequireSettled);
+    if (Runtime.m_CacheReclaim) Runtime.m_CacheReclaim->SetSuspended(true);
     ++Runtime.m_DynamicMemoryTransitions;
 }
 
@@ -42,6 +44,10 @@ NanaBox::VirtualMachineRuntime::DynamicMemoryTransition::~DynamicMemoryTransitio
 
 void NanaBox::VirtualMachineRuntime::RefreshDynamicMemoryState()
 {
+    auto suspended = m_DynamicMemoryTransitions || !m_VirtualMachineRunning || m_VirtualMachinePaused ||
+        m_PowerTransitionPending || m_HcsTemplateTransition || m_HcsMigrationTransition ||
+        (m_PendingProductionState && m_PendingProductionState->Recovery) || HasVirtualPciTransition();
+    if (m_CacheReclaim) m_CacheReclaim->SetSuspended(suspended);
     if (m_DynamicMemory)
         m_DynamicMemory->SetSuspended(!m_Configuration.DynamicMemory.Enabled || m_DynamicMemoryTransitions || !m_VirtualMachineRunning ||
             m_VirtualMachinePaused || m_PowerTransitionPending || m_HcsTemplateTransition ||
@@ -53,6 +59,15 @@ nlohmann::json NanaBox::VirtualMachineRuntime::DynamicMemoryStatus() const
     if (m_DynamicMemory) return m_DynamicMemory->Status();
     return {{"Enabled", m_Configuration.DynamicMemory.Enabled},
         {"State", !m_Configuration.DynamicMemory.Enabled ? "Disabled" : m_VirtualMachineRunning ? "WorkerUnavailable" : "Stopped"}};
+}
+
+nlohmann::json NanaBox::VirtualMachineRuntime::CacheReclaimStatus() const
+{
+    if (m_CacheReclaim) return m_CacheReclaim->Status();
+    bool enabled = m_Configuration.AutoMemoryReclaim == AutoMemoryReclaimMode::DropCache;
+    return {{"Enabled", enabled}, {"Mode", enabled ? "DropCache" : "Disabled"},
+        {"State", !enabled ? "Disabled" : m_Configuration.GuestType != GuestType::Linux || m_Configuration.WcowUtilityVm.Configured
+            ? "Unsupported" : m_VirtualMachineRunning ? "WaitingForGuest" : "Stopped"}};
 }
 
 std::uint64_t NanaBox::VirtualMachineRuntime::SavedStateMemoryMiB() const
@@ -520,6 +535,12 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
             ::OutputDebugStringW(L"The HCS dynamic memory worker could not be started.\n");
         }
     }
+    if (m_Configuration.AutoMemoryReclaim == AutoMemoryReclaimMode::DropCache &&
+        m_Configuration.GuestType == GuestType::Linux && !m_Configuration.WcowUtilityVm.Configured)
+    {
+        try { m_CacheReclaim = std::make_shared<GuestCacheReclaimController>(winrt::guid(m_VirtualMachineGuid)); }
+        catch (...) { ::OutputDebugStringW(L"The guest cache reclaim worker could not be started.\n"); }
+    }
     // An acknowledged checkpoint object follows the protected retirement and
     // reclamation transaction. Starting a saved guest is not deletion authority.
     if (!RestoredPath.empty())try
@@ -555,6 +576,7 @@ void NanaBox::VirtualMachineRuntime::PublishPlan9Inventory()
 
 void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
 {
+    m_CacheReclaim.reset();
     m_DynamicMemory.reset();
     m_WcowAssets.reset(); // Only called after the exact native epoch exit was observed.
     this->m_NetworkDeviceIds.clear();
@@ -866,6 +888,7 @@ void NanaBox::VirtualMachineRuntime::ForcePowerOff()
 bool NanaBox::VirtualMachineRuntime::AcceptExit(UINT_PTR Generation)
 {
     if (Generation != this->m_VirtualMachineGeneration || !this->m_OwnsVmResources) return false;
+    m_CacheReclaim.reset();
     m_DynamicMemory.reset();
     m_ExitedRuntimeGeneration=Generation;
     if(m_TerminationGeneration==Generation&&m_TerminationRuntimeId==m_VirtualMachineGuid)
@@ -1532,9 +1555,10 @@ nlohmann::json NanaBox::VirtualMachineRuntime::SaveConfigurationAndReload(
     allowed.Plan9Shares=desired.Plan9Shares;
     allowed.Gpu.LiveShareSource=desired.Gpu.LiveShareSource;
     allowed.DynamicMemory=desired.DynamicMemory;
+    allowed.AutoMemoryReclaim=desired.AutoMemoryReclaim;
     if(nlohmann::json::parse(SerializeConfiguration(allowed))!=canonical ||
         !SameRunningHcsCreationOptions(this->m_Configuration,desired))
-        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This live save supports only read-only Plan9 additions and GPU bridge source selection.");
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This live save supports memory and cache policies, read-only Plan9 additions, and GPU bridge source selection.");
     if(desired.GuestType!=GuestType::Linux)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This live save requires a Linux guest.");
     ValidatePlan9Shares(desired);
@@ -1610,8 +1634,12 @@ void NanaBox::VirtualMachineRuntime::ReloadConfiguration(std::string const* Expe
             L"The desired configuration changed before live reload. Refresh it before applying changes.");
     auto Desired = NanaBox::DeserializeConfiguration(Expected);
     std::shared_ptr<HcsDynamicMemory> NewMemoryWorker;
+    std::shared_ptr<GuestCacheReclaimController> NewCacheWorker;
     if (Desired.DynamicMemory.Enabled && !m_DynamicMemory)
         NewMemoryWorker = std::make_shared<HcsDynamicMemory>(Desired, winrt::guid(m_VirtualMachineGuid));
+    if (Desired.AutoMemoryReclaim == AutoMemoryReclaimMode::DropCache && !m_CacheReclaim &&
+        Desired.GuestType == GuestType::Linux && !Desired.WcowUtilityVm.Configured)
+        NewCacheWorker = std::make_shared<GuestCacheReclaimController>(winrt::guid(m_VirtualMachineGuid));
     std::wstring Errors;
     this->ApplyDeviceConfiguration(Desired, Errors);
     this->m_Configuration.HasCheckpointSettings=Desired.HasCheckpointSettings;
@@ -1628,6 +1656,7 @@ void NanaBox::VirtualMachineRuntime::ReloadConfiguration(std::string const* Expe
     Video.ShowFullScreenModeConnectionBar = Desired.VideoMonitor.ShowFullScreenModeConnectionBar;
     auto PublishedConfiguration = m_Configuration;
     PublishedConfiguration.DynamicMemory = Desired.DynamicMemory;
+    PublishedConfiguration.AutoMemoryReclaim = Desired.AutoMemoryReclaim;
     auto Actual = NanaBox::SerializeConfiguration(PublishedConfiguration);
     {
         CheckpointArtifactStore::Guard publication;
@@ -1639,5 +1668,8 @@ void NanaBox::VirtualMachineRuntime::ReloadConfiguration(std::string const* Expe
     if (m_DynamicMemory && m_Configuration.DynamicMemory != Desired.DynamicMemory)
         m_DynamicMemory->UpdatePolicy(Desired.DynamicMemory);
     m_Configuration.DynamicMemory = Desired.DynamicMemory;
+    if (NewCacheWorker) m_CacheReclaim = std::move(NewCacheWorker);
+    if (m_CacheReclaim) m_CacheReclaim->SetEnabled(Desired.AutoMemoryReclaim == AutoMemoryReclaimMode::DropCache);
+    m_Configuration.AutoMemoryReclaim = Desired.AutoMemoryReclaim;
     if (!Errors.empty()) throw winrt::hresult_error(E_FAIL, winrt::hstring(Errors));
 }

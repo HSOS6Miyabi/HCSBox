@@ -31,6 +31,7 @@ filesystem=0
 filesystem_write=0
 checkpoint_quiesce=0
 shutdown=0
+cache_reclaim=0
 Gpu_management=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -45,6 +46,7 @@ while [ "$#" -gt 0 ]; do
         --allow-guest-filesystem-write) filesystem_write=1 ;;
         --allow-checkpoint-quiesce) checkpoint_quiesce=1 ;;
         --allow-shutdown) shutdown=1 ;;
+        --allow-cache-reclaim) cache_reclaim=1 ;;
         --allow-gpu-management) Gpu_management=1 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
@@ -149,6 +151,7 @@ if [ "$checkpoint_quiesce" -eq 1 ]; then
     tool_caps="$tool_caps CAP_SYS_ADMIN"
 fi
 if [ "$shutdown" -eq 1 ]; then tool_options="$tool_options --allow-shutdown"; fi
+if [ "$cache_reclaim" -eq 1 ]; then tool_options="$tool_options --allow-cache-reclaim"; fi
 if [ "$Gpu_management" -eq 1 ]; then tool_options="$tool_options --allow-gpu-management"; fi
 printf '[Service]\nExecStart=\nExecStart=/opt/nanabox-gns/nanabox-guest-tool --serve%s\nCapabilityBoundingSet=\nCapabilityBoundingSet=%s\n' "$tool_options" "$tool_caps" > "$build_dir/tool-options.conf"
 if [ "$checkpoint_quiesce" -eq 1 ]; then

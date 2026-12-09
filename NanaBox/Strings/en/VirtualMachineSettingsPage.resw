@@ -1404,4 +1404,23 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GpuLiveShareInstalled.Content" xml:space="preserve"><value>Installed WSL</value></data>
   <data name="GpuLiveShareInbox.Content" xml:space="preserve"><value>Windows inbox WSL</value></data>
   <data name="GpuLiveShareNote.Text" xml:space="preserve"><value>Selects the read-only Linux GPU bridge library share when host driver sharing is enabled. Automatic prefers a complete trusted installed WSL runtime, then Windows inbox WSL. Explicit selections fail if unavailable. Save and use Reload to apply to a running VM. This does not enable file exchange.</value></data>
+  <data name="CacheReclaimHeading.Text" xml:space="preserve"><value>Guest cache reclaim</value></data>
+  <data name="CacheReclaimDescription.Text" xml:space="preserve"><value>Linux guests can drop clean page cache and reclaimable slab once per idle period when guest CPU use averages 0.5% or less over two minutes. Requires updated GuestTool and guest consent. Works independently of dynamic memory. Dropped cache may need to be read from disk again.</value></data>
+  <data name="CacheReclaimModeComboBox.AutomationProperties.Name" xml:space="preserve"><value>Guest cache reclaim</value></data>
+  <data name="CacheReclaimOff.Content" xml:space="preserve"><value>Off (default)</value></data>
+  <data name="CacheReclaimDropCache.Content" xml:space="preserve"><value>Drop cache</value></data>
+  <data name="CacheReclaimNoStatus" xml:space="preserve"><value>Guest cache reclaim status is unavailable.</value></data>
+  <data name="CacheReclaimConnectedRuntimeUnavailable" xml:space="preserve"><value>Refresh the connection or upgrade the running runtime before enabling guest cache reclaim.</value></data>
+  <data name="CacheReclaimStateDisabled" xml:space="preserve"><value>Off</value></data>
+  <data name="CacheReclaimStateWaitingForIdle" xml:space="preserve"><value>Waiting for guest CPU to become idle</value></data>
+  <data name="CacheReclaimStateLeaseExpired" xml:space="preserve"><value>Host authorization expired</value></data>
+  <data name="CacheReclaimStateGuestConsentRequired" xml:space="preserve"><value>Guest consent required</value></data>
+  <data name="CacheReclaimStateUnsupported" xml:space="preserve"><value>Unsupported by the guest</value></data>
+  <data name="CacheReclaimStateError" xml:space="preserve"><value>Error</value></data>
+  <data name="CacheReclaimStateIdleReclaimed" xml:space="preserve"><value>Cache reclaimed during this idle period</value></data>
+  <data name="CacheReclaimStateSuspended" xml:space="preserve"><value>Paused</value></data>
+  <data name="CacheReclaimStateWaitingForGuest" xml:space="preserve"><value>Waiting for GuestTool</value></data>
+  <data name="CacheReclaimStateResetting" xml:space="preserve"><value>Resetting idle tracking</value></data>
+  <data name="CacheReclaimIdleSeconds" xml:space="preserve"><value>Idle time (seconds)</value></data>
+  <data name="CacheReclaimCount" xml:space="preserve"><value>Reclaim count</value></data>
 </root>

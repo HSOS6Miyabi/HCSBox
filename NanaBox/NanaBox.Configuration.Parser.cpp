@@ -1101,6 +1101,9 @@ nlohmann::json NanaBox::FromVirtualMachineConfiguration(
     Result["ProcessorCount"] = Value.ProcessorCount;
 
     Result["MemorySize"] = Value.MemorySize;
+    if (Value.AutoMemoryReclaim == AutoMemoryReclaimMode::DropCache)
+        Result["AutoMemoryReclaim"] = "DropCache";
+
     auto const& DynamicMemory = Value.DynamicMemory;
     if (DynamicMemory != DynamicMemoryConfiguration{})
     {
@@ -1338,6 +1341,17 @@ NanaBox::VirtualMachineConfiguration NanaBox::ToVirtualMachineConfiguration(
 
     Result.MemorySize = Mile::Json::ToUInt64(
         Mile::Json::GetSubKey(Value, "MemorySize"));
+
+    if (auto Mode = Value.find("AutoMemoryReclaim"); Mode != Value.end())
+    {
+        if (!Mode->is_string())
+            throw std::invalid_argument("AutoMemoryReclaim must be a JSON string");
+        auto const& Name = Mode->get_ref<std::string const&>();
+        if (Name == "DropCache")
+            Result.AutoMemoryReclaim = AutoMemoryReclaimMode::DropCache;
+        else if (Name != "Disabled")
+            throw std::invalid_argument("AutoMemoryReclaim must be Disabled or DropCache");
+    }
 
     if (Value.contains("DynamicMemory"))
     {

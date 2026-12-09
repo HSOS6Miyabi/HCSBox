@@ -17,6 +17,7 @@
 #include <Mile.Json.h>
 #include "MirroredNetworking.h"
 #include "GuestMemoryTelemetryClient.h"
+#include "GuestCacheReclaimClient.h"
 #include "HostCompute.h"
 #include "Utils.h"
 #include "HcnGuestNetworkNotificationRelay.h"
@@ -2127,6 +2128,28 @@ std::optional<NanaBox::GuestMemoryTelemetrySample> NanaBox::QueryGuestMemoryTele
     {
         return std::nullopt;
     }
+}
+
+std::optional<NanaBox::GuestCacheReclaimSnapshot> NanaBox::RenewGuestCacheReclaim(
+    winrt::guid const& runtimeId, bool enable, std::atomic<bool> const& stop) noexcept
+{
+    try
+    {
+        if (stop.load() || runtimeId == winrt::guid{}) return {};
+        RegisterGuestSocket(false, false, false, true);
+        WSADATA data{};
+        if (::WSAStartup(MAKEWORD(2, 2), &data)) return {};
+        auto cleanup = Mile::ScopeExitTaskHandler([] { ::WSACleanup(); });
+        GUID requestId{};
+        winrt::check_hresult(::CoCreateGuid(&requestId));
+        auto nonce = CanonicalNativeCheckpointId(GuidString(requestId));
+        auto reply = GuestRequest(runtimeId, {{"Version", 1}, {"ResourceType", "GuestMemory"},
+            {"RequestType", "RenewCacheReclaim"}, {"Settings", {{"Nonce", nonce},
+                {"Mode", enable ? "DropCache" : "Disabled"}, {"LeaseSeconds", 45}}}}, stop, 2, GuestToolServiceId);
+        if (stop.load()) return {};
+        return ParseGuestCacheReclaimReply(reply, nonce, enable);
+    }
+    catch (...) { return {}; }
 }
 
 nlohmann::json NanaBox::QueryGuestLinuxLifecycle(winrt::guid const& runtime, bool shutdownOnly)

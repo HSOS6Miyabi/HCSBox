@@ -12,5 +12,6 @@
   "CheckpointQuiesce": false,
   "AllowShutdown": false,
   "AllowGpuManagement": false,
+  "AllowCacheReclaim": false,
   "RequireHyperVTransport": true
 }

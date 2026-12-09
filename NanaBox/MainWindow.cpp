@@ -1694,6 +1694,7 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
         throw winrt::hresult_access_denied();
     this->m_RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(status.value("RuntimeBuildIdentity", nlohmann::json(nullptr)));
     this->m_ConnectedDynamicMemory = status.value("DynamicMemory", nlohmann::json(nullptr));
+    this->m_ConnectedCacheReclaim = status.value("CacheReclaim", nlohmann::json(nullptr));
     if (!this->m_WindowTitle.empty()) this->SetWindowTextW((this->m_WindowTitle + L" · " + this->m_RuntimeBuildDiagnostic + L" · " + this->m_ConsoleState).c_str());
     auto state = status.at("State").get<std::string>();
     auto previous = this->m_VirtualMachineGuid;

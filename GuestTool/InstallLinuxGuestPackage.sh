@@ -30,6 +30,7 @@ exchange=false
 clock=false
 checkpoint=false
 shutdown=false
+cache_reclaim=false
 Gpumanagement=false
 profile=
 explicit_settings=false
@@ -48,6 +49,7 @@ while [ "$#" -gt 0 ]; do
         --allow-clock-set) clock=true; explicit_settings=true ;;
         --allow-checkpoint-quiesce) checkpoint=true; explicit_settings=true ;;
         --allow-shutdown) shutdown=true; explicit_settings=true ;;
+        --allow-cache-reclaim) cache_reclaim=true; explicit_settings=true ;;
         --allow-gpu-management) Gpumanagement=true; explicit_settings=true ;;
         --enable-dns-tunnel|--enable-loopback-routing|--enable-bind-coordination)
             echo 'This portable service backend does not yet configure resolver, loopback or bind interception; use the dedicated supported backend.' >&2; exit 2 ;;
@@ -118,6 +120,7 @@ if [ -n "$profile" ]; then
             clock:true|clock:false) clock=$value ;;
             checkpoint:true|checkpoint:false) checkpoint=$value ;;
             shutdown:true|shutdown:false) shutdown=$value ;;
+            cache_reclaim:true|cache_reclaim:false) cache_reclaim=$value ;;
             gpumanagement:true|gpumanagement:false) Gpumanagement=$value ;;
             *) echo 'The verified profile result has an unexpected field.' >&2; exit 1 ;;
         esac
@@ -228,7 +231,7 @@ else
     nanabox_gpu_compat_disable
 fi
 temporary=$(mktemp /etc/nanabox-guest/.services.XXXXXXXX)
-printf '{"Version":1,"Core":{"Enabled":true,"FileExchange":%s,"AllowClockSet":%s,"CheckpointQuiesce":%s,"AllowShutdown":%s,"AllowGpuManagement":%s},"Network":{"Enabled":%s},"Filesystem":{"Enabled":%s,"AllowWrite":%s},"Plan9":{"Enabled":%s}}\n' "$exchange" "$clock" "$checkpoint" "$shutdown" "$Gpumanagement" "$network" "$files" "$write" "$plan9" > "$temporary"
+printf '{"Version":1,"Core":{"Enabled":true,"FileExchange":%s,"AllowClockSet":%s,"CheckpointQuiesce":%s,"AllowShutdown":%s,"AllowGpuManagement":%s,"AllowCacheReclaim":%s},"Network":{"Enabled":%s},"Filesystem":{"Enabled":%s,"AllowWrite":%s},"Plan9":{"Enabled":%s}}\n' "$exchange" "$clock" "$checkpoint" "$shutdown" "$Gpumanagement" "$cache_reclaim" "$network" "$files" "$write" "$plan9" > "$temporary"
 chmod 0600 "$temporary"; mv -f "$temporary" /etc/nanabox-guest/services.json
 metadata_file /etc/nanabox-guest/backend "$backend"
 if [ "$backend" = systemd ]; then

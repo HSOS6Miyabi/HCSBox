@@ -88,6 +88,9 @@ namespace NanaBox
         nlohmann::json MemoryControllerSnapshot() const
         { return m_ConnectedRuntime ? m_ConnectedDynamicMemory : DynamicMemoryStatus(); }
         nlohmann::json m_ConnectedDynamicMemory;
+        nlohmann::json CacheReclaimSnapshot() const
+        { return m_ConnectedRuntime ? m_ConnectedCacheReclaim : CacheReclaimStatus(); }
+        nlohmann::json m_ConnectedCacheReclaim;
         std::wstring m_RuntimeBuildDiagnostic;
         bool m_ConnectedRuntime = false;
         bool m_RuntimeNetworkIdentitySupported = false;

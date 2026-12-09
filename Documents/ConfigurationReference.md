@@ -72,6 +72,7 @@ identity or the existing namespace/kernel identity object for scoped identity.
   - ProcessorCount (Number)
   - MemorySize (Number)
   - DynamicMemory (Object)
+  - AutoMemoryReclaim (String)
   - ComPorts (Object)
     - UefiConsole (String)
     - ComPort1 (String)
@@ -219,6 +220,8 @@ During a session with dynamic memory enabled, the memory field shows the saved s
 
 Adjustments require an updated NanaBox Guest Tool that provides memory telemetry and a host and guest combination that supports live memory resizing. With GPU partitioning enabled, resizing depends on support for the particular host, guest, and GPU configuration. Dynamic memory is unavailable for generated WCOW utility VMs. A connected runtime must provide dynamic memory status before you can enable the policy from its settings.
 
+Some Linux balloon drivers retain the original `MemTotal` after memory is reclaimed. The controller accounts for this only after observing a valid full-coverage guest baseline and confirming its own native reclaim. Status retains the raw guest counters and publishes `EffectiveGuestTotalBytes` separately. An external assignment change or uncertain resize invalidates this accounting for that runtime epoch.
+
 | Field | Meaning | Default |
 | --- | --- | --- |
 | Enabled | Enables demand-based memory adjustments. | false |
@@ -232,6 +235,14 @@ When enabled, `MemorySize` must be an integer between `MinimumMiB` and `MaximumM
 Growing beyond the existing memory backing requires whole guest hot-add blocks. An up-to-date Guest Tool must report the guest's block size, and the next full block must fit within `MaximumMiB`. If either condition is unmet, the runtime reports **Growth limited** and keeps growth within the existing backing.
 
 Limits, buffer and interval are validated even when adjustments are disabled. `AllowMemoryOvercommit` separately controls pagefile backing for VM memory.
+
+### AutoMemoryReclaim
+
+Under **Guest cache reclaim** in **General**, select **Drop cache** to enable automatic reclaim for a Linux VM. The JSON setting accepts `"Disabled"` (the default when omitted) or `"DropCache"`. The setting is optional in existing VM configuration versions, including version 7.
+
+Install an up-to-date GuestTool and allow cache reclaim in the Linux guest installation profile or pass `--allow-cache-reclaim` to the guest installer. The guest drops clean page cache and reclaimable slab once per idle period when guest CPU use averages 0.5% or less over two minutes. Accessing dropped cache contents can require reading them from disk again.
+
+This feature works independently of **Dynamic memory**. Returning freed memory to the host depends on the VM's Hyper-V memory support. **Refresh memory status** shows the local or last received runtime status for both settings.
 
 ### Resource allocation
 

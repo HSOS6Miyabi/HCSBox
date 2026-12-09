@@ -1815,7 +1815,10 @@ namespace winrt::NanaBox::implementation
         this->DynamicMemoryRefreshButton().Click([Weak = get_weak()](auto const&, auto const&)
         {
             if (auto Page = Weak.get())
+            {
                 Page->RefreshDynamicMemoryStatus();
+                Page->RefreshCacheReclaimStatus();
+            }
         });
         ::BindRange(this->ProcessorLimitSlider(), this->ProcessorLimitTextBox(), ::GetSettingsString(L"ProcessorLimitTextBox.Header"), false, 100.0, 3);
         ::BindRange(this->ProcessorWeightSlider(), this->ProcessorWeightTextBox(), ::GetSettingsString(L"ProcessorWeightTextBox.Header"), false, 10000.0, 0);
@@ -2413,6 +2416,66 @@ namespace winrt::NanaBox::implementation
                 Add(Name, winrt::to_hstring(Name), ::GetSettingsString(L"CompatibilityUnknownHelp"));
     }
 
+    void VirtualMachineSettingsPage::RefreshCacheReclaimStatus()
+    {
+        auto StatusText = this->CacheReclaimStatusText();
+        StatusText.Visibility(this->m_MainWindow ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+        if (!this->m_MainWindow)
+            return;
+
+        auto Snapshot = this->m_MainWindow->CacheReclaimSnapshot();
+        auto State = Snapshot.find("State");
+        if (State == Snapshot.end() || !State->is_string())
+        {
+            StatusText.Text(::GetSettingsString(L"CacheReclaimNoStatus"));
+            return;
+        }
+
+        constexpr std::pair<std::string_view, wchar_t const*> States[] = {
+            {"Disabled", L"CacheReclaimStateDisabled"},
+            {"WaitingForIdle", L"CacheReclaimStateWaitingForIdle"},
+            {"LeaseExpired", L"CacheReclaimStateLeaseExpired"},
+            {"GuestConsentRequired", L"CacheReclaimStateGuestConsentRequired"},
+            {"Unsupported", L"CacheReclaimStateUnsupported"},
+            {"Error", L"CacheReclaimStateError"},
+            {"IdleReclaimed", L"CacheReclaimStateIdleReclaimed"},
+            {"Suspended", L"CacheReclaimStateSuspended"},
+            {"WaitingForGuest", L"CacheReclaimStateWaitingForGuest"},
+            {"Resetting", L"CacheReclaimStateResetting"},
+        };
+        auto Label = L"DynamicMemoryStateUnknown";
+        auto const& Name = State->get_ref<std::string const&>();
+        for (auto const& [Value, Key] : States)
+        {
+            if (Name == Value)
+            {
+                Label = Key;
+                break;
+            }
+        }
+        std::wstring Text = ::GetSettingsString(Label).c_str();
+        if (Name != "Disabled")
+        {
+            auto AppendNumber = [&](char const* Field, wchar_t const* Key)
+            {
+                auto Value = Snapshot.find(Field);
+                if (Value != Snapshot.end() && Value->is_number_unsigned())
+                {
+                    Text += L"\n";
+                    Text += ::GetSettingsString(Key).c_str();
+                    Text += L"\u2002";
+                    Text += std::to_wstring(Value->get<std::uint64_t>());
+                }
+            };
+            AppendNumber("IdleSeconds", L"CacheReclaimIdleSeconds");
+            AppendNumber("ReclaimCount", L"CacheReclaimCount");
+            auto Error = Snapshot.find("LastErrorCode");
+            if (Error != Snapshot.end() && Error->is_number_unsigned() && Error->get<std::uint64_t>() != 0)
+                AppendNumber("LastErrorCode", L"DynamicMemoryLastError");
+        }
+        StatusText.Text(winrt::hstring(Text));
+    }
+
     void VirtualMachineSettingsPage::RefreshDynamicMemoryStatus()
     {
         if (!this->m_MainWindow)
@@ -2550,6 +2613,9 @@ namespace winrt::NanaBox::implementation
             this->DynamicMemoryCachedNote().Visibility(this->m_MainWindow && this->m_MainWindow->m_ConnectedRuntime
                 ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
             this->RefreshDynamicMemoryStatus();
+            this->CacheReclaimModeComboBox().SelectedIndex(
+                this->m_Configuration.AutoMemoryReclaim == NanaBox::AutoMemoryReclaimMode::DropCache ? 1 : 0);
+            this->RefreshCacheReclaimStatus();
             this->ResourceAllocationPanel().Visibility(this->m_MainWindow
                 ? winrt::Visibility::Collapsed : winrt::Visibility::Visible);
             this->ProcessorLimitTextBox().Text(::FormatCpuPercentage(this->m_Configuration.ProcessorLimit));
@@ -2943,6 +3009,19 @@ namespace winrt::NanaBox::implementation
             {
                 ::InvalidSetting(::GetSettingsString(
                     L"MemorySizeLabel.Text"));
+            }
+            if (Result.GuestType == NanaBox::GuestType::Linux && !Result.WcowUtilityVm.Configured)
+            {
+                auto Mode = ::ReadSettingIndex(this->CacheReclaimModeComboBox()) == 1
+                    ? NanaBox::AutoMemoryReclaimMode::DropCache : NanaBox::AutoMemoryReclaimMode::Disabled;
+                if (Mode == NanaBox::AutoMemoryReclaimMode::DropCache &&
+                    Mode != this->m_Configuration.AutoMemoryReclaim &&
+                    this->m_MainWindow && this->m_MainWindow->m_ConnectedRuntime &&
+                    !this->m_MainWindow->CacheReclaimSnapshot().is_object())
+                {
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"CacheReclaimConnectedRuntimeUnavailable"));
+                }
+                Result.AutoMemoryReclaim = Mode;
             }
             if (!Result.WcowUtilityVm.Configured)
             {
@@ -3900,6 +3979,9 @@ namespace winrt::NanaBox::implementation
         if (!this->GuestTypeComboBox() || !this->GuestManualMountPanel() ||
             !this->GuestLinuxShareNote() || !this->GuestWindowsShareNote() || !this->GuestVsmbMountPanel()) return;
         auto Type = static_cast<NanaBox::GuestType>(this->GuestTypeComboBox().SelectedIndex());
+        if (this->CacheReclaimPanel())
+            this->CacheReclaimPanel().Visibility(Type == NanaBox::GuestType::Linux && !this->m_Configuration.WcowUtilityVm.Configured
+                ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
         bool WindowsGuest = Type == NanaBox::GuestType::Windows;
         if (this->ClipboardGtkUnicodeCheckBox())
             this->ClipboardGtkUnicodeCheckBox().IsEnabled(Type == NanaBox::GuestType::Linux);

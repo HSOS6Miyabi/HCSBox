@@ -1404,4 +1404,23 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GpuLiveShareInstalled.Content" xml:space="preserve"><value>已安装的 WSL</value></data>
   <data name="GpuLiveShareInbox.Content" xml:space="preserve"><value>Windows 内置 WSL</value></data>
   <data name="GpuLiveShareNote.Text" xml:space="preserve"><value>启用宿主驱动共享时，选择只读的 Linux GPU 桥接库共享。自动模式优先选择完整且可信的已安装 WSL 运行时，其次使用 Windows 内置 WSL。显式选择不可用时会报错。保存后使用“重新加载”应用到正在运行的虚拟机。此设置不会启用文件交换。</value></data>
+  <data name="CacheReclaimHeading.Text" xml:space="preserve"><value>客户机缓存回收</value></data>
+  <data name="CacheReclaimDescription.Text" xml:space="preserve"><value>Linux 客户机的 CPU 使用率在两分钟内平均不超过 0.5% 时，每次空闲期间可回收一次干净的页面缓存和可回收的 slab。需要更新 GuestTool 并在客户机中授权。此设置独立于动态内存。回收缓存后可能需要重新读取磁盘。</value></data>
+  <data name="CacheReclaimModeComboBox.AutomationProperties.Name" xml:space="preserve"><value>客户机缓存回收</value></data>
+  <data name="CacheReclaimOff.Content" xml:space="preserve"><value>关闭（默认）</value></data>
+  <data name="CacheReclaimDropCache.Content" xml:space="preserve"><value>回收缓存</value></data>
+  <data name="CacheReclaimNoStatus" xml:space="preserve"><value>当前无法获取客户机缓存回收状态。</value></data>
+  <data name="CacheReclaimConnectedRuntimeUnavailable" xml:space="preserve"><value>请刷新连接或升级正在运行的运行时，然后再启用客户机缓存回收。</value></data>
+  <data name="CacheReclaimStateDisabled" xml:space="preserve"><value>已关闭</value></data>
+  <data name="CacheReclaimStateWaitingForIdle" xml:space="preserve"><value>正在等待客户机 CPU 空闲</value></data>
+  <data name="CacheReclaimStateLeaseExpired" xml:space="preserve"><value>主机授权已过期</value></data>
+  <data name="CacheReclaimStateGuestConsentRequired" xml:space="preserve"><value>需要客户机授权</value></data>
+  <data name="CacheReclaimStateUnsupported" xml:space="preserve"><value>客户机不支持</value></data>
+  <data name="CacheReclaimStateError" xml:space="preserve"><value>错误</value></data>
+  <data name="CacheReclaimStateIdleReclaimed" xml:space="preserve"><value>已在本次空闲期间回收缓存</value></data>
+  <data name="CacheReclaimStateSuspended" xml:space="preserve"><value>已暂停</value></data>
+  <data name="CacheReclaimStateWaitingForGuest" xml:space="preserve"><value>正在等待 GuestTool</value></data>
+  <data name="CacheReclaimStateResetting" xml:space="preserve"><value>正在重置空闲计时</value></data>
+  <data name="CacheReclaimIdleSeconds" xml:space="preserve"><value>空闲时间（秒）</value></data>
+  <data name="CacheReclaimCount" xml:space="preserve"><value>回收次数</value></data>
 </root>

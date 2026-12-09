@@ -253,6 +253,15 @@
                 <Button x:Name="DynamicMemoryRefreshButton" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryRefreshButton" Content="Refresh memory status" AutomationProperties.AutomationId="DynamicMemoryRefreshButton" ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
               </StackPanel>
             </StackPanel>
+            <StackPanel x:Name="CacheReclaimPanel" Spacing="6" Margin="0,16,0,16" Visibility="Collapsed">
+              <TextBlock x:Name="CacheReclaimHeading" x:Uid="/VirtualMachineSettingsPage/CacheReclaimHeading" Text="Guest cache reclaim" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock x:Name="CacheReclaimDescription" x:Uid="/VirtualMachineSettingsPage/CacheReclaimDescription" TextWrapping="Wrap" />
+              <ComboBox x:Name="CacheReclaimModeComboBox" x:Uid="/VirtualMachineSettingsPage/CacheReclaimModeComboBox" AutomationProperties.Name="Guest cache reclaim" AutomationProperties.AutomationId="CacheReclaimModeComboBox">
+                <ComboBoxItem x:Name="CacheReclaimOff" x:Uid="/VirtualMachineSettingsPage/CacheReclaimOff" Content="Off (default)" />
+                <ComboBoxItem x:Name="CacheReclaimDropCache" x:Uid="/VirtualMachineSettingsPage/CacheReclaimDropCache" Content="Drop cache" />
+              </ComboBox>
+              <TextBlock x:Name="CacheReclaimStatusText" AutomationProperties.AutomationId="CacheReclaimStatusText" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            </StackPanel>
             <StackPanel x:Name="ResourceAllocationPanel" Spacing="10" Margin="0,16,0,16">
               <TextBlock x:Name="SettingsLabel11" x:Uid="/VirtualMachineSettingsPage/ResourceAllocationHeading" Text="Resource allocation" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
               <StackPanel x:Name="ProcessorLimitRangePanel" Spacing="4">

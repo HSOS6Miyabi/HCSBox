@@ -364,6 +364,7 @@ namespace winrt::NanaBox::implementation
 
         void PopulateControls();
         void RefreshDynamicMemoryStatus();
+        void RefreshCacheReclaimStatus();
         void PopulateCompatibilityPolicies();
         std::vector<std::pair<std::string, winrt::CheckBox>> m_CompatibilityPolicyChoices;
         void RebuildNavigation();

@@ -5,6 +5,7 @@ on:
     paths:
       - 'GuestTool/GuestTool.cpp'
       - 'GuestTool/GuestMemoryTelemetry.h'
+      - 'GuestTool/GuestCacheReclaim.h'
       - 'GuestTool/GuestNetworkInventory.h'
       - 'GuestTool/GuestLinuxPlatform.h'
       - 'GuestTool/GuestLinuxDevices.h'
@@ -50,6 +51,8 @@ on:
       - '.github/workflows/LinuxGuestPackage.yml'
   pull_request:
     paths:
+      - 'GuestTool/GuestTool.cpp'
+      - 'GuestTool/GuestCacheReclaim.h'
       - 'GuestTool/GuestGpuEnvironmentCompatibility.sh'
       - 'GuestTool/BuildLinuxGuestPackage.sh'
       - 'GuestTool/InstallLinuxGuestPackage.sh'

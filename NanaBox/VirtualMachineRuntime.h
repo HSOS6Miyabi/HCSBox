@@ -22,6 +22,7 @@ namespace NanaBox
 {
     class NativeProductionSavedState;
     class HcsDynamicMemory;
+    class GuestCacheReclaimController;
     enum class RuntimeStartReason { Normal, CheckpointContinuation };
     // The runtime owns HCS handles and only its own endpoints. A frontend
     // marshals exit notifications to its owner thread before cleaning up.
@@ -88,6 +89,7 @@ namespace NanaBox
 
         nlohmann::json const& VirtualPciAdmissionLedger() const noexcept { return m_VirtualPciAdmissionLedger; }
         nlohmann::json DynamicMemoryStatus() const;
+        nlohmann::json CacheReclaimStatus() const;
 
         bool IsRunning() const noexcept { return m_VirtualMachineRunning; }
         bool IsPaused() const noexcept { return m_VirtualMachinePaused; }
@@ -160,6 +162,7 @@ namespace NanaBox
         std::string m_PersistedConfigurationContent;
         std::string m_CheckpointArtifactRuntimeLease;
         std::shared_ptr<HcsDynamicMemory> m_DynamicMemory;
+        std::shared_ptr<GuestCacheReclaimController> m_CacheReclaim;
         unsigned m_DynamicMemoryTransitions = 0;
     };
 }

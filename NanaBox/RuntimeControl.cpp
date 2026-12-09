@@ -266,6 +266,7 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()},
                 {"RuntimeBuildIdentity", NanaBox::RuntimeBuild::Current()},
                 {"DynamicMemory", Runtime.DynamicMemoryStatus()},
+                {"CacheReclaim", Runtime.CacheReclaimStatus()},
                 {"ActiveHcsSchemaMinor", Runtime.ActiveHcsSchemaMinor()},
                 {"NetworkAdmissionSchemaMinor", Runtime.NetworkAdmissionSchemaMinor()},
                 {"SupportsNetworkEndpointIdentity", true},

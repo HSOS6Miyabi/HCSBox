@@ -255,8 +255,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
         Hosted::Local descriptor;
         auto sddl=L"O:"+Owner+L"G:"+Owner+L"D:P(A;;0xb;;;"+Owner+L")(A;;0xb;;;SY)";
         if(!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(),SDDL_REVISION_1,reinterpret_cast<PSECURITY_DESCRIPTOR*>(&descriptor.Value),nullptr))return ERROR_ACCESS_DENIED;
-        SECURITY_DESCRIPTOR absolute{};PACL acl=nullptr;BOOL present=FALSE,defaulted=FALSE;
-        if(!::InitializeSecurityDescriptor(&absolute,SECURITY_DESCRIPTOR_REVISION)||!::GetSecurityDescriptorDacl(descriptor.Value,&present,&acl,&defaulted)||
+        SECURITY_DESCRIPTOR absolute{};PSID owner=nullptr,group=nullptr;PACL acl=nullptr;BOOL present=FALSE,defaulted=FALSE;
+        // COM requires an absolute descriptor with both owner and group set.
+        if(!::InitializeSecurityDescriptor(&absolute,SECURITY_DESCRIPTOR_REVISION)||
+            !::GetSecurityDescriptorOwner(descriptor.Value,&owner,&defaulted)||!owner||!::SetSecurityDescriptorOwner(&absolute,owner,defaulted)||
+            !::GetSecurityDescriptorGroup(descriptor.Value,&group,&defaulted)||!group||!::SetSecurityDescriptorGroup(&absolute,group,defaulted)||
+            !::GetSecurityDescriptorDacl(descriptor.Value,&present,&acl,&defaulted)||
             !::SetSecurityDescriptorDacl(&absolute,present,acl,defaulted))return ERROR_ACCESS_DENIED;
         winrt::check_hresult(::CoInitializeEx(nullptr,COINIT_MULTITHREADED));struct Apartment{~Apartment(){::CoUninitialize();}} apartment;
         winrt::check_hresult(::CoInitializeSecurity(&absolute,-1,nullptr,nullptr,RPC_C_AUTHN_LEVEL_PKT_PRIVACY,RPC_C_IMP_LEVEL_IDENTIFY,nullptr,EOAC_DISABLE_AAA|EOAC_NO_CUSTOM_MARSHAL,nullptr));

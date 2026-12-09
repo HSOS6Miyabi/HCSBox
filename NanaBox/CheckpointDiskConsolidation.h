@@ -1,4 +1,4 @@
-﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "CheckpointDisk.h"
 #include "CheckpointArtifactFile.h"
@@ -180,6 +180,9 @@ namespace NanaBox::CheckpointConsolidation
         winrt::file_handle durable(::CreateFileW(target.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,
             nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         if(!durable)winrt::throw_last_error();winrt::check_bool(::FlushFileBuffers(durable.get()));
+        // V2 read-only metadata opens cannot coexist with this write handle.
+        // Keep targetPin alive to prevent replacement after the flush boundary.
+        durable.close();
         auto result=QueryCheckpointDisk(target);
         auto outputDisk=Open(target);auto outputLogicalId=LogicalIdentity(outputDisk.get(),expected.StorageType);
         if(result.BackingIdentity!=targetIdentity||identities.count(result.BackingIdentity)||

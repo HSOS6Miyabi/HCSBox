@@ -23,7 +23,42 @@ independent of dynamic memory. See the acceptance ledger for current validation
 and deployment limits; implemented controls do not imply support on every host.
 Advanced unfinished features remain documented rather than presented as complete.
 
-## Features
+## Download and quick start
+
+Download the [Native255 preview](https://github.com/HSOS6Miyabi/HCSBox/releases/tag/v2.0.1701.0-preview.20261209)
+from GitHub Releases. The Windows host package is x64; Linux Guest Tool archives
+are available separately for amd64 and arm64. Verify downloads against the
+release's `SHA256SUMS`.
+
+1. Enable Windows virtualization support and extract the Windows host ZIP.
+2. Run `NanaBox.exe` as administrator. The executable keeps its compatibility
+   name; the application is HCSBox.
+3. Create a VM or add an existing configuration to the workspace. Running and
+   registered VMs remain available from the welcome screen.
+4. Install the matching [Guest Tool](GuestTool/README.md) for guest integration.
+   Guest file access additionally requires WinFsp and explicit per-VM approval;
+   see the [desktop installation guide](Documents/GuestFilesystemDesktop.md).
+
+Existing VM registrations are not upgraded by extracting a ZIP. Back up your
+configuration and use the documented runtime upgrade workflow when updating an
+installed deployment. Guest cache reclaim remains disabled until explicitly
+enabled both during installation and in the VM settings.
+
+## VM management
+
+- Workspace and recent-VM list, running-VM discovery, connect/start/stop controls.
+- Persistent runtime service with configurable automatic start and stop actions.
+- Grouped device settings, named network adapters and SCSI controller placement.
+- Host virtual-switch and adapter management, with capability-dependent network
+  policies and physical uplinks.
+- Checkpoint tree, restore and merge/delete operations. Running checkpoint modes
+  depend on guest, storage and device capabilities; cold recovery has separate
+  acceptance evidence.
+- Classic video manual zoom, aspect-preserving automatic scaling and optional
+  automatic resolution with fallback for guests that cannot change resolution.
+- Demand-driven memory adjustment and default-disabled Linux idle DropCache.
+
+## Platform features
 
 - Based on Host Compute System API as virtualization backend.
 - Supports Hyper-V Enhanced Session Mode for Windows Guests.
@@ -32,7 +67,7 @@ Advanced unfinished features remain documented rather than presented as complete
 - Supports exposing COM ports and physical drives to the virtual machine.
 - Supports enabling Secure Boot for virtual machines.
 - Uses JSON-based format to support portable virtual machines.
-- Packaged with MSIX for modern deployment experience.
+- Source supports MSIX packaging; this preview distributes a portable host ZIP.
 - Modernizes the UI with XAML Islands including dark and light mode support.
 - Full High DPI and partial Accessibility support.
 - Supports full screen mode.
@@ -77,6 +112,16 @@ for more information.
 [MD23: The baselines of Windows targets for all my open-source projects]: https://github.com/MouriNaruto/MouriDocs/tree/main/docs/23
 
 ## Known issues
+
+This preview includes the native UNC truncation and empty-directory deletion
+fixes. Their isolated WinFsp checks passed; the complete updated installed
+SessionAgent/COM/Hyper-V socket chain remains unverified. Running production
+checkpoints with GPU state capture and cross-volume checkpoint placement are
+unfinished. Hardware-dependent features such as DDA, physical-disk attachment,
+SET and NIC offloads require compatible hardware and are not universally
+validated. Intel GPU exposure does not establish successful workload acceleration
+on every driver/guest combination. See the [acceptance ledger](Documents/ImplementationStatus.md)
+for exact scope. No private guest disks, configurations or credentials are shipped.
 
 - Due to Host Compute System API and Host Compute Network API limitations,
   there are some limitations from them that also apply to HCSBox:

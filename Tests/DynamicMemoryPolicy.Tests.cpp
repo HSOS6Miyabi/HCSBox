@@ -115,6 +115,63 @@ namespace
             "rejects normalized assignments above 16777216 MiB");
     }
 
+    void TestUsableGuestTotalAfterConfirmedReclaim()
+    {
+        auto RawTotal = std::uint64_t{7995832} * 1024;
+        auto Available = std::uint64_t{4462412} * 1024;
+        auto ExpectedEffective = RawTotal - std::uint64_t{512} * TestMiB;
+        auto Effective = NanaBox::DynamicMemoryUsableGuestBytes(
+            7680, RawTotal, Available, 8192, RawTotal);
+        Check(Effective && *Effective == ExpectedEffective && *Effective < 7680 * TestMiB,
+            "confirmed 512 MiB reclaim normalizes the fixed 7995832 KiB guest MemTotal");
+        Check(Effective && Available <= *Effective,
+            "retained available memory remains valid against the effective guest total");
+
+        Policy Settings{512, 8192, 20};
+        NanaBox::DynamicMemoryDemandHistory History{"boot-a", 0};
+        auto Target = NanaBox::SelectDynamicMemoryTarget(Settings, 7680, *Effective, Available,
+            "boot-a", History, 8192, 128);
+        Check(Target == 7680 && History.LowDemandSamples == 1,
+            "normalized guest demand enters the ordinary shrink hysteresis instead of being rejected");
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 7680, *Effective, Available,
+            "boot-a", History, 8192, 128);
+        Check(Target == 7680 && History.LowDemandSamples == 2,
+            "normalized demand remains stable through the second low-demand sample");
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 7680, *Effective, Available,
+            "boot-a", History, 8192, 128);
+        Check(Target == 7168 && History.LowDemandSamples == 0,
+            "normalized demand produces the ordinary bounded, 2 MiB-aligned shrink target");
+
+        Check(!NanaBox::DynamicMemoryUsableGuestBytes(7680, RawTotal, Available),
+            "does not reinterpret an over-assignment MemTotal without confirmed reclaim coverage");
+        Check(!NanaBox::DynamicMemoryUsableGuestBytes(7680,
+            std::uint64_t{8193} * TestMiB, Available, 8192, RawTotal),
+            "rejects a guest total above the verified backed coverage");
+        Check(!NanaBox::DynamicMemoryUsableGuestBytes(7680, RawTotal, Available,
+            (std::numeric_limits<std::uint64_t>::max)(), RawTotal),
+            "rejects reclaim-coverage arithmetic that would overflow bytes");
+        Check(!NanaBox::DynamicMemoryUsableGuestBytes(7680, RawTotal,
+            ExpectedEffective + 1, 8192, RawTotal),
+            "rejects a transient available counter above the effective guest total");
+
+        auto CurrentGuestTotal = std::uint64_t{7500} * TestMiB;
+        auto Current = NanaBox::DynamicMemoryUsableGuestBytes(7680, CurrentGuestTotal,
+            std::uint64_t{4000} * TestMiB, 8192, RawTotal);
+        Check(Current && *Current == CurrentGuestTotal,
+            "uses a naturally reduced guest MemTotal directly without subtracting reclaimed pages twice");
+
+        auto Restored = NanaBox::DynamicMemoryUsableGuestBytes(8192, RawTotal, Available, 8192, RawTotal);
+        Check(Restored && *Restored == RawTotal,
+            "uses the raw guest total once assignment has reinflated to the verified backing range");
+
+        Policy RaisedMinimum{7900, 8192, 20};
+        History = {"boot-a", 0};
+        Target = NanaBox::SelectDynamicMemoryTarget(RaisedMinimum, 7680, *Effective, Available,
+            "boot-a", History, 8192, 128);
+        Check(Target == 7900 && Target <= 8192,
+            "a raised minimum remains inside verified coverage after guest-total normalization");
+    }
+
     void TestUpwardSizingAndBounds()
     {
         Policy Settings;
@@ -281,6 +338,7 @@ int main()
 {
     TestAssignmentUnitCalibration();
     TestPageAssignmentCorroboration();
+    TestUsableGuestTotalAfterConfirmedReclaim();
     TestUpwardSizingAndBounds();
     TestTwoMiBQuantizationAndOddAssignments();
     TestHotAddCoverageAndQuanta();

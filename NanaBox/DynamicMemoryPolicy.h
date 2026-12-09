@@ -63,6 +63,26 @@ namespace NanaBox
         unsigned LowDemandSamples = 0;
     };
 
+    inline std::optional<std::uint64_t> DynamicMemoryUsableGuestBytes(std::uint64_t AssignedMiB,
+        std::uint64_t GuestTotal, std::uint64_t GuestAvailable, std::uint64_t ReclaimCoverageMiB = 0,
+        std::uint64_t UnreclaimedGuestTotal = 0) noexcept
+    {
+        constexpr std::uint64_t MiB = 1024ull * 1024;
+        if (!GuestTotal || GuestAvailable > GuestTotal) return {};
+        auto GuestTotalMiB = (GuestTotal - 1) / MiB + 1;
+        bool FixedTotal = ReclaimCoverageMiB > AssignedMiB && GuestTotal == UnreclaimedGuestTotal;
+        if (GuestTotalMiB <= AssignedMiB && !FixedTotal) return GuestTotal;
+
+        // Older Linux guests may retain the unballooned MemTotal after HCS
+        // reclaim. Preserve the firmware reservation within the backed range.
+        if (ReclaimCoverageMiB <= AssignedMiB || ReclaimCoverageMiB < GuestTotalMiB ||
+            ReclaimCoverageMiB > UINT64_MAX / MiB)
+            return {};
+        auto Reclaimed = (ReclaimCoverageMiB - AssignedMiB) * MiB;
+        if (Reclaimed >= GuestTotal || GuestAvailable > GuestTotal - Reclaimed) return {};
+        return GuestTotal - Reclaimed;
+    }
+
     // Call with an HCS-confirmed assignment and one fresh guest RAM sample.
     // Guest-visible RAM can be lower due to firmware/MMIO reservations.
     template<class Policy>

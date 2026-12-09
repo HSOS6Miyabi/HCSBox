@@ -34,6 +34,9 @@ namespace NanaBox
         std::uint64_t UnitsPerMiB = 0;
         std::uint64_t CoverageMiB = 0;
         bool HotAddCoverageVerified = false;
+        bool ReclaimConfirmed = false;
+        bool ReclaimCoverageInvalidated = false;
+        std::uint64_t UnreclaimedGuestTotalBytes = 0;
         DynamicMemoryDemandHistory DemandHistory;
         unsigned Failures = 0;
         std::uint64_t PendingTarget = 0;
@@ -154,6 +157,8 @@ namespace NanaBox
                 {
                     PendingTarget = 0;
                     HotAddCoverageVerified = false;
+                    ReclaimConfirmed = false;
+                    ReclaimCoverageInvalidated = true;
                     State.erase("AssignedMiB");
                     ClearGuestSample();
                     winrt::check_hresult(Result);
@@ -185,6 +190,7 @@ namespace NanaBox
         {
             State.erase("GuestTotalBytes");
             State.erase("GuestAvailableBytes");
+            State.erase("EffectiveGuestTotalBytes");
             DemandHistory.LowDemandSamples = 0;
         }
 
@@ -209,6 +215,8 @@ namespace NanaBox
                         {
                             Halted = true;
                             HotAddCoverageVerified = false;
+                            ReclaimConfirmed = false;
+                            ReclaimCoverageInvalidated = true;
                             State["State"] = "ResizeUnconfirmed";
                             State["LastError"] = "HCS did not report the requested assignment.";
                             if (Assigned)
@@ -225,8 +233,12 @@ namespace NanaBox
                     PendingTarget = 0;
                     Halted = false;
                     ClearGuestSample();
+                    if (GuestKind == GuestType::Linux && !ReclaimCoverageInvalidated && UnreclaimedGuestTotalBytes &&
+                        *Assigned < State.value("AssignedMiB", std::uint64_t{0}))
+                        ReclaimConfirmed = true;
                     State["AssignedMiB"] = *Assigned;
                     // Only an exact readback of our own request extends the backed range.
+                    if (*Assigned > CoverageMiB) UnreclaimedGuestTotalBytes = 0;
                     CoverageMiB = (std::max)(CoverageMiB, *Assigned);
                     State.erase("LastError");
                     State["State"] = "Active";
@@ -251,6 +263,8 @@ namespace NanaBox
                 {
                     // An outside change does not prove a complete hot-add block.
                     HotAddCoverageVerified = false;
+                    ReclaimConfirmed = false;
+                    ReclaimCoverageInvalidated = true;
                 }
                 if (PreviousAssignment != *Assigned)
                     ClearGuestSample();
@@ -259,8 +273,9 @@ namespace NanaBox
             auto Guest = QueryGuestMemoryTelemetry(RuntimeId, Stopping);
             std::unique_lock Lock(Gate);
             if (Stopping || Revision != SampleRevision || Suspended) return;
-            if (!Guest || !Guest->TotalBytes || Guest->AvailableBytes > Guest->TotalBytes ||
-                (Guest->TotalBytes - 1) / MiB >= *Assigned)
+            auto Usable = Guest ? DynamicMemoryUsableGuestBytes(*Assigned, Guest->TotalBytes,
+                Guest->AvailableBytes, ReclaimConfirmed ? CoverageMiB : 0, UnreclaimedGuestTotalBytes) : std::nullopt;
+            if (!Usable)
             {
                 ClearGuestSample();
                 State["State"] = "WaitingForGuestTelemetry";
@@ -268,11 +283,14 @@ namespace NanaBox
             }
             State["GuestTotalBytes"] = Guest->TotalBytes;
             State["GuestAvailableBytes"] = Guest->AvailableBytes;
+            State["EffectiveGuestTotalBytes"] = *Usable;
+            if (GuestKind == GuestType::Linux && *Assigned == CoverageMiB)
+                UnreclaimedGuestTotalBytes = Guest->TotalBytes;
             auto HotAddQuantumMiB = Guest->HotAddGranularityBytes / MiB;
             if (GuestKind == GuestType::Windows && !HotAddQuantumMiB) HotAddQuantumMiB = 128;
             if (!HotAddCoverageVerified) HotAddQuantumMiB = 0;
             bool GrowthLimited = false;
-            auto Desired = SelectDynamicMemoryTarget(Policy, *Assigned, Guest->TotalBytes, Guest->AvailableBytes,
+            auto Desired = SelectDynamicMemoryTarget(Policy, *Assigned, *Usable, Guest->AvailableBytes,
                 Guest->BootId, DemandHistory, CoverageMiB, HotAddQuantumMiB, &GrowthLimited);
             if (Desired != *Assigned)
             {
@@ -379,8 +397,7 @@ namespace NanaBox
             if (!PendingTarget) Halted = false;
             if (!Policy.Enabled)
             {
-                State.erase("GuestTotalBytes");
-                State.erase("GuestAvailableBytes");
+                ClearGuestSample();
                 State.erase("TargetMiB");
                 State.erase("LastError");
             }

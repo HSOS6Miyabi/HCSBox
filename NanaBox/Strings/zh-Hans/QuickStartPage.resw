@@ -108,7 +108,7 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
-  <data name="WorkspaceTitle" xml:space="preserve"><value>NanaBox — 虚拟机</value></data>
+  <data name="WorkspaceTitle" xml:space="preserve"><value>HCSBox — 虚拟机</value></data>
   <data name="WorkspaceHeading" xml:space="preserve"><value>虚拟机管理</value></data>
   <data name="WorkspaceSubtitle" xml:space="preserve"><value>继续最近的工作，或通过工作区目录组织虚拟机。</value></data>
   <data name="WorkspaceActions" xml:space="preserve"><value>快速开始</value></data>
@@ -140,7 +140,7 @@
   <data name="WorkspaceClearConfirm" xml:space="preserve"><value>清除最近使用的虚拟机列表？虚拟机文件将予以保留。</value></data>
   <data name="WorkspaceRemoved" xml:space="preserve"><value>已从列表移除，虚拟机文件未受影响。</value></data>
   <data name="WorkspaceCleared" xml:space="preserve"><value>已清除最近的工作区历史记录。</value></data>
-  <data name="WorkspaceFileType" xml:space="preserve"><value>NanaBox 虚拟机配置</value></data>
+  <data name="WorkspaceFileType" xml:space="preserve"><value>HCSBox 虚拟机配置</value></data>
   <data name="WorkspaceCannotRead" xml:space="preserve"><value>无法读取所选虚拟机配置，请检查文件位置后重试。</value></data>
   <data name="WorkspaceHistoryError" xml:space="preserve"><value>无法更新最近的工作区列表。</value></data>
   <data name="WorkspaceScopeRecent" xml:space="preserve"><value>全部虚拟机</value></data>

@@ -118,11 +118,11 @@
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
   <data name="AboutButton.AutomationProperties.Name" xml:space="preserve">
-    <value>About NanaBox</value>
+    <value>About HCSBox</value>
     <comment>About NanaBox</comment>
   </data>
   <data name="AboutButton.ToolTipService.ToolTip" xml:space="preserve">
-    <value>About NanaBox</value>
+    <value>About HCSBox</value>
     <comment>About NanaBox</comment>
   </data>
   <data name="CompactVirtualHardDiskButton.AutomationProperties.Name" xml:space="preserve">
@@ -254,7 +254,7 @@
   <data name="ConnectAdapter" xml:space="preserve"><value>Connect</value></data>
   <data name="DisconnectAdapter" xml:space="preserve"><value>Disconnect</value></data>
   <data name="NativeCheckpoints.AutomationProperties.Name" xml:space="preserve"><value>Checkpoints</value></data>
-  <data name="NativeCheckpoints.ToolTipService.ToolTip" xml:space="preserve"><value>Create and manage NanaBox checkpoints</value></data>
+  <data name="NativeCheckpoints.ToolTipService.ToolTip" xml:space="preserve"><value>Create and manage HCSBox checkpoints</value></data>
   <data name="ConsoleConnecting" xml:space="preserve"><value>Connecting console</value></data>
   <data name="ConsoleConnected" xml:space="preserve"><value>Console connected</value></data>
   <data name="ConsoleDisconnected" xml:space="preserve"><value>Console disconnected</value></data>

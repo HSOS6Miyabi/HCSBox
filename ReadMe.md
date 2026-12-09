@@ -1,50 +1,27 @@
-﻿# ![NanaBox](Assets/NanaBox.png) NanaBox
+# HCSBox
 
-[![GitHub Actions Build Status](https://github.com/M2Team/NanaBox/actions/workflows/BuildBinaries.yml/badge.svg?branch=main&event=push)](https://github.com/M2Team/NanaBox/actions/workflows/BuildBinaries.yml?query=event%3Apush+branch%3Amain)
-[![Total Downloads](https://img.shields.io/github/downloads/M2Team/NanaBox/total)](https://github.com/M2Team/NanaBox/releases)
+HCSBox is a Windows virtualization manager built on Host Compute System (HCS),
+Host Compute Network (HCN), Hyper-V management APIs and XAML Islands. This fork
+extends NanaBox with a persistent VM workspace, background runtime management,
+host networking, guest integration and capability-gated checkpoints.
 
-[![Windows Store - Release Channel](https://img.shields.io/badge/Windows%20Store-Release%20Channel-blue)](https://www.microsoft.com/store/apps/9NJXJSCB2JK0)
-[![Windows Store - Preview Channel](https://img.shields.io/badge/Windows%20Store-Preview%20Channel-blue)](https://www.microsoft.com/store/apps/9NCBGTS09QJJ)
+The public product name is **HCSBox**. Existing configuration formats, executable
+names, namespaces, service identifiers and storage paths retain their NanaBox
+names for compatibility. This project is derived from M2-Team/NanaBox; original
+copyright notices and licensing are retained.
 
-[![Latest Version - Release Channel](https://img.shields.io/github/v/release/M2Team/NanaBox?display_name=release&sort=date&color=%23a4a61d)](https://github.com/M2Team/NanaBox/releases/latest)
-[![Latest Version - Preview Channel](https://img.shields.io/github/v/release/M2Team/NanaBox?include_prereleases&display_name=release&sort=date&color=%23a4a61d)](https://github.com/M2Team/NanaBox/releases)
+- [Source and releases](https://github.com/HSOS6Miyabi/HCSBox)
+- [Implementation and acceptance status](Documents/ImplementationStatus.md)
+- [Configuration reference](Documents/ConfigurationReference.md)
+- [Guest Tool installation](GuestTool/README.md)
+- [Guest file access](Documents/GuestFilesystem.md)
 
-[![Latest Release Downloads - Release Channel](https://img.shields.io/github/downloads/M2Team/NanaBox/latest/total)](https://github.com/M2Team/NanaBox/releases/latest)
-[![Latest Release Downloads - Preview Channel](https://img.shields.io/github/downloads-pre/M2Team/NanaBox/latest/total)](https://github.com/M2Team/NanaBox/releases)
-
-![Screenshot](Documents/Screenshot.png)
-
-NanaBox is a third-party lightweight XAML-based out-of-box-experience oriented
-Hyper-V virtualization software based on Host Compute System API, Remote Desktop
-ActiveX control, and XAML Islands.
-
-NanaBox is not a Hyper-V client because Host Compute System API is a low-level API
-of Hyper-V WMI Providers which is used in Hyper-V Manager, and Host Compute System
-API is stateless which is not available to manage virtual machines listed in
-Hyper-V Manager.
-
-NanaBox chooses Host Compute System API instead of Hyper-V WMI Providers because
-the author (Kenji Mouri) wants to have portable virtual machine configurations
-and finds the process of registering virtual machine configurations into the system
-disgusting.
-
-NanaBox chooses to define its own JSON-based virtual machine configurations format
-because Hyper-V's VMCX is a binary format with no documented format definitions
-from Microsoft.
-
-**All kinds of contributions are appreciated. All suggestions, pull 
-requests, and issues are welcome.**
-
-If you want to sponsor the development of NanaBox, please read the document about
-[NanaBox Sponsor Edition](Documents/SponsorEdition.md). It's free for all
-NanaBox source code repository contributors.
-
-In general, NanaBox Sponsor Edition is more like a contributors' edition, but
-we provide a way to purchase the honor and make someone appear as a source code
-contributor, because NanaBox is always a community-friendly open-source project.
-
-If you'd like me to add features or improvements ahead of time, please use
-[paid services](https://github.com/MouriNaruto/MouriNaruto/blob/main/PaidServices.md).
+Recent work includes native demand-driven memory adjustment and a Linux guest
+cache-reclaim setting modeled on WSL's DropCache behavior. Cache reclaim is
+**disabled by default**, requires explicit guest installation consent, and is
+independent of dynamic memory. See the acceptance ledger for current validation
+and deployment limits; implemented controls do not imply support on every host.
+Advanced unfinished features remain documented rather than presented as complete.
 
 ## Features
 
@@ -93,7 +70,7 @@ If you'd like me to add features or improvements ahead of time, please use
   - x86 (64-bit)
   - ARM (64-bit)
 
-In general, NanaBox follows the 2025 baseline defined by Kenji Mouri's document,
+In general, HCSBox follows the 2025 baseline defined by Kenji Mouri's document,
 read [MD23: The baselines of Windows targets for all my open-source projects]
 for more information.
 
@@ -101,49 +78,41 @@ for more information.
 
 ## Known issues
 
-- Due to Host Compute System API and Host Compute Network API limitations, 
-  there are some limitations from them that also apply to NanaBox:
-  - NanaBox only supports creating UEFI Class 3 or UEFI without CSM or Hyper-V 
+- Due to Host Compute System API and Host Compute Network API limitations,
+  there are some limitations from them that also apply to HCSBox:
+  - HCSBox only supports creating UEFI Class 3 or UEFI without CSM or Hyper-V
     Gen 2 virtual machines.
-  - NanaBox needs elevated privilege via UAC.
+  - HCSBox needs elevated privilege via UAC.
   - The automatic switch between Enhanced Session Mode and Basic Session Mode
     won't be implemented.
   - You shouldn't put your virtual machine configuration file at the root of
     the drive, or you will encounter an access denied error.
-- Due to the Microsoft Store Licensing API implementation, you will find that NanaBox
-  will try to access the Internet starting with NanaBox 1.2 because NanaBox
-  needs to use it to check the Sponsor Edition addon licensing status.
-- To optimize the user experience, NanaBox will only check the Sponsor 
-  Edition addon licensing status the first time you launch NanaBox. You
-  can click the sponsor button to refresh the status after you
-  have purchased or redeemed the Sponsor Edition addon.
-
 Reference documents for known issues:
 
 - [MD4: Notes for using Host Compute System API](https://github.com/MouriNaruto/MouriDocs/tree/main/docs/4)
 
 ## Tips for users who want to only enable Virtual Machine Platform feature
 
-Starting with NanaBox 1.7, NanaBox automatically configures the certificate that
+HCSBox automatically configures the certificate that
 would normally be configured by the Virtual Machine Management Service but is
 not configured when only the Virtual Machine Platform feature is enabled. If
 you are using an earlier version, or if automatic configuration fails, execute
 the [GenerateVmmsCertificate.ps1](Documents/GenerateVmmsCertificate.ps1) script
-(or the copy included in your binary package) when using NanaBox for the first
+(or the copy included in your binary package) when using HCSBox for the first
 time or after modifying your computer name.
 
 > PowerShell -NoLogo -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass "The path of the GenerateVmmsCertificate.ps1"
 
-Also, you are unable to enable TPM support when using NanaBox with the Virtual
+Also, you are unable to enable TPM support when using HCSBox with the Virtual
 Machine Platform feature only.
 
-## Development Roadmap
+## Historical upstream roadmap
 
 - Future Series (T.B.D.)
   - [ ] Provide tool for Hyper-V vmcx migration. (Suggested by Belleve.)
-  - [ ] Add support for setting RDP options with .rdp file. (Suggested by 
+  - [ ] Add support for setting RDP options with .rdp file. (Suggested by
         awakecoding.)
-  - [ ] Add support for connecting virtual machine with MsRdpEx from 
+  - [ ] Add support for connecting virtual machine with MsRdpEx from
         Devolutions. (Suggested by awakecoding.)
 
 ## Documents
@@ -155,6 +124,5 @@ Machine Platform feature only.
 - [Contributing Guide](CONTRIBUTING.md)
 - [Release Notes](Documents/ReleaseNotes.md)
 - [Versioning](Documents/Versioning.md)
-- [NanaBox Configuration File Reference](Documents/ConfigurationReference.md)
-- [NanaBox Sponsor Edition](Documents/SponsorEdition.md)
+- [HCSBox Configuration File Reference](Documents/ConfigurationReference.md)
 - [My Digital Life Forums](https://forums.mydigitallife.net/threads/88560)

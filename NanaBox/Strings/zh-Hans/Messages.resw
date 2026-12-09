@@ -118,11 +118,11 @@
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
   <data name="AccessDeniedContentText" xml:space="preserve">
-    <value>请以管理员权限运行 NanaBox，以管理虚拟机及宿主资源。</value>
+    <value>请以管理员权限运行 HCSBox，以管理虚拟机及宿主资源。</value>
     <comment>Run NanaBox as administrator to manage virtual machines and host resources.</comment>
   </data>
   <data name="AccessDeniedInstructionText" xml:space="preserve">
-    <value>你没有运行 NanaBox 的权限。</value>
+    <value>你没有运行 HCSBox 的权限。</value>
     <comment>You do not have permission to run NanaBox.</comment>
   </data>
   <data name="ErrorInstructionText" xml:space="preserve">
@@ -130,7 +130,7 @@
     <comment>Error</comment>
   </data>
   <data name="HyperVNotAvailableContentText" xml:space="preserve">
-    <value>NanaBox 需要 Windows 下的虚拟机平台功能。启用这些功能，然后再次尝试运行 NanaBox。</value>
+    <value>HCSBox 需要 Windows 下的虚拟机平台功能。启用这些功能，然后再次尝试运行 HCSBox。</value>
     <comment>NanaBox requires the Virtual Machine Platform features of Windows. Enable these features and then try running NanaBox again.</comment>
   </data>
   <data name="HyperVNotAvailableInstructionText" xml:space="preserve">
@@ -138,7 +138,7 @@
     <comment>Hyper-V is not enabled.</comment>
   </data>
   <data name="VirtualMachineConnectionFailedContentText" xml:space="preserve">
-    <value>NanaBox 无法建立基本会话连接，因为通常由虚拟机管理服务配置的证书未能成功配置。如果重试后问题仍然存在，请前往 https://github.com/HSOS6Miyabi/HCSBox/issues 报告此问题。</value>
+    <value>HCSBox 无法建立基本会话连接，因为通常由虚拟机管理服务配置的证书未能成功配置。如果重试后问题仍然存在，请前往 https://github.com/HSOS6Miyabi/HCSBox/issues 报告此问题。</value>
     <comment>NanaBox could not establish a basic session connection because the certificate normally configured by the Virtual Machine Management Service could not be configured. If the problem persists after trying again, please report it at https://github.com/HSOS6Miyabi/HCSBox/issues.</comment>
   </data>
   <data name="VirtualMachineConnectionFailedInstructionText" xml:space="preserve">

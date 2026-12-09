@@ -196,14 +196,14 @@
   <data name="ComPort2TextBox.ToolTipService.ToolTip" xml:space="preserve"><value>(Optional) The named pipe path of guest COM2 of virtual machine.</value></data>
   <data name="ComPortsTitle.Text" xml:space="preserve"><value>Serial Ports</value></data>
   <data name="ConfigurationEditorOpened" xml:space="preserve"><value>The configuration file was opened in Notepad. Reload the settings after editing.</value></data>
-  <data name="ConfigurationFileTypeName" xml:space="preserve"><value>NanaBox Virtual Machine Configuration</value></data>
+  <data name="ConfigurationFileTypeName" xml:space="preserve"><value>HCSBox Virtual Machine Configuration</value></data>
   <data name="ConfigurationLoaded" xml:space="preserve"><value>Settings loaded.</value></data>
   <data name="ConfigurationSaved" xml:space="preserve"><value>Configuration saved.</value></data>
   <data name="ConfigurationValid" xml:space="preserve"><value>Configuration is valid. No changes have been saved.</value></data>
   <data name="ConnectionBar.Content" xml:space="preserve"><value>Show connection bar in full screen</value></data>
   <data name="ContentResizing.Content" xml:space="preserve"><value>Resize the enhanced-session desktop with the window</value></data>
   <data name="CreateNetwork.Content" xml:space="preserve"><value>Create managed network</value></data>
-  <data name="CreateTitle" xml:space="preserve"><value>Create Virtual Machine - NanaBox</value></data>
+  <data name="CreateTitle" xml:space="preserve"><value>Create Virtual Machine - HCSBox</value></data>
   <data name="CreatorListButton.Content" xml:space="preserve"><value>Refresh</value></data>
   <data name="CreatorRegisterButton.Content" xml:space="preserve"><value>Register creator</value></data>
   <data name="CtrlAltDelHotkeyLabel.Text" xml:space="preserve"><value>Ctrl+Alt+Delete Hotkey</value></data>
@@ -217,7 +217,7 @@
   <data name="DeferredCommitCheckBox.AutomationProperties.Name" xml:space="preserve"><value>Defer memory commit until first access</value></data>
   <data name="DeferredCommitCheckBox.Content" xml:space="preserve"><value>Defer memory commit until first access</value></data>
   <data name="DeleteNetwork.Content" xml:space="preserve"><value>Delete managed network</value></data>
-  <data name="DeleteNetworkConfirm" xml:space="preserve"><value>Delete the selected NanaBox-managed network? All endpoints must be disconnected.</value></data>
+  <data name="DeleteNetworkConfirm" xml:space="preserve"><value>Delete the selected HCSBox-managed network? All endpoints must be disconnected.</value></data>
   <data name="DeviceDescription.Text" xml:space="preserve"><value>Choose which host devices are accessible from the guest during an enhanced session.</value></data>
   <data name="DeviceTitleTextBlock.Text" xml:space="preserve"><value>Devices</value></data>
   <data name="DisableDpiScalingCheckBox.AutomationProperties.HelpText" xml:space="preserve"><value>(Optional) Disable the DPI scaling for the Basic Session Mode of virtual machine if set it true.</value></data>
@@ -265,7 +265,7 @@
   <data name="FirewallInboundComboBoxBlock.Content" xml:space="preserve"><value>Block</value></data>
   <data name="FirewallInspectButton.Content" xml:space="preserve"><value>Inspect</value></data>
   <data name="FirewallLoopbackCheckBox.Content" xml:space="preserve"><value>Allow host/guest loopback</value></data>
-  <data name="FirewallManagerNote.Text" xml:space="preserve"><value>Create a dedicated firewall creator for NanaBox. Changes apply to every endpoint using that creator. External creators are read-only.</value></data>
+  <data name="FirewallManagerNote.Text" xml:space="preserve"><value>Create a dedicated firewall creator for HCSBox. Changes apply to every endpoint using that creator. External creators are read-only.</value></data>
   <data name="FirewallManagerTitle.Text" xml:space="preserve"><value>Hyper-V firewall</value></data>
   <data name="FirewallMergeCheckBox.Content" xml:space="preserve"><value>Merge host firewall policy</value></data>
   <data name="FirewallOutboundComboBox.Header" xml:space="preserve"><value>Default outbound</value></data>
@@ -331,7 +331,7 @@
   <data name="GuestStateFileTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>(Optional) The path of guest state file for virtual machine.</value></data>
   <data name="GuestStateFileTextBox.AutomationProperties.Name" xml:space="preserve"><value>Guest state file</value></data>
   <data name="GuestStateFileTextBox.ToolTipService.ToolTip" xml:space="preserve"><value>(Optional) The path of guest state file for virtual machine.</value></data>
-  <data name="GuestToolsNote.Text" xml:space="preserve"><value>Install the NanaBox guest agent in the Windows or Linux VM, then start the VM to query it over Hyper-V sockets.</value></data>
+  <data name="GuestToolsNote.Text" xml:space="preserve"><value>Install the HCSBox guest agent in the Windows or Linux VM, then start the VM to query it over Hyper-V sockets.</value></data>
   <data name="GuestToolsTitle.Text" xml:space="preserve"><value>Guest agent</value></data>
   <data name="GuestToolsUnavailable" xml:space="preserve"><value>Start the virtual machine to query the guest agent.</value></data>
   <data name="GuestTypeLabel.Text" xml:space="preserve"><value>Guest operating system</value></data>
@@ -410,7 +410,7 @@
   <data name="KeyboardNote.Text" xml:space="preserve"><value>Choose the key to press with the modifier keys described for each shortcut. For other keys, choose a custom key code.</value></data>
   <data name="KeyboardTitle.Text" xml:space="preserve"><value>Keyboard</value></data>
   <data name="ManagedSwitchNameTextBox.Header" xml:space="preserve"><value>Switch name</value></data>
-  <data name="ManagedSwitchNote.Text" xml:space="preserve"><value>Create and remove NanaBox-managed switches. Connect a VM through the HCN network picker when the switch is exposed by HCN.</value></data>
+  <data name="ManagedSwitchNote.Text" xml:space="preserve"><value>Create and remove HCSBox-managed switches. Connect a VM through the HCN network picker when the switch is exposed by HCN.</value></data>
   <data name="ManagedSwitchTitle.Text" xml:space="preserve"><value>Hyper-V virtual switches</value></data>
   <data name="ManagedSwitchTypeComboBox.Header" xml:space="preserve"><value>Switch type</value></data>
   <data name="ManagedSwitchTypeComboBoxExternal.Content" xml:space="preserve"><value>External</value></data>
@@ -481,7 +481,7 @@
   <data name="MirroredIgnoredPorts.Header" xml:space="preserve"><value>Exclude from automatic port reservation (one per line)</value></data>
   <data name="MirroredLoopback.Content" xml:space="preserve"><value>Linux IPv4 localhost interoperability (GELNIC)</value></data>
   <data name="MirroredLoopbackNote.Text" xml:space="preserve"><value>Requires the dedicated HCN loopback adapter and Linux guest service installed with loopback routing enabled. Ignored ports stay local. IPv6 loopback is unchanged.</value></data>
-  <data name="MirroredNote.Text" xml:space="preserve"><value>Requires a compatible Windows host, WSL networking dependency and the NanaBox Guest Network Service in the guest. Reserve listening ports before starting the VM.</value></data>
+  <data name="MirroredNote.Text" xml:space="preserve"><value>Requires a compatible Windows host, WSL networking dependency and the HCSBox Guest Network Service in the guest. Reserve listening ports before starting the VM.</value></data>
   <data name="MirroredPortsLabel" xml:space="preserve"><value>Mirrored network port list</value></data>
   <data name="MirroredTcpPorts.Header" xml:space="preserve"><value>Reserved TCP ports (one per line)</value></data>
   <data name="MirroredTitle.Text" xml:space="preserve"><value>Mirrored networking</value></data>
@@ -490,8 +490,8 @@
   <data name="NameTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>The unique name of virtual machine.</value></data>
   <data name="NameTextBox.AutomationProperties.Name" xml:space="preserve"><value>Name</value></data>
   <data name="NameTextBox.ToolTipService.ToolTip" xml:space="preserve"><value>The unique name of virtual machine.</value></data>
-  <data name="NamedCreateTitle" xml:space="preserve"><value>%s Create Virtual Machine - NanaBox</value></data>
-  <data name="NamedTitle" xml:space="preserve"><value>%s Settings - NanaBox</value></data>
+  <data name="NamedCreateTitle" xml:space="preserve"><value>%s Create Virtual Machine - HCSBox</value></data>
+  <data name="NamedTitle" xml:space="preserve"><value>%s Settings - HCSBox</value></data>
   <data name="NetworkAdapterConnectedHelp" xml:space="preserve"><value>Connect this adapter to the selected network.</value></data>
   <data name="NetworkAdapterConnectedLabel" xml:space="preserve"><value>Connected</value></data>
   <data name="NetworkAdapterDescription.Text" xml:space="preserve"><value>Add a network adapter and choose the network it connects to. The default switch provides internet access on most computers.</value></data>
@@ -700,7 +700,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="TabShares.Content" xml:space="preserve"><value>Shared folders</value></data>
   <data name="TabStorage.Content" xml:space="preserve"><value>Storage</value></data>
   <data name="TabVmms.Content" xml:space="preserve"><value>Hyper-V manager</value></data>
-  <data name="Title" xml:space="preserve"><value>Virtual Machine Settings - NanaBox</value></data>
+  <data name="Title" xml:space="preserve"><value>Virtual Machine Settings - HCSBox</value></data>
   <data name="TpmCheckBox.AutomationProperties.HelpText" xml:space="preserve"><value>Enable a virtual security chip for features such as Windows 11 and BitLocker.</value></data>
   <data name="TpmCheckBox.AutomationProperties.Name" xml:space="preserve"><value>Trusted Platform Module (TPM)</value></data>
   <data name="TpmCheckBox.ToolTipService.ToolTip" xml:space="preserve"><value>Enable a virtual security chip for features such as Windows 11 and BitLocker.</value></data>
@@ -870,7 +870,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="VmmsNicSpoofCheckBox.Content" xml:space="preserve"><value>Allow MAC address spoofing</value></data>
   <data name="VmmsNicVlan.Content" xml:space="preserve"><value>Set selected adapter access VLAN</value></data>
   <data name="VmmsNicVlanTextBox.Header" xml:space="preserve"><value>Access VLAN ID (0 = untagged)</value></data>
-  <data name="VmmsNote.Text" xml:space="preserve"><value>Manage VMs registered with Hyper-V Virtual Machine Management Service. Standalone NanaBox HCS configurations are managed separately; HCS inventory is read-only.</value></data>
+  <data name="VmmsNote.Text" xml:space="preserve"><value>Manage VMs registered with Hyper-V Virtual Machine Management Service. Standalone HCSBox HCS configurations are managed separately; HCS inventory is read-only.</value></data>
   <data name="VmmsPathTextBox.Header" xml:space="preserve"><value>Configuration file or existing directory</value></data>
   <data name="VmmsPause.Content" xml:space="preserve"><value>Pause</value></data>
   <data name="VmmsPowerOff.Content" xml:space="preserve"><value>Power off</value></data>
@@ -1080,7 +1080,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="NetworkAdapterNameHelp" xml:space="preserve"><value>A display name for this adapter. Renaming keeps its endpoint, MAC address and connection unchanged.</value></data>
   <data name="NetworkAdapterDefaultName" xml:space="preserve"><value>Network adapter</value></data>
   <data name="VmmsNicRename.Content" xml:space="preserve"><value>Rename network adapter</value></data>
-  <data name="HostNetworkManagerTitle" xml:space="preserve"><value>Host network manager - NanaBox</value></data>
+  <data name="HostNetworkManagerTitle" xml:space="preserve"><value>Host network manager - HCSBox</value></data>
   <data name="HostNetworkNavigationTitle" xml:space="preserve"><value>Host networks</value></data>
   <data name="HostNetworkManagerNote" xml:space="preserve"><value>Manage host switches and management OS adapters. Changes apply immediately.</value></data>
   <data name="HostNicTitle" xml:space="preserve"><value>Host virtual adapters</value></data>
@@ -1117,7 +1117,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HostSwitchHostTitle.Text" xml:space="preserve"><value>Host virtual adapters</value></data>
   <data name="HostSwitchHostNote.Text" xml:space="preserve"><value>Add and manage host virtual adapters under this switch in the navigation tree.</value></data>
   <data name="HostSwitchRemoveTitle.Text" xml:space="preserve"><value>Remove switch</value></data>
-  <data name="HostSwitchRemoveNote.Text" xml:space="preserve"><value>Only switches created by NanaBox can be removed here. Connected workloads and host management routes are protected.</value></data>
+  <data name="HostSwitchRemoveNote.Text" xml:space="preserve"><value>Only switches created by HCSBox can be removed here. Connected workloads and host management routes are protected.</value></data>
   <data name="HostSwitchUplinkLabel.Text" xml:space="preserve"><value>Physical uplinks</value></data>
   <data name="HostSwitchUplinkNote.Text" xml:space="preserve"><value>Select one Ethernet adapter for a standard external switch, or multiple compatible adapters for Switch Embedded Teaming (SET).</value></data>
   <data name="HostSwitchUplinksApply.Content" xml:space="preserve"><value>Apply uplink members</value></data>
@@ -1169,7 +1169,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="NetworkPortIpsecSaLabel" xml:space="preserve"><value>Maximum IPsec security associations</value></data>
   <data name="NetworkPortIpsecSaHelp" xml:space="preserve"><value>Choose 1 through 4096 security associations when offload is enabled.</value></data>
   <data name="CompatibilitySelectionNote.Text" xml:space="preserve"><value>Leave all options off to use the host defaults. Select a compatibility override only when required by your guest.</value></data>
-  <data name="CompatibilityUnknownHelp" xml:space="preserve"><value>An unrecognized policy from this configuration. Keep it selected to preserve it, or clear it to remove it. NanaBox does not currently apply this identifier.</value></data>
+  <data name="CompatibilityUnknownHelp" xml:space="preserve"><value>An unrecognized policy from this configuration. Keep it selected to preserve it, or clear it to remove it. HCSBox does not currently apply this identifier.</value></data>
   <data name="CompatibilityHclConflict" xml:space="preserve"><value>Choose either the legacy or current HCL mode, not both.</value></data>
   <data name="CompatibilityPolicy_LegacyPcrMeasurementLabel" xml:space="preserve"><value>Use legacy PCR measurement</value></data>
   <data name="CompatibilityPolicy_LegacyPcrMeasurementHelp" xml:space="preserve"><value>Select the legacy platform configuration register measurement mode. (LegacyPcrMeasurement)</value></data>
@@ -1215,9 +1215,9 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GuestFilesystemMaintenanceCancel" xml:space="preserve"><value>Cancel</value></data>
   <data name="GuestFilesystemRepairConfirm" xml:space="preserve"><value>Restore owned host activation, sign-in registration, namespace discovery and startup policy for all accounts? The runtime service must already be installed and running. VM approvals and data are retained.</value></data>
   <data name="GuestFilesystemUninstallConfirm" xml:space="preserve"><value>Remove host file access support for all accounts? Close guest file handles first. Busy mounts retain a pending operation for retry. VM data, approvals, the runtime service and installed files are retained. No VM shutdown or forced unmount is requested.</value></data>
-  <data name="NativeCheckpointTitle" xml:space="preserve"><value>NanaBox checkpoints</value></data>
+  <data name="NativeCheckpointTitle" xml:space="preserve"><value>HCSBox checkpoints</value></data>
   <data name="NativeCheckpointNote" xml:space="preserve"><value>Manage the saved configuration's checkpoint tree. Running VMs use their owning connection or runtime service. Restore and consolidation require a stopped VM.</value></data>
-  <data name="NativeCheckpointsButton" xml:space="preserve"><value>Manage NanaBox checkpoints</value></data>
+  <data name="NativeCheckpointsButton" xml:space="preserve"><value>Manage HCSBox checkpoints</value></data>
   <data name="GuestFilesystemAccessTitle" xml:space="preserve"><value>Guest filesystem access preferences</value></data>
   <data name="GuestFilesystemAccessNote" xml:space="preserve"><value>Requires the guest filesystem service and host service approval. Saving these preferences alone does not open guest file access.</value></data>
   <data name="GuestFilesystemAccessEnabled" xml:space="preserve"><value>Request guest filesystem access</value></data>
@@ -1246,7 +1246,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GuestFilesystemHostPrepared" xml:space="preserve"><value>Host authorization saved and desktop profiles prepared. Mount or check status for your Windows account.</value></data>
   <data name="GuestFilesystemSetupSavedError" xml:space="preserve"><value>Host authorization was saved, but desktop setup or cleanup failed:</value></data>
   <data name="GuestFilesystemDesktopTitle" xml:space="preserve"><value>Desktop file access</value></data>
-  <data name="GuestFilesystemDesktopNote" xml:space="preserve"><value>Mounts run as your ordinary Windows desktop account and continue when NanaBox closes.</value></data>
+  <data name="GuestFilesystemDesktopNote" xml:space="preserve"><value>Mounts run as your ordinary Windows desktop account and continue when HCSBox closes.</value></data>
   <data name="GuestFilesystemDesktopMount" xml:space="preserve"><value>Mount</value></data>
   <data name="GuestFilesystemDesktopRefresh" xml:space="preserve"><value>Status</value></data>
   <data name="GuestFilesystemDesktopUnmount" xml:space="preserve"><value>Unmount</value></data>
@@ -1351,10 +1351,10 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcnLoadBalancerInspectFirst" xml:space="preserve"><value>Inspect this load balancer before modifying it. Guided modification requires HNS 15.4 or newer and available managed endpoints.</value></data>
   <data name="HcnLoadBalancerReplaceConfirm" xml:space="preserve"><value>Replace this load balancer's settings? Guided editing preserves additional frontends and mappings, flags and source VIP; the selected endpoints replace its entire backend membership. Expert settings replace the complete supplied configuration. Actual properties will be read back after modification.</value></data>
   <data name="HcnLoadBalancerEditNote.Text" xml:space="preserve"><value>Inspect before modifying. The form edits the first frontend and mapping, preserving additional entries, flags and source VIP. Selected endpoints replace the backend membership. Modification requires HNS 15.4 or newer.</value></data>
-  <data name="HcnAdoptionNote.Text" xml:space="preserve"><value>This network has no NanaBox ownership record. Only adopt it if you created it with an earlier NanaBox version. Adoption enables modification and deletion. Administrator access is required. System and foreign networks remain read-only.</value></data>
-  <data name="HcnAdoptButton.Content" xml:space="preserve"><value>Adopt my legacy NanaBox network…</value></data>
-  <data name="HcnAdoptConfirm" xml:space="preserve"><value>Did you create this network with an earlier NanaBox version? Adopt it only if you recognize it as yours. NanaBox will record ownership and allow modification and deletion. Administrator access is required. If its properties changed since inspection, adoption will be rejected; inspect again.</value></data>
-  <data name="HcnAdoptInspectFirst" xml:space="preserve"><value>Inspect the selected eligible legacy NanaBox network again before adopting it.</value></data>
+  <data name="HcnAdoptionNote.Text" xml:space="preserve"><value>This network has no HCSBox ownership record. Only adopt it if you created it with an earlier HCSBox version. Adoption enables modification and deletion. Administrator access is required. System and foreign networks remain read-only.</value></data>
+  <data name="HcnAdoptButton.Content" xml:space="preserve"><value>Adopt my legacy HCSBox network…</value></data>
+  <data name="HcnAdoptConfirm" xml:space="preserve"><value>Did you create this network with an earlier HCSBox version? Adopt it only if you recognize it as yours. HCSBox will record ownership and allow modification and deletion. Administrator access is required. If its properties changed since inspection, adoption will be rejected; inspect again.</value></data>
+  <data name="HcnAdoptInspectFirst" xml:space="preserve"><value>Inspect the selected eligible legacy HCSBox network again before adopting it.</value></data>
   <data name="GuestFilesystemInspectInstall" xml:space="preserve"><value>Inspect pending installation</value></data>
   <data name="GuestFilesystemRecoverInstall" xml:space="preserve"><value>Recover pending installation</value></data>
   <data name="GuestFilesystemAbortInstall" xml:space="preserve"><value>Abort pending installation</value></data>

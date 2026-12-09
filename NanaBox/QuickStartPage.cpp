@@ -53,7 +53,7 @@ namespace
         {L"WorkspaceFolderAdd", L"Add workspace folder", L"\u6dfb\u52a0\u5de5\u4f5c\u533a\u76ee\u5f55"},
         {L"WorkspaceScopeChoose", L"Choose a workspace", L"\u9009\u62e9\u5de5\u4f5c\u533a"},
         {L"WorkspaceScopeRecent", L"All virtual machines", L"全部虚拟机"},
-        {L"WorkspaceTitle", L"NanaBox \u2014 Virtual machines", L"NanaBox \u2014 \u865a\u62df\u673a"},
+        {L"WorkspaceTitle", L"HCSBox \u2014 Virtual machines", L"HCSBox \u2014 \u865a\u62df\u673a"},
         {L"WorkspaceHeading", L"Your virtual machine library", L"\u865a\u62df\u673a\u7ba1\u7406"},
         {L"WorkspaceSubtitle", L"Pick up where you left off, or organize machines into a workspace.", L"\u7ee7\u7eed\u6700\u8fd1\u7684\u5de5\u4f5c\uff0c\u6216\u901a\u8fc7\u5de5\u4f5c\u533a\u76ee\u5f55\u7ec4\u7ec7\u865a\u62df\u673a\u3002"},
         {L"WorkspaceActions", L"Get started", L"\u5feb\u901f\u5f00\u59cb"},
@@ -101,7 +101,7 @@ namespace
         {L"WorkspaceClearConfirm", L"Clear the list of recent virtual machines? Your virtual machine files will be kept.", L"\u6e05\u9664\u6700\u8fd1\u4f7f\u7528\u7684\u865a\u62df\u673a\u5217\u8868\uff1f\u865a\u62df\u673a\u6587\u4ef6\u5c06\u4e88\u4ee5\u4fdd\u7559\u3002"},
         {L"WorkspaceRemoved", L"Removed from the list. The virtual machine files are unchanged.", L"\u5df2\u4ece\u5217\u8868\u79fb\u9664\uff0c\u865a\u62df\u673a\u6587\u4ef6\u672a\u53d7\u5f71\u54cd\u3002"},
         {L"WorkspaceCleared", L"Recent workspace history cleared.", L"\u5df2\u6e05\u9664\u6700\u8fd1\u7684\u5de5\u4f5c\u533a\u5386\u53f2\u8bb0\u5f55\u3002"},
-        {L"WorkspaceFileType", L"NanaBox virtual machine configuration", L"NanaBox \u865a\u62df\u673a\u914d\u7f6e"},
+        {L"WorkspaceFileType", L"HCSBox virtual machine configuration", L"HCSBox \u865a\u62df\u673a\u914d\u7f6e"},
         {L"WorkspaceCannotRead", L"The selected virtual machine configuration could not be read. Verify the file location and try again.", L"\u65e0\u6cd5\u8bfb\u53d6\u6240\u9009\u865a\u62df\u673a\u914d\u7f6e\uff0c\u8bf7\u68c0\u67e5\u6587\u4ef6\u4f4d\u7f6e\u540e\u91cd\u8bd5\u3002"},
         {L"WorkspaceHistoryError", L"The recent workspace list could not be updated.", L"\u65e0\u6cd5\u66f4\u65b0\u6700\u8fd1\u7684\u5de5\u4f5c\u533a\u5217\u8868\u3002"},
     };
@@ -1152,7 +1152,7 @@ namespace winrt::NanaBox::implementation
         try
         {
             if ((co_await ::ShowModernMessageBoxAsync(this->m_WindowHandle, ::WelcomeText(L"WorkspaceClearConfirm").c_str(),
-                L"NanaBox", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2)) != IDYES) co_return;
+                L"HCSBox", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2)) != IDYES) co_return;
             ::NanaBox::WorkspaceHistory::Clear(this->m_HistoryKey);
             this->RefreshWorkspaces(true);
         }
@@ -1288,7 +1288,7 @@ namespace winrt::NanaBox::implementation
             if(!this->m_DefaultDesktopFilesystemBackend)throw winrt::hresult_not_implemented();
             co_await ::NanaBox::ShowContainerCredentialGuardManager(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
         }
-        catch(...){::MessageBoxW(this->m_WindowHandle,L"Container Credential Guard management is unavailable.",L"NanaBox",MB_OK|MB_ICONERROR);}
+        catch(...){::ShowMessageDialog(this->m_WindowHandle,L"Container Credential Guard",L"Container Credential Guard management is unavailable.");}
     }
     void QuickStartPage::HostNetworkButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {

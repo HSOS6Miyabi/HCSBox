@@ -38,6 +38,7 @@
 
 #include <map>
 #include <optional>
+#include <thread>
 #include <commctrl.h>
 #pragma comment(lib, "Comctl32.lib")
 
@@ -199,7 +200,8 @@ namespace
     };
 
     winrt::Windows::Foundation::IAsyncAction ShowCheckpointWindow(HWND window,
-        NanaBox::NativeCheckpointViewOperations operations)
+        NanaBox::NativeCheckpointViewOperations operations,
+        std::function<void(HWND)> testHostReady = {})
     {
             // The connection window's XAML island is only the toolbar height.
             // Its popup layer cannot host a checkpoint manager. Use an owned,
@@ -213,7 +215,7 @@ namespace
             winrt::check_bool(::SetWindowSubclass(host, CheckpointWindowLifetime::Subclass,
                 0x4e424350, reinterpret_cast<DWORD_PTR>(&lifetime)));
             const bool chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
-            ::SetWindowTextW(host, chinese ? L"检查点管理 - NanaBox" : L"Checkpoint manager - NanaBox");
+            ::SetWindowTextW(host, chinese ? L"检查点管理 - HCSBox" : L"Checkpoint manager - HCSBox");
             winrt::Windows::UI::Xaml::Controls::Grid root;
             winrt::Windows::UI::Xaml::Controls::TextBlock loading;
             loading.Text(chinese ? L"正在读取检查点…" : L"Loading checkpoints…");
@@ -230,6 +232,7 @@ namespace
             ::SetWindowPos(host, nullptr, monitor.rcWork.left + (monitor.rcWork.right - monitor.rcWork.left - width) / 2,
                 monitor.rcWork.top + (monitor.rcWork.bottom - monitor.rcWork.top - height) / 2, width, height, SWP_NOZORDER);
             ::ShowWindow(host, SW_SHOW);
+            if (testHostReady) testHostReady(host);
             auto ui = winrt::apartment_context();
             const bool ready = co_await winrt::resume_on_signal(lifetime.Ready.get(), std::chrono::seconds(5));
             co_await ui;
@@ -274,7 +277,7 @@ namespace
         {
             auto Answer = co_await ::ShowModernMessageBoxAsync(Window,
                 ::NanaBox::GetAppLocalizedString(Restart ? L"MainWindow/ForceRestartConfirm" : L"MainWindow/ForcePowerOffConfirm"),
-                L"NanaBox", MB_YESNO | MB_ICONWARNING);
+                L"HCSBox", MB_YESNO | MB_ICONWARNING);
             if (Answer == IDYES && ::IsWindow(Window))
                 ::PostMessageW(Window, WM_COMMAND, MAKEWPARAM(Restart ? NanaBox::MainWindowCommands::ConfirmedForceRestart : NanaBox::MainWindowCommands::ConfirmedPowerOff, BN_CLICKED), 0);
         }
@@ -286,7 +289,7 @@ int NanaBox::RunCheckpointWindowCloseTest(std::wstring const& Mode, std::wstring
 {
     // Explicit no-VM fixture: use the exact production owned/modeless host,
     // with callbacks that cannot reach a worker, disk or runtime operation.
-    if (Mode != L"normal" && Mode != L"throw" && Mode != L"slow") return ERROR_INVALID_PARAMETER;
+    if (Mode != L"normal" && Mode != L"throw" && Mode != L"slow" && Mode != L"lifecycle") return ERROR_INVALID_PARAMETER;
     if (!std::filesystem::path(ReportPath).is_absolute()) return ERROR_INVALID_PARAMETER;
     struct Report
     {
@@ -353,17 +356,138 @@ int NanaBox::RunCheckpointWindowCloseTest(std::wstring const& Mode, std::wstring
             }
             catch (...) { ::OutputDebugStringW(L"Checkpoint close fixture report failed.\n"); }
         };
+        auto lifecycleResult = std::make_shared<std::atomic<int>>(ERROR_GEN_FAILURE);
+        auto driveLifecycle = [](HWND owner, std::shared_ptr<Report> report,
+            std::shared_ptr<std::atomic<int>> lifecycleResult) -> winrt::fire_and_forget
+        {
+            auto ui = winrt::apartment_context();
+            try
+            {
+                constexpr unsigned CycleCount = 10;
+                for (unsigned cycle = 0; cycle < CycleCount; ++cycle)
+                {
+                    auto readStarted = std::make_shared<winrt::handle>(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+                    winrt::check_pointer(readStarted->get());
+                    auto readActive = std::make_shared<std::atomic_bool>(false);
+                    auto closePosted = std::make_shared<std::atomic_bool>(false);
+                    auto closeDuringRead = std::make_shared<std::atomic_bool>(false);
+                    auto cycleReport = [report, cycle](nlohmann::json value)
+                    {
+                        value["Cycle"] = cycle + 1;
+                        report->Write(std::move(value));
+                    };
+                    NativeCheckpointViewOperations operations;
+                    operations.Read = [readStarted, readActive, cycleReport, cycle]()
+                    {
+                        readActive->store(true, std::memory_order_release);
+                        cycleReport({{"Stage", "ReadStarted"}});
+                        ::SetEvent(readStarted->get());
+                        // First cycle covers a slow read; later short reads make
+                        // repeated open/close cycles exercise the same lifecycle quickly.
+                        ::Sleep(cycle == 0 ? 5000 : 250);
+                        readActive->store(false, std::memory_order_release);
+                        cycleReport({{"Stage", "ReadReturned"}});
+                        return nlohmann::json{{"Revision", 1}, {"Checkpoints", nlohmann::json::array()},
+                            {"CurrentParentId", ""}, {"PendingOperation", nullptr}};
+                    };
+                    operations.Execute = [cycleReport](nlohmann::json const&) -> nlohmann::json
+                    {
+                        cycleReport({{"Stage", "ExecuteRejected"}});
+                        throw winrt::hresult_access_denied(L"The lifecycle fixture rejects every checkpoint operation.");
+                    };
+
+                    std::thread closer;
+                    winrt::hresult result{S_OK};
+                    try
+                    {
+                        co_await ShowCheckpointWindow(owner, std::move(operations),
+                            [readStarted, readActive, closePosted, closeDuringRead, cycleReport, &closer](HWND host)
+                            {
+                                // This fixture-only worker posts WM_CLOSE solely
+                                // to the exact owned host supplied by the helper.
+                                closer = std::thread([host, readStarted, readActive, closePosted, closeDuringRead, cycleReport]()
+                                {
+                                    auto waited = ::WaitForSingleObject(readStarted->get(), 10000);
+                                    if (waited != WAIT_OBJECT_0)
+                                    {
+                                        auto waitError = waited == WAIT_TIMEOUT ? ERROR_TIMEOUT : ::GetLastError();
+                                        ::SetLastError(ERROR_SUCCESS);
+                                        auto closeQueued = ::PostMessageW(host, WM_CLOSE, 0, 0) != FALSE;
+                                        auto closeError = closeQueued ? ERROR_SUCCESS : ::GetLastError();
+                                        try
+                                        {
+                                            cycleReport({{"Stage", "CloseWaitFailed"},
+                                                {"Result", waitError},
+                                                {"HostClosePosted", closeQueued}, {"HostCloseError", closeError}});
+                                        }
+                                        catch (...) { ::OutputDebugStringW(L"Checkpoint lifecycle fixture report failed.\n"); }
+                                        return;
+                                    }
+                                    ::Sleep(25);
+                                    auto duringRead = readActive->load(std::memory_order_acquire);
+                                    closeDuringRead->store(duringRead, std::memory_order_release);
+                                    ::SetLastError(ERROR_SUCCESS);
+                                    auto posted = ::PostMessageW(host, WM_CLOSE, 0, 0) != FALSE;
+                                    auto error = posted ? ERROR_SUCCESS : ::GetLastError();
+                                    closePosted->store(posted, std::memory_order_release);
+                                    try
+                                    {
+                                        cycleReport({{"Stage", "ManagerClosePosted"},
+                                            {"DuringRead", duringRead}, {"Posted", posted}, {"Error", error}});
+                                    }
+                                    catch (...) { ::OutputDebugStringW(L"Checkpoint lifecycle fixture report failed.\n"); }
+                                });
+                            });
+                    }
+                    catch (...) { result = winrt::to_hresult(); }
+                    if (closer.joinable()) closer.join();
+                    if (FAILED(result))
+                        throw winrt::hresult_error(result, L"The owned checkpoint manager did not complete its close cycle.");
+                    auto ownerAlive = ::IsWindow(owner) != FALSE;
+                    cycleReport({{"Stage", "ManagerCompleted"}, {"HResult", static_cast<std::uint32_t>(result)},
+                        {"OwnerAlive", ownerAlive}, {"ClosePosted", closePosted->load(std::memory_order_acquire)},
+                        {"CloseDuringRead", closeDuringRead->load(std::memory_order_acquire)}});
+                    if (!ownerAlive || !closePosted->load(std::memory_order_acquire)||
+                        !closeDuringRead->load(std::memory_order_acquire))
+                        throw winrt::hresult_error(E_FAIL, L"The fixture did not confirm manager closure while its owner remained alive.");
+                }
+                report->Write({{"Stage", "LifecycleCompleted"}, {"CycleCount", 10}});
+                lifecycleResult->store(ERROR_SUCCESS, std::memory_order_release);
+            }
+            catch (winrt::hresult_error const& error)
+            {
+                lifecycleResult->store(static_cast<int>(error.code()), std::memory_order_release);
+                try { report->Write({{"Stage", "LifecycleFailed"}, {"HResult", static_cast<std::uint32_t>(error.code())}}); }
+                catch (...) { ::OutputDebugStringW(L"Checkpoint lifecycle fixture report failed.\n"); }
+            }
+            catch (...)
+            {
+                lifecycleResult->store(static_cast<int>(winrt::to_hresult()), std::memory_order_release);
+                try { report->Write({{"Stage", "LifecycleFailed"}, {"HResult", static_cast<std::uint32_t>(winrt::to_hresult())}}); }
+                catch (...) { ::OutputDebugStringW(L"Checkpoint lifecycle fixture report failed.\n"); }
+            }
+            co_await ui;
+            if (::IsWindow(owner))
+            {
+                ::SetLastError(ERROR_SUCCESS);
+                if (!::PostMessageW(owner, WM_CLOSE, 0, 0))
+                    lifecycleResult->store(static_cast<int>(::GetLastError() ? ::GetLastError() : ERROR_GEN_FAILURE),
+                        std::memory_order_release);
+            }
+        };
         auto started = std::make_shared<bool>(false);
-        auto loaded = root.Loaded(winrt::auto_revoke, [owner,operations,report,drive,started](auto const&,auto const&)
+        auto loaded = root.Loaded(winrt::auto_revoke, [owner,operations,report,drive,driveLifecycle,lifecycleResult,Mode,started](auto const&,auto const&)
         {
             if (*started) return;
             *started = true;
-            drive(owner,operations,report);
+            if (Mode == L"lifecycle") driveLifecycle(owner,report,lifecycleResult);
+            else drive(owner,operations,report);
         });
         winrt::check_hresult(::SetXamlWindowContent(owner, winrt::get_abi(root)));
         auto result = ::ShowXamlWindow(owner, 640, 240, nullptr);
-        report->Write({{"Stage","OwnerMessageLoopEnded"},{"Result",result}});
-        return result;
+        auto finalResult = Mode == L"lifecycle" ? lifecycleResult->load(std::memory_order_acquire) : result;
+        report->Write({{"Stage","OwnerMessageLoopEnded"},{"Result",result},{"FixtureResult",finalResult}});
+        return finalResult;
     }
     catch (...) { return static_cast<int>(winrt::to_hresult()); }
 }
@@ -1391,7 +1515,7 @@ void NanaBox::MainWindow::OnActivate(
 void NanaBox::MainWindow::OnClose()
 {
     if(!this->m_ConnectedRuntime&&this->m_VirtualMachineRunning&&this->HasVirtualPciTransition())
-    {::MessageBoxW(this->m_hWnd,L"Settle the retained Virtual PCI operation, or explicitly force power off this runtime before closing.",L"NanaBox",MB_OK|MB_ICONINFORMATION);return;}
+    {::ShowMessageDialog(this->m_hWnd,L"Virtual PCI operation in progress",L"Settle the retained Virtual PCI operation, or explicitly force power off this runtime before closing.");return;}
     if (this->m_ConnectedRuntime) { this->DestroyWindow(); return; }
     if (!this->m_VirtualMachineRunning)
     {
@@ -1806,7 +1930,7 @@ void NanaBox::MainWindow::InitializeVirtualMachine()
     this->m_WindowTitle = Mile::ToWideString(
         CP_UTF8,
         Mile::FormatString(
-            "%s - NanaBox",
+            "%s - HCSBox",
             this->m_Configuration.Name.c_str()));
     if (!this->m_ConnectedRuntime) this->m_RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(::NanaBox::RuntimeBuild::Current());
     this->SetWindowTextW((this->m_WindowTitle + L" · " + this->m_RuntimeBuildDiagnostic).c_str());

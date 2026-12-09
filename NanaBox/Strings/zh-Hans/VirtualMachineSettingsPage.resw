@@ -196,14 +196,14 @@
   <data name="ComPort2TextBox.ToolTipService.ToolTip" xml:space="preserve"><value>虚拟机来宾 COM2 的命名管道路径（可选）。</value></data>
   <data name="ComPortsTitle.Text" xml:space="preserve"><value>串口</value></data>
   <data name="ConfigurationEditorOpened" xml:space="preserve"><value>已在记事本中打开配置文件。编辑完成后请重新加载设置。</value></data>
-  <data name="ConfigurationFileTypeName" xml:space="preserve"><value>NanaBox 虚拟机配置</value></data>
+  <data name="ConfigurationFileTypeName" xml:space="preserve"><value>HCSBox 虚拟机配置</value></data>
   <data name="ConfigurationLoaded" xml:space="preserve"><value>设置已加载。</value></data>
   <data name="ConfigurationSaved" xml:space="preserve"><value>配置已保存。</value></data>
   <data name="ConfigurationValid" xml:space="preserve"><value>配置验证通过，尚未保存修改。</value></data>
   <data name="ConnectionBar.Content" xml:space="preserve"><value>在全屏模式下显示连接栏</value></data>
   <data name="ContentResizing.Content" xml:space="preserve"><value>增强会话桌面随窗口调整分辨率</value></data>
   <data name="CreateNetwork.Content" xml:space="preserve"><value>创建受管理网络</value></data>
-  <data name="CreateTitle" xml:space="preserve"><value>创建虚拟机 - NanaBox</value></data>
+  <data name="CreateTitle" xml:space="preserve"><value>创建虚拟机 - HCSBox</value></data>
   <data name="CreatorListButton.Content" xml:space="preserve"><value>刷新</value></data>
   <data name="CreatorRegisterButton.Content" xml:space="preserve"><value>注册创建者</value></data>
   <data name="CtrlAltDelHotkeyLabel.Text" xml:space="preserve"><value>CTRL+ALT+DELETE 替代热键</value></data>
@@ -217,7 +217,7 @@
   <data name="DeferredCommitCheckBox.AutomationProperties.Name" xml:space="preserve"><value>在首次访问内存页面时提交内存</value></data>
   <data name="DeferredCommitCheckBox.Content" xml:space="preserve"><value>在首次访问内存页面时提交内存</value></data>
   <data name="DeleteNetwork.Content" xml:space="preserve"><value>删除已管理的网络</value></data>
-  <data name="DeleteNetworkConfirm" xml:space="preserve"><value>是否删除所选 NanaBox 管理的网络？必须先断开所有端点。</value></data>
+  <data name="DeleteNetworkConfirm" xml:space="preserve"><value>是否删除所选 HCSBox 管理的网络？必须先断开所有端点。</value></data>
   <data name="DeviceDescription.Text" xml:space="preserve"><value>选择增强会话中可从客户机访问的宿主机设备。</value></data>
   <data name="DeviceTitleTextBlock.Text" xml:space="preserve"><value>设备</value></data>
   <data name="DisableDpiScalingCheckBox.AutomationProperties.HelpText" xml:space="preserve"><value>设为 true 时，禁用虚拟机基本会话模式的 DPI 缩放（可选）。</value></data>
@@ -265,7 +265,7 @@
   <data name="FirewallInboundComboBoxBlock.Content" xml:space="preserve"><value>阻止</value></data>
   <data name="FirewallInspectButton.Content" xml:space="preserve"><value>查看</value></data>
   <data name="FirewallLoopbackCheckBox.Content" xml:space="preserve"><value>允许宿主机与客户机回环通信</value></data>
-  <data name="FirewallManagerNote.Text" xml:space="preserve"><value>为 NanaBox 注册专用防火墙创建者。设置将应用于使用该创建者的所有端点。其他应用的创建者仅可查看。</value></data>
+  <data name="FirewallManagerNote.Text" xml:space="preserve"><value>为 HCSBox 注册专用防火墙创建者。设置将应用于使用该创建者的所有端点。其他应用的创建者仅可查看。</value></data>
   <data name="FirewallManagerTitle.Text" xml:space="preserve"><value>Hyper-V 防火墙</value></data>
   <data name="FirewallMergeCheckBox.Content" xml:space="preserve"><value>合并宿主机防火墙策略</value></data>
   <data name="FirewallOutboundComboBox.Header" xml:space="preserve"><value>默认出站操作</value></data>
@@ -331,7 +331,7 @@
   <data name="GuestStateFileTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>虚拟机的来宾状态文件路径（可选）。</value></data>
   <data name="GuestStateFileTextBox.AutomationProperties.Name" xml:space="preserve"><value>客户机状态文件</value></data>
   <data name="GuestStateFileTextBox.ToolTipService.ToolTip" xml:space="preserve"><value>虚拟机的来宾状态文件路径（可选）。</value></data>
-  <data name="GuestToolsNote.Text" xml:space="preserve"><value>在 Windows 或 Linux 虚拟机中安装 NanaBox 客户机服务，然后启动虚拟机，通过 Hyper-V Socket 查询客户机状态。</value></data>
+  <data name="GuestToolsNote.Text" xml:space="preserve"><value>在 Windows 或 Linux 虚拟机中安装 HCSBox 客户机服务，然后启动虚拟机，通过 Hyper-V Socket 查询客户机状态。</value></data>
   <data name="GuestToolsTitle.Text" xml:space="preserve"><value>客户机服务</value></data>
   <data name="GuestToolsUnavailable" xml:space="preserve"><value>请先启动虚拟机，再查询客户机服务。</value></data>
   <data name="GuestTypeLabel.Text" xml:space="preserve"><value>客户机操作系统</value></data>
@@ -410,7 +410,7 @@
   <data name="KeyboardNote.Text" xml:space="preserve"><value>请选择与各快捷键说明中的修饰键配合使用的按键。其他按键可选择自定义按键代码。</value></data>
   <data name="KeyboardTitle.Text" xml:space="preserve"><value>键盘</value></data>
   <data name="ManagedSwitchNameTextBox.Header" xml:space="preserve"><value>交换机名称</value></data>
-  <data name="ManagedSwitchNote.Text" xml:space="preserve"><value>创建和删除 NanaBox 管理的虚拟交换机。交换机对应的 HCN 网络可在网卡设置中选择。</value></data>
+  <data name="ManagedSwitchNote.Text" xml:space="preserve"><value>创建和删除 HCSBox 管理的虚拟交换机。交换机对应的 HCN 网络可在网卡设置中选择。</value></data>
   <data name="ManagedSwitchTitle.Text" xml:space="preserve"><value>Hyper-V 虚拟交换机</value></data>
   <data name="ManagedSwitchTypeComboBox.Header" xml:space="preserve"><value>交换机类型</value></data>
   <data name="ManagedSwitchTypeComboBoxExternal.Content" xml:space="preserve"><value>外部</value></data>
@@ -481,7 +481,7 @@
   <data name="MirroredIgnoredPorts.Header" xml:space="preserve"><value>不自动预留的端口（每行一个）</value></data>
   <data name="MirroredLoopback.Content" xml:space="preserve"><value>Linux IPv4 本地环回互通（GELNIC）</value></data>
   <data name="MirroredLoopbackNote.Text" xml:space="preserve"><value>需要 HCN 专用环回网卡，并在安装 Linux 客户机服务时启用环回路由。忽略的端口仍在本地处理。IPv6 环回保持不变。</value></data>
-  <data name="MirroredNote.Text" xml:space="preserve"><value>需要兼容的 Windows 宿主机、WSL 网络依赖组件，并在客户机中安装 NanaBox Guest Network Service。启动虚拟机前请配置需要监听的端口。</value></data>
+  <data name="MirroredNote.Text" xml:space="preserve"><value>需要兼容的 Windows 宿主机、WSL 网络依赖组件，并在客户机中安装 HCSBox Guest Network Service。启动虚拟机前请配置需要监听的端口。</value></data>
   <data name="MirroredPortsLabel" xml:space="preserve"><value>镜像网络端口列表</value></data>
   <data name="MirroredTcpPorts.Header" xml:space="preserve"><value>预留 TCP 端口（每行一个）</value></data>
   <data name="MirroredTitle.Text" xml:space="preserve"><value>镜像网络</value></data>
@@ -490,12 +490,12 @@
   <data name="NameTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>虚拟机的唯一名称。</value></data>
   <data name="NameTextBox.AutomationProperties.Name" xml:space="preserve"><value>名称</value></data>
   <data name="NameTextBox.ToolTipService.ToolTip" xml:space="preserve"><value>虚拟机的唯一名称。</value></data>
-  <data name="NamedCreateTitle" xml:space="preserve"><value>%s 创建虚拟机 - NanaBox</value></data>
-  <data name="NamedTitle" xml:space="preserve"><value>%s 设置 - NanaBox</value></data>
+  <data name="NamedCreateTitle" xml:space="preserve"><value>%s 创建虚拟机 - HCSBox</value></data>
+  <data name="NamedTitle" xml:space="preserve"><value>%s 设置 - HCSBox</value></data>
   <data name="NetworkAdapterConnectedHelp" xml:space="preserve"><value>将此网卡连接到所选网络。</value></data>
   <data name="NetworkAdapterConnectedLabel" xml:space="preserve"><value>已连接</value></data>
   <data name="NetworkAdapterDescription.Text" xml:space="preserve"><value>添加虚拟网卡并选择要连接的网络。大多数计算机可通过默认交换机访问互联网。</value></data>
-  <data name="NetworkAdapterMacAddressHelp" xml:space="preserve"><value>此网络适配器的 MAC 地址（可选）。留空时由 NanaBox 生成。</value></data>
+  <data name="NetworkAdapterMacAddressHelp" xml:space="preserve"><value>此网络适配器的 MAC 地址（可选）。留空时由 HCSBox 生成。</value></data>
   <data name="NetworkAdapterMacAddressLabel" xml:space="preserve"><value>MAC 地址</value></data>
   <data name="NetworkAdapterSuggestedSwitchIdHelp" xml:space="preserve"><value>为此网络适配器建议的交换机 GUID（可选）。</value></data>
   <data name="NetworkAdapterSuggestedSwitchIdLabel" xml:space="preserve"><value>网络标识符（高级）</value></data>
@@ -700,7 +700,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="TabShares.Content" xml:space="preserve"><value>共享文件夹</value></data>
   <data name="TabStorage.Content" xml:space="preserve"><value>存储</value></data>
   <data name="TabVmms.Content" xml:space="preserve"><value>Hyper-V 管理器</value></data>
-  <data name="Title" xml:space="preserve"><value>虚拟机设置 - NanaBox</value></data>
+  <data name="Title" xml:space="preserve"><value>虚拟机设置 - HCSBox</value></data>
   <data name="TpmCheckBox.AutomationProperties.HelpText" xml:space="preserve"><value>启用虚拟安全芯片，以便使用 Windows 11、BitLocker 等功能。</value></data>
   <data name="TpmCheckBox.AutomationProperties.Name" xml:space="preserve"><value>受信任的平台模块（TPM）</value></data>
   <data name="TpmCheckBox.ToolTipService.ToolTip" xml:space="preserve"><value>启用虚拟安全芯片，以便使用 Windows 11、BitLocker 等功能。</value></data>
@@ -870,7 +870,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="VmmsNicSpoofCheckBox.Content" xml:space="preserve"><value>允许 MAC 地址欺骗</value></data>
   <data name="VmmsNicVlan.Content" xml:space="preserve"><value>设置所选适配器的访问 VLAN</value></data>
   <data name="VmmsNicVlanTextBox.Header" xml:space="preserve"><value>访问 VLAN ID（0 表示无标签）</value></data>
-  <data name="VmmsNote.Text" xml:space="preserve"><value>管理已在 Hyper-V 虚拟机管理服务中注册的虚拟机。NanaBox 独立 HCS 配置由原有界面管理；HCS 清单仅供查看。</value></data>
+  <data name="VmmsNote.Text" xml:space="preserve"><value>管理已在 Hyper-V 虚拟机管理服务中注册的虚拟机。HCSBox 独立 HCS 配置由原有界面管理；HCS 清单仅供查看。</value></data>
   <data name="VmmsPathTextBox.Header" xml:space="preserve"><value>配置文件或现有目录</value></data>
   <data name="VmmsPause.Content" xml:space="preserve"><value>暂停</value></data>
   <data name="VmmsPowerOff.Content" xml:space="preserve"><value>关闭电源</value></data>
@@ -1080,7 +1080,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="NetworkAdapterNameHelp" xml:space="preserve"><value>网卡的显示名称。重命名会保留现有端点、MAC 地址和连接。</value></data>
   <data name="NetworkAdapterDefaultName" xml:space="preserve"><value>网络适配器</value></data>
   <data name="VmmsNicRename.Content" xml:space="preserve"><value>重命名网络适配器</value></data>
-  <data name="HostNetworkManagerTitle" xml:space="preserve"><value>宿主网络管理 - NanaBox</value></data>
+  <data name="HostNetworkManagerTitle" xml:space="preserve"><value>宿主网络管理 - HCSBox</value></data>
   <data name="HostNetworkNavigationTitle" xml:space="preserve"><value>宿主网络</value></data>
   <data name="HostNetworkManagerNote" xml:space="preserve"><value>管理宿主交换机和管理操作系统网卡，更改立即生效。</value></data>
   <data name="HostNicTitle" xml:space="preserve"><value>宿主虚拟网卡</value></data>
@@ -1117,7 +1117,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HostSwitchHostTitle.Text" xml:space="preserve"><value>宿主虚拟网卡</value></data>
   <data name="HostSwitchHostNote.Text" xml:space="preserve"><value>在左侧此交换机节点下添加和管理宿主虚拟网卡。</value></data>
   <data name="HostSwitchRemoveTitle.Text" xml:space="preserve"><value>移除交换机</value></data>
-  <data name="HostSwitchRemoveNote.Text" xml:space="preserve"><value>仅可在此移除 NanaBox 创建的交换机。已连接的工作负载和宿主管理路由受到保护。</value></data>
+  <data name="HostSwitchRemoveNote.Text" xml:space="preserve"><value>仅可在此移除 HCSBox 创建的交换机。已连接的工作负载和宿主管理路由受到保护。</value></data>
   <data name="HostSwitchUplinkLabel.Text" xml:space="preserve"><value>物理上联网卡</value></data>
   <data name="HostSwitchUplinkNote.Text" xml:space="preserve"><value>标准外部交换机选择一张网卡；选择多张兼容的以太网卡时使用交换机嵌入式组合（SET）。</value></data>
   <data name="HostSwitchUplinksApply.Content" xml:space="preserve"><value>应用上联成员</value></data>
@@ -1169,7 +1169,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="NetworkPortIpsecSaLabel" xml:space="preserve"><value>IPsec 安全关联最大数量</value></data>
   <data name="NetworkPortIpsecSaHelp" xml:space="preserve"><value>启用卸载时，安全关联数量为 1 至 4096。</value></data>
   <data name="CompatibilitySelectionNote.Text" xml:space="preserve"><value>默认使用宿主机设置。仅在客体系统确有兼容性要求时选择覆盖选项。</value></data>
-  <data name="CompatibilityUnknownHelp" xml:space="preserve"><value>这是配置中未识别的策略。保持勾选可保留，取消勾选可移除；当前 NanaBox 不会应用此标识。</value></data>
+  <data name="CompatibilityUnknownHelp" xml:space="preserve"><value>这是配置中未识别的策略。保持勾选可保留，取消勾选可移除；当前 HCSBox 不会应用此标识。</value></data>
   <data name="CompatibilityHclConflict" xml:space="preserve"><value>旧版 HCL 与当前 HCL 模式只能选择一个。</value></data>
   <data name="CompatibilityPolicy_LegacyPcrMeasurementLabel" xml:space="preserve"><value>使用旧版 PCR 度量</value></data>
   <data name="CompatibilityPolicy_LegacyPcrMeasurementHelp" xml:space="preserve"><value>选择旧版平台配置寄存器度量方式。（LegacyPcrMeasurement）</value></data>
@@ -1215,9 +1215,9 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GuestFilesystemMaintenanceCancel" xml:space="preserve"><value>取消</value></data>
   <data name="GuestFilesystemRepairConfirm" xml:space="preserve"><value>是否为所有账户恢复本程序拥有的宿主激活、登录启动、文件发现和启动策略？运行服务需要已安装并运行。虚拟机授权和数据会保留。</value></data>
   <data name="GuestFilesystemUninstallConfirm" xml:space="preserve"><value>是否为所有账户移除宿主文件访问支持？请先关闭客体文件句柄。忙碌的挂载会保留待重试操作。虚拟机数据、授权、运行服务和安装文件会保留，不会请求虚拟机关机或强制卸载。</value></data>
-  <data name="NativeCheckpointTitle" xml:space="preserve"><value>NanaBox 检查点</value></data>
+  <data name="NativeCheckpointTitle" xml:space="preserve"><value>HCSBox 检查点</value></data>
   <data name="NativeCheckpointNote" xml:space="preserve"><value>管理已保存配置的检查点树。运行中的虚拟机由其连接窗口或运行时服务处理，还原与整理需要先关闭虚拟机。</value></data>
-  <data name="NativeCheckpointsButton" xml:space="preserve"><value>管理 NanaBox 检查点</value></data>
+  <data name="NativeCheckpointsButton" xml:space="preserve"><value>管理 HCSBox 检查点</value></data>
   <data name="GuestFilesystemAccessTitle" xml:space="preserve"><value>客体文件访问策略</value></data>
   <data name="GuestFilesystemAccessNote" xml:space="preserve"><value>需要安装客体文件系统服务并由宿主服务批准。保存策略本身不会开放客体文件访问。</value></data>
   <data name="GuestFilesystemAccessEnabled" xml:space="preserve"><value>请求开放客体文件访问</value></data>
@@ -1246,7 +1246,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="GuestFilesystemHostPrepared" xml:space="preserve"><value>宿主授权已保存，桌面访问配置已准备。可为当前 Windows 账户挂载或检查状态。</value></data>
   <data name="GuestFilesystemSetupSavedError" xml:space="preserve"><value>宿主授权已保存，但桌面配置或清理失败：</value></data>
   <data name="GuestFilesystemDesktopTitle" xml:space="preserve"><value>桌面文件访问</value></data>
-  <data name="GuestFilesystemDesktopNote" xml:space="preserve"><value>挂载由当前普通 Windows 桌面账户运行，关闭 NanaBox 不会停止它。</value></data>
+  <data name="GuestFilesystemDesktopNote" xml:space="preserve"><value>挂载由当前普通 Windows 桌面账户运行，关闭 HCSBox 不会停止它。</value></data>
   <data name="GuestFilesystemDesktopMount" xml:space="preserve"><value>挂载</value></data>
   <data name="GuestFilesystemDesktopRefresh" xml:space="preserve"><value>状态</value></data>
   <data name="GuestFilesystemDesktopUnmount" xml:space="preserve"><value>卸载</value></data>
@@ -1351,10 +1351,10 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcnLoadBalancerInspectFirst" xml:space="preserve"><value>请先检查此负载均衡器。引导式修改需要 HNS 15.4 或更新版本，以及可用的受管端点。</value></data>
   <data name="HcnLoadBalancerReplaceConfirm" xml:space="preserve"><value>替换此负载均衡器的设置？引导式编辑保留其他前端、映射、标志和源 VIP；所选端点将替换全部后端成员。专家设置替换所提供的完整配置。修改后将读回实际属性。</value></data>
   <data name="HcnLoadBalancerEditNote.Text" xml:space="preserve"><value>修改前请先检查。表单编辑首个前端和映射，并保留其他条目、标志和源 VIP。所选端点将替换后端成员。修改需要 HNS 15.4 或更新版本。</value></data>
-  <data name="HcnAdoptionNote.Text" xml:space="preserve"><value>此网络没有 NanaBox 所有权记录。仅当它由你使用旧版 NanaBox 创建时才能接管。接管后可修改和删除，需要管理员权限。系统及其他软件的网络保持只读。</value></data>
-  <data name="HcnAdoptButton.Content" xml:space="preserve"><value>接管我用旧版 NanaBox 创建的网络…</value></data>
-  <data name="HcnAdoptConfirm" xml:space="preserve"><value>此网络是否由你使用旧版 NanaBox 创建？请仅在确认来源属于你时接管。NanaBox 将记录所有权并允许修改和删除，需要管理员权限。如果网络属性在检查后发生变化，将拒绝接管，请重新检查。</value></data>
-  <data name="HcnAdoptInspectFirst" xml:space="preserve"><value>请重新检查当前选中的、符合接管条件的旧版 NanaBox 网络，然后再接管。</value></data>
+  <data name="HcnAdoptionNote.Text" xml:space="preserve"><value>此网络没有 HCSBox 所有权记录。仅当它由你使用旧版 HCSBox 创建时才能接管。接管后可修改和删除，需要管理员权限。系统及其他软件的网络保持只读。</value></data>
+  <data name="HcnAdoptButton.Content" xml:space="preserve"><value>接管我用旧版 HCSBox 创建的网络…</value></data>
+  <data name="HcnAdoptConfirm" xml:space="preserve"><value>此网络是否由你使用旧版 HCSBox 创建？请仅在确认来源属于你时接管。HCSBox 将记录所有权并允许修改和删除，需要管理员权限。如果网络属性在检查后发生变化，将拒绝接管，请重新检查。</value></data>
+  <data name="HcnAdoptInspectFirst" xml:space="preserve"><value>请重新检查当前选中的、符合接管条件的旧版 HCSBox 网络，然后再接管。</value></data>
   <data name="GuestFilesystemInspectInstall" xml:space="preserve"><value>检查未完成安装</value></data>
   <data name="GuestFilesystemRecoverInstall" xml:space="preserve"><value>恢复未完成安装</value></data>
   <data name="GuestFilesystemAbortInstall" xml:space="preserve"><value>中止未完成安装</value></data>

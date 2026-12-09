@@ -89,8 +89,8 @@ namespace NanaBox
         Xaml::Automation::AutomationProperties::SetAutomationId(state->Dialog,L"CheckpointArtifactManager");
         Xaml::Automation::AutomationProperties::SetAutomationId(state->Refresh,L"CheckpointArtifactRefresh");
         Controls::StackPanel content;content.Spacing(12);content.MinWidth(360);content.MaxWidth(660);Controls::TextBlock scope;
-        scope.Text(state->Text(L"This manages acknowledged NanaBox checkpoint files across all managed VMs on this computer. Review the batch below before reclaiming. Active, saved-memory, external and uncertain dependencies remain retained. Recovery may complete a previously requested deletion after a new proof.",
-            L"这里管理本机所有托管虚拟机中经确认由 NanaBox 创建的检查点文件。请审查下方批次后再回收。活动、保存内存、外部或不确定的依赖将保留。恢复操作在重新验证后可能完成先前请求的删除。"));scope.TextWrapping(Xaml::TextWrapping::Wrap);
+        scope.Text(state->Text(L"This manages acknowledged HCSBox checkpoint files across all managed VMs on this computer. Review the batch below before reclaiming. Active, saved-memory, external and uncertain dependencies remain retained. Recovery may complete a previously requested deletion after a new proof.",
+            L"这里管理本机所有托管虚拟机中经确认由 HCSBox 创建的检查点文件。请审查下方批次后再回收。活动、保存内存、外部或不确定的依赖将保留。恢复操作在重新验证后可能完成先前请求的删除。"));scope.TextWrapping(Xaml::TextWrapping::Wrap);
         for(auto const& text:{scope,state->Summary,state->Details,state->Result})text.TextWrapping(Xaml::TextWrapping::Wrap);
         content.Children().Append(scope);content.Children().Append(state->Summary);content.Children().Append(state->Details);content.Children().Append(state->Refresh);content.Children().Append(state->Result);
         Controls::ScrollViewer scroll;scroll.MaxHeight(580);scroll.Content(content);state->Dialog.Content(scroll);

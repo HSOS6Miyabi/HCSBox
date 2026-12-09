@@ -108,7 +108,7 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
-  <data name="WorkspaceTitle" xml:space="preserve"><value>NanaBox — Virtual machines</value></data>
+  <data name="WorkspaceTitle" xml:space="preserve"><value>HCSBox — Virtual machines</value></data>
   <data name="WorkspaceHeading" xml:space="preserve"><value>Your virtual machine library</value></data>
   <data name="WorkspaceSubtitle" xml:space="preserve"><value>Pick up where you left off, or organize machines into a workspace.</value></data>
   <data name="WorkspaceActions" xml:space="preserve"><value>Get started</value></data>
@@ -140,7 +140,7 @@
   <data name="WorkspaceClearConfirm" xml:space="preserve"><value>Clear the list of recent virtual machines? Your virtual machine files will be kept.</value></data>
   <data name="WorkspaceRemoved" xml:space="preserve"><value>Removed from the list. The virtual machine files are unchanged.</value></data>
   <data name="WorkspaceCleared" xml:space="preserve"><value>Recent workspace history cleared.</value></data>
-  <data name="WorkspaceFileType" xml:space="preserve"><value>NanaBox virtual machine configuration</value></data>
+  <data name="WorkspaceFileType" xml:space="preserve"><value>HCSBox virtual machine configuration</value></data>
   <data name="WorkspaceCannotRead" xml:space="preserve"><value>The selected virtual machine configuration could not be read. Verify the file location and try again.</value></data>
   <data name="WorkspaceHistoryError" xml:space="preserve"><value>The recent workspace list could not be updated.</value></data>
   <data name="WorkspaceScopeRecent" xml:space="preserve"><value>All virtual machines</value></data>

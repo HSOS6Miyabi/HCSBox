@@ -118,7 +118,7 @@
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
   <data name="ConfigurationFileTypeDisplayName" xml:space="preserve">
-    <value>NanaBox 虚拟机配置文件</value>
+    <value>HCSBox 虚拟机配置文件</value>
     <comment>NanaBox Virtual Machine Configuration File</comment>
   </data>
 </root>

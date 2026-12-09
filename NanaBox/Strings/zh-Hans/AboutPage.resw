@@ -122,7 +122,7 @@
     <comment>Cancel</comment>
   </data>
   <data name="GridTitleTextBlock.Text" xml:space="preserve">
-    <value>关于 NanaBox</value>
+    <value>关于 HCSBox</value>
     <comment>About NanaBox</comment>
   </data>
 </root>

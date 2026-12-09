@@ -16,11 +16,11 @@
     <MileProjectEnableCppWinRTSupport>true</MileProjectEnableCppWinRTSupport>
     <MileProjectUseProjectProperties>true</MileProjectUseProjectProperties>
     <MileProjectCompanyName>M2-Team</MileProjectCompanyName>
-    <MileProjectFileDescription>NanaBox for Windows</MileProjectFileDescription>
+    <MileProjectFileDescription>HCSBox for Windows</MileProjectFileDescription>
     <MileProjectInternalName>NanaBox</MileProjectInternalName>
     <MileProjectLegalCopyright>© M2-Team and Contributors. All rights reserved.</MileProjectLegalCopyright>
     <MileProjectOriginalFilename>NanaBox.exe</MileProjectOriginalFilename>
-    <MileProjectProductName>NanaBox</MileProjectProductName>
+    <MileProjectProductName>HCSBox</MileProjectProductName>
   </PropertyGroup>
   <Import Project="..\NanaBox.Project\NanaBox.Project.props" />
   <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.x64.props" />

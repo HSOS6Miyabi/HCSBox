@@ -16,7 +16,7 @@
     Version="2.0.1701.0" />
 
   <Properties>
-    <DisplayName>NanaBox</DisplayName>
+    <DisplayName>HCSBox</DisplayName>
     <PublisherDisplayName>Kenji Mouri</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <uap16:UpdateWhileInUse>defer</uap16:UpdateWhileInUse>
@@ -41,13 +41,13 @@
       Executable="$targetnametoken$.exe"
       EntryPoint="$targetentrypoint$">
       <uap:VisualElements
-        DisplayName="NanaBox"
-        Description="NanaBox"
+        DisplayName="HCSBox"
+        Description="HCSBox"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile
-           ShortName="NanaBox"
+           ShortName="HCSBox"
            Wide310x150Logo="Assets\Wide310x150Logo.png"
            Square310x310Logo="Assets\LargeTile.png"
            Square71x71Logo="Assets\SmallTile.png">

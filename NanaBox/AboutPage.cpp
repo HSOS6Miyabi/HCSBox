@@ -31,7 +31,7 @@ namespace winrt::NanaBox::implementation
         AboutPageT::InitializeComponent();
 
         this->Version().Text(winrt::hstring(
-            L"NanaBox " MILE_PROJECT_VERSION_STRING
+            L"HCSBox " MILE_PROJECT_VERSION_STRING
             L" (" MILE_PROJECT_DOT_VERSION_STRING L")"));
     }
 
@@ -42,7 +42,7 @@ namespace winrt::NanaBox::implementation
         UNREFERENCED_PARAMETER(sender);
         UNREFERENCED_PARAMETER(e);
 
-        constexpr wchar_t Address[] = L"https://github.com/M2Team/NanaBox";
+        constexpr wchar_t Address[] = L"https://github.com/HSOS6Miyabi/HCSBox";
         if (this->m_ExternalAction)
         {
             this->m_ExternalAction(Address);

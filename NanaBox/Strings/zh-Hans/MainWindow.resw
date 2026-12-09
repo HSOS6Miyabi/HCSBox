@@ -118,11 +118,11 @@
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
   <data name="AboutButton.AutomationProperties.Name" xml:space="preserve">
-    <value>关于 NanaBox</value>
+    <value>关于 HCSBox</value>
     <comment>About NanaBox</comment>
   </data>
   <data name="AboutButton.ToolTipService.ToolTip" xml:space="preserve">
-    <value>关于 NanaBox</value>
+    <value>关于 HCSBox</value>
     <comment>About NanaBox</comment>
   </data>
   <data name="CompactVirtualHardDiskButton.AutomationProperties.Name" xml:space="preserve">
@@ -254,7 +254,7 @@
   <data name="ConnectAdapter" xml:space="preserve"><value>连接</value></data>
   <data name="DisconnectAdapter" xml:space="preserve"><value>断开</value></data>
   <data name="NativeCheckpoints.AutomationProperties.Name" xml:space="preserve"><value>检查点</value></data>
-  <data name="NativeCheckpoints.ToolTipService.ToolTip" xml:space="preserve"><value>创建与管理 NanaBox 检查点</value></data>
+  <data name="NativeCheckpoints.ToolTipService.ToolTip" xml:space="preserve"><value>创建与管理 HCSBox 检查点</value></data>
   <data name="ConsoleConnecting" xml:space="preserve"><value>正在连接控制台</value></data>
   <data name="ConsoleConnected" xml:space="preserve"><value>控制台已连接</value></data>
   <data name="ConsoleDisconnected" xml:space="preserve"><value>控制台已断开</value></data>

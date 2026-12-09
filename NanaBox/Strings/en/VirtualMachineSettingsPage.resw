@@ -423,6 +423,46 @@
   <data name="ManufacturerTextBox.ToolTipService.ToolTip" xml:space="preserve"><value>The manufacturer of virtual machine.</value></data>
   <data name="MemoryOvercommitCheckBox.AutomationProperties.Name" xml:space="preserve"><value>Allow pagefile-backed virtual machine memory</value></data>
   <data name="MemoryOvercommitCheckBox.Content" xml:space="preserve"><value>Allow pagefile-backed virtual machine memory</value></data>
+  <data name="DynamicMemoryRefreshButton.Content" xml:space="preserve"><value>Refresh memory status</value></data>
+  <data name="DynamicMemoryCachedNote.Text" xml:space="preserve"><value>A connected session shows the last snapshot received from the runtime.</value></data>
+  <data name="DynamicMemoryNoStatus" xml:space="preserve"><value>Memory status is currently unavailable.</value></data>
+  <data name="DynamicMemoryPolicyStatus" xml:space="preserve"><value>Dynamic memory</value></data>
+  <data name="DynamicMemoryStatusOn" xml:space="preserve"><value>Enabled</value></data>
+  <data name="DynamicMemoryStatusOff" xml:space="preserve"><value>Disabled</value></data>
+  <data name="DynamicMemoryControllerState" xml:space="preserve"><value>Controller state</value></data>
+  <data name="DynamicMemoryStateStarting" xml:space="preserve"><value>Starting</value></data>
+  <data name="DynamicMemoryStateWaitingForHcs" xml:space="preserve"><value>Waiting for HCS memory assignment</value></data>
+  <data name="DynamicMemoryStateWaitingForGuest" xml:space="preserve"><value>Waiting for guest memory telemetry</value></data>
+  <data name="DynamicMemoryStateResizePending" xml:space="preserve"><value>Resize pending</value></data>
+  <data name="DynamicMemoryStateResizeUnconfirmed" xml:space="preserve"><value>Resize could not be confirmed</value></data>
+  <data name="DynamicMemoryStateActive" xml:space="preserve"><value>Active</value></data>
+  <data name="DynamicMemoryStateSuspended" xml:space="preserve"><value>Adjustments paused</value></data>
+  <data name="DynamicMemoryStateHcsError" xml:space="preserve"><value>HCS reported an error</value></data>
+  <data name="DynamicMemoryStateWorkerUnavailable" xml:space="preserve"><value>Controller unavailable</value></data>
+  <data name="DynamicMemoryStateStopped" xml:space="preserve"><value>VM stopped</value></data>
+  <data name="DynamicMemoryStateUnknown" xml:space="preserve"><value>Unknown</value></data>
+  <data name="DynamicMemoryAssigned" xml:space="preserve"><value>Assigned memory</value></data>
+  <data name="DynamicMemoryTarget" xml:space="preserve"><value>Target memory</value></data>
+  <data name="DynamicMemoryGuestTotal" xml:space="preserve"><value>Guest total memory</value></data>
+  <data name="DynamicMemoryGuestAvailable" xml:space="preserve"><value>Guest available memory</value></data>
+  <data name="DynamicMemoryLastError" xml:space="preserve"><value>Last error</value></data>
+  <data name="DynamicMemoryHeading.Text" xml:space="preserve"><value>Dynamic memory</value></data>
+  <data name="DynamicMemoryDescription.Text" xml:space="preserve"><value>Adjusts VM memory using guest demand when supported by the host and guest. Automatic adjustment targets use 2 MiB increments. The memory value above is the startup size. Pagefile-backed memory is configured separately. See runtime status for information about memory adjustments.</value></data>
+  <data name="DynamicMemoryEnabledCheckBox.Content" xml:space="preserve"><value>Enable dynamic memory</value></data>
+  <data name="DynamicMemoryEnabledCheckBox.AutomationProperties.Name" xml:space="preserve"><value>Enable dynamic memory</value></data>
+  <data name="DynamicMemoryMinimumTextBox.Header" xml:space="preserve"><value>Minimum memory (MiB)</value></data>
+  <data name="DynamicMemoryMinimumTextBox.AutomationProperties.Name" xml:space="preserve"><value>Minimum memory (MiB)</value></data>
+  <data name="DynamicMemoryMaximumTextBox.Header" xml:space="preserve"><value>Maximum memory (MiB)</value></data>
+  <data name="DynamicMemoryMaximumTextBox.AutomationProperties.Name" xml:space="preserve"><value>Maximum memory (MiB)</value></data>
+  <data name="DynamicMemoryBufferTextBox.Header" xml:space="preserve"><value>Memory buffer (5–200%)</value></data>
+  <data name="DynamicMemoryBufferTextBox.AutomationProperties.Name" xml:space="preserve"><value>Memory buffer (5–200%)</value></data>
+  <data name="DynamicMemoryIntervalTextBox.Header" xml:space="preserve"><value>Adjustment interval (5–300 seconds)</value></data>
+  <data name="DynamicMemoryIntervalTextBox.AutomationProperties.Name" xml:space="preserve"><value>Adjustment interval (5–300 seconds)</value></data>
+  <data name="DynamicMemoryMinimumRangeError" xml:space="preserve"><value>Minimum memory must be between 32 and 16777216 MiB.</value></data>
+  <data name="DynamicMemoryMaximumRangeError" xml:space="preserve"><value>Maximum memory must be at least the minimum memory and at most 16777216 MiB.</value></data>
+  <data name="DynamicMemoryLiveStartupSizeError" xml:space="preserve"><value>Apply the memory size change before enabling dynamic memory on a running VM.</value></data>
+  <data name="DynamicMemoryAlignmentError" xml:space="preserve"><value>The dynamic memory range must include at least one multiple of 2 MiB.</value></data>
+  <data name="DynamicMemoryStartupRangeError" xml:space="preserve"><value>Startup memory must be within the dynamic memory range.</value></data>
   <data name="MemorySizeLabel.Text" xml:space="preserve"><value>Memory (MiB)</value></data>
   <data name="MemorySizeTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>Choose how much memory is available to the guest, in MiB.</value></data>
   <data name="MemorySizeTextBox.AutomationProperties.Name" xml:space="preserve"><value>Memory (MiB)</value></data>

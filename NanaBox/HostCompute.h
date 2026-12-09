@@ -134,7 +134,7 @@ namespace NanaBox
 
         void Start();
 
-        void Shutdown();
+        void Shutdown(std::function<void()> Accepted = {});
 
         void Terminate(std::function<void()> Accepted = {});
 

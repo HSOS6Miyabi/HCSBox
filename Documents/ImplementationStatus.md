@@ -1,3 +1,7 @@
+## Native HCS dynamic memory (in development, 2026-12-09)
+
+This is the current sole development priority. GPU-PV does not cause an unconditional application-level rejection. Native HCS runtime resizing, guest physical-memory telemetry, bounded automatic demand adjustment, live policy settings, and runtime status are being integrated. `AllowMemoryOvercommit` remains a separate pagefile-backing option; it is not Dynamic Memory. Host and guest support must be established by native operation results and readback, including a separate GPU-PV test. The formal VM and its installed Guest Tool remain unchanged. No native GPU-PV dynamic-memory acceptance claim is made yet.
+
 # Implementation and acceptance status
 
 Updated 2026-12-09. This is a handoff ledger, not a declaration that every

@@ -9,6 +9,7 @@ on:
       - 'Tests/KeyboardTextTests.cpp'
       - 'Tests/Plan9ClientTests.cpp'
       - 'Tests/GuestNetworkInventory.Tests.cpp'
+      - 'Tests/GuestMemoryTelemetry.Tests.*'
       - 'Tests/GuestLinuxCloseDescriptorsTests.cpp'
       - 'Tests/GuestLinuxCloseDescriptors.Tests.sh'
       - 'Tests/GuestLinuxGpuProjection.Tests.cpp'
@@ -27,6 +28,7 @@ on:
       - 'Tests/KeyboardTextTests.cpp'
       - 'Tests/Plan9ClientTests.cpp'
       - 'Tests/GuestNetworkInventory.Tests.cpp'
+      - 'Tests/GuestMemoryTelemetry.Tests.*'
       - 'Tests/GuestLinuxCloseDescriptorsTests.cpp'
       - 'Tests/GuestLinuxCloseDescriptors.Tests.sh'
       - 'Tests/GuestLinuxGpuProjection.Tests.cpp'
@@ -92,6 +94,14 @@ jobs:
         run: |
           sudo unshare --net "$(command -v python)" Tests/GuestProtocolReference/live_network_test.py
           sudo unshare --net "$(command -v python)" Tests/GuestProtocolReference/live_loopback_test.py
+      - name: Test Windows guest physical memory telemetry
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\Tests\GuestMemoryTelemetry.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GuestMemoryTelemetry')
+      - name: Test Linux guest physical memory telemetry
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sh Tests/GuestMemoryTelemetry.Tests.sh
       - name: Build and test Windows GuestTool
         if: runner.os == 'Windows'
         shell: pwsh

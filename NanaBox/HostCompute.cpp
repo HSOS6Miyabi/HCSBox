@@ -249,12 +249,14 @@ void NanaBox::ComputeSystem::Start()
         this->m_Operation);
 }
 
-void NanaBox::ComputeSystem::Shutdown()
+void NanaBox::ComputeSystem::Shutdown(std::function<void()> Accepted)
 {
     winrt::check_hresult(::HcsShutDownComputeSystem(
         this->m_ComputeSystem.get(),
         this->m_Operation.get(),
         nullptr));
+
+    if (Accepted) Accepted();
 
     ::WaitForOperationResult(
         this->m_Operation);

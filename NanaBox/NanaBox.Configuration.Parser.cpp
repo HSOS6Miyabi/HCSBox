@@ -1101,6 +1101,17 @@ nlohmann::json NanaBox::FromVirtualMachineConfiguration(
     Result["ProcessorCount"] = Value.ProcessorCount;
 
     Result["MemorySize"] = Value.MemorySize;
+    auto const& DynamicMemory = Value.DynamicMemory;
+    if (DynamicMemory != DynamicMemoryConfiguration{})
+    {
+        Result["DynamicMemory"] = {
+            {"Enabled", DynamicMemory.Enabled},
+            {"MinimumMiB", DynamicMemory.MinimumMiB},
+            {"MaximumMiB", DynamicMemory.MaximumMiB},
+            {"BufferPercent", DynamicMemory.BufferPercent},
+            {"AdjustmentIntervalSeconds", DynamicMemory.AdjustmentIntervalSeconds}
+        };
+    }
     if (Value.ProcessorLimit) Result["ProcessorLimit"] = Value.ProcessorLimit;
     if (Value.ProcessorWeight) Result["ProcessorWeight"] = Value.ProcessorWeight;
     if (!Value.AllowMemoryOvercommit) Result["AllowMemoryOvercommit"] = false;
@@ -1327,6 +1338,79 @@ NanaBox::VirtualMachineConfiguration NanaBox::ToVirtualMachineConfiguration(
 
     Result.MemorySize = Mile::Json::ToUInt64(
         Mile::Json::GetSubKey(Value, "MemorySize"));
+
+    if (Value.contains("DynamicMemory"))
+    {
+        auto const& Settings = Value.at("DynamicMemory");
+        if (!Settings.is_object())
+            throw std::invalid_argument("DynamicMemory must be a JSON object");
+
+        auto ReadPolicyInteger = [&](char const* Name, std::uint64_t DefaultValue,
+            std::uint64_t Maximum)
+        {
+            auto Field = Settings.find(Name);
+            if (Field == Settings.end())
+                return DefaultValue;
+            if (!Field->is_number_unsigned() &&
+                (!Field->is_number_integer() || Field->get<std::int64_t>() < 0))
+                throw std::invalid_argument(std::string("Invalid integer: DynamicMemory.") + Name);
+            auto Number = Field->get<std::uint64_t>();
+            if (Number > Maximum)
+                throw std::invalid_argument(std::string("Out of range: DynamicMemory.") + Name);
+            return Number;
+        };
+
+        for (auto const& Field : Settings.items())
+        {
+            if (Field.key() != "Enabled" && Field.key() != "MinimumMiB" &&
+                Field.key() != "MaximumMiB" && Field.key() != "BufferPercent" &&
+                Field.key() != "AdjustmentIntervalSeconds")
+                throw std::invalid_argument("Unknown DynamicMemory setting: " + Field.key());
+        }
+
+        auto& DynamicMemory = Result.DynamicMemory;
+        if (Settings.contains("Enabled"))
+        {
+            auto const& Enabled = Settings.at("Enabled");
+            if (!Enabled.is_boolean())
+                throw std::invalid_argument("DynamicMemory.Enabled must be a boolean");
+            DynamicMemory.Enabled = Enabled.get<bool>();
+        }
+        DynamicMemory.MinimumMiB = ReadPolicyInteger("MinimumMiB", DynamicMemory.MinimumMiB,
+            UINT64_MAX);
+        DynamicMemory.MaximumMiB = ReadPolicyInteger("MaximumMiB", DynamicMemory.MaximumMiB,
+            UINT64_MAX);
+        DynamicMemory.BufferPercent = static_cast<std::uint32_t>(
+            ReadPolicyInteger("BufferPercent", DynamicMemory.BufferPercent, UINT32_MAX));
+        DynamicMemory.AdjustmentIntervalSeconds = static_cast<std::uint32_t>(
+            ReadPolicyInteger("AdjustmentIntervalSeconds", DynamicMemory.AdjustmentIntervalSeconds, UINT32_MAX));
+        if (DynamicMemory.Enabled)
+        {
+            auto Size = Value.find("MemorySize");
+            if (Size == Value.end() || (!Size->is_number_unsigned() &&
+                (!Size->is_number_integer() || Size->get<std::int64_t>() < 0)))
+                throw std::invalid_argument("MemorySize must be a nonnegative integer when DynamicMemory is enabled");
+            Result.MemorySize = Size->get<std::uint64_t>();
+        }
+        using ValidationError = DynamicMemoryConfiguration::ValidationError;
+        switch (DynamicMemory.Validate(Result.MemorySize))
+        {
+        case ValidationError::InvalidMinimum:
+            throw std::invalid_argument("DynamicMemory.MinimumMiB must be between 32 and 16777216");
+        case ValidationError::InvalidMaximum:
+            throw std::invalid_argument("DynamicMemory.MaximumMiB must be between MinimumMiB and 16777216");
+        case ValidationError::InvalidBuffer:
+            throw std::invalid_argument("DynamicMemory.BufferPercent must be between 5 and 200");
+        case ValidationError::InvalidInterval:
+            throw std::invalid_argument("DynamicMemory.AdjustmentIntervalSeconds must be between 5 and 300");
+        case ValidationError::InvalidAlignment:
+            throw std::invalid_argument("The enabled DynamicMemory range must contain a multiple of 2 MiB");
+        case ValidationError::InvalidStartupMemory:
+            throw std::invalid_argument("MemorySize must be within the DynamicMemory range");
+        case ValidationError::None:
+            break;
+        }
+    }
 
     auto ReadUnsigned = [&](char const* Name, std::uint64_t Maximum) -> std::uint64_t
     {

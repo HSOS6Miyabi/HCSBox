@@ -9,6 +9,7 @@
 nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteVirtualPciRequest(nlohmann::json const& request)
 {
     VirtualPciLive::Validate(request);auto action=request.at("Action").get<std::string>();
+    DynamicMemoryTransition MemoryTransition(*this, action != "Inspect" && action != "ForcePowerOff");
     if(!m_VirtualMachine||m_VirtualMachineGuid.empty()||!m_OwnsVmResources)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE),L"Virtual PCI work requires the exact owned runtime.");
     FILETIME created{},exited{},kernel{},user{};

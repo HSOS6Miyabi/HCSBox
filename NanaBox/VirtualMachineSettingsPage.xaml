@@ -239,6 +239,20 @@
                 </Grid>
               </StackPanel>
             </Grid>
+            <StackPanel Spacing="8" Margin="0,16,0,0">
+              <TextBlock x:Name="DynamicMemoryHeading" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryHeading" Text="Dynamic memory" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock x:Name="DynamicMemoryDescription" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryDescription" Text="Adjusts VM memory using guest demand when supported by the host and guest. Automatic adjustment targets use 2 MiB increments. The memory value above is the startup size. Pagefile-backed memory is configured separately. See runtime status for information about memory adjustments." TextWrapping="Wrap" />
+              <CheckBox x:Name="DynamicMemoryEnabledCheckBox" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryEnabledCheckBox" Content="Enable dynamic memory" AutomationProperties.Name="Enable dynamic memory" AutomationProperties.AutomationId="DynamicMemoryEnabledCheckBox" ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+              <TextBox x:Name="DynamicMemoryMinimumTextBox" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryMinimumTextBox" Header="Minimum memory (MiB)" AutomationProperties.Name="Minimum memory (MiB)" AutomationProperties.AutomationId="DynamicMemoryMinimumTextBox" InputScope="Number" />
+              <TextBox x:Name="DynamicMemoryMaximumTextBox" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryMaximumTextBox" Header="Maximum memory (MiB)" AutomationProperties.Name="Maximum memory (MiB)" AutomationProperties.AutomationId="DynamicMemoryMaximumTextBox" InputScope="Number" />
+              <TextBox x:Name="DynamicMemoryBufferTextBox" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryBufferTextBox" Header="Memory buffer (5–200%)" AutomationProperties.Name="Memory buffer (5–200%)" AutomationProperties.AutomationId="DynamicMemoryBufferTextBox" InputScope="Number" />
+              <TextBox x:Name="DynamicMemoryIntervalTextBox" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryIntervalTextBox" Header="Adjustment interval (5–300 seconds)" AutomationProperties.Name="Adjustment interval (5–300 seconds)" AutomationProperties.AutomationId="DynamicMemoryIntervalTextBox" InputScope="Number" />
+              <StackPanel x:Name="DynamicMemoryStatusPanel" Visibility="Collapsed" Spacing="6">
+                <TextBlock x:Name="DynamicMemoryStatusText" AutomationProperties.AutomationId="DynamicMemoryStatusText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                <TextBlock x:Name="DynamicMemoryCachedNote" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryCachedNote" Text="A connected session shows the last snapshot received from the runtime." TextWrapping="Wrap" />
+                <Button x:Name="DynamicMemoryRefreshButton" x:Uid="/VirtualMachineSettingsPage/DynamicMemoryRefreshButton" Content="Refresh memory status" AutomationProperties.AutomationId="DynamicMemoryRefreshButton" ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+              </StackPanel>
+            </StackPanel>
             <StackPanel x:Name="ResourceAllocationPanel" Spacing="10" Margin="0,16,0,16">
               <TextBlock x:Name="SettingsLabel11" x:Uid="/VirtualMachineSettingsPage/ResourceAllocationHeading" Text="Resource allocation" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
               <StackPanel x:Name="ProcessorLimitRangePanel" Spacing="4">

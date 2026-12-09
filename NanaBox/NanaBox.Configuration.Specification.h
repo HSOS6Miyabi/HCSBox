@@ -243,6 +243,65 @@ namespace NanaBox
         std::string Name;
     };
 
+    struct DynamicMemoryConfiguration
+    {
+        static constexpr std::uint64_t MinimumSupportedMiB = 32;
+        static constexpr std::uint64_t MaximumSupportedMiB = 16777216;
+        static constexpr std::uint32_t MinimumBufferPercent = 5;
+        static constexpr std::uint32_t MaximumBufferPercent = 200;
+        static constexpr std::uint32_t MinimumAdjustmentIntervalSeconds = 5;
+        static constexpr std::uint32_t MaximumAdjustmentIntervalSeconds = 300;
+
+        bool Enabled = false;
+        std::uint64_t MinimumMiB = 512;
+        std::uint64_t MaximumMiB = 8192;
+        std::uint32_t BufferPercent = 20;
+        std::uint32_t AdjustmentIntervalSeconds = 10;
+
+        enum class ValidationError
+        {
+            None,
+            InvalidMinimum,
+            InvalidMaximum,
+            InvalidBuffer,
+            InvalidInterval,
+            InvalidAlignment,
+            InvalidStartupMemory
+        };
+
+        ValidationError Validate(std::uint64_t StartupMemoryMiB) const
+        {
+            if (this->MinimumMiB < MinimumSupportedMiB || this->MinimumMiB > MaximumSupportedMiB)
+                return ValidationError::InvalidMinimum;
+            if (this->MaximumMiB < this->MinimumMiB || this->MaximumMiB > MaximumSupportedMiB)
+                return ValidationError::InvalidMaximum;
+            if (this->BufferPercent < MinimumBufferPercent || this->BufferPercent > MaximumBufferPercent)
+                return ValidationError::InvalidBuffer;
+            if (this->AdjustmentIntervalSeconds < MinimumAdjustmentIntervalSeconds ||
+                this->AdjustmentIntervalSeconds > MaximumAdjustmentIntervalSeconds)
+                return ValidationError::InvalidInterval;
+            if (this->Enabled && ((this->MinimumMiB + 1) & ~1ull) > (this->MaximumMiB & ~1ull))
+                return ValidationError::InvalidAlignment;
+            if (this->Enabled && (StartupMemoryMiB < this->MinimumMiB || StartupMemoryMiB > this->MaximumMiB))
+                return ValidationError::InvalidStartupMemory;
+            return ValidationError::None;
+        }
+
+        bool operator==(DynamicMemoryConfiguration const& Other) const
+        {
+            return this->Enabled == Other.Enabled &&
+                this->MinimumMiB == Other.MinimumMiB &&
+                this->MaximumMiB == Other.MaximumMiB &&
+                this->BufferPercent == Other.BufferPercent &&
+                this->AdjustmentIntervalSeconds == Other.AdjustmentIntervalSeconds;
+        }
+
+        bool operator!=(DynamicMemoryConfiguration const& Other) const
+        {
+            return !(*this == Other);
+        }
+    };
+
     struct VirtualMachineConfiguration
     {
         std::uint32_t Version = 1;
@@ -252,6 +311,7 @@ namespace NanaBox
         HcsNamespaceIdentity HcsIdentity;
         WcowCreator::Configuration WcowUtilityVm;
         std::uint64_t MemorySize = 0;
+        DynamicMemoryConfiguration DynamicMemory;
         std::uint64_t ProcessorLimit = 0;
         std::uint64_t ProcessorWeight = 0;
         bool AllowMemoryOvercommit = true;

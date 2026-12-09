@@ -7,6 +7,7 @@
 
 nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteGuestCrashRequest(nlohmann::json const& value)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     RequireNoVirtualPciTransition();
     auto request=HcsGuestCrash::Parse(value);
     if(!m_VirtualMachine||m_VirtualMachineGuid.empty()||request.RuntimeId!=CanonicalNativeCheckpointId(m_VirtualMachineGuid))

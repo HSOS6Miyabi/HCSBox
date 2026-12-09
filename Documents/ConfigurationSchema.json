@@ -9,6 +9,10 @@
       "description": "The parent object for all types of NanaBox Configuration File.",
       "required": ["Type", "Version", "GuestType", "Name"],
       "allOf": [
+        {
+          "if": {"required": ["DynamicMemory"], "properties": {"DynamicMemory": {"required": ["Enabled"], "properties": {"Enabled": {"const": true}}}}},
+          "then": {"required": ["MemorySize"], "properties": {"MemorySize": {"type": "integer", "minimum": 32, "maximum": 16777216}}}
+        },
         {"if": {"required": ["VirtualPci"]}, "then": {"properties": {"Version": {"minimum": 8}}, "required": ["HcsIdentity"]}},
         {"if": {"required": ["VirtualPMem"]}, "then": {"properties": {"Version": {"minimum": 8}}}},{
         "if": {
@@ -87,8 +91,20 @@
         },
         "MemorySize": {
           "type": "number",
-          "description": "The memory size of virtual machine, in MB.",
+          "description": "The VM memory size in MiB. With dynamic memory enabled, this is the startup size and must be within MinimumMiB and MaximumMiB.",
           "examples": [2048]
+        },
+        "DynamicMemory": {
+          "type": "object",
+          "description": "Guest demand-based memory adjustments for a native HCS VM. MinimumMiB must not exceed MaximumMiB. An enabled range must contain a multiple of 2 MiB for automatic adjustment targets. Host and guest support is required for adjustments.",
+          "additionalProperties": false,
+          "properties": {
+            "Enabled": {"type": "boolean", "default": false},
+            "MinimumMiB": {"type": "integer", "minimum": 32, "maximum": 16777216, "default": 512},
+            "MaximumMiB": {"type": "integer", "minimum": 32, "maximum": 16777216, "default": 8192},
+            "BufferPercent": {"type": "integer", "minimum": 5, "maximum": 200, "default": 20},
+            "AdjustmentIntervalSeconds": {"type": "integer", "minimum": 5, "maximum": 300, "default": 10}
+          }
         },
         "ProcessorLimit": {"type":"integer","minimum":0,"maximum":100000,"default":0},
         "ProcessorWeight": {"type":"integer","minimum":0,"maximum":10000,"default":0},

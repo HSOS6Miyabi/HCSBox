@@ -322,6 +322,9 @@
     <ClInclude Include="NativeCheckpointPolicyView.h" />
     <ClInclude Include="NativeRuntimeLifecycleView.h" />
     <ClInclude Include="HcsConfigurationOptions.h" />
+    <ClInclude Include="HcsDynamicMemory.h" />
+    <ClInclude Include="DynamicMemoryPolicy.h" />
+    <ClInclude Include="GuestMemoryTelemetryClient.h" />
     <ClInclude Include="HcsComputeOptions.h" />
     <ClInclude Include="HcsNamespaceApi.h" />
     <ClInclude Include="HcsNamespaceIdentity.h" />

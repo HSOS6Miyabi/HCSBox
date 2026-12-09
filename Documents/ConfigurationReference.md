@@ -71,6 +71,7 @@ identity or the existing namespace/kernel identity object for scoped identity.
   - Name (String)
   - ProcessorCount (Number)
   - MemorySize (Number)
+  - DynamicMemory (Object)
   - ComPorts (Object)
     - UefiConsole (String)
     - ComPort1 (String)
@@ -204,11 +205,29 @@ Example value: 2
 
 ### MemorySize
 
-The memory size of virtual machine, in MB.
+The memory size of the virtual machine, in MiB. With dynamic memory enabled, this is the startup size.
 
 Example value: 2048
 
-Note: You can update the memory size at runtime starting with NanaBox 1.1.
+You can update the memory size at runtime starting with NanaBox 1.1 when dynamic memory is disabled.
+
+### DynamicMemory
+
+The optional dynamic memory policy adjusts the memory of native HCS virtual machines according to guest demand. Configure it under **Dynamic memory** in VM settings. You can enable or disable the policy and update its fields while the VM runs. Enabling starts from the VM's current allocation. Disabling leaves the current allocation in place, and the next cold start uses the saved memory size.
+
+During a session with dynamic memory enabled, the memory field shows the saved startup size and cannot be edited. While the VM runs, apply any memory size change before enabling dynamic memory. Use **Refresh memory status** in the running VM's settings to see the assigned memory, target, and guest memory readings when available. A connected session shows the last snapshot received from the runtime.
+
+Adjustments require an updated NanaBox Guest Tool that provides memory telemetry and a host and guest combination that supports live memory resizing. With GPU partitioning enabled, resizing depends on support for the particular host, guest, and GPU configuration.
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| Enabled | Enables demand-based memory adjustments. | false |
+| MinimumMiB | Lower memory limit in MiB. The supported configuration range starts at 32 MiB. | 512 |
+| MaximumMiB | Upper memory limit in MiB, from the configured minimum through 16777216 MiB. | 8192 |
+| BufferPercent | Additional headroom as a percentage of guest memory demand, from 5 through 200. | 20 |
+| AdjustmentIntervalSeconds | The interval between adjustment checks, from 5 through 300 seconds. | 10 |
+
+When enabled, `MemorySize` must be an integer between `MinimumMiB` and `MaximumMiB`, inclusive. Automatic adjustment targets use 2 MiB granularity, so an enabled range must contain at least one multiple of 2 MiB. The bounds and startup size can use odd MiB values. Limits, buffer and interval are validated even when adjustments are disabled. `AllowMemoryOvercommit` separately controls pagefile backing for VM memory.
 
 ### Resource allocation
 

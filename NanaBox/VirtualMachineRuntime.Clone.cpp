@@ -8,6 +8,7 @@
 
 nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteHcsCloneRequest(nlohmann::json const& value)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
     auto request=HcsClones::Parse(value);

@@ -52,8 +52,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureProductionCheckpointWithCo
     }
     if(!hasDisk)throw winrt::hresult_invalid_argument(L"A production checkpoint needs at least one supported virtual disk.");
     NativeProductionContinuationDeadline deadline;
-    if(m_Configuration.MemorySize>UINT64_MAX/(1024ull*1024))throw winrt::hresult_invalid_argument();
-    RequireCheckpointAvailableSpace(::GetAbsolutePath(L"NanaBox.ProductionSpaceProbe.vmrs"),m_Configuration.MemorySize*1024ull*1024);
+    auto StateMemory = SavedStateMemoryMiB();
+    if(StateMemory>UINT64_MAX/(1024ull*1024))throw winrt::hresult_invalid_argument();
+    RequireCheckpointAvailableSpace(::GetAbsolutePath(L"NanaBox.ProductionSpaceProbe.vmrs"),StateMemory*1024ull*1024);
     auto original=m_PersistedConfigurationContent;auto epoch=m_VirtualMachineGuid;auto generation=m_VirtualMachineGeneration;
     if(m_PendingProductionState)
     {
@@ -306,6 +307,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::InspectPendingProductionSave(std:
 nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(std::string const& expectedEpoch,
     std::uint64_t revision,ExitCallback exited)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     auto inspection=InspectPendingProductionSave(expectedEpoch,revision);
     if(!inspection.value("RecoveryContextAvailable",false))
     {

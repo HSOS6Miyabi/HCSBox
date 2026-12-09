@@ -25,7 +25,7 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
     Combo Start,Stop;TextBox Delay,Timeout;
     winrt::Windows::UI::Xaml::Controls::CheckBox Force;
     Button Save,Refresh,Service,Remove,Upgrade;
-    TextBlock Status,Result,ServiceError;
+    TextBlock Status,Result,ServiceError,MemoryStatus;
     Json Scope={{"ServiceName","NanaBox.Runtime"}};
     std::string Id,State,Source,Name;
     std::wstring Configuration;
@@ -104,7 +104,7 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
     winrt::fire_and_forget Run(std::string action)
     {
         if(Busy||Closed)co_return;auto lifetime=shared_from_this();auto ui=winrt::apartment_context();
-        Json request=Scope;
+        Json request=Scope;auto memoryScope=Scope;auto memoryId=Id;
         try
         {
             if(action=="Save")
@@ -127,7 +127,29 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
                 auto result=Execute(request);if(!result.value("Success",false))throw winrt::hresult_error(E_FAIL,L"The runtime service operation failed.");
             }
             auto inventory=Execute({{"Action","Discover"}});if(!inventory.value("Success",false))throw winrt::hresult_error(E_FAIL,L"Runtime service discovery failed.");
-            co_await ui;if(!Closed){Fill(inventory);Result.Text(action=="Unregister"?Text(L"Removal requested. Refresh until this VM is no longer registered.",L"已请求移除登记，请刷新至此虚拟机不再显示为已注册。"):Text(L"Ready.",L"已就绪。"));}
+            Json memory;std::string memoryError;
+            if(!memoryId.empty())
+            {
+                try {auto query=memoryScope;query["Action"]="GuestRuntimeStatus";query["Id"]=memoryId;
+                    auto current=Execute(query);if(current.value("Success",false)&&current.contains("DynamicMemory"))memory=current.at("DynamicMemory");}
+                catch(std::exception const& failure){memoryError=failure.what();}
+                catch(...){memoryError="Runtime memory status unavailable";}
+            }
+            co_await ui;if(!Closed){Fill(inventory);
+                MemoryStatus.Text(Text(L"Refresh status to read the running VM's memory controller.",L"刷新状态以读取运行中虚拟机的内存调节状态。"));
+                if(Id==memoryId&&!memory.is_null())
+                {
+                    auto enabled=memory.value("Enabled",false);
+                    std::wstring description=Text(enabled?L"Automatic adjustment enabled":L"Automatic adjustment disabled",enabled?L"已启用自动调节":L"未启用自动调节");
+                    auto state=memory.value("State",std::string());
+                    if(!state.empty())description+=L" · "+std::wstring(winrt::to_hstring(state));
+                    auto appendMiB=[&](char const* key,wchar_t const* en,wchar_t const* zh)
+                    {if(memory.contains(key)&&memory.at(key).is_number_unsigned())description+=L"\n"+std::wstring(Text(en,zh))+std::to_wstring(memory.at(key).get<std::uint64_t>())+L" MiB";};
+                    appendMiB("AssignedMiB",L"Assigned: ",L"已分配：");appendMiB("TargetMiB",L"Target: ",L"目标：");
+                    auto lastError=memory.value("LastError",std::string());if(!lastError.empty())description+=L"\n"+std::wstring(Text(L"Last result: ",L"上次结果："))+std::wstring(winrt::to_hstring(lastError));
+                    MemoryStatus.Text(winrt::hstring(description));
+                }
+                else if(Id==memoryId&&!memoryError.empty())MemoryStatus.Text(winrt::to_hstring(memoryError));Result.Text(action=="Unregister"?Text(L"Removal requested. Refresh until this VM is no longer registered.",L"已请求移除登记，请刷新至此虚拟机不再显示为已注册。"):Text(L"Ready.",L"已就绪。"));}
         }
         catch(winrt::hresult_error const& failure){error=failure.message();}catch(std::exception const& failure){error=winrt::to_hstring(failure.what());}catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
         co_await ui;if(!Closed){Busy=false;if(!error.empty())Result.Text(error);Buttons();}
@@ -149,6 +171,9 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
         Caption(Service,L'\xE713',Text(L"Install a stopped service",L"安装已停止的服务"));Identify(Service,L"NativeRuntimeInstall");registration.Children().Append(Service);
         Caption(Upgrade,L'\xE898',Text(L"Upgrade runtime service…",L"升级运行服务…"));Identify(Upgrade,L"NativeRuntimeUpgrade");registration.Children().Append(Upgrade);
         Confirmation(Upgrade,"Upgrade",L"Upgrade applies every registered VM's configured stop policy, then restarts the service and applies startup policies. Continue?",L"升级会先对已注册虚拟机执行其关闭策略，然后重启服务并应用启动策略。是否继续？",L"Upgrade service",L"升级服务");Root.Children().Append(registration);
+        Panel memoryPanel;memoryPanel.Spacing(8);memoryPanel.Children().Append(Label(L"Dynamic memory status",L"动态内存状态",true));
+        MemoryStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);MemoryStatus.IsTextSelectionEnabled(true);Identify(MemoryStatus,L"NativeRuntimeDynamicMemoryStatus");
+        MemoryStatus.Text(Text(L"Refresh status to read the running VM's memory controller.",L"刷新状态以读取运行中虚拟机的内存调节状态。"));memoryPanel.Children().Append(MemoryStatus);Root.Children().Append(memoryPanel);
         Panel startup;startup.Spacing(8);startup.Children().Append(Label(L"When the host starts",L"宿主机启动时",true));
         Choice(Start,L"Nothing",Text(L"Do not start automatically",L"不自动启动"));Choice(Start,L"StartIfRunning",Text(L"Start if previously running",L"恢复此前运行的虚拟机"));Choice(Start,L"Start",Text(L"Always start",L"始终自动启动"));Start.SelectedIndex(0);Start.HorizontalAlignment(winrt::Windows::UI::Xaml::HorizontalAlignment::Stretch);Identify(Start,L"NativeRuntimeStartPolicy");startup.Children().Append(Start);
         Delay.Header(winrt::box_value(Text(L"Startup delay (seconds, 0–86400)",L"启动延迟（秒，0–86400）")));Delay.Text(L"0");Identify(Delay,L"NativeRuntimeStartDelay");startup.Children().Append(Delay);Root.Children().Append(startup);

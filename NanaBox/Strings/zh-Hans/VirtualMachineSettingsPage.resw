@@ -423,6 +423,46 @@
   <data name="ManufacturerTextBox.ToolTipService.ToolTip" xml:space="preserve"><value>虚拟机的制造商。</value></data>
   <data name="MemoryOvercommitCheckBox.AutomationProperties.Name" xml:space="preserve"><value>允许使用页面文件作为虚拟机内存的后备存储</value></data>
   <data name="MemoryOvercommitCheckBox.Content" xml:space="preserve"><value>允许使用页面文件作为虚拟机内存的后备存储</value></data>
+  <data name="DynamicMemoryRefreshButton.Content" xml:space="preserve"><value>刷新内存状态</value></data>
+  <data name="DynamicMemoryCachedNote.Text" xml:space="preserve"><value>连接会话显示最近一次收到的运行时快照。</value></data>
+  <data name="DynamicMemoryNoStatus" xml:space="preserve"><value>当前无法获取内存状态。</value></data>
+  <data name="DynamicMemoryPolicyStatus" xml:space="preserve"><value>动态内存</value></data>
+  <data name="DynamicMemoryStatusOn" xml:space="preserve"><value>已启用</value></data>
+  <data name="DynamicMemoryStatusOff" xml:space="preserve"><value>已禁用</value></data>
+  <data name="DynamicMemoryControllerState" xml:space="preserve"><value>控制器状态</value></data>
+  <data name="DynamicMemoryStateStarting" xml:space="preserve"><value>正在启动</value></data>
+  <data name="DynamicMemoryStateWaitingForHcs" xml:space="preserve"><value>正在等待 HCS 报告内存分配</value></data>
+  <data name="DynamicMemoryStateWaitingForGuest" xml:space="preserve"><value>正在等待客户机内存遥测</value></data>
+  <data name="DynamicMemoryStateResizePending" xml:space="preserve"><value>正在调整内存</value></data>
+  <data name="DynamicMemoryStateResizeUnconfirmed" xml:space="preserve"><value>未能确认内存调整结果</value></data>
+  <data name="DynamicMemoryStateActive" xml:space="preserve"><value>正在运行</value></data>
+  <data name="DynamicMemoryStateSuspended" xml:space="preserve"><value>已暂停内存调整</value></data>
+  <data name="DynamicMemoryStateHcsError" xml:space="preserve"><value>HCS 报告了错误</value></data>
+  <data name="DynamicMemoryStateWorkerUnavailable" xml:space="preserve"><value>控制器不可用</value></data>
+  <data name="DynamicMemoryStateStopped" xml:space="preserve"><value>虚拟机已停止</value></data>
+  <data name="DynamicMemoryStateUnknown" xml:space="preserve"><value>未知</value></data>
+  <data name="DynamicMemoryAssigned" xml:space="preserve"><value>已分配内存</value></data>
+  <data name="DynamicMemoryTarget" xml:space="preserve"><value>目标内存</value></data>
+  <data name="DynamicMemoryGuestTotal" xml:space="preserve"><value>客户机总内存</value></data>
+  <data name="DynamicMemoryGuestAvailable" xml:space="preserve"><value>客户机可用内存</value></data>
+  <data name="DynamicMemoryLastError" xml:space="preserve"><value>上次错误</value></data>
+  <data name="DynamicMemoryHeading.Text" xml:space="preserve"><value>动态内存</value></data>
+  <data name="DynamicMemoryDescription.Text" xml:space="preserve"><value>在主机和客户机支持时，根据客户机的内存需求调整虚拟机内存。 自动调整的目标值以 2 MiB 为单位。上方的内存值为启动内存。页面文件支持的内存需单独配置。请在运行时状态中查看内存调整情况。</value></data>
+  <data name="DynamicMemoryEnabledCheckBox.Content" xml:space="preserve"><value>启用动态内存</value></data>
+  <data name="DynamicMemoryEnabledCheckBox.AutomationProperties.Name" xml:space="preserve"><value>启用动态内存</value></data>
+  <data name="DynamicMemoryMinimumTextBox.Header" xml:space="preserve"><value>最小内存 (MiB)</value></data>
+  <data name="DynamicMemoryMinimumTextBox.AutomationProperties.Name" xml:space="preserve"><value>最小内存 (MiB)</value></data>
+  <data name="DynamicMemoryMaximumTextBox.Header" xml:space="preserve"><value>最大内存 (MiB)</value></data>
+  <data name="DynamicMemoryMaximumTextBox.AutomationProperties.Name" xml:space="preserve"><value>最大内存 (MiB)</value></data>
+  <data name="DynamicMemoryBufferTextBox.Header" xml:space="preserve"><value>内存缓冲 (5–200%)</value></data>
+  <data name="DynamicMemoryBufferTextBox.AutomationProperties.Name" xml:space="preserve"><value>内存缓冲 (5–200%)</value></data>
+  <data name="DynamicMemoryIntervalTextBox.Header" xml:space="preserve"><value>调整间隔 (5–300 秒)</value></data>
+  <data name="DynamicMemoryIntervalTextBox.AutomationProperties.Name" xml:space="preserve"><value>调整间隔 (5–300 秒)</value></data>
+  <data name="DynamicMemoryMinimumRangeError" xml:space="preserve"><value>最小内存必须介于 32 和 16777216 MiB 之间。</value></data>
+  <data name="DynamicMemoryMaximumRangeError" xml:space="preserve"><value>最大内存必须不小于最小内存，且不得超过 16777216 MiB。</value></data>
+  <data name="DynamicMemoryLiveStartupSizeError" xml:space="preserve"><value>请先应用内存大小更改，然后再为正在运行的虚拟机启用动态内存。</value></data>
+  <data name="DynamicMemoryAlignmentError" xml:space="preserve"><value>动态内存范围必须包含至少一个以 2 MiB 为单位的整数倍值。</value></data>
+  <data name="DynamicMemoryStartupRangeError" xml:space="preserve"><value>启动内存必须在动态内存范围内。</value></data>
   <data name="MemorySizeLabel.Text" xml:space="preserve"><value>内存 (MiB)</value></data>
   <data name="MemorySizeTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>设置分配给客户机的内存容量，单位为 MiB。</value></data>
   <data name="MemorySizeTextBox.AutomationProperties.Name" xml:space="preserve"><value>内存 (MiB)</value></data>

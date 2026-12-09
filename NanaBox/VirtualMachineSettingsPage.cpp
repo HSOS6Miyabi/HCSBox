@@ -1812,6 +1812,11 @@ namespace winrt::NanaBox::implementation
         ::BindRange(this->ProcessorCountSlider(), this->ProcessorCountTextBox(), ::GetSettingsString(L"ProcessorCountLabel.Text"), true, 4294967295.0, 0);
         this->MemorySizeSlider().Maximum((std::min)(::RecommendedMemoryMaximum(), 9007199254740991.0));
         ::BindRange(this->MemorySizeSlider(), this->MemorySizeTextBox(), ::GetSettingsString(L"MemorySizeLabel.Text"), true, 9007199254740991.0, 0);
+        this->DynamicMemoryRefreshButton().Click([Weak = get_weak()](auto const&, auto const&)
+        {
+            if (auto Page = Weak.get())
+                Page->RefreshDynamicMemoryStatus();
+        });
         ::BindRange(this->ProcessorLimitSlider(), this->ProcessorLimitTextBox(), ::GetSettingsString(L"ProcessorLimitTextBox.Header"), false, 100.0, 3);
         ::BindRange(this->ProcessorWeightSlider(), this->ProcessorWeightTextBox(), ::GetSettingsString(L"ProcessorWeightTextBox.Header"), false, 10000.0, 0);
         ::BindRange(this->DpiScaleSlider(), this->DpiScaleTextBox(), ::GetSettingsString(L"DpiScale.Header"), false, 500.0, 0);
@@ -2408,6 +2413,78 @@ namespace winrt::NanaBox::implementation
                 Add(Name, winrt::to_hstring(Name), ::GetSettingsString(L"CompatibilityUnknownHelp"));
     }
 
+    void VirtualMachineSettingsPage::RefreshDynamicMemoryStatus()
+    {
+        if (!this->m_MainWindow)
+            return;
+
+        auto Snapshot = this->m_MainWindow->MemoryControllerSnapshot();
+        if (!Snapshot.is_object() || Snapshot.empty())
+        {
+            this->DynamicMemoryStatusText().Text(::GetSettingsString(L"DynamicMemoryNoStatus"));
+            return;
+        }
+
+        std::wstring Text;
+        auto Append = [&](wchar_t const* Label, std::wstring_view Value)
+        {
+            if (!Text.empty()) Text += L"\n";
+            Text += ::GetSettingsString(Label).c_str();
+            Text += L"\u2002";
+            Text += Value;
+        };
+        auto Enabled = Snapshot.find("Enabled");
+        if (Enabled != Snapshot.end() && Enabled->is_boolean())
+            Append(L"DynamicMemoryPolicyStatus", ::GetSettingsString(Enabled->get<bool>()
+                ? L"DynamicMemoryStatusOn" : L"DynamicMemoryStatusOff").c_str());
+
+        static constexpr std::pair<char const*, wchar_t const*> StateLabels[] = {
+            {"Starting", L"DynamicMemoryStateStarting"},
+            {"WaitingForHcsAssignment", L"DynamicMemoryStateWaitingForHcs"},
+            {"WaitingForGuestTelemetry", L"DynamicMemoryStateWaitingForGuest"},
+            {"ResizePending", L"DynamicMemoryStateResizePending"},
+            {"ResizeUnconfirmed", L"DynamicMemoryStateResizeUnconfirmed"},
+            {"Active", L"DynamicMemoryStateActive"},
+            {"Disabled", L"DynamicMemoryStatusOff"},
+            {"Suspended", L"DynamicMemoryStateSuspended"},
+            {"HcsError", L"DynamicMemoryStateHcsError"},
+            {"WorkerUnavailable", L"DynamicMemoryStateWorkerUnavailable"},
+            {"Stopped", L"DynamicMemoryStateStopped"},
+        };
+        auto State = Snapshot.find("State");
+        if (State != Snapshot.end() && State->is_string())
+        {
+            auto const& Name = State->get_ref<std::string const&>();
+            auto Label = L"DynamicMemoryStateUnknown";
+            for (auto const& Entry : StateLabels)
+            {
+                if (Name == Entry.first)
+                {
+                    Label = Entry.second;
+                    break;
+                }
+            }
+            Append(L"DynamicMemoryControllerState", ::GetSettingsString(Label).c_str());
+        }
+
+        auto AppendMiB = [&](char const* Key, wchar_t const* Label, std::uint64_t UnitsPerMiB)
+        {
+            auto Value = Snapshot.find(Key);
+            if (Value != Snapshot.end() && Value->is_number_unsigned())
+                Append(Label, std::to_wstring(Value->get<std::uint64_t>() / UnitsPerMiB) + L" MiB");
+        };
+        constexpr std::uint64_t BytesPerMiB = 1024 * 1024;
+        AppendMiB("AssignedMiB", L"DynamicMemoryAssigned", 1);
+        AppendMiB("TargetMiB", L"DynamicMemoryTarget", 1);
+        AppendMiB("GuestTotalBytes", L"DynamicMemoryGuestTotal", BytesPerMiB);
+        AppendMiB("GuestAvailableBytes", L"DynamicMemoryGuestAvailable", BytesPerMiB);
+        auto Error = Snapshot.find("LastError");
+        if (Error != Snapshot.end() && Error->is_string() && !Error->get_ref<std::string const&>().empty())
+            Append(L"DynamicMemoryLastError", winrt::to_hstring(Error->get_ref<std::string const&>()).c_str());
+        this->DynamicMemoryStatusText().Text(Text.empty()
+            ? ::GetSettingsString(L"DynamicMemoryNoStatus") : winrt::hstring(Text));
+    }
+
     void VirtualMachineSettingsPage::PopulateControls()
     {
         this->m_PopulatingControls = true;
@@ -2450,6 +2527,20 @@ namespace winrt::NanaBox::implementation
                 : winrt::Visibility::Visible);
             this->MemorySizeTextBox().Text(
                 winrt::to_hstring(this->m_Configuration.MemorySize));
+            auto const& DynamicMemory = this->m_Configuration.DynamicMemory;
+            bool CanEditMemorySize = !this->m_MainWindow || !DynamicMemory.Enabled;
+            this->MemorySizeTextBox().IsEnabled(CanEditMemorySize);
+            this->MemorySizeSlider().IsEnabled(CanEditMemorySize);
+            this->DynamicMemoryEnabledCheckBox().IsChecked(DynamicMemory.Enabled);
+            this->DynamicMemoryMinimumTextBox().Text(winrt::to_hstring(DynamicMemory.MinimumMiB));
+            this->DynamicMemoryMaximumTextBox().Text(winrt::to_hstring(DynamicMemory.MaximumMiB));
+            this->DynamicMemoryBufferTextBox().Text(winrt::to_hstring(DynamicMemory.BufferPercent));
+            this->DynamicMemoryIntervalTextBox().Text(winrt::to_hstring(DynamicMemory.AdjustmentIntervalSeconds));
+            this->DynamicMemoryStatusPanel().Visibility(this->m_MainWindow
+                ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+            this->DynamicMemoryCachedNote().Visibility(this->m_MainWindow && this->m_MainWindow->m_ConnectedRuntime
+                ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+            this->RefreshDynamicMemoryStatus();
             this->ResourceAllocationPanel().Visibility(this->m_MainWindow
                 ? winrt::Visibility::Collapsed : winrt::Visibility::Visible);
             this->ProcessorLimitTextBox().Text(::FormatCpuPercentage(this->m_Configuration.ProcessorLimit));
@@ -2823,9 +2914,12 @@ namespace winrt::NanaBox::implementation
                     winrt::unbox_value<bool>(
                         this->VirtualizationExtensionsCheckBox().IsChecked());
             }
-            Result.MemorySize =
-                ::ReadSettingInteger<std::uint64_t>(
-                    this->MemorySizeTextBox());
+            if (!this->m_MainWindow || !Result.DynamicMemory.Enabled)
+            {
+                Result.MemorySize =
+                    ::ReadSettingInteger<std::uint64_t>(
+                        this->MemorySizeTextBox());
+            }
 
             if (!this->m_MainWindow && Result.Name.empty())
             {
@@ -2840,6 +2934,35 @@ namespace winrt::NanaBox::implementation
             {
                 ::InvalidSetting(::GetSettingsString(
                     L"MemorySizeLabel.Text"));
+            }
+            auto& DynamicMemory = Result.DynamicMemory;
+            DynamicMemory.Enabled = this->DynamicMemoryEnabledCheckBox().IsChecked().Value();
+            if (this->m_MainWindow && DynamicMemory.Enabled &&
+                Result.MemorySize != this->m_Configuration.MemorySize)
+                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryLiveStartupSizeError"));
+            DynamicMemory.MinimumMiB = ::ReadSettingInteger<std::uint64_t>(this->DynamicMemoryMinimumTextBox());
+            DynamicMemory.MaximumMiB = ::ReadSettingInteger<std::uint64_t>(this->DynamicMemoryMaximumTextBox());
+            DynamicMemory.BufferPercent = ::ReadSettingInteger<std::uint32_t>(this->DynamicMemoryBufferTextBox());
+            DynamicMemory.AdjustmentIntervalSeconds = ::ReadSettingInteger<std::uint32_t>(this->DynamicMemoryIntervalTextBox());
+            using ValidationError = NanaBox::DynamicMemoryConfiguration::ValidationError;
+            switch (DynamicMemory.Validate(Result.MemorySize))
+            {
+            case ValidationError::InvalidMinimum:
+                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryMinimumRangeError"));
+            case ValidationError::InvalidMaximum:
+                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryMaximumRangeError"));
+            case ValidationError::InvalidBuffer:
+                ::InvalidSetting(::GetSettingsString(L"DynamicMemoryBufferTextBox.Header"));
+                break;
+            case ValidationError::InvalidInterval:
+                ::InvalidSetting(::GetSettingsString(L"DynamicMemoryIntervalTextBox.Header"));
+                break;
+            case ValidationError::InvalidAlignment:
+                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryAlignmentError"));
+            case ValidationError::InvalidStartupMemory:
+                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryStartupRangeError"));
+            case ValidationError::None:
+                break;
             }
         }
 

@@ -21,6 +21,7 @@
 namespace NanaBox
 {
     class NativeProductionSavedState;
+    class HcsDynamicMemory;
     enum class RuntimeStartReason { Normal, CheckpointContinuation };
     // The runtime owns HCS handles and only its own endpoints. A frontend
     // marshals exit notifications to its owner thread before cleaning up.
@@ -86,6 +87,7 @@ namespace NanaBox
         bool HasRetainedWerReport() const noexcept { return m_WerReport&&m_WerReport->HasRetainedReport(); }
 
         nlohmann::json const& VirtualPciAdmissionLedger() const noexcept { return m_VirtualPciAdmissionLedger; }
+        nlohmann::json DynamicMemoryStatus() const;
 
         bool IsRunning() const noexcept { return m_VirtualMachineRunning; }
         bool IsPaused() const noexcept { return m_VirtualMachinePaused; }
@@ -98,6 +100,16 @@ namespace NanaBox
         UINT_PTR Generation() const noexcept { return m_VirtualMachineGeneration; }
 
     protected:
+        class DynamicMemoryTransition
+        {
+            VirtualMachineRuntime& Runtime;
+        public:
+            DynamicMemoryTransition(VirtualMachineRuntime& Runtime, bool RequireSettled);
+            ~DynamicMemoryTransition();
+            DynamicMemoryTransition(DynamicMemoryTransition const&) = delete;
+        };
+        void RefreshDynamicMemoryState();
+        std::uint64_t SavedStateMemoryMiB() const;
         nlohmann::json CaptureProductionCheckpointWithContinuation(std::string const& Name,
             CheckpointPolicy const& Policy,std::string const& GuestKind,ExitCallback Exited,
             std::function<void(char const*)> Progress,std::optional<std::uint64_t> ExpectedRevision);
@@ -147,5 +159,7 @@ namespace NanaBox
         HcsNamespaceIdentity m_LockedHcsIdentity;
         std::string m_PersistedConfigurationContent;
         std::string m_CheckpointArtifactRuntimeLease;
+        std::shared_ptr<HcsDynamicMemory> m_DynamicMemory;
+        unsigned m_DynamicMemoryTransitions = 0;
     };
 }

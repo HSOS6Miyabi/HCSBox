@@ -16,6 +16,7 @@
 #include <vector>
 #include <Mile.Json.h>
 #include "MirroredNetworking.h"
+#include "GuestMemoryTelemetryClient.h"
 #include "HostCompute.h"
 #include "Utils.h"
 #include "HcnGuestNetworkNotificationRelay.h"
@@ -2079,6 +2080,42 @@ void NanaBox::TypeGuestUnicodeText(winrt::guid const& RuntimeId, std::wstring co
 std::string NanaBox::QueryGuestTools(winrt::guid const& RuntimeId, std::string const& Resource)
 {
     return RunGuestToolsAction(RuntimeId, Resource, L"", "", false);
+}
+
+std::optional<NanaBox::GuestMemoryTelemetrySample> NanaBox::QueryGuestMemoryTelemetry(
+    winrt::guid const& RuntimeId, std::atomic<bool> const& Stop) noexcept
+{
+    try
+    {
+        if (Stop.load() || RuntimeId == winrt::guid{}) return std::nullopt;
+        RegisterGuestSocket(false, false, false, true);
+        WSADATA Data{};
+        auto Error = ::WSAStartup(MAKEWORD(2, 2), &Data);
+        if (Error) return std::nullopt;
+        auto Cleanup = Mile::ScopeExitTaskHandler([]() { ::WSACleanup(); });
+
+        GUID RequestId{};
+        winrt::check_hresult(::CoCreateGuid(&RequestId));
+        auto Nonce = CanonicalNativeCheckpointId(GuidString(RequestId));
+        Nonce.erase(std::remove(Nonce.begin(), Nonce.end(), '-'), Nonce.end());
+        auto Reply = GuestRequest(RuntimeId, {{"Version", 1}, {"ResourceType", "GuestMemory"},
+            {"RequestType", "QueryMemory"}, {"Settings", {{"SampleNonce", Nonce}}}}, Stop, 2, GuestToolServiceId);
+        if (Stop.load() || !Reply.is_object() || Reply.size() != 4 || Reply.at("SampleNonce") != Nonce)
+            return std::nullopt;
+        auto const& Total = Reply.at("TotalBytes");
+        auto const& Available = Reply.at("AvailableBytes");
+        if (!Total.is_number_unsigned() || !Available.is_number_unsigned()) return std::nullopt;
+        GuestMemoryTelemetrySample Sample{Total.get<std::uint64_t>(), Available.get<std::uint64_t>(),
+            Reply.at("BootId").get<std::string>()};
+        if (!Sample.TotalBytes || Sample.AvailableBytes > Sample.TotalBytes ||
+            CanonicalNativeCheckpointId(Sample.BootId) != Sample.BootId)
+            return std::nullopt;
+        return Sample;
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
 }
 
 nlohmann::json NanaBox::QueryGuestLinuxLifecycle(winrt::guid const& runtime, bool shutdownOnly)

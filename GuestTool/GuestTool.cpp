@@ -74,6 +74,7 @@
 #include "GuestLinuxShutdown.h"
 #include "GuestLinuxGpuPackage.h"
 #include "GuestLinuxGpuMaintenance.h"
+#include "GuestMemoryTelemetry.h"
 #include "GuestNetworkInventory.h"
 
 namespace
@@ -742,7 +743,7 @@ namespace
                 auto const& settings = request.at("Settings");
                 Json result;
                 if (resource == "Heartbeat" || resource == "GuestInformation" ||
-                    resource == "TimeSync" || resource == "FileExchange" || resource == "KeyboardInput" || resource == "Checkpoint" || resource == "GuestLifecycle"||resource=="GuestGpuDeployment")
+                    resource == "TimeSync" || resource == "FileExchange" || resource == "KeyboardInput" || resource == "Checkpoint" || resource == "GuestLifecycle"||resource=="GuestGpuDeployment" || resource == "GuestMemory")
                     Fields(request, {"Version","ResourceType","RequestType","Settings"});
                 if (resource == "Heartbeat" && action == "Query")
                 {
@@ -758,9 +759,21 @@ namespace
                     result["Capabilities"]["HcsGuestComputeProtocolProvided"]=false;
                     result["Capabilities"]["GpuPackageManagement"]=GpuManagement;
                     result["QueryCapabilities"].push_back("GuestLifecycle");
+                    if (!Net) result["QueryCapabilities"].push_back("GuestMemory");
 #ifndef _WIN32
                     result["Capabilities"]["GuestToolShutdown"]=Shutdown.Query();
 #endif
+                }
+                else if (resource == "GuestMemory")
+                {
+                    if (Net || action != "QueryMemory") GuestFail("Unsupported guest memory operation");
+                    Fields(settings, {"SampleNonce"});
+                    auto nonce = settings.at("SampleNonce").get<std::string>();
+                    if (!HexString(nonce, 32) || nonce.find_first_not_of('0') == nonce.npos)
+                        GuestFail("Invalid guest memory sample nonce");
+                    auto sample = NanaBox::GuestMemoryTelemetry::Query();
+                    result = {{"TotalBytes", sample.TotalBytes}, {"AvailableBytes", sample.AvailableBytes},
+                        {"BootId", sample.BootId}, {"SampleNonce", nonce}};
                 }
                 else if(resource=="GuestGpuDeployment")
                 {

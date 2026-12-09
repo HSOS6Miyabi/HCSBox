@@ -21,13 +21,49 @@
 #include "NativeProductionSavedState.h"
 #include "WcowUtilityVmBinding.h"
 #include "WcowParentPublicationNative.h"
+#include "HcsDynamicMemory.h"
 #include <map>
 #include <Mile.Helpers.h>
 #include <Shlwapi.h>
 #include <algorithm>
 
+NanaBox::VirtualMachineRuntime::DynamicMemoryTransition::DynamicMemoryTransition(
+    VirtualMachineRuntime& Runtime, bool RequireSettled) : Runtime(Runtime)
+{
+    if (Runtime.m_DynamicMemory) Runtime.m_DynamicMemory->SetSuspended(true, RequireSettled);
+    ++Runtime.m_DynamicMemoryTransitions;
+}
+
+NanaBox::VirtualMachineRuntime::DynamicMemoryTransition::~DynamicMemoryTransition()
+{
+    --Runtime.m_DynamicMemoryTransitions;
+    Runtime.RefreshDynamicMemoryState();
+}
+
+void NanaBox::VirtualMachineRuntime::RefreshDynamicMemoryState()
+{
+    if (m_DynamicMemory)
+        m_DynamicMemory->SetSuspended(!m_Configuration.DynamicMemory.Enabled || m_DynamicMemoryTransitions || !m_VirtualMachineRunning ||
+            m_VirtualMachinePaused || m_PowerTransitionPending || m_HcsTemplateTransition ||
+            m_HcsMigrationTransition || (m_PendingProductionState && m_PendingProductionState->Recovery) || HasVirtualPciTransition());
+}
+
+nlohmann::json NanaBox::VirtualMachineRuntime::DynamicMemoryStatus() const
+{
+    if (m_DynamicMemory) return m_DynamicMemory->Status();
+    return {{"Enabled", m_Configuration.DynamicMemory.Enabled},
+        {"State", !m_Configuration.DynamicMemory.Enabled ? "Disabled" : m_VirtualMachineRunning ? "WorkerUnavailable" : "Stopped"}};
+}
+
+std::uint64_t NanaBox::VirtualMachineRuntime::SavedStateMemoryMiB() const
+{
+    if (m_DynamicMemory) return (std::max)(m_Configuration.MemorySize, m_DynamicMemory->SaveSpaceBudgetMiB());
+    return m_Configuration.DynamicMemory.Enabled ? m_Configuration.DynamicMemory.MaximumMiB : m_Configuration.MemorySize;
+}
+
 void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<void(char const*)> Progress,RuntimeStartReason Reason)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     if(m_TerminationAccepted)throw winrt::hresult_error(E_PENDING,L"Await the original accepted termination epoch exit before startup.");
     RequireNoVirtualPciTransition();
     if(!m_VirtualMachineRunning)m_VirtualPciLive.reset();
@@ -473,6 +509,17 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     Report("Ready");
     Initialized = true;
     artifactLeaseTransferred=true;
+    if (m_Configuration.DynamicMemory.Enabled)
+    {
+        try
+        {
+            m_DynamicMemory = std::make_shared<HcsDynamicMemory>(m_Configuration, winrt::guid(m_VirtualMachineGuid));
+        }
+        catch (...)
+        {
+            ::OutputDebugStringW(L"The HCS dynamic memory worker could not be started.\n");
+        }
+    }
     // An acknowledged checkpoint object follows the protected retirement and
     // reclamation transaction. Starting a saved guest is not deletion authority.
     if (!RestoredPath.empty())try
@@ -508,6 +555,7 @@ void NanaBox::VirtualMachineRuntime::PublishPlan9Inventory()
 
 void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
 {
+    m_DynamicMemory.reset();
     m_WcowAssets.reset(); // Only called after the exact native epoch exit was observed.
     this->m_NetworkDeviceIds.clear();
     this->m_Presence.Reset();
@@ -551,6 +599,7 @@ void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
  }
 void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     RequireNoVirtualPciTransition();
     if(this->m_PowerTransitionPending)throw winrt::hresult_error(E_PENDING,L"The virtual machine has an unresolved power or saved-state transition.");
     if (!Paused && this->m_VirtualMachinePaused)
@@ -589,6 +638,7 @@ void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
 void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSave,
     std::function<void(winrt::hstring const&)> SaveOverride,std::function<void()> AfterPublish,std::function<void()> BeforeTerminate,std::function<void()> TerminateAccepted)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
     if(m_VirtualMachineRunning&&!m_Configuration.VirtualPci.Devices.empty())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"Saved execution state is unavailable while physical Virtual PCI devices are assigned.");
@@ -603,8 +653,9 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSav
     winrt::check_hresult(::CoCreateGuid(&Id));
     Saved.SaveStateFile = "NanaBox.SaveState-" + winrt::to_string(::FromGuid(Id)) + ".vmrs";
     auto Path = ::GetAbsolutePath(winrt::to_hstring(Saved.SaveStateFile).c_str());
-    if(Original.MemorySize>UINT64_MAX/(1024ull*1024))throw winrt::hresult_invalid_argument();
-    RequireCheckpointAvailableSpace(Path,Original.MemorySize*1024ull*1024);
+    auto StateMemory = SavedStateMemoryMiB();
+    if(StateMemory>UINT64_MAX/(1024ull*1024))throw winrt::hresult_invalid_argument();
+    RequireCheckpointAvailableSpace(Path,StateMemory*1024ull*1024);
     if (::PathFileExistsW(Path.c_str())) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_FILE_EXISTS));
     nlohmann::json Options = {{"SaveType", "ToFile"}, {"SaveStateFilePath", winrt::to_string(Path)}};
     auto SavedContent = NanaBox::SerializeConfiguration(Saved);
@@ -713,6 +764,7 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSav
 
 void NanaBox::VirtualMachineRuntime::RequestShutdown()
 {
+    DynamicMemoryTransition MemoryTransition(*this, false);
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine)
@@ -774,13 +826,14 @@ void NanaBox::VirtualMachineRuntime::RequestShutdown()
         }
         else
         {
-            try { this->m_VirtualMachine->Shutdown(); }
+            try { this->m_VirtualMachine->Shutdown([this]() noexcept { m_PowerTransitionPending = true; }); }
             catch (winrt::hresult_error const& NativeError)
             {
                 // Never issue a second operation after native success, timeout
                 // or an uncertain failure. Only unsupported permits fallback.
                 if (NativeError.code() != HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) &&
                     NativeError.code() != E_NOTIMPL) throw;
+                this->m_PowerTransitionPending = false;
                 if (FAILED(CapabilityError))
                     throw winrt::hresult_error(CapabilityError,
                         winrt::hstring(std::wstring(L"Native shutdown is unavailable; guest capability query failed: ") + CapabilityMessage.c_str()));
@@ -790,7 +843,8 @@ void NanaBox::VirtualMachineRuntime::RequestShutdown()
     }
     catch (...)
     {
-        if (WasPaused && !GuestShutdownSubmitted) { try { this->SetPaused(true); } catch (...) {} }
+        if (WasPaused && !GuestShutdownSubmitted && !m_PowerTransitionPending)
+        { try { this->SetPaused(true); } catch (...) {} }
         throw;
     }
     this->m_PowerTransitionPending = true;
@@ -799,6 +853,7 @@ void NanaBox::VirtualMachineRuntime::RequestShutdown()
 
 void NanaBox::VirtualMachineRuntime::ForcePowerOff()
 {
+    DynamicMemoryTransition MemoryTransition(*this, false);
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine)
         throw winrt::hresult_error(E_FAIL, L"The virtual machine is not running.");
@@ -811,6 +866,7 @@ void NanaBox::VirtualMachineRuntime::ForcePowerOff()
 bool NanaBox::VirtualMachineRuntime::AcceptExit(UINT_PTR Generation)
 {
     if (Generation != this->m_VirtualMachineGeneration || !this->m_OwnsVmResources) return false;
+    m_DynamicMemory.reset();
     m_ExitedRuntimeGeneration=Generation;
     if(m_TerminationGeneration==Generation&&m_TerminationRuntimeId==m_VirtualMachineGuid)
     {m_TerminationAccepted=false;m_TerminationGeneration=0;m_TerminationRuntimeId.clear();}
@@ -1046,6 +1102,7 @@ void NanaBox::VirtualMachineRuntime::SetNetworkAdapterConnected(size_t Index, bo
 
 void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConfiguration& Configuration, std::wstring& Errors)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     auto checkpointPending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
     if (!checkpointPending.is_null() && checkpointPending.at("Payload").value("OnlineCapture",false))
         throw winrt::hresult_illegal_method_call(L"Recover the pending online checkpoint before changing device configuration.");
@@ -1057,6 +1114,9 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
         Errors += Setting + L": " + Error.message().c_str() + L"\n";
     };
     NanaBox::NormalizeNetworkAdapterIds(Configuration.NetworkAdapters);
+    if ((m_Configuration.DynamicMemory.Enabled || Configuration.DynamicMemory.Enabled) &&
+        m_Configuration.MemorySize != Configuration.MemorySize)
+        throw winrt::hresult_illegal_method_call(L"Shut down the VM before changing startup memory while changing or using dynamic memory.");
     if(!NanaBox::SameRunningHcsCreationOptions(this->m_Configuration,Configuration))
         throw winrt::hresult_illegal_method_call(
             L"These HCS device, processor or memory options require a full VM shutdown and startup. The live devices were not changed.");
@@ -1098,6 +1158,8 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
                 Configuration.MemorySize);
             this->m_Configuration.MemorySize =
                 Configuration.MemorySize;
+            // A static resize establishes a new starting assignment for a future live enable.
+            m_DynamicMemory.reset();
         }
         catch (...)
         {
@@ -1465,12 +1527,11 @@ nlohmann::json NanaBox::VirtualMachineRuntime::SaveConfigurationAndReload(
     auto canonical=nlohmann::json::parse(SerializeConfiguration(desired));
     if(canonical!=DesiredConfiguration)
         throw winrt::hresult_invalid_argument(L"Provide the complete canonical settings document; unknown or noncanonical fields are not accepted.");
-    // This first typed live-save surface deliberately admits only read-only
-    // Plan9 additions and the GPU bridge source preference. Everything else,
-    // including owner identity and relative-path working directory, is fixed.
+    // Keep owner identity and the working directory fixed during typed live saves.
     auto allowed=this->m_Configuration;
     allowed.Plan9Shares=desired.Plan9Shares;
     allowed.Gpu.LiveShareSource=desired.Gpu.LiveShareSource;
+    allowed.DynamicMemory=desired.DynamicMemory;
     if(nlohmann::json::parse(SerializeConfiguration(allowed))!=canonical ||
         !SameRunningHcsCreationOptions(this->m_Configuration,desired))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This live save supports only read-only Plan9 additions and GPU bridge source selection.");
@@ -1535,6 +1596,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::SaveConfigurationAndReload(
 
 void NanaBox::VirtualMachineRuntime::ReloadConfiguration(std::string const* ExpectedConfigurationContent)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     RequireNoVirtualPciTransition();
     auto checkpointPending=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List().at("PendingOperation");
@@ -1547,6 +1609,9 @@ void NanaBox::VirtualMachineRuntime::ReloadConfiguration(std::string const* Expe
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
             L"The desired configuration changed before live reload. Refresh it before applying changes.");
     auto Desired = NanaBox::DeserializeConfiguration(Expected);
+    std::shared_ptr<HcsDynamicMemory> NewMemoryWorker;
+    if (Desired.DynamicMemory.Enabled && !m_DynamicMemory)
+        NewMemoryWorker = std::make_shared<HcsDynamicMemory>(Desired, winrt::guid(m_VirtualMachineGuid));
     std::wstring Errors;
     this->ApplyDeviceConfiguration(Desired, Errors);
     this->m_Configuration.HasCheckpointSettings=Desired.HasCheckpointSettings;
@@ -1561,12 +1626,18 @@ void NanaBox::VirtualMachineRuntime::ReloadConfiguration(std::string const* Expe
     Video.OverriddenDpiScalingValue = Desired.VideoMonitor.OverriddenDpiScalingValue;
     Video.EnableContentResizing = Desired.VideoMonitor.EnableContentResizing;
     Video.ShowFullScreenModeConnectionBar = Desired.VideoMonitor.ShowFullScreenModeConnectionBar;
-    auto Actual = NanaBox::SerializeConfiguration(this->m_Configuration);
+    auto PublishedConfiguration = m_Configuration;
+    PublishedConfiguration.DynamicMemory = Desired.DynamicMemory;
+    auto Actual = NanaBox::SerializeConfiguration(PublishedConfiguration);
     {
         CheckpointArtifactStore::Guard publication;
-        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,this->m_Configuration,CheckpointArtifactWorkingDirectory());
+        RequireCheckpointConfigurationPublication(this->m_ConfigurationFilePath,PublishedConfiguration,CheckpointArtifactWorkingDirectory());
         ::WriteAllTextToUtf8TextFile(this->m_ConfigurationFilePath, Actual, &Expected);
     }
     this->m_PersistedConfigurationContent = std::string("\xEF\xBB\xBF") + Actual;
+    if (NewMemoryWorker) m_DynamicMemory = std::move(NewMemoryWorker);
+    if (m_DynamicMemory && m_Configuration.DynamicMemory != Desired.DynamicMemory)
+        m_DynamicMemory->UpdatePolicy(Desired.DynamicMemory);
+    m_Configuration.DynamicMemory = Desired.DynamicMemory;
     if (!Errors.empty()) throw winrt::hresult_error(E_FAIL, winrt::hstring(Errors));
 }

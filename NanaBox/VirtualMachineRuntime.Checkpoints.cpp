@@ -155,6 +155,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
 nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::string const& name,
     CheckpointPolicy const& policy,ExitCallback exited,std::function<void(char const*)> progress,std::optional<std::uint64_t> revision)
 {
+    DynamicMemoryTransition MemoryTransition(*this, true);
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if(this->m_PowerTransitionPending)throw winrt::hresult_error(E_PENDING,L"The VM is changing power state.");
     bool running=this->m_VirtualMachineRunning,paused=this->m_VirtualMachinePaused;
@@ -205,10 +206,11 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
     if(running&&plan.CaptureMemory&&!exited)throw winrt::hresult_invalid_argument(L"Recreated runtime exit handling is required.");
     if(running&&plan.CaptureMemory)
     {
-        if(this->m_Configuration.MemorySize>UINT64_MAX/(1024ull*1024))throw winrt::hresult_invalid_argument();
+        auto StateMemory = SavedStateMemoryMiB();
+        if(StateMemory>UINT64_MAX/(1024ull*1024))throw winrt::hresult_invalid_argument();
         // Saving continuation RAM follows immediately after production freeze.
         // Fail for insufficient space before asking the guest to quiesce.
-        RequireCheckpointAvailableSpace(::GetAbsolutePath(L"NanaBox.CheckpointSpaceProbe.vmrs"),this->m_Configuration.MemorySize*1024ull*1024);
+        RequireCheckpointAvailableSpace(::GetAbsolutePath(L"NanaBox.CheckpointSpaceProbe.vmrs"),StateMemory*1024ull*1024);
     }
     std::unique_ptr<CheckpointGuestLease> lease;
     std::unique_ptr<OnlineCheckpointDeadlineGuard> deadlineGuard;

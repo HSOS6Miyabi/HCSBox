@@ -2,13 +2,17 @@
 #pragma once
 
 #include <algorithm>
+#include <bitset>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <optional>
+#include <vector>
 
 namespace NanaBox
 {
+    inline constexpr std::uint64_t DynamicMemoryPagesPerMiB = 256;
+
     // HCS versions expose AssignedMemory without a documented unit. Establish
     // units only from the exact known initial allocation of this runtime.
     // Windows 10 native acceptance reports 4 KiB pages (256 units per MiB).
@@ -16,9 +20,41 @@ namespace NanaBox
         std::uint64_t RawAssignment, std::uint64_t InitialMiB)
     {
         if (InitialMiB < 32 || InitialMiB > 16777216) return {};
-        for (std::uint64_t units : {1ull, 256ull, 1048576ull})
+        for (std::uint64_t units : {std::uint64_t{1}, DynamicMemoryPagesPerMiB, std::uint64_t{1048576}})
             if (RawAssignment == InitialMiB * units) return units;
         return {};
+    }
+
+    struct DynamicMemoryNodePages
+    {
+        std::uint64_t Index;
+        std::uint64_t Pages;
+    };
+
+    // Corroborate the observed 4 KiB encoding when the starting allocation is
+    // unavailable, as can happen after restoring a resized VM. A node's usage
+    // alone cannot establish assignment, especially with deferred backing.
+    inline bool CorroborateDynamicMemoryPageAssignment(std::uint64_t RawAssignment,
+        std::uint64_t DeclaredNodeCount, std::vector<DynamicMemoryNodePages> const& Nodes) noexcept
+    {
+        constexpr std::size_t MaximumNodes = 256;
+        if (!DeclaredNodeCount || DeclaredNodeCount > MaximumNodes || Nodes.size() != DeclaredNodeCount ||
+            RawAssignment % DynamicMemoryPagesPerMiB)
+            return false;
+        auto AssignedMiB = RawAssignment / DynamicMemoryPagesPerMiB;
+        if (AssignedMiB < 32 || AssignedMiB > 16777216) return false;
+
+        std::bitset<MaximumNodes> Seen;
+        std::uint64_t Sum = 0;
+        for (auto const& Node : Nodes)
+        {
+            if (Node.Index >= DeclaredNodeCount || Seen[static_cast<std::size_t>(Node.Index)] ||
+                Node.Pages > RawAssignment - Sum)
+                return false;
+            Seen.set(static_cast<std::size_t>(Node.Index));
+            Sum += Node.Pages;
+        }
+        return Sum == RawAssignment;
     }
 
     struct DynamicMemoryDemandHistory
@@ -32,9 +68,11 @@ namespace NanaBox
     template<class Policy>
     std::uint64_t SelectDynamicMemoryTarget(Policy const& Settings, std::uint64_t Assigned,
         std::uint64_t GuestTotal, std::uint64_t GuestAvailable, std::string_view BootId,
-        DynamicMemoryDemandHistory& History)
+        DynamicMemoryDemandHistory& History, std::uint64_t CoverageMiB = 0,
+        std::uint64_t HotAddQuantumMiB = 128, bool* GrowthLimited = nullptr)
     {
         constexpr std::uint64_t MiB = 1024ull * 1024;
+        if (GrowthLimited) *GrowthLimited = false;
         if (BootId != History.BootId)
         {
             History.BootId = BootId;
@@ -69,16 +107,47 @@ namespace NanaBox
             }
             return Assigned;
         };
+        auto Grow = [&](std::uint64_t Value)
+        {
+            if (MinimumAligned > MaximumAligned)
+            {
+                if (GrowthLimited) *GrowthLimited = true;
+                return Assigned;
+            }
+            // A live minimum increase can require multiple growth steps.
+            auto MinimumProgress = Assigned < MinimumAligned ? Assigned + 1 : MinimumAligned;
+            auto Limit = (std::min)(MaximumAligned, (Assigned + Step) & ~std::uint64_t{1});
+            auto Covered = (std::max)(CoverageMiB, Assigned);
+            auto Reinflate = (std::min)(Covered & ~std::uint64_t{1}, Limit);
+            auto Target = Align(Value);
+            if (Target > Assigned && Target >= MinimumProgress && Target <= Reinflate) return Target;
+
+            // New guest memory needs complete blocks. Count from the end of
+            // already backed memory, even when startup is not block aligned.
+            if (Target > Covered && !(Covered & 1) && HotAddQuantumMiB >= 2 &&
+                !(HotAddQuantumMiB & (HotAddQuantumMiB - 1)))
+            {
+                auto HotAddStep = (std::max)(Step, HotAddQuantumMiB);
+                auto HotAddLimit = Assigned + (std::min)(HotAddStep, MaximumAligned - Assigned);
+                auto WholeBlocks = HotAddLimit > Covered ? (HotAddLimit - Covered) / HotAddQuantumMiB : 0;
+                auto NeededBlocks = (Target - Covered - 1) / HotAddQuantumMiB + 1;
+                auto Complete = Covered + (std::min)(WholeBlocks, NeededBlocks) * HotAddQuantumMiB;
+                if (WholeBlocks && Complete >= MinimumProgress) return Complete;
+            }
+            if (GrowthLimited) *GrowthLimited = true;
+            if (Reinflate > Assigned && Reinflate >= MinimumProgress) return Reinflate;
+            return Assigned;
+        };
 
         if (Assigned < Settings.MinimumMiB)
         {
             History.LowDemandSamples = 0;
-            return Align(Settings.MinimumMiB);
+            return Grow(Settings.MinimumMiB);
         }
         if (Desired > Assigned && (Desired - Assigned >= 64 || GuestAvailable < 128 * MiB))
         {
             History.LowDemandSamples = 0;
-            return Align(Assigned + (std::min)(Desired - Assigned, Step));
+            return Grow(Assigned + (std::min)(Desired - Assigned, Step));
         }
         if (Desired < Assigned && (Assigned - Desired >= 128 || Assigned > Settings.MaximumMiB) &&
             GuestAvailable >= 256 * MiB && BufferedDemand <= Settings.MaximumMiB)

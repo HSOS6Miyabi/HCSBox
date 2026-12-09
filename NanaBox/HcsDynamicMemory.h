@@ -23,6 +23,7 @@ namespace NanaBox
 
         DynamicMemoryConfiguration Policy;
         std::uint64_t const StartupMiB;
+        GuestType const GuestKind;
         winrt::guid const RuntimeId;
         std::string const NamespaceId;
         std::string const KernelName;
@@ -31,6 +32,8 @@ namespace NanaBox
         std::unique_ptr<WcowParentPublication::NativeMutationGate> NativeMutation;
         Json BasicIdentity;
         std::uint64_t UnitsPerMiB = 0;
+        std::uint64_t CoverageMiB = 0;
+        bool HotAddCoverageVerified = false;
         DynamicMemoryDemandHistory DemandHistory;
         unsigned Failures = 0;
         std::uint64_t PendingTarget = 0;
@@ -72,7 +75,8 @@ namespace NanaBox
             System = std::move(Candidate);
             try
             {
-                auto Basic = Query(L"{\"PropertyTypes\":[\"Basic\"]}");
+                // Compute-system basic properties use the default query, not the service-only Basic selector.
+                auto Basic = Query(nullptr);
                 if (winrt::guid(Basic.at("RuntimeId").get<std::string>()) != RuntimeId)
                     throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), L"The HCS memory handle does not match the owned runtime.");
                 BasicIdentity = std::move(Basic);
@@ -88,21 +92,45 @@ namespace NanaBox
         {
             if (!System) Open();
             auto Properties = Query(L"{\"PropertyTypes\":[\"Memory\"]}");
-            auto const& Memory = Properties.at("Memory").at("VirtualMachineMemory");
+            auto const& MemorySnapshot = Properties.at("Memory");
+            auto const& Memory = MemorySnapshot.at("VirtualMachineMemory");
             if (Memory.value("DmOperationInProgress", false)) return {};
             auto const& Assignment = Memory.at("AssignedMemory");
             if (!Assignment.is_number_unsigned()) return {};
             auto Raw = Assignment.get<std::uint64_t>();
 
-            // The public schema does not label AssignedMemory's units. Require
-            // an exact calibration against this VM's known starting allocation.
+            // Prefer exact startup calibration and corroborate the observed page
+            // representation only when startup does not explain the assignment.
             if (!UnitsPerMiB)
                 UnitsPerMiB = CalibrateDynamicMemoryUnits(Raw, StartupMiB).value_or(0);
+            if (!UnitsPerMiB && SnapshotCorroboratesPages(MemorySnapshot, Raw))
+                UnitsPerMiB = DynamicMemoryPagesPerMiB;
             if (!UnitsPerMiB || !Raw || Raw % UnitsPerMiB) return {};
             auto Assigned = Raw / UnitsPerMiB;
             if (Assigned < DynamicMemoryConfiguration::MinimumSupportedMiB ||
                 Assigned > DynamicMemoryConfiguration::MaximumSupportedMiB) return {};
             return Assigned;
+        }
+
+        static bool SnapshotCorroboratesPages(Json const& Memory, std::uint64_t Raw)
+        {
+            auto Count = Memory.find("VirtualNodeCount");
+            auto Nodes = Memory.find("VirtualNodes");
+            if (Count == Memory.end() || !Count->is_number_unsigned() ||
+                Nodes == Memory.end() || !Nodes->is_array() || Nodes->empty() || Nodes->size() > 256)
+                return false;
+            std::vector<DynamicMemoryNodePages> NodePages;
+            NodePages.reserve(Nodes->size());
+            for (auto const& Node : *Nodes)
+            {
+                auto Index = Node.find("VirtualNodeIndex");
+                auto Pages = Node.find("MemoryUsageInPages");
+                if (Index == Node.end() || !Index->is_number_unsigned() ||
+                    Pages == Node.end() || !Pages->is_number_unsigned())
+                    return false;
+                NodePages.push_back({Index->get<std::uint64_t>(), Pages->get<std::uint64_t>()});
+            }
+            return CorroborateDynamicMemoryPageAssignment(Raw, Count->get<std::uint64_t>(), NodePages);
         }
 
         void Reconcile()
@@ -125,7 +153,9 @@ namespace NanaBox
                 if (FAILED(Result))
                 {
                     PendingTarget = 0;
+                    HotAddCoverageVerified = false;
                     State.erase("AssignedMiB");
+                    ClearGuestSample();
                     winrt::check_hresult(Result);
                 }
             }
@@ -151,6 +181,13 @@ namespace NanaBox
             State["State"] = "ResizePending";
         }
 
+        void ClearGuestSample()
+        {
+            State.erase("GuestTotalBytes");
+            State.erase("GuestAvailableBytes");
+            DemandHistory.LowDemandSamples = 0;
+        }
+
         void Adjust()
         {
             std::uint64_t SampleRevision;
@@ -171,12 +208,14 @@ namespace NanaBox
                         if (Clock::now() >= PendingDeadline)
                         {
                             Halted = true;
+                            HotAddCoverageVerified = false;
                             State["State"] = "ResizeUnconfirmed";
                             State["LastError"] = "HCS did not report the requested assignment.";
                             if (Assigned)
                             {
                                 // Native completion and a settled assignment are known.
                                 // Stop adjusting this epoch, but leave other lifecycle actions available.
+                                ClearGuestSample();
                                 State["AssignedMiB"] = *Assigned;
                                 PendingTarget = 0;
                             }
@@ -185,7 +224,10 @@ namespace NanaBox
                     }
                     PendingTarget = 0;
                     Halted = false;
+                    ClearGuestSample();
                     State["AssignedMiB"] = *Assigned;
+                    // Only an exact readback of our own request extends the backed range.
+                    CoverageMiB = (std::max)(CoverageMiB, *Assigned);
                     State.erase("LastError");
                     State["State"] = "Active";
                     Failures = 0;
@@ -195,10 +237,23 @@ namespace NanaBox
                 if (Revision != SampleRevision || Suspended || Halted) return;
                 if (!Assigned)
                 {
-                    DemandHistory.LowDemandSamples = 0;
+                    ClearGuestSample();
                     State["State"] = "WaitingForHcsAssignment";
                     return;
                 }
+                auto PreviousAssignment = State.value("AssignedMiB", std::uint64_t{0});
+                if (!CoverageMiB)
+                {
+                    CoverageMiB = *Assigned;
+                    HotAddCoverageVerified = *Assigned == StartupMiB;
+                }
+                else if (PreviousAssignment && PreviousAssignment != *Assigned)
+                {
+                    // An outside change does not prove a complete hot-add block.
+                    HotAddCoverageVerified = false;
+                }
+                if (PreviousAssignment != *Assigned)
+                    ClearGuestSample();
                 State["AssignedMiB"] = *Assigned;
             }
             auto Guest = QueryGuestMemoryTelemetry(RuntimeId, Stopping);
@@ -207,15 +262,18 @@ namespace NanaBox
             if (!Guest || !Guest->TotalBytes || Guest->AvailableBytes > Guest->TotalBytes ||
                 (Guest->TotalBytes - 1) / MiB >= *Assigned)
             {
-                DemandHistory.LowDemandSamples = 0;
-                State.erase("GuestTotalBytes");
-                State.erase("GuestAvailableBytes");
+                ClearGuestSample();
                 State["State"] = "WaitingForGuestTelemetry";
                 return;
             }
             State["GuestTotalBytes"] = Guest->TotalBytes;
             State["GuestAvailableBytes"] = Guest->AvailableBytes;
-            auto Desired = SelectDynamicMemoryTarget(Policy, *Assigned, Guest->TotalBytes, Guest->AvailableBytes, Guest->BootId, DemandHistory);
+            auto HotAddQuantumMiB = Guest->HotAddGranularityBytes / MiB;
+            if (GuestKind == GuestType::Windows && !HotAddQuantumMiB) HotAddQuantumMiB = 128;
+            if (!HotAddCoverageVerified) HotAddQuantumMiB = 0;
+            bool GrowthLimited = false;
+            auto Desired = SelectDynamicMemoryTarget(Policy, *Assigned, Guest->TotalBytes, Guest->AvailableBytes,
+                Guest->BootId, DemandHistory, CoverageMiB, HotAddQuantumMiB, &GrowthLimited);
             if (Desired != *Assigned)
             {
                 Lock.unlock();
@@ -223,7 +281,23 @@ namespace NanaBox
             }
             else
             {
-                if (!Failures) State["State"] = "Active";
+                if (GrowthLimited)
+                {
+                    State["State"] = "GrowthLimited";
+                    if (!HotAddCoverageVerified)
+                        State["LastError"] = "The backed memory boundary is unverified. Shut down and start the VM to enable further hot-add.";
+                    else if (!HotAddQuantumMiB)
+                        State["LastError"] = "The guest has not reported a memory block size for hot-add.";
+                    else if (CoverageMiB & 1)
+                        State["LastError"] = "The backed memory boundary is not aligned to a 2 MiB HCS increment.";
+                    else
+                        State["LastError"] = "A complete guest memory block does not fit the growth limit.";
+                }
+                else if (!Failures)
+                {
+                    State["State"] = "Active";
+                    State.erase("LastError");
+                }
             }
         }
 
@@ -265,7 +339,7 @@ namespace NanaBox
 
     public:
         HcsDynamicMemory(VirtualMachineConfiguration const& Configuration, winrt::guid Id)
-            : Policy(Configuration.DynamicMemory), StartupMiB(Configuration.MemorySize), RuntimeId(Id),
+            : Policy(Configuration.DynamicMemory), StartupMiB(Configuration.MemorySize), GuestKind(Configuration.GuestType), RuntimeId(Id),
               NamespaceId(Configuration.HcsIdentity.NamespaceId),
               KernelName(Configuration.HcsIdentity.KernelName(Configuration.Name)),
               SpaceBudgetMiB((std::max)(Configuration.MemorySize, Configuration.DynamicMemory.MaximumMiB)),

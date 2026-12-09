@@ -773,7 +773,8 @@ namespace
                         GuestFail("Invalid guest memory sample nonce");
                     auto sample = NanaBox::GuestMemoryTelemetry::Query();
                     result = {{"TotalBytes", sample.TotalBytes}, {"AvailableBytes", sample.AvailableBytes},
-                        {"BootId", sample.BootId}, {"SampleNonce", nonce}};
+                        {"BootId", sample.BootId}, {"SampleNonce", nonce},
+                        {"HotAddGranularityBytes", sample.HotAddGranularityBytes}};
                 }
                 else if(resource=="GuestGpuDeployment")
                 {

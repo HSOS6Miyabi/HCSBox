@@ -96,7 +96,7 @@
         },
         "DynamicMemory": {
           "type": "object",
-          "description": "Guest demand-based memory adjustments for a native HCS VM. MinimumMiB must not exceed MaximumMiB. An enabled range must contain a multiple of 2 MiB for automatic adjustment targets. Host and guest support is required for adjustments.",
+          "description": "Guest demand-based memory adjustments for a native HCS VM. MinimumMiB must not exceed MaximumMiB. An enabled range must contain a multiple of 2 MiB for adjustments within existing memory backing. Growth beyond that backing requires whole guest hot-add blocks within MaximumMiB and Guest Tool support.",
           "additionalProperties": false,
           "properties": {
             "Enabled": {"type": "boolean", "default": false},

@@ -37,6 +37,18 @@ namespace
             if (Line.compare(0, 12, "MemAvailable:") == 0) return true;
         return false;
     }
+
+    bool SysfsBlockSizeAvailable()
+    {
+        std::ifstream Input("/sys/devices/system/memory/block_size_bytes");
+        return static_cast<bool>(Input);
+    }
+
+    bool IsValidHotAddGranularity(std::uint64_t Bytes)
+    {
+        return Bytes == 0 || (Bytes >= (2ull << 20) && Bytes <= (16ull << 40) &&
+            (Bytes & (Bytes - 1)) == 0);
+    }
 #else
     bool IsCanonicalBootId(std::string const& Value)
     {
@@ -61,6 +73,7 @@ int main()
     Check(Sample.TotalBytes > 0, "Windows reports nonzero physical memory");
     Check(Sample.AvailableBytes <= Sample.TotalBytes, "Windows available memory does not exceed total memory");
     Check(IsCanonicalBootId(Sample.BootId), "Windows reports a canonical boot identifier");
+    Check(Sample.HotAddGranularityBytes == 0, "Windows telemetry reports no Linux hot-add granularity");
 #else
     using NanaBox::GuestMemoryTelemetry::ReadMeminfoBytes;
     Check(ReadMeminfoBytes("  123  kB") == 123ull * 1024, "Linux kB values parse to bytes");
@@ -79,6 +92,18 @@ int main()
         Check(Sample.TotalBytes > 0, "Linux reports nonzero physical memory");
         Check(Sample.AvailableBytes <= Sample.TotalBytes, "Linux available memory does not exceed total memory");
         Check(Sample.BootId.size() == 36, "Linux reports a 36-character boot identifier");
+        Check(IsValidHotAddGranularity(Sample.HotAddGranularityBytes),
+            "Linux reports zero or a valid power-of-two hot-add granularity");
+    }
+
+    if (!SysfsBlockSizeAvailable())
+        std::cout << "UNSUPPORTED: live hot-add granularity read requires /sys/devices/system/memory/block_size_bytes.\n";
+    else
+    {
+        auto Granularity = NanaBox::GuestMemoryTelemetry::ReadHotAddGranularity();
+        Check(Granularity >= (2ull << 20) && Granularity <= (16ull << 40) &&
+            (Granularity & (Granularity - 1)) == 0,
+            "Linux parses the current hexadecimal sysfs hot-add granularity");
     }
 #endif
     std::cout << Cases << " guest memory telemetry checks; " << Failures << " failed\n";

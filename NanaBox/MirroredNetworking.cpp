@@ -2100,13 +2100,24 @@ std::optional<NanaBox::GuestMemoryTelemetrySample> NanaBox::QueryGuestMemoryTele
         Nonce.erase(std::remove(Nonce.begin(), Nonce.end(), '-'), Nonce.end());
         auto Reply = GuestRequest(RuntimeId, {{"Version", 1}, {"ResourceType", "GuestMemory"},
             {"RequestType", "QueryMemory"}, {"Settings", {{"SampleNonce", Nonce}}}}, Stop, 2, GuestToolServiceId);
-        if (Stop.load() || !Reply.is_object() || Reply.size() != 4 || Reply.at("SampleNonce") != Nonce)
+        if (Stop.load() || !Reply.is_object() || Reply.at("SampleNonce") != Nonce)
             return std::nullopt;
+        auto Granularity = Reply.find("HotAddGranularityBytes");
+        auto HasGranularity = Granularity != Reply.end();
+        if (Reply.size() != (HasGranularity ? 5u : 4u)) return std::nullopt;
         auto const& Total = Reply.at("TotalBytes");
         auto const& Available = Reply.at("AvailableBytes");
         if (!Total.is_number_unsigned() || !Available.is_number_unsigned()) return std::nullopt;
         GuestMemoryTelemetrySample Sample{Total.get<std::uint64_t>(), Available.get<std::uint64_t>(),
             Reply.at("BootId").get<std::string>()};
+        if (HasGranularity)
+        {
+            if (!Granularity->is_number_unsigned()) return std::nullopt;
+            auto Bytes = Granularity->get<std::uint64_t>();
+            if (Bytes && (Bytes < (2ull << 20) || Bytes > (16ull << 40) || (Bytes & (Bytes - 1)) != 0))
+                return std::nullopt;
+            Sample.HotAddGranularityBytes = Bytes;
+        }
         if (!Sample.TotalBytes || Sample.AvailableBytes > Sample.TotalBytes ||
             CanonicalNativeCheckpointId(Sample.BootId) != Sample.BootId)
             return std::nullopt;

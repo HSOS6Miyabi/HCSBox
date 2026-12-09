@@ -2442,6 +2442,7 @@ namespace winrt::NanaBox::implementation
             {"Starting", L"DynamicMemoryStateStarting"},
             {"WaitingForHcsAssignment", L"DynamicMemoryStateWaitingForHcs"},
             {"WaitingForGuestTelemetry", L"DynamicMemoryStateWaitingForGuest"},
+            {"GrowthLimited", L"DynamicMemoryStateGrowthLimited"},
             {"ResizePending", L"DynamicMemoryStateResizePending"},
             {"ResizeUnconfirmed", L"DynamicMemoryStateResizeUnconfirmed"},
             {"Active", L"DynamicMemoryStateActive"},
@@ -2531,6 +2532,14 @@ namespace winrt::NanaBox::implementation
             bool CanEditMemorySize = !this->m_MainWindow || !DynamicMemory.Enabled;
             this->MemorySizeTextBox().IsEnabled(CanEditMemorySize);
             this->MemorySizeSlider().IsEnabled(CanEditMemorySize);
+            bool CanConfigureDynamicMemory = !this->m_Configuration.WcowUtilityVm.Configured;
+            this->DynamicMemoryDescription().Text(::GetSettingsString(CanConfigureDynamicMemory
+                ? L"DynamicMemoryDescription.Text" : L"DynamicMemoryWcowUnavailable"));
+            this->DynamicMemoryEnabledCheckBox().IsEnabled(CanConfigureDynamicMemory);
+            this->DynamicMemoryMinimumTextBox().IsEnabled(CanConfigureDynamicMemory);
+            this->DynamicMemoryMaximumTextBox().IsEnabled(CanConfigureDynamicMemory);
+            this->DynamicMemoryBufferTextBox().IsEnabled(CanConfigureDynamicMemory);
+            this->DynamicMemoryIntervalTextBox().IsEnabled(CanConfigureDynamicMemory);
             this->DynamicMemoryEnabledCheckBox().IsChecked(DynamicMemory.Enabled);
             this->DynamicMemoryMinimumTextBox().Text(winrt::to_hstring(DynamicMemory.MinimumMiB));
             this->DynamicMemoryMaximumTextBox().Text(winrt::to_hstring(DynamicMemory.MaximumMiB));
@@ -2935,34 +2944,40 @@ namespace winrt::NanaBox::implementation
                 ::InvalidSetting(::GetSettingsString(
                     L"MemorySizeLabel.Text"));
             }
-            auto& DynamicMemory = Result.DynamicMemory;
-            DynamicMemory.Enabled = this->DynamicMemoryEnabledCheckBox().IsChecked().Value();
-            if (this->m_MainWindow && DynamicMemory.Enabled &&
-                Result.MemorySize != this->m_Configuration.MemorySize)
-                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryLiveStartupSizeError"));
-            DynamicMemory.MinimumMiB = ::ReadSettingInteger<std::uint64_t>(this->DynamicMemoryMinimumTextBox());
-            DynamicMemory.MaximumMiB = ::ReadSettingInteger<std::uint64_t>(this->DynamicMemoryMaximumTextBox());
-            DynamicMemory.BufferPercent = ::ReadSettingInteger<std::uint32_t>(this->DynamicMemoryBufferTextBox());
-            DynamicMemory.AdjustmentIntervalSeconds = ::ReadSettingInteger<std::uint32_t>(this->DynamicMemoryIntervalTextBox());
-            using ValidationError = NanaBox::DynamicMemoryConfiguration::ValidationError;
-            switch (DynamicMemory.Validate(Result.MemorySize))
+            if (!Result.WcowUtilityVm.Configured)
             {
-            case ValidationError::InvalidMinimum:
-                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryMinimumRangeError"));
-            case ValidationError::InvalidMaximum:
-                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryMaximumRangeError"));
-            case ValidationError::InvalidBuffer:
-                ::InvalidSetting(::GetSettingsString(L"DynamicMemoryBufferTextBox.Header"));
-                break;
-            case ValidationError::InvalidInterval:
-                ::InvalidSetting(::GetSettingsString(L"DynamicMemoryIntervalTextBox.Header"));
-                break;
-            case ValidationError::InvalidAlignment:
-                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryAlignmentError"));
-            case ValidationError::InvalidStartupMemory:
-                throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryStartupRangeError"));
-            case ValidationError::None:
-                break;
+                auto& DynamicMemory = Result.DynamicMemory;
+                DynamicMemory.Enabled = this->DynamicMemoryEnabledCheckBox().IsChecked().Value();
+                if (DynamicMemory.Enabled && this->m_MainWindow && this->m_MainWindow->m_ConnectedRuntime &&
+                    this->m_MainWindow->MemoryControllerSnapshot().is_null())
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryConnectedRuntimeUnavailable"));
+                if (this->m_MainWindow && DynamicMemory.Enabled &&
+                    Result.MemorySize != this->m_Configuration.MemorySize)
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryLiveStartupSizeError"));
+                DynamicMemory.MinimumMiB = ::ReadSettingInteger<std::uint64_t>(this->DynamicMemoryMinimumTextBox());
+                DynamicMemory.MaximumMiB = ::ReadSettingInteger<std::uint64_t>(this->DynamicMemoryMaximumTextBox());
+                DynamicMemory.BufferPercent = ::ReadSettingInteger<std::uint32_t>(this->DynamicMemoryBufferTextBox());
+                DynamicMemory.AdjustmentIntervalSeconds = ::ReadSettingInteger<std::uint32_t>(this->DynamicMemoryIntervalTextBox());
+                using ValidationError = NanaBox::DynamicMemoryConfiguration::ValidationError;
+                switch (DynamicMemory.Validate(Result.MemorySize))
+                {
+                case ValidationError::InvalidMinimum:
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryMinimumRangeError"));
+                case ValidationError::InvalidMaximum:
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryMaximumRangeError"));
+                case ValidationError::InvalidBuffer:
+                    ::InvalidSetting(::GetSettingsString(L"DynamicMemoryBufferTextBox.Header"));
+                    break;
+                case ValidationError::InvalidInterval:
+                    ::InvalidSetting(::GetSettingsString(L"DynamicMemoryIntervalTextBox.Header"));
+                    break;
+                case ValidationError::InvalidAlignment:
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryAlignmentError"));
+                case ValidationError::InvalidStartupMemory:
+                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"DynamicMemoryStartupRangeError"));
+                case ValidationError::None:
+                    break;
+                }
             }
         }
 

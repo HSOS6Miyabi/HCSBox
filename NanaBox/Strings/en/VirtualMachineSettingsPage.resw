@@ -432,6 +432,7 @@
   <data name="DynamicMemoryControllerState" xml:space="preserve"><value>Controller state</value></data>
   <data name="DynamicMemoryStateStarting" xml:space="preserve"><value>Starting</value></data>
   <data name="DynamicMemoryStateWaitingForHcs" xml:space="preserve"><value>Waiting for HCS memory assignment</value></data>
+  <data name="DynamicMemoryStateGrowthLimited" xml:space="preserve"><value>Growth limited</value></data>
   <data name="DynamicMemoryStateWaitingForGuest" xml:space="preserve"><value>Waiting for guest memory telemetry</value></data>
   <data name="DynamicMemoryStateResizePending" xml:space="preserve"><value>Resize pending</value></data>
   <data name="DynamicMemoryStateResizeUnconfirmed" xml:space="preserve"><value>Resize could not be confirmed</value></data>
@@ -447,7 +448,7 @@
   <data name="DynamicMemoryGuestAvailable" xml:space="preserve"><value>Guest available memory</value></data>
   <data name="DynamicMemoryLastError" xml:space="preserve"><value>Last error</value></data>
   <data name="DynamicMemoryHeading.Text" xml:space="preserve"><value>Dynamic memory</value></data>
-  <data name="DynamicMemoryDescription.Text" xml:space="preserve"><value>Adjusts VM memory using guest demand when supported by the host and guest. Automatic adjustment targets use 2 MiB increments. The memory value above is the startup size. Pagefile-backed memory is configured separately. See runtime status for information about memory adjustments.</value></data>
+  <data name="DynamicMemoryDescription.Text" xml:space="preserve"><value>Adjusts VM memory using guest demand when supported by the host and guest. Reclaiming or restoring memory within existing backing uses 2 MiB increments. Growing beyond it requires whole guest hot-add blocks and an up-to-date Guest Tool. The memory value above is the startup size. Pagefile-backed memory is configured separately. See runtime status for information about memory adjustments.</value></data>
   <data name="DynamicMemoryEnabledCheckBox.Content" xml:space="preserve"><value>Enable dynamic memory</value></data>
   <data name="DynamicMemoryEnabledCheckBox.AutomationProperties.Name" xml:space="preserve"><value>Enable dynamic memory</value></data>
   <data name="DynamicMemoryMinimumTextBox.Header" xml:space="preserve"><value>Minimum memory (MiB)</value></data>
@@ -461,6 +462,8 @@
   <data name="DynamicMemoryMinimumRangeError" xml:space="preserve"><value>Minimum memory must be between 32 and 16777216 MiB.</value></data>
   <data name="DynamicMemoryMaximumRangeError" xml:space="preserve"><value>Maximum memory must be at least the minimum memory and at most 16777216 MiB.</value></data>
   <data name="DynamicMemoryLiveStartupSizeError" xml:space="preserve"><value>Apply the memory size change before enabling dynamic memory on a running VM.</value></data>
+  <data name="DynamicMemoryWcowUnavailable" xml:space="preserve"><value>Dynamic memory is unavailable for generated WCOW utility VMs.</value></data>
+  <data name="DynamicMemoryConnectedRuntimeUnavailable" xml:space="preserve"><value>Refresh the connection or upgrade the running runtime before enabling dynamic memory.</value></data>
   <data name="DynamicMemoryAlignmentError" xml:space="preserve"><value>The dynamic memory range must include at least one multiple of 2 MiB.</value></data>
   <data name="DynamicMemoryStartupRangeError" xml:space="preserve"><value>Startup memory must be within the dynamic memory range.</value></data>
   <data name="MemorySizeLabel.Text" xml:space="preserve"><value>Memory (MiB)</value></data>

@@ -4,7 +4,9 @@
 
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -61,14 +63,66 @@ namespace
             "rejects a zero assignment");
     }
 
+    void TestPageAssignmentCorroboration()
+    {
+        using Node = NanaBox::DynamicMemoryNodePages;
+        auto Raw32MiB = std::uint64_t{32} * NanaBox::DynamicMemoryPagesPerMiB;
+        Check(NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 1, {{0, Raw32MiB}}),
+            "corroborates a single complete ordinal node whose pages sum to the raw assignment");
+
+        std::vector<Node> MaximumNodes;
+        for (std::uint64_t Index = 0; Index < 256; ++Index)
+            MaximumNodes.push_back({Index, 32});
+        Check(NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 256, MaximumNodes),
+            "accepts the maximum 256-node topology with complete ordinal indexes and an exact sum");
+
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 0, {}),
+            "rejects an empty node topology");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 257, {}),
+            "rejects a node count above 256");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 2, {{0, Raw32MiB}}),
+            "requires the returned node count to match the declared count");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 3,
+            {{0, 3000}, {0, 3000}, {2, 2192}}),
+            "rejects duplicate ordinal node indexes");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 3,
+            {{0, 3000}, {1, 3000}, {3, 2192}}),
+            "rejects an ordinal index outside the declared node count");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 3,
+            {{0, 3000}, {1, 3000}, {1, 2192}}),
+            "rejects a topology with a missing ordinal index");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 2,
+            {{0, 4096}, {1, 4095}}),
+            "rejects node-page totals below the raw assignment");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 2,
+            {{0, 4096}, {1, 4097}}),
+            "rejects node-page totals above the raw assignment");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB, 1,
+            {{0, (std::numeric_limits<std::uint64_t>::max)()}}),
+            "rejects page counts that exceed the remaining unsigned assignment range");
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(Raw32MiB + 1, 1,
+            {{0, Raw32MiB + 1}}),
+            "requires the raw assignment to be divisible by 256 pages per MiB");
+
+        auto BelowMinimum = std::uint64_t{31} * NanaBox::DynamicMemoryPagesPerMiB;
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(BelowMinimum, 1, {{0, BelowMinimum}}),
+            "rejects normalized assignments below 32 MiB");
+        auto Maximum = std::uint64_t{16777216} * NanaBox::DynamicMemoryPagesPerMiB;
+        Check(NanaBox::CorroborateDynamicMemoryPageAssignment(Maximum, 1, {{0, Maximum}}),
+            "accepts the inclusive 16777216 MiB normalized assignment limit");
+        auto AboveMaximum = std::uint64_t{16777217} * NanaBox::DynamicMemoryPagesPerMiB;
+        Check(!NanaBox::CorroborateDynamicMemoryPageAssignment(AboveMaximum, 1, {{0, AboveMaximum}}),
+            "rejects normalized assignments above 16777216 MiB");
+    }
+
     void TestUpwardSizingAndBounds()
     {
         Policy Settings;
         NanaBox::DynamicMemoryDemandHistory History;
 
         auto Target = NanaBox::SelectDynamicMemoryTarget(Settings, 1024, 1000 * TestMiB, 100 * TestMiB, "boot-a", History);
-        Check(Target == 1104 && History.LowDemandSamples == 0,
-            "high guest demand increases assignment by the computed buffer and reservation");
+        Check(Target == 1152 && History.LowDemandSamples == 0,
+            "high guest demand grows by one complete 128 MiB hot-add block");
 
         Settings.MaximumMiB = 1024;
         Target = NanaBox::SelectDynamicMemoryTarget(Settings, 1024, 1000 * TestMiB, 100 * TestMiB, "boot-a", History);
@@ -90,7 +144,7 @@ namespace
         Policy Settings{512, 635, 5};
         NanaBox::DynamicMemoryDemandHistory History;
         auto Target = NanaBox::SelectDynamicMemoryTarget(Settings, 632,
-            632 * TestMiB, 30 * TestMiB, "boot-a", History);
+            632 * TestMiB, 30 * TestMiB, "boot-a", History, 640, 128);
         Check(Target == 634,
             "a 633 MiB demand rounds up to the native 634 MiB two-MiB boundary");
 
@@ -102,7 +156,7 @@ namespace
 
         Settings = {512, 16384, 200};
         Target = NanaBox::SelectDynamicMemoryTarget(Settings, 633,
-            633 * TestMiB, 0, "boot-a", History);
+            633 * TestMiB, 0, "boot-a", History, 640, 2);
         Check(Target == 760 && Target % 2 == 0 && Target - 633 <= 128,
             "odd startup assignment grows by one capped step and lands on an even target");
 
@@ -116,6 +170,59 @@ namespace
             8193 * TestMiB, 8192 * TestMiB, "boot-a", History);
         Check(Target == 7682 && Target % 2 == 0 && 8193 - Target <= 512,
             "odd assignment shrinks within the 512 MiB cap and lands on an even target");
+    }
+
+    void TestHotAddCoverageAndQuanta()
+    {
+        Policy Settings{512, 2048, 20};
+        NanaBox::DynamicMemoryDemandHistory History;
+        bool GrowthLimited = true;
+        auto Target = NanaBox::SelectDynamicMemoryTarget(Settings, 512,
+            512 * TestMiB, 82 * TestMiB, "boot-a", History, 512, 128, &GrowthLimited);
+        Check(Target == 640 && !GrowthLimited,
+            "512 MiB assignment grows by one complete 128 MiB hot-add block for 516 MiB demand");
+
+        Settings.MaximumMiB = 600;
+        GrowthLimited = false;
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 512,
+            512 * TestMiB, 82 * TestMiB, "boot-a", History, 512, 128, &GrowthLimited);
+        Check(Target == 512 && GrowthLimited,
+            "growth waits when configured maximum cannot fit a full 128 MiB block");
+
+        Settings.MaximumMiB = 2048;
+        GrowthLimited = false;
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 512,
+            512 * TestMiB, 82 * TestMiB, "boot-a", History, 512, 0, &GrowthLimited);
+        Check(Target == 512 && GrowthLimited,
+            "unknown hot-add quantum prevents growth beyond verified coverage");
+
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 512,
+            512 * TestMiB, 82 * TestMiB, "boot-a", History, 640, 0, &GrowthLimited);
+        Check(Target == 516 && !GrowthLimited,
+            "unknown quantum still permits 2 MiB-aligned reinflation within verified 640 MiB coverage");
+
+        Settings = {512, 2048, 5};
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 520,
+            520 * TestMiB, 24 * TestMiB, "boot-a", History, 520, 128, &GrowthLimited);
+        Check(Target == 648 && !GrowthLimited,
+            "520 MiB covered assignment grows by a full 128 MiB block to 648 rather than a partial target");
+
+        Settings = {512, 2048, 20};
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 512,
+            512 * TestMiB, 82 * TestMiB, "boot-a", History, 512, 1024, &GrowthLimited);
+        Check(Target == 1536 && !GrowthLimited,
+            "a 1024 MiB quantum permits one complete block when the maximum fits it");
+
+        Settings = {512, 2048, 20};
+        History = {"boot-a", 0};
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 640,
+            640 * TestMiB, 600 * TestMiB, "boot-a", History, 640, 1024, &GrowthLimited);
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 640,
+            640 * TestMiB, 600 * TestMiB, "boot-a", History, 640, 1024, &GrowthLimited);
+        Target = NanaBox::SelectDynamicMemoryTarget(Settings, 640,
+            640 * TestMiB, 600 * TestMiB, "boot-a", History, 640, 1024, &GrowthLimited);
+        Check(Target == 512 && !GrowthLimited,
+            "low-demand shrink remains 2 MiB aligned and independent of hot-add block size");
     }
 
     void TestDownwardHysteresisAndEpochReset()
@@ -173,12 +280,12 @@ namespace
 int main()
 {
     TestAssignmentUnitCalibration();
+    TestPageAssignmentCorroboration();
     TestUpwardSizingAndBounds();
     TestTwoMiBQuantizationAndOddAssignments();
+    TestHotAddCoverageAndQuanta();
     TestDownwardHysteresisAndEpochReset();
     TestInvalidOrStaleSamplesDoNotChangeAssignment();
     std::cout << Cases << " dynamic-memory policy checks; " << Failures << " failed\n";
     return Failures ? 1 : 0;
 }
-
-

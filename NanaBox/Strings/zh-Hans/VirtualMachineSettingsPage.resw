@@ -432,6 +432,7 @@
   <data name="DynamicMemoryControllerState" xml:space="preserve"><value>控制器状态</value></data>
   <data name="DynamicMemoryStateStarting" xml:space="preserve"><value>正在启动</value></data>
   <data name="DynamicMemoryStateWaitingForHcs" xml:space="preserve"><value>正在等待 HCS 报告内存分配</value></data>
+  <data name="DynamicMemoryStateGrowthLimited" xml:space="preserve"><value>内存增长受限</value></data>
   <data name="DynamicMemoryStateWaitingForGuest" xml:space="preserve"><value>正在等待客户机内存遥测</value></data>
   <data name="DynamicMemoryStateResizePending" xml:space="preserve"><value>正在调整内存</value></data>
   <data name="DynamicMemoryStateResizeUnconfirmed" xml:space="preserve"><value>未能确认内存调整结果</value></data>
@@ -447,7 +448,7 @@
   <data name="DynamicMemoryGuestAvailable" xml:space="preserve"><value>客户机可用内存</value></data>
   <data name="DynamicMemoryLastError" xml:space="preserve"><value>上次错误</value></data>
   <data name="DynamicMemoryHeading.Text" xml:space="preserve"><value>动态内存</value></data>
-  <data name="DynamicMemoryDescription.Text" xml:space="preserve"><value>在主机和客户机支持时，根据客户机的内存需求调整虚拟机内存。 自动调整的目标值以 2 MiB 为单位。上方的内存值为启动内存。页面文件支持的内存需单独配置。请在运行时状态中查看内存调整情况。</value></data>
+  <data name="DynamicMemoryDescription.Text" xml:space="preserve"><value>在主机和客户机支持时，根据客户机的内存需求调整虚拟机内存。 在现有内存后备范围内，按 2 MiB 的步长回收或恢复内存。超出此范围的增长需要按客户机的完整热添加内存块进行，并需要更新的 Guest Tool。上方的内存值为启动内存。页面文件支持的内存需单独配置。请在运行时状态中查看内存调整情况。</value></data>
   <data name="DynamicMemoryEnabledCheckBox.Content" xml:space="preserve"><value>启用动态内存</value></data>
   <data name="DynamicMemoryEnabledCheckBox.AutomationProperties.Name" xml:space="preserve"><value>启用动态内存</value></data>
   <data name="DynamicMemoryMinimumTextBox.Header" xml:space="preserve"><value>最小内存 (MiB)</value></data>
@@ -461,6 +462,8 @@
   <data name="DynamicMemoryMinimumRangeError" xml:space="preserve"><value>最小内存必须介于 32 和 16777216 MiB 之间。</value></data>
   <data name="DynamicMemoryMaximumRangeError" xml:space="preserve"><value>最大内存必须不小于最小内存，且不得超过 16777216 MiB。</value></data>
   <data name="DynamicMemoryLiveStartupSizeError" xml:space="preserve"><value>请先应用内存大小更改，然后再为正在运行的虚拟机启用动态内存。</value></data>
+  <data name="DynamicMemoryWcowUnavailable" xml:space="preserve"><value>生成的 WCOW 实用工具虚拟机不支持动态内存。</value></data>
+  <data name="DynamicMemoryConnectedRuntimeUnavailable" xml:space="preserve"><value>请刷新连接或升级正在运行的运行时，然后再启用动态内存。</value></data>
   <data name="DynamicMemoryAlignmentError" xml:space="preserve"><value>动态内存范围必须包含至少一个以 2 MiB 为单位的整数倍值。</value></data>
   <data name="DynamicMemoryStartupRangeError" xml:space="preserve"><value>启动内存必须在动态内存范围内。</value></data>
   <data name="MemorySizeLabel.Text" xml:space="preserve"><value>内存 (MiB)</value></data>

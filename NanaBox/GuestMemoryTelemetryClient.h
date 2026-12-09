@@ -14,6 +14,7 @@ namespace NanaBox
         std::uint64_t TotalBytes{};
         std::uint64_t AvailableBytes{};
         std::string BootId;
+        std::uint64_t HotAddGranularityBytes{};
     };
 
     std::optional<GuestMemoryTelemetrySample> QueryGuestMemoryTelemetry(winrt::guid const& RuntimeId,

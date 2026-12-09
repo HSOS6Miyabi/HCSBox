@@ -23,6 +23,7 @@ namespace NanaBox::GuestMemoryTelemetry
         std::uint64_t TotalBytes{};
         std::uint64_t AvailableBytes{};
         std::string BootId;
+        std::uint64_t HotAddGranularityBytes{};
     };
 
 #ifdef _WIN32
@@ -109,6 +110,20 @@ namespace NanaBox::GuestMemoryTelemetry
         return kibibytes * 1024;
     }
 
+    inline std::uint64_t ReadHotAddGranularity()
+    {
+        std::ifstream input("/sys/devices/system/memory/block_size_bytes");
+        std::string value;
+        if (!std::getline(input, value) || value.empty()) return 0;
+        std::uint64_t bytes = 0;
+        auto end = value.data() + value.size();
+        auto parsed = std::from_chars(value.data(), end, bytes, 16);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || bytes < (2ull << 20) ||
+            bytes > (16ull << 40) || (bytes & (bytes - 1)) != 0)
+            return 0;
+        return bytes;
+    }
+
     inline Sample Query()
     {
         auto bootId = ReadBootId();
@@ -133,7 +148,7 @@ namespace NanaBox::GuestMemoryTelemetry
         }
         if (input.bad() || !total || !available || !*total || *available > *total)
             throw std::runtime_error("Current guest physical memory statistics are unavailable");
-        return {*total, *available, bootId};
+        return {*total, *available, bootId, ReadHotAddGranularity()};
     }
 #endif
 }

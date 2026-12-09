@@ -1,13 +1,23 @@
-## Native HCS dynamic memory (in development, 2026-12-09)
+## Native HCS dynamic memory (isolated Linux acceptance passed, 2026-12-09)
 
-This is the current sole development priority. GPU-PV does not cause an unconditional application-level rejection. Native HCS runtime resizing, guest physical-memory telemetry, bounded automatic demand adjustment, live policy settings, and runtime status are being integrated. `AllowMemoryOvercommit` remains a separate pagefile-backing option; it is not Dynamic Memory. Host and guest support must be established by native operation results and readback, including a separate GPU-PV test. The formal VM and its installed Guest Tool remain unchanged. No native GPU-PV dynamic-memory acceptance claim is made yet.
+This is the sole development priority; other feature work is deferred. Native247 and current Guest Tool source implement demand-driven adjustment, live policy changes, bounded native-operation/readback handling, state display, and epoch/lifecycle fencing. GPU-PV is not rejected categorically. `AllowMemoryOvercommit` remains separate from automatic memory sizing.
+
+Policy tests pass 50 checks, configuration tests pass 27 checks, and Windows telemetry passes 4 checks. Linux parsing tests pass; this machine's WSL1 environment does not expose live `MemAvailable` or a memory-hotplug block-size file, so those live WSL1 observations are explicitly unsupported. Portable amd64 and arm64 guest packages for source commit `209fbfbb` are checksum-verified and statically linked.
+
+Native pressure tests exposed allocator consistency failures in the earlier dynamic path: both GPU and non-GPU experimental runs failed allocator consistency during release, while the same workload passed at static 640 MiB. Native247 queries guest memory-block granularity and adds whole blocks beyond the verified backing range; reinflation/reclamation within that range remains 2 MiB-aligned. The corrected isolated Linux VM with GPU Mirror completed the same allocation/free workload without allocator failure: assigned memory moved from 512 to 384 MiB, grew to 640 MiB under pressure, then returned through 512 to 384 MiB after release. Pause suspended adjustments at 384 MiB; resume restored Active. Revision-fenced disable/enable reloads preserved the same runtime and generation, and disabled assignment stayed fixed in native readback. The disposable instance was terminated after these checks. This verifies GPU-PV coexistence with a CPU memory workload, not GPU compute workload behavior or a full Windows guest acceptance. Earlier experimental Native246 packages are not accepted releases. No formal VM or installed Guest Tool has been updated.
 
 # Implementation and acceptance status
 
 Updated 2026-12-09. This is a handoff ledger, not a declaration that every
 HCS/HCN capability or production workload has passed acceptance.
 
-## Current retained build baseline (2026-12-08)
+## Current retained build baseline (2026-12-09)
+
+Native247 is the current combined candidate: 24 payload hashes and all 25 ZIP entries verified. Its host EXE SHA256 is `64DDC53E68BDDAF6C1868213F77029BC8F015C8738158110B77B151AA3546FD9`; combined ZIP SHA256 is `5D7D01F54A367E5751CDAEFD94C705A38571774F9746DA2B3C7173029C5981B6`. The freshly compiled Windows GuestTool is packaged separately; portable Linux amd64/arm64 packages use source commit `209fbfbb1d6611baa6e427a6afdbd5812ebb0121`. The isolated dynamic-memory acceptance above does not supersede outstanding GUI or unrelated feature acceptance. Historical build entries below are provenance, not current release recommendations.
+
+Superseded Native241 through Native246 build directories and combined candidates were sent to the Recycle Bin after verifying Native247 acceptance and release hashes. Text receipts and source evidence were retained. No deployed runtime or production guest was replaced. Other feature development remains deferred at the user's request.
+
+### Historical Native240 baseline
 
 Native240 is the latest retained combined candidate: 24 payloads, all staged
 payload hashes and all 25 ZIP entries verified. Its ZIP SHA256 is

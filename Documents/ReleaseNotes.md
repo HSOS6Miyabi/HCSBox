@@ -1,4 +1,17 @@
-﻿# NanaBox Release Notes
+# HCSBox Release Notes
+
+## HCSBox candidate Native254 — 2026-12-09
+
+- Rename visible application branding to HCSBox while preserving executable names, services, namespaces, configuration compatibility and package identity.
+- Add native demand-driven memory adjustment with guest telemetry and live policy changes. Scoped Linux/GPU-PV coexistence checks passed; this is not a claim that every GPU workload or host supports every memory operation.
+- Add Linux Guest Tool idle DropCache with a VM setting and installation consent, both disabled by default. Idle detection follows current WSL behavior; continuous idle does not repeatedly drop caches. Windows cache reclaim is unsupported.
+- Correct desktop guest-filesystem COM initialization by supplying owner and group in its existing restricted security descriptor. Compilation and a native COM reproduction passed; end-to-end desktop UNC acceptance is tracked separately.
+- Replace two remaining application MessageBox calls with the existing modern dialog helper.
+- Validate ten owned checkpoint-window close/read cycles. Fix checkpoint consolidation readback sharing by closing the completed flush handle before read-only metadata inspection; retained-journal recovery, graph topology and eight disk marker checks passed.
+
+See [Implementation and acceptance status](ImplementationStatus.md) for scope and unfinished advanced features. Running production checkpoints, GPU state capture, cross-volume placement and hardware-specific networking are not implied by the cold checkpoint checks.
+
+## Historical NanaBox releases
 
 **NanaBox 2.0 Update 1 (2.0.1701.0)**
 

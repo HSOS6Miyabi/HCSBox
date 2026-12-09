@@ -107,3 +107,23 @@ not yet passed those complete integration gates. Compiler/static and synthetic
 results must not be described as a successful production guest mount. Settings
 test backends have explicit provisioning/session hooks and cannot fall through
 to real installation or desktop activation.
+
+## Isolated native UNC verification
+
+The legacy loopback mount exercises the FUSE compatibility interface. To exercise
+the native WinFsp NET callbacks used by brokered UNC volumes, run
+`Tests/GuestFilesystemIntegration.py` with `--isolated-native-unc`, the current
+Windows guest-files server and the current WinFsp frontend. Build these with
+`BuildGuestFilesystemServer.ps1` and `BuildWindowsPlan9.ps1`; the WinFsp runtime
+must already be installed.
+
+This selector creates temporary exports and a random `hbtest-<eight hex digits>`
+server name plus a random share alias. It uses loopback TCP and the frontend's
+`--test-native-unc` option, which is accepted only with `--test-loopback`, a private
+alias and `*` as the mount target. It does not map a drive, install components,
+change provider registration or use the production `vm$` server name. The normal
+guest transport and its decoder capability requirements remain unchanged.
+
+Label results as native filesystem/server checks over loopback TCP. They do not
+establish installed COM activation, protected broker/inventory integration or
+Hyper-V socket acceptance.

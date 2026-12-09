@@ -13,6 +13,7 @@ on:
       - 'GuestTool/BuildWindowsGuestTool.ps1'
       - 'Tests/WindowsPlan9ManagerIntegration.py'
       - 'GuestTool/WinFspPlan9.cpp'
+      - 'GuestTool/WinFspPlan9Native.inl'
       - 'GuestTool/BuildWindowsPlan9.ps1'
       - 'Tests/InstallWinFspSdk.ps1'
       - 'Tests/WinFspPlan9Integration.py'
@@ -42,6 +43,7 @@ on:
       - 'GuestTool/BuildWindowsGuestTool.ps1'
       - 'Tests/WindowsPlan9ManagerIntegration.py'
       - 'GuestTool/WinFspPlan9.cpp'
+      - 'GuestTool/WinFspPlan9Native.inl'
       - 'GuestTool/BuildWindowsPlan9.ps1'
       - 'Tests/InstallWinFspSdk.ps1'
       - 'Tests/WinFspPlan9Integration.py'
@@ -101,6 +103,8 @@ jobs:
           python Tests/WinFspPlan9Integration.py GuestTool/nanabox-plan9-winfsp.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python Tests/GuestFilesystemIntegration.py GuestTool/nanabox-guest-files.exe GuestTool/nanabox-plan9-winfsp.exe --output-directory "$env:RUNNER_TEMP/NanaBox-GuestFilesystem-Integration"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python Tests/GuestFilesystemIntegration.py GuestTool/nanabox-guest-files.exe GuestTool/nanabox-plan9-winfsp.exe --isolated-native-unc --output-directory "$env:RUNNER_TEMP/HCSBox-NativeUNC-Integration"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python Tests/WindowsPlan9ManagerIntegration.py GuestTool/nanabox-gpu.exe GuestTool/nanabox-plan9-winfsp.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

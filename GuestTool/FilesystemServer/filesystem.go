@@ -283,7 +283,7 @@ func (n *node) Open(mode p9.OpenFlags) (p9.QID, uint32, error) {
 		}
 		// This is deliberately not Tremove: p9's Tremove handler calls the
 		// parent's pathname UnlinkAt and cannot express opened-object delete.
-		if err = deleteOpenedObject(n.pinned); err != nil {
+		if err = deleteOpenedObject(n.pinned, n); err != nil {
 			return p9.QID{}, 0, err
 		}
 		n.pinned.Close()
@@ -750,5 +750,5 @@ func (n *node) Remove() error {
 	}
 	// Direct backend callers also get object semantics. The upstream p9
 	// Tremove handler does not call this method; named UnlinkAt stays distinct.
-	return deleteOpenedObject(opened)
+	return deleteOpenedObject(opened, n)
 }

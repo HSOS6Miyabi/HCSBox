@@ -1,5 +1,12 @@
 # HCSBox Release Notes
 
+## Native UNC follow-up fixes — 2026-12-09
+
+- Fix truncation when Windows reasserts the existing allocation after reducing EOF.
+- Fix empty-directory deletion using a confined, identity-verified handle; refuse mismatched objects.
+- Add private loopback native UNC regression coverage without changing the installed production namespace. Targeted new-failure checks passed; installed desktop broker end-to-end acceptance remains outstanding.
+
+
 ## HCSBox candidate Native254 — 2026-12-09
 
 - Rename visible application branding to HCSBox while preserving executable names, services, namespaces, configuration compatibility and package identity.

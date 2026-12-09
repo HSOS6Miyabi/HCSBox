@@ -230,9 +230,13 @@ class NativePlan9Filesystem
         {
             owner.State.Mutable();auto& file=File(context);Describe(file,info);
             if(length>INT64_MAX)throw RemoteError(75);
+            if(owner.State.NativeDiagnostic())std::cerr<<"Native SetFileSize allocation="<<unsigned(allocation)
+                <<" requested="<<length<<" eof="<<info->FileSize<<" allocated="<<info->AllocationSize<<'\n';
             // Standard 9P has no reserve-without-extending-EOF operation.
             // Never report a successful reservation that was not performed.
-            if(allocation&&length>info->FileSize)throw RemoteError(95);
+            // Windows also reasserts the existing rounded allocation after EOF
+            // changes. That requires no new reservation and must remain a no-op.
+            if(allocation&&length>info->AllocationSize)throw RemoteError(95);
             if(!allocation||length<info->FileSize)Require(Ftruncate(nullptr,static_cast<fuse_off_t>(length),&file.Handle));
             Describe(file,info);return 0;
         });
@@ -288,9 +292,11 @@ class NativePlan9Filesystem
     }
     static void CleanupFile(FSP_FILE_SYSTEM* fs,PVOID context,PWSTR,ULONG flags)
     {
-        (void)Call(fs,[&](auto& owner)->NTSTATUS
+        bool directory=false,detached=false;
+        auto result=Call(fs,[&](auto& owner)->NTSTATUS
         {
             auto& file=File(context);
+            directory=file.Directory;detached=file.Detached;
             if(flags&FspCleanupDelete)
             {
                 owner.State.Mutable();
@@ -301,6 +307,9 @@ class NativePlan9Filesystem
             }
             else if(!owner.State.ReadOnly)Require(Flush(nullptr,&file.Handle));return 0;
         });
+        auto& owner=Owner(fs);
+        if(owner.State.NativeDiagnostic())std::cerr<<"Native Cleanup flags="<<flags<<" directory="<<directory
+            <<" detached="<<detached<<" status="<<static_cast<UINT32>(result)<<'\n';
     }
     static void CloseFile(FSP_FILE_SYSTEM* fs,PVOID context)
     {
@@ -391,7 +400,8 @@ private:
         Interface.ReadDirectory=DirectoryEntries;
     }
 public:
-    NativePlan9Filesystem(Context& state,std::string const& alias,std::string const& security):State(state),Exit(CreateEventW(nullptr,TRUE,FALSE,nullptr))
+    NativePlan9Filesystem(Context& state,std::string const& alias,std::string const& security,
+        std::wstring const& server=L"vm$"):State(state),Exit(CreateEventW(nullptr,TRUE,FALSE,nullptr))
     {
         if(!Exit.Value)throw ProtocolError("Cannot allocate filesystem completion event");
         PSECURITY_DESCRIPTOR descriptor=nullptr;
@@ -404,7 +414,7 @@ public:
         params.MaxComponentLength=255;params.CaseSensitiveSearch=1;params.CasePreservedNames=1;params.UnicodeOnDisk=1;
         params.PersistentAcls=1;params.ReadOnlyVolume=State.ReadOnly;params.UmFileContextIsUserContext2=1;params.FileInfoTimeout=0;
         params.PostCleanupWhenModifiedOnly=1;params.FlushAndPurgeOnCleanup=1;
-        auto prefix=L"\\vm$\\"+Wide(alias);
+        auto prefix=L"\\"+server+L"\\"+Wide(alias);
         if(prefix.size()>=sizeof(params.Prefix)/sizeof(wchar_t))throw ProtocolError("Filesystem UNC prefix exceeds the WinFsp limit");
         std::copy(prefix.begin(),prefix.end(),params.Prefix);constexpr wchar_t type[]=L"NanaBox9P";
         std::copy(std::begin(type),std::end(type),params.FileSystemName);

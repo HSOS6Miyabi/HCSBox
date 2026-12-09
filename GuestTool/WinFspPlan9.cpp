@@ -254,7 +254,8 @@ namespace
         Handle Ready,TransportLost;
         Connection Wire;
         Client P9;
-        bool ReadOnly,HcsServer;
+        bool ReadOnly,HcsServer,ProtocolTrace;
+        std::atomic<unsigned> NativeTraceRecords{0};
         std::uint32_t Gid=0;
         Handle Stop,Busy,Done;
         std::shared_mutex Lifecycle;
@@ -264,18 +265,19 @@ namespace
         std::atomic<bool> StartFailed{false};
         Context(unsigned port,bool loopback,bool readOnly,std::wstring const& event,std::wstring const& busy,GUID const* runtime=nullptr,bool trace=false,std::wstring const& brokerEndpoint={},std::wstring const& alias={},std::wstring const& readyEvent={}):
             Ready(readyEvent.empty()?nullptr:OpenEventW(EVENT_MODIFY_STATE,FALSE,readyEvent.c_str())),
-            TransportLost(brokerEndpoint.empty()?nullptr:CreateEventW(nullptr,TRUE,FALSE,nullptr)),
+            TransportLost(CreateEventW(nullptr,TRUE,FALSE,nullptr)),
             Wire(port,loopback,runtime,trace,brokerEndpoint,readOnly,alias,TransportLost.Value),
             P9([this](Bytes const& bytes,std::uint32_t max){return Wire.Exchange(bytes,max);},!loopback&&!runtime),
-            ReadOnly(readOnly),HcsServer(!loopback&&!runtime),Stop(event.empty()?nullptr:OpenEventW(SYNCHRONIZE,FALSE,event.c_str())),
+            ReadOnly(readOnly),HcsServer(!loopback&&!runtime),ProtocolTrace(trace),Stop(event.empty()?nullptr:OpenEventW(SYNCHRONIZE,FALSE,event.c_str())),
             Busy(busy.empty()?nullptr:OpenEventW(EVENT_MODIFY_STATE,FALSE,busy.c_str())),
             Done(CreateEventW(nullptr,TRUE,FALSE,nullptr))
         {
-            if(!Done.Value||(!brokerEndpoint.empty()&&!TransportLost.Value)||
+            if(!Done.Value||!TransportLost.Value||
                 (!readyEvent.empty()&&!Ready.Value)||(!event.empty()&&(!Stop.Value||!Busy.Value)))
                 throw ProtocolError("Cannot open mount control events");
         }
         ~Context(){StopWatch();}
+        bool NativeDiagnostic(){return ProtocolTrace&&NativeTraceRecords.fetch_add(1,std::memory_order_relaxed)<1000;}
         void StopWatch()
         {
             SetEvent(Done.Value);
@@ -776,7 +778,7 @@ int wmain(int argc,wchar_t** argv)
                 <<"       nanabox-plan9-winfsp --launcher-start PROFILE_GUID INSTANCE_GUID MOUNTPOINT\n"
                 <<"       nanabox-plan9-winfsp --launcher-register PROFILE_GUID RUNTIME_GUID VM_ALIAS USER_SID [--read-write]\n"
                 <<"       nanabox-plan9-winfsp --launcher-retire PROFILE_GUID\n"
-                <<"       Add --ready-event NAME for initialization notification; --trace-protocol enables bounded header-only diagnostic output.\n";
+                <<"       Add --ready-event NAME for initialization notification; --trace-protocol enables bounded path-free protocol/callback metadata.\n";
             return 0;
         }
         if(argc>=2&&std::wstring_view(argv[1]).substr(0,11)==L"--launcher-")
@@ -846,7 +848,7 @@ int wmain(int argc,wchar_t** argv)
         if(!port||port>=NoFid||(loopback&&port>65535))throw ProtocolError("Invalid 9P port");
         auto share=Utf8(argv[portIndex+1]);if(!ValidName(share)||share.size()>200||share.find_first_of(",;")!=std::string::npos)throw ProtocolError("Invalid 9P share name");
         auto mount=Utf8(argv[portIndex+2]);
-        bool readOnly=guest,allUsers=false,trace=false;std::wstring stopEvent,busyEvent,brokerEndpoint,readyEvent;std::string volumeAlias;
+        bool readOnly=guest,allUsers=false,trace=false;std::wstring stopEvent,busyEvent,brokerEndpoint,readyEvent;std::string volumeAlias,testNativeServer;
         for(int i=portIndex+3;i<argc;++i)
         {
             auto arg=std::wstring_view(argv[i]);
@@ -858,6 +860,14 @@ int wmain(int argc,wchar_t** argv)
                 volumeAlias=Utf8(argv[++i]);
                 if(!ValidName(volumeAlias)||volumeAlias.size()>200||volumeAlias.find_first_of(",;")!=std::string::npos)
                     throw ProtocolError("Invalid VM filesystem alias");
+            }
+            else if(arg==L"--test-native-unc"&&i+1<argc)
+            {
+                if(!loopback)throw ProtocolError("An isolated test UNC requires loopback transport");
+                testNativeServer=Utf8(argv[++i]);
+                if(testNativeServer.size()!=15||testNativeServer.rfind("hbtest-",0)!=0||
+                    !std::all_of(testNativeServer.begin()+7,testNativeServer.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}))
+                    throw ProtocolError("An isolated test UNC requires hbtest- and eight lowercase hex digits");
             }
             else if(arg==L"--broker-endpoint"&&i+1<argc)
             {
@@ -877,6 +887,8 @@ int wmain(int argc,wchar_t** argv)
             else if(arg==L"--busy-event"&&i+1<argc)busyEvent=argv[++i];
             else throw ProtocolError("Unknown 9P option");
         }
+        if(!testNativeServer.empty()&&(volumeAlias.empty()||allUsers||mount!="*"))
+            throw ProtocolError("An isolated test UNC requires a private alias and '*' mount target");
         if(stopEvent.empty()!=busyEvent.empty())throw ProtocolError("Both mount control events are required");
         if(!brokerEndpoint.empty()&&mount!="*")
             throw ProtocolError("A brokered UNC filesystem requires '*' as its mount target; map optional drive letters from the desktop session");
@@ -909,13 +921,15 @@ int wmain(int argc,wchar_t** argv)
         startupPhase=7;
         ctx.Wire.Stage("root-metadata");
         {auto root=ctx.P9.Walk("/");auto a=ctx.P9.Getattr(root);if(!Directory(a))throw ProtocolError("9P root is not a directory");ctx.Gid=a.Gid;}
-        if(!brokerEndpoint.empty())
+        if(!brokerEndpoint.empty()||!testNativeServer.empty())
         {
             // The brokered filesystem is a NET volume reached by its approved
             // UNC prefix. Drive mappings belong to the ordinary desktop client;
             // the confined decoder does not call the general Launcher service.
             startupPhase=8;
-            NativePlan9Filesystem filesystem(ctx,volumeAlias,CallerFileSecurity(readOnly,true,objectDelete));
+            // Loopback fixtures use a private server prefix; production remains vm$.
+            NativePlan9Filesystem filesystem(ctx,volumeAlias,CallerFileSecurity(readOnly,!brokerEndpoint.empty(),objectDelete),
+                testNativeServer.empty()?L"vm$":Wide(testNativeServer));
             filesystem.Run();
             if(ctx.Wire.IsBroken())return ERROR_DEVICE_NOT_CONNECTED;
             return ctx.StartFailed?startupFailure(9):0;

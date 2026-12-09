@@ -17,6 +17,14 @@ import uuid
 
 from WinFspPlan9Integration import kernel
 
+kernel.SetFilePointerEx.argtypes = [ctypes.c_void_p, ctypes.c_longlong,
+                                    ctypes.POINTER(ctypes.c_longlong), ctypes.c_uint32]
+kernel.SetFilePointerEx.restype = ctypes.c_int
+kernel.SetEndOfFile.argtypes = [ctypes.c_void_p]
+kernel.SetEndOfFile.restype = ctypes.c_int
+kernel.FlushFileBuffers.argtypes = [ctypes.c_void_p]
+kernel.FlushFileBuffers.restype = ctypes.c_int
+
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 STARTF_USESHOWWINDOW = 0x00000001
 SW_HIDE = 0
@@ -262,7 +270,8 @@ def stop_server(process, log):
 
 
 class ClientMount:
-    def __init__(self, executable, port, mount, readonly=False, alias=None, all_users=False):
+    def __init__(self, executable, port, mount, readonly=False, alias=None, all_users=False,
+                 native_server=None, trace_protocol=False):
         self.executable = executable
         self.port = port
         self.mount = pathlib.Path(mount)
@@ -270,6 +279,8 @@ class ClientMount:
         self.readonly = readonly
         self.alias = alias
         self.all_users = all_users
+        self.native_server = native_server
+        self.trace_protocol = trace_protocol
         self.event_name = "Local\\NanaBox.GuestFilesystem." + uuid.uuid4().hex
         self.stop_event = kernel.CreateEventW(None, 0, 0, self.event_name)
         self.busy_event = kernel.CreateEventW(None, 0, 0, self.event_name + ".Busy")
@@ -289,6 +300,10 @@ class ClientMount:
             command.append("--read-only")
         if self.alias:
             command.extend(["--volume-prefix", self.alias])
+        if self.native_server:
+            command.extend(["--test-native-unc", self.native_server])
+        if self.trace_protocol:
+            command.append("--trace-protocol")
         if self.all_users:
             command.append("--all-users")
         self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
@@ -327,6 +342,33 @@ class ClientMount:
         for handle in (self.stop_event, self.busy_event):
             if handle:
                 kernel.CloseHandle(handle)
+
+
+def win32_set_eof(path, length):
+    invalid_handle = ctypes.c_void_p(-1).value
+    handle = kernel.CreateFileW(str(path), 0xC0000000, 0x7, None, 3, 0x80, None)
+    if handle == invalid_handle:
+        return {"open": False, "open_error": ctypes.get_last_error()}
+    result = {"open": True}
+    try:
+        distance = ctypes.c_longlong(length)
+        position = ctypes.c_longlong()
+        ctypes.set_last_error(0)
+        result["set_pointer"] = bool(kernel.SetFilePointerEx(
+            handle, distance, ctypes.byref(position), 0))
+        result["set_pointer_error"] = ctypes.get_last_error()
+        result["position"] = position.value
+        if not result["set_pointer"]:
+            return result
+        ctypes.set_last_error(0)
+        result["set_eof"] = bool(kernel.SetEndOfFile(handle))
+        result["set_eof_error"] = ctypes.get_last_error()
+        ctypes.set_last_error(0)
+        result["flush"] = bool(kernel.FlushFileBuffers(handle))
+        result["flush_error"] = ctypes.get_last_error()
+        return result
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def free_drive_mountpoint():
@@ -507,19 +549,20 @@ def assert_unc_alias(server_exe, client_exe, output, temp_root, state, writable,
     label = ("unc-rw" if writable else "unc-readonly") + ("-client-ro" if client_readonly else "-client-rw")
     if all_users:
         label += "-all-users"
+    alias = "NanaBoxTest-" + uuid.uuid4().hex
     export = temp_root / (label + "-export")
     write_initial_export(export)
     process, log, port = start_server(server_exe, export, writable, output / (label + "-server.log"))
     code, mount, mount_arg = free_drive_mountpoint()
     client = ClientMount(client_exe, port, mount, readonly=client_readonly,
-                         alias="UniqueAlias", all_users=all_users)
+                         alias=alias, all_users=all_users)
     sid = current_user_sid()
     # ClientMount normally passes its mount path. The network provider requires
     # the bare drive letter while Python accesses the corresponding drive root.
     client.mount_arg = mount_arg
     try:
         client.start(output / (label + "-client.log"))
-        share = pathlib.Path("\\\\vm$\\UniqueAlias")
+        share = pathlib.Path("\\\\vm$\\" + alias)
         descriptors = {"drive_root": path_sddl(mount),
                        "drive_file": path_sddl(mount / "hello.txt"),
                        "unc_root": path_sddl(share),
@@ -556,7 +599,7 @@ def assert_unc_alias(server_exe, client_exe, output, temp_root, state, writable,
             assert (mount / "hello.txt").read_bytes() == b"Hello guest 9P"
         else:
             assert (share / "hello.txt").read_bytes() == b"Hello guest 9P"
-        state[label] = {"mount_drive": chr(code), "unc": "\\\\vm$\\UniqueAlias",
+        state[label] = {"mount_drive": chr(code), "unc": "\\\\vm$\\" + alias,
                         "bidirectional_visibility": writable and not client_readonly,
                         "server_readonly_write_denied": not writable and not client_readonly,
                         "client_readonly": client_readonly, "explicit_all_users": all_users,
@@ -569,26 +612,261 @@ def assert_unc_alias(server_exe, client_exe, output, temp_root, state, writable,
     stop_server(process, log)
 
 
+def assert_isolated_native_unc(server_exe, client_exe, output, temp_root, state, rw_only=False):
+    caller_sid = current_user_sid()
+    for writable in ((True,) if rw_only else (False, True)):
+        label = "isolated-native-unc-" + ("rw" if writable else "ro")
+        export = temp_root / (label + "-export")
+        export.mkdir(parents=True, exist_ok=False)
+        (export / "hello.txt").write_bytes(b"Hello isolated native UNC")
+        (export / "Unicode-世界.txt").write_bytes("UTF-8 世界".encode("utf-8"))
+        process, log, port = start_server(server_exe, export, writable,
+                                          output / (label + "-server.log"))
+        server_prefix = "hbtest-" + uuid.uuid4().hex[:8]
+        alias = "NanaBoxTest-" + uuid.uuid4().hex
+        share = pathlib.Path("\\\\" + server_prefix + "\\" + alias)
+        client = ClientMount(client_exe, port, share, readonly=not writable, alias=alias,
+                             native_server=server_prefix, trace_protocol=True)
+        client.mount_arg = "*"
+        try:
+            client.start(output / (label + "-client.log"))
+            assert (share / "hello.txt").read_bytes() == b"Hello isolated native UNC"
+            assert (share / "Unicode-世界.txt").read_bytes() == (export / "Unicode-世界.txt").read_bytes()
+            descriptors = {"unc_root": path_sddl(share),
+                           "unc_file": path_sddl(share / "hello.txt")}
+            for object_path, sddl in descriptors.items():
+                assert_caller_acl_text(sddl, object_path, writable, caller_sid)
+            if writable:
+                payload = b"written through isolated native UNC"
+                (share / "from-unc.txt").write_bytes(payload)
+                assert (export / "from-unc.txt").read_bytes() == payload
+                folder = share / "created"
+                folder.mkdir()
+                backing_folder = export / "created"
+                assert backing_folder.is_dir()
+
+                unicode_file = folder / "世界.txt"
+                unicode_payload = "UTF-8 native UNC 世界".encode("utf-8")
+                unicode_file.write_bytes(unicode_payload)
+                assert (backing_folder / "世界.txt").read_bytes() == unicode_payload
+
+                renamed_file = folder / "renamed.txt"
+                unicode_file.rename(renamed_file)
+                assert not (backing_folder / "世界.txt").exists()
+                assert (backing_folder / "renamed.txt").read_bytes() == unicode_payload
+
+                seek_file = folder / "seek.bin"
+                with seek_file.open("w+b") as stream:
+                    stream.write(b"abcdefghij")
+                    stream.flush()
+                    assert (backing_folder / "seek.bin").read_bytes() == b"abcdefghij"
+                    stream.seek(3)
+                    stream.write(b"XYZ")
+                    stream.flush()
+                    assert (backing_folder / "seek.bin").read_bytes() == b"abcXYZghij"
+                    python_truncate = {"success": True}
+                    try:
+                        stream.truncate(7)
+                    except OSError as error:
+                        python_truncate = {"success": False, "errno": error.errno,
+                                           "winerror": getattr(error, "winerror", None),
+                                           "message": str(error)}
+                python_truncate["backing_length_after"] = len((backing_folder / "seek.bin").read_bytes())
+                win32_truncate = win32_set_eof(seek_file, 7)
+                backing_after = (backing_folder / "seek.bin").read_bytes()
+                unc_after = seek_file.read_bytes()
+                win32_truncate["backing_length_after"] = len(backing_after)
+                win32_truncate["backing_hex_after"] = backing_after.hex()
+                win32_truncate["unc_length_after"] = len(unc_after)
+                win32_truncate["unc_hex_after"] = unc_after.hex()
+                seek_payload = b"abcXYZg"
+                state[label] = {"python_truncate": python_truncate,
+                                "win32_set_eof": win32_truncate,
+                                "expected_truncate_hex": seek_payload.hex()}
+                if unc_after != seek_payload or backing_after != seek_payload:
+                    state.setdefault("issues", []).append(
+                        "The 7-byte truncate result did not match the expected flushed contents.")
+                if not python_truncate["success"]:
+                    state.setdefault("issues", []).append(
+                        "Python file.truncate failed after the server accepted SetFileSize; Win32 direct-call results captured.")
+
+                renamed_file.unlink()
+                seek_file.unlink()
+                folder.rmdir()
+                assert not (backing_folder / "renamed.txt").exists()
+                assert not (backing_folder / "seek.bin").exists()
+                if backing_folder.exists():
+                    state.setdefault("issues", []).append(
+                        "The backing directory remained after UNC rmdir.")
+            else:
+                try:
+                    (share / "denied.txt").write_bytes(b"server must reject this")
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError("Read-only loopback server accepted an isolated native UNC write")
+                assert not (export / "denied.txt").exists()
+            state.setdefault(label, {}).update({
+                "server_prefix": server_prefix,
+                "alias": alias,
+                "unc": "\\\\" + server_prefix + "\\" + alias,
+                "transport": "127.0.0.1 ephemeral TCP test server",
+                "server_read_only": not writable,
+                "client_read_only": not writable,
+                "unc_read": True,
+                "unc_write_verified": writable,
+                "write_denied": not writable,
+                "create_directory": writable,
+                "create_unicode_file": writable,
+                "rename_file": writable,
+                "seek_write_truncate": writable,
+                "python_truncate": python_truncate if writable else None,
+                "win32_set_eof": win32_truncate if writable else None,
+                "delete_files_and_directory": writable,
+                "caller_sid": caller_sid,
+                "security_descriptors": descriptors,
+                "acl_policy_verified": True,
+            })
+        finally:
+            client.close()
+        stop_server(process, log)
+
+
+def assert_isolated_native_unc_truncate(server_exe, client_exe, output, temp_root, state):
+    """Reproduce only WinFsp's truncate callback on the private loopback UNC."""
+    label = "isolated-native-unc-truncate"
+    export = temp_root / (label + "-export")
+    export.mkdir(parents=True, exist_ok=False)
+    seed = b"abcdefghij"
+    (export / "truncate.bin").write_bytes(seed)
+    (export / "hello.txt").write_bytes(b"startup")
+    process, log, port = start_server(server_exe, export, True,
+                                      output / (label + "-server.log"))
+    server_prefix = "hbtest-" + uuid.uuid4().hex[:8]
+    alias = "NanaBoxTest-" + uuid.uuid4().hex
+    share = pathlib.Path("\\\\" + server_prefix + "\\" + alias)
+    client = ClientMount(client_exe, port, share, readonly=False, alias=alias,
+                         native_server=server_prefix, trace_protocol=True)
+    client.mount_arg = "*"
+    try:
+        client.start(output / (label + "-client.log"))
+        with (share / "truncate.bin").open("r+b") as stream:
+            stream.seek(3)
+            stream.write(b"XYZ")
+            stream.flush()
+            stream.truncate(7)
+            stream.flush()
+        expected = b"abcXYZg"
+        backing = (export / "truncate.bin").read_bytes()
+        state[label] = {
+            "server_prefix": server_prefix,
+            "alias": alias,
+            "unc": "\\\\" + server_prefix + "\\" + alias,
+            "transport": "127.0.0.1 ephemeral TCP test server",
+            "truncate_succeeded": True,
+            "backing_length": len(backing),
+            "backing_hex": backing.hex(),
+            "expected_hex": expected.hex(),
+            "callback_log": client.read_log(),
+        }
+        if backing != expected:
+            state.setdefault("issues", []).append(
+                "The isolated UNC truncate result did not match its flushed contents.")
+    finally:
+        state.setdefault(label, {}).setdefault("callback_log", client.read_log())
+        client.close()
+        stop_server(process, log)
+
+
+def assert_isolated_native_unc_empty_directory_delete(server_exe, client_exe, output, temp_root, state):
+    """Exercise only mkdir/rmdir of an empty directory through native UNC."""
+    label = "isolated-native-unc-empty-directory-delete"
+    export = temp_root / (label + "-export")
+    export.mkdir(parents=True, exist_ok=False)
+    (export / "hello.txt").write_bytes(b"startup")
+    process, log, port = start_server(server_exe, export, True,
+                                      output / (label + "-server.log"))
+    server_prefix = "hbtest-" + uuid.uuid4().hex[:8]
+    alias = "NanaBoxTest-" + uuid.uuid4().hex
+    share = pathlib.Path("\\\\" + server_prefix + "\\" + alias)
+    client = ClientMount(client_exe, port, share, readonly=False, alias=alias,
+                         native_server=server_prefix, trace_protocol=True)
+    client.mount_arg = "*"
+    backing = export / "empty"
+    unc = share / "empty"
+    try:
+        client.start(output / (label + "-client.log"))
+        unc.mkdir()
+        created_on_export = backing.is_dir()
+        if not created_on_export:
+            raise AssertionError("UNC mkdir did not create the empty export directory")
+        unc.rmdir()
+        exists_after_rmdir = backing.exists()
+        deadline = time.monotonic() + 2.0
+        while backing.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        exists_after_bounded_wait = backing.exists()
+        callback_log = client.read_log()
+    finally:
+        client.close()
+        exists_after_client_close = backing.exists()
+        stop_server(process, log)
+    exists_after_server_stop = backing.exists()
+    state[label] = {
+        "server_prefix": server_prefix,
+        "alias": alias,
+        "unc": "\\\\" + server_prefix + "\\" + alias,
+        "transport": "127.0.0.1 ephemeral TCP test server",
+        "mkdir_created_backing_directory": created_on_export,
+        "rmdir_backing_entry_existed_immediately": exists_after_rmdir,
+        "rmdir_backing_entry_existed_after_bounded_2s_wait": exists_after_bounded_wait,
+        "rmdir_backing_entry_existed_after_client_close": exists_after_client_close,
+        "rmdir_backing_entry_existed_after_server_stop": exists_after_server_stop,
+        "callback_log": callback_log,
+    }
+    if exists_after_bounded_wait or exists_after_client_close or exists_after_server_stop:
+        state.setdefault("issues", []).append(
+            "Native UNC rmdir did not remove the empty directory from its private export.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("server")
     parser.add_argument("client")
     parser.add_argument("--output-directory", required=True)
+    isolated_group = parser.add_mutually_exclusive_group()
+    isolated_group.add_argument("--isolated-native-unc", action="store_true",
+                        help="run only the read/write loopback test on a private native UNC prefix")
+    isolated_group.add_argument("--isolated-native-unc-rw-only", action="store_true",
+                        help="run only the writable private native UNC diagnostic")
+    isolated_group.add_argument("--isolated-native-unc-truncate-only", action="store_true",
+                        help="run only the private loopback UNC truncate regression")
+    isolated_group.add_argument("--isolated-native-unc-empty-directory-delete-only", action="store_true",
+                        help="run only the private loopback empty-directory delete regression")
     args = parser.parse_args()
     server_exe = str(pathlib.Path(args.server).resolve())
     client_exe = str(pathlib.Path(args.client).resolve())
     output = pathlib.Path(args.output_directory).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    state = {"server": server_exe, "client": client_exe, "safety": "temporary export roots; loopback only; no VM", "success": False}
+    state = {"server": server_exe, "client": client_exe,
+             "safety": "temporary exports; loopback transport; private native UNC prefix; no VM/HCS", "success": False}
     temp_root = pathlib.Path(tempfile.mkdtemp(prefix="NanaBoxGuest9P-", dir=output))
     state["temporary_export_root"] = str(temp_root)
     try:
-        assert_readonly_server(server_exe, client_exe, output, temp_root, state)
-        assert_rw_server(server_exe, client_exe, output, temp_root, state)
-        assert_unc_alias(server_exe, client_exe, output, temp_root, state, False, True)
-        assert_unc_alias(server_exe, client_exe, output, temp_root, state, False, True, True)
-        assert_unc_alias(server_exe, client_exe, output, temp_root, state, False, False)
-        assert_unc_alias(server_exe, client_exe, output, temp_root, state, True, False)
+        if args.isolated_native_unc_empty_directory_delete_only:
+            assert_isolated_native_unc_empty_directory_delete(server_exe, client_exe, output, temp_root, state)
+        elif args.isolated_native_unc_truncate_only:
+            assert_isolated_native_unc_truncate(server_exe, client_exe, output, temp_root, state)
+        elif args.isolated_native_unc or args.isolated_native_unc_rw_only:
+            assert_isolated_native_unc(server_exe, client_exe, output, temp_root, state,
+                                       rw_only=args.isolated_native_unc_rw_only)
+        else:
+            assert_readonly_server(server_exe, client_exe, output, temp_root, state)
+            assert_rw_server(server_exe, client_exe, output, temp_root, state)
+            assert_unc_alias(server_exe, client_exe, output, temp_root, state, False, True)
+            assert_unc_alias(server_exe, client_exe, output, temp_root, state, False, True, True)
+            assert_unc_alias(server_exe, client_exe, output, temp_root, state, False, False)
+            assert_unc_alias(server_exe, client_exe, output, temp_root, state, True, False)
         state["success"] = not state.get("issues")
     finally:
         cleanup_errors = []
@@ -599,7 +877,10 @@ def main():
                 cleanup_errors.append(str(error))
         if cleanup_errors:
             state["server_cleanup_errors"] = cleanup_errors
-        report = output / "guest-filesystem-loopback.json"
+        report = output / ("guest-filesystem-isolated-native-unc-empty-directory-delete.json" if args.isolated_native_unc_empty_directory_delete_only
+                           else "guest-filesystem-isolated-native-unc-truncate.json" if args.isolated_native_unc_truncate_only
+                           else "guest-filesystem-isolated-native-unc.json" if (args.isolated_native_unc or args.isolated_native_unc_rw_only)
+                           else "guest-filesystem-loopback.json")
         report.write_text(json.dumps(state, indent=2), encoding="utf-8")
         print(json.dumps(state, indent=2))
     if not state["success"]:

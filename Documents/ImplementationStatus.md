@@ -1,3 +1,10 @@
+## Native UNC component fixes (2026-12-09)
+
+An isolated native WinFsp UNC fixture passed read-only access, basic writable access, Unicode names, rename and access checks. New failures found afterward were verified separately: truncation now tolerates reasserting the existing rounded allocation after EOF shrinks; it still rejects actual allocation growth. The targeted truncation check passed.
+
+Empty-directory deletion now acquires a directory handle relative to the confined export parent, then compares its full volume and 128-bit file identity with the original pinned object before marking that handle for deletion. A stale or mismatched location is refused. Both targeted directory unit checks and the minimal native UNC mkdir/rmdir regression passed; the backing directory disappeared immediately and remained absent after client/server exit.
+
+The isolated fixture uses a random private test server prefix and explicit loopback mode. It does not register a production namespace or establish acceptance of the installed SessionAgent, COM broker or Hyper-V socket chain. Previously passed checks were reused rather than rerun. Bounded callback tracing is opt-in and omits paths and file contents.
 ## Current delivery scope (2026-12-09)
 
 The product's public UI name is HCSBox; internal namespaces, executable and service identifiers remain compatible. Linux dynamic-memory live configuration acceptance and default-disabled WSL-style guest DropCache with UI settings have passed their scoped native checks. Exhaustive HCS/HCN feature coverage is no longer a delivery goal. Unfinished advanced work remains explicitly labeled rather than being deleted or advertised as complete.

@@ -180,4 +180,7 @@
   <data name="WorkspaceHostedContainersUnavailable" xml:space="preserve"><value>暂时无法打开托管容器管理，请刷新后重试。</value></data>
   <data name="WorkspaceCredentialGuardUnavailable" xml:space="preserve"><value>暂时无法打开容器凭据保护管理。</value></data>
   <data name="WorkspaceLayersBackendUnavailable" xml:space="preserve"><value>当前工作区不支持管理宿主存储层。</value></data>
+  <data name="WorkspaceConnectStopped" xml:space="preserve"><value>请先启动虚拟机，再连接控制台。</value></data>
+  <data name="WorkspaceActionPending" xml:space="preserve"><value>操作正在进行，正在刷新虚拟机状态…</value></data>
+  <data name="WorkspaceActionFailed" xml:space="preserve"><value>操作失败：</value></data>
 </root>

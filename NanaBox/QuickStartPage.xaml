@@ -1,4 +1,4 @@
-<Page x:Class="NanaBox.QuickStartPage"
+﻿<Page x:Class="NanaBox.QuickStartPage"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -89,10 +89,13 @@
      <Grid RowSpacing="10">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <StackPanel Spacing="3"><TextBlock x:Name="WorkspaceSelectedName" Text="Select a virtual machine" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="WorkspaceSelectedName"/><TextBlock x:Name="WorkspaceSelectedDetail" FontSize="12" Opacity="0.7" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="WorkspaceSelectedDetail"/></StackPanel>
-      <Grid Grid.Row="1" ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Button x:Name="WorkspaceStartButton" Click="StartWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceStartButton" AutomationProperties.Name="Start" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="0" Style="{StaticResource AccentButtonStyle}">
-        <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE768;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="WorkspaceStartButtonText" Grid.Column="1" Text="Start" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
+      <Grid Grid.Row="1" ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><Button x:Name="WorkspaceConnectButton" Click="ConnectWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceConnectButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="0" Style="{StaticResource AccentButtonStyle}">
+        <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE7F4;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="WorkspaceConnectButtonText" Grid.Column="1" Text="Connect" FontSize="13" VerticalAlignment="Center"/></Grid>
       </Button>
-<Button x:Name="WorkspaceSettingsButton" Click="WorkspaceSettingsButtonClick" AutomationProperties.AutomationId="WorkspaceSettingsButton" AutomationProperties.Name="Settings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="1">
+<Button x:Name="WorkspaceStartButton" Click="StartWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceStartButton" AutomationProperties.Name="Start" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="1">
+        <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon x:Name="WorkspacePowerIcon" FontFamily="Segoe MDL2 Assets" Glyph="&#xE768;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="WorkspaceStartButtonText" Grid.Column="1" Text="Start" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
+      </Button>
+<Button x:Name="WorkspaceSettingsButton" Click="WorkspaceSettingsButtonClick" AutomationProperties.AutomationId="WorkspaceSettingsButton" AutomationProperties.Name="Settings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="2">
        <Button.ContextFlyout><MenuFlyout>
         <MenuFlyoutItem x:Name="WorkspaceApplyConfigurationMenu" Text="Apply saved configuration" Click="RefreshWorkspaceConfigurationClick" AutomationProperties.AutomationId="WorkspaceApplyConfigurationMenu"/>
         <MenuFlyoutItem x:Name="WorkspaceCloneMenu" Text="Clone native VM…" Click="CloneWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceCloneMenu"/>
@@ -103,13 +106,11 @@
        </MenuFlyout></Button.ContextFlyout>
         <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE713;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="WorkspaceSettingsButtonText" Grid.Column="1" Text="Settings" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
       </Button>
-<Button x:Name="WorkspaceFolderButton" Click="WorkspaceFolderButtonClick" AutomationProperties.AutomationId="WorkspaceFolderButton" AutomationProperties.Name="Open folder" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="2">
+<Button x:Name="WorkspaceFolderButton" Click="WorkspaceFolderButtonClick" AutomationProperties.AutomationId="WorkspaceFolderButton" AutomationProperties.Name="Open folder" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="3">
         <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE8B7;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="WorkspaceFolderButtonText" Grid.Column="1" Text="Open folder" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
       </Button>
-<Button x:Name="WorkspaceStopButton" Click="StopWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceStopButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="3" Visibility="Collapsed">
- <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE71A;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="WorkspaceStopButtonText" Grid.Column="1" Text="Stop" FontSize="13" VerticalAlignment="Center"/></Grid>
-</Button>
-<Button x:Name="WorkspaceRemoveButton" Click="RemoveWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceRemoveButton" AutomationProperties.Name="Remove from history" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="3">
+
+<Button x:Name="WorkspaceRemoveButton" Click="RemoveWorkspaceButtonClick" AutomationProperties.AutomationId="WorkspaceRemoveButton" AutomationProperties.Name="Remove from history" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" MinHeight="36" Grid.Column="4">
         <Grid ColumnSpacing="9"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE738;" FontSize="15" VerticalAlignment="Center"/><TextBlock x:Name="WorkspaceRemoveButtonText" Grid.Column="1" Text="Remove from history" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
       </Button></Grid>
      </Grid>

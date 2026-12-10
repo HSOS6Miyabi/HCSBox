@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "QuickStartPage.g.h"
 #include "WorkspaceLaunchAdmission.h"
@@ -43,6 +43,7 @@ namespace winrt::NanaBox::implementation
         void WorkspaceSearchChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::TextChangedEventArgs const&);
         void RefreshWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void AddWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
+        void ConnectWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void StartWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         void RefreshWorkspaceConfigurationClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
         winrt::fire_and_forget CloneWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
@@ -91,7 +92,7 @@ namespace winrt::NanaBox::implementation
         struct Workspace
         {
             std::wstring Path, Name, Guest, ServiceName, ServiceRoot, SourcePath, RuntimeBuildDiagnostic;
-            std::string ManagedId, RuntimeState, StartPolicy;
+            std::string ManagedId, RuntimeState, StartPolicy, LastError, PendingAction;
             bool Managed = false;
             std::uint32_t Processors = 0;
             std::uint64_t Memory = 0;
@@ -110,6 +111,9 @@ namespace winrt::NanaBox::implementation
         winrt::Windows::UI::Xaml::DispatcherTimer m_Timer{nullptr};
         winrt::handle m_SettingsThread;
         bool m_Refreshing = false, m_RefreshPending = false;
+        std::shared_ptr<std::atomic_bool> m_WorkspaceRpcCompleted;
+        bool m_WorkspaceActionAwaitRefresh = false;
+        ULONGLONG m_WorkspaceActionStarted = 0, m_WorkspaceActionCompletedAt = 0;
         ULONGLONG m_LastManagedRefresh = 0;
         winrt::fire_and_forget RefreshWorkspaces(bool Force);
         void RenderWorkspaces(std::wstring const& SelectedPath = {});

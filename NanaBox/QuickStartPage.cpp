@@ -40,6 +40,10 @@ namespace
 {
     struct WelcomeString { wchar_t const* Key; wchar_t const* English; wchar_t const* Chinese; };
     constexpr WelcomeString WelcomeStrings[] = {
+        {L"WorkspaceConnectStopped", L"Start the virtual machine before connecting to its console.", L"请先启动虚拟机，再连接控制台。"},
+        {L"WorkspaceActionPending", L"Operation in progress; refreshing virtual machine status…", L"操作正在进行，正在刷新虚拟机状态…"},
+        {L"WorkspaceActionFailed", L"Operation failed: ", L"操作失败："},
+
         {L"WorkspaceWcowUtilityVm", L"Windows container host…", L"Windows 容器宿主…"},
         {L"WorkspaceManagedContainers", L"Managed Windows containers", L"受管 Windows 容器"},
         {L"WorkspaceHostedContainers", L"Hosted Windows containers", L"托管 Windows 容器"},
@@ -152,8 +156,8 @@ namespace
         {L"QuickStartVirtualMachineSettingsButtonText", L"WorkspaceBrowseSettings", L"Text"},
         {L"QuickStartVirtualMachineSettingsButton", L"WorkspaceBrowseSettings", L"Name"},
         {L"QuickStartHostNetworkButtonText", L"WorkspaceHostNetwork", L"Text"},
-        {L"WorkspaceStopButtonText", L"WorkspaceStop", L"Text"},
-        {L"WorkspaceStopButton", L"WorkspaceStop", L"Name"},
+        {L"WorkspaceConnectButtonText", L"WorkspaceConnect", L"Text"},
+        {L"WorkspaceConnectButton", L"WorkspaceConnect", L"Name"},
         {L"QuickStartGuestFilesButtonText", L"WorkspaceGuestFiles", L"Text"},
         {L"QuickStartGuestFilesButton", L"WorkspaceGuestFiles", L"Name"},
         {L"QuickStartLayersButtonText", L"WorkspaceLayers", L"Text"},
@@ -326,6 +330,13 @@ namespace winrt::NanaBox::implementation
                     Page->m_Timer.Stop();
                     return;
                 }
+                if (Page->m_WorkspaceRpcCompleted)
+                {
+                    if (Page->m_WorkspaceRpcCompleted->load() && !Page->m_WorkspaceActionCompletedAt)
+                        Page->m_WorkspaceActionCompletedAt = ::GetTickCount64();
+                    if (::GetTickCount64() - Page->m_WorkspaceActionStarted >= 30000 && Page->m_WorkspaceActionAwaitRefresh)
+                        Page->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionPending"));
+                }
                 if (Page->m_SettingsThread && ::WaitForSingleObject(Page->m_SettingsThread.get(), 0) == WAIT_OBJECT_0)
                 {
                     Page->m_SettingsThread.close();
@@ -346,6 +357,7 @@ namespace winrt::NanaBox::implementation
 
     winrt::fire_and_forget QuickStartPage::RefreshWorkspaces(bool Force)
     {
+        auto RefreshStarted = ::GetTickCount64();
         if (this->m_Refreshing)
         {
             this->m_RefreshPending = this->m_RefreshPending || Force;
@@ -473,6 +485,8 @@ namespace winrt::NanaBox::implementation
                     entry.ServiceRoot = winrt::to_hstring(machine.at("Root").get<std::string>()).c_str();
                     entry.Name = winrt::to_hstring(machine.at("Name").get<std::string>()).c_str();
                     entry.RuntimeState = machine.at("State").get<std::string>();
+                    entry.LastError = machine.value("LastError", std::string());
+                    entry.PendingAction = machine.value("PendingAction", std::string());
                     entry.RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(machine.value("RuntimeBuildIdentity", nlohmann::json(nullptr)));
                     entry.StartPolicy = machine.at("Policy").value("StartAction", std::string("Nothing"));
                     auto source = winrt::to_hstring(machine.at("SourcePath").get<std::string>());
@@ -524,6 +538,13 @@ namespace winrt::NanaBox::implementation
             co_await Foreground;
             if (!::IsWindow(this->m_WindowHandle)) co_return;
             this->m_Refreshing = false;
+            if (this->m_WorkspaceRpcCompleted && this->m_WorkspaceRpcCompleted->load() &&
+                this->m_WorkspaceActionCompletedAt && RefreshStarted > this->m_WorkspaceActionCompletedAt &&
+                DiscoverManaged && !Failed && !ManagedUnavailable)
+            {
+                this->m_WorkspaceActionAwaitRefresh = false;
+                this->m_WorkspaceRpcCompleted.reset();
+            }
             if (Scope != this->m_ActiveFolder)
             {
                 this->RefreshWorkspaces(true);
@@ -584,6 +605,7 @@ namespace winrt::NanaBox::implementation
             this->WorkspaceSummaryText().Text(winrt::hstring(Summary));
             this->WorkspaceStatusText().Text(::WelcomeText(Discovery.Unavailable ? L"WorkspaceFolderUnavailable" :
                 Discovery.Incomplete ? L"WorkspaceScanIncomplete" : ManagedUnavailable ? L"WorkspaceRuntimeUnavailable" : L"WorkspaceReady"));
+            this->UpdateWorkspaceActions();
             if (this->m_RefreshPending)
             {
                 this->m_RefreshPending = false;
@@ -678,8 +700,7 @@ namespace winrt::NanaBox::implementation
     void QuickStartPage::WorkspaceDoubleTapped(winrt::IInspectable const&,
         winrt::Windows::UI::Xaml::Input::DoubleTappedRoutedEventArgs const&)
     {
-        if (this->WorkspaceStartButton().IsEnabled())
-            this->StartWorkspaceButtonClick(nullptr, nullptr);
+        this->ConnectWorkspaceButtonClick(nullptr, nullptr);
     }
 
     std::wstring QuickStartPage::SelectedWorkspacePath()
@@ -742,7 +763,9 @@ namespace winrt::NanaBox::implementation
                 Description += L"  •  " + std::to_wstring(Entry.Memory) + L" " + ::WelcomeText(L"WorkspaceMemory").c_str();
             }
             else Description = ::WelcomeText(Entry.Exists ? L"WorkspaceInvalid" : L"WorkspaceMissing").c_str();
-            if (!Entry.RuntimeBuildDiagnostic.empty()) Description += L"  ·  " + Entry.RuntimeBuildDiagnostic;
+            if (!Entry.LastError.empty() && Entry.RuntimeState == "Stopped")
+                ToolTipService::SetToolTip(Item, winrt::box_value(winrt::hstring(Entry.SourcePath + L"\n" +
+                    ::WelcomeText(L"WorkspaceActionFailed").c_str() + winrt::to_hstring(Entry.LastError).c_str())));
             if (Entry.Managed || !Entry.RuntimeState.empty())
             {
                 auto key = Entry.RuntimeState == "Running" ? L"WorkspaceRunning" : Entry.RuntimeState == "Paused" ? L"WorkspacePaused" :
@@ -777,7 +800,7 @@ namespace winrt::NanaBox::implementation
     void QuickStartPage::UpdateWorkspaceActions()
     {
         if (!this->WorkspaceStartButton() || !this->WorkspaceSettingsButton() ||
-            !this->WorkspaceFolderButton() || !this->WorkspaceRemoveButton()) return;
+            !this->WorkspaceFolderButton() || !this->WorkspaceRemoveButton() || !this->WorkspaceConnectButton()) return;
         auto Path = this->SelectedWorkspacePath();
         auto Found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
             [&](auto const& Entry) { return ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Path); });
@@ -786,21 +809,25 @@ namespace winrt::NanaBox::implementation
         bool Managed = Selected && Found->Managed;
         bool Stopped = Managed && Found->RuntimeState == "Stopped";
         bool Connect = Selected && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused");
-        this->WorkspaceStartButtonText().Text(::WelcomeText(Connect ? L"WorkspaceConnect" : L"WorkspaceStart"));
+        bool Busy = this->m_WorkspaceRpcCompleted &&
+            (!this->m_WorkspaceRpcCompleted->load() || this->m_WorkspaceActionAwaitRefresh);
+        this->WorkspaceStartButtonText().Text(::WelcomeText(Connect ? L"WorkspaceStop" : L"WorkspaceStart"));
+        this->WorkspacePowerIcon().Glyph(Connect ? L"\uE71A" : L"\uE768");
+        winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(this->WorkspaceStartButton(), ::WelcomeText(Connect ? L"WorkspaceStop" : L"WorkspaceStart"));
+        this->WorkspaceConnectButton().IsEnabled(Connect && Valid);
         this->WorkspaceApplyConfigurationMenu().Text(::WelcomeText(L"WorkspaceApplyConfiguration"));
         this->WorkspaceApplyConfigurationMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
-        this->WorkspaceApplyConfigurationMenu().IsEnabled(Stopped && Valid);
+        this->WorkspaceApplyConfigurationMenu().IsEnabled(Stopped && Valid && !Busy);
         this->WorkspaceCloneMenu().Text(::NanaBox::CloneViewText(L"CloneMenu",L"Clone native VM…",L"克隆原生虚拟机…"));
         this->WorkspaceCloneMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
-        this->WorkspaceCloneMenu().IsEnabled(Stopped && Valid);
+        this->WorkspaceCloneMenu().IsEnabled(Stopped && Valid && !Busy);
         this->WorkspaceDiagnosticsMenu().Text(::NanaBox::CloneViewText(L"DiagnosticsAdvancedMenu",L"Advanced diagnostics",L"高级诊断"));
         this->WorkspaceGuestCrashMenu().Text(::NanaBox::CloneViewText(L"DiagnosticsGuestCrashMenu",L"Guest crash diagnosis (NMI)…",L"客体崩溃诊断（NMI）…"));
         this->WorkspaceWerReportMenu().Text(::NanaBox::CloneViewText(L"DiagnosticsWerReportMenu",L"Retained crash report (WER)…",L"保留的崩溃报告（WER）…"));
         this->WorkspaceDiagnosticsMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceDiagnosticsMenu().IsEnabled(Managed&&Valid);
-        this->WorkspaceStartButton().IsEnabled(Connect || (Valid && (Managed ? Stopped : Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr)));
-        this->WorkspaceStopButton().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
-        this->WorkspaceStopButton().IsEnabled(Managed && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused"));
+        this->WorkspaceStartButton().IsEnabled(!Busy && Valid && (Connect ? Managed :
+            (Managed ? Stopped && Found->PendingAction.empty() : Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr)));
         this->QuickStartCreateVirtualMachineButton().Style(
             winrt::Windows::UI::Xaml::Application::Current().Resources().Lookup(winrt::box_value(
                 Valid && this->m_ConfigurationFilePath ? L"DefaultButtonStyle" : L"AccentButtonStyle"))
@@ -811,6 +838,8 @@ namespace winrt::NanaBox::implementation
         this->WorkspaceRemoveButton().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Collapsed : winrt::Windows::UI::Xaml::Visibility::Visible);
         this->WorkspaceSelectedName().Text(Selected ? winrt::hstring(Found->Name) : ::WelcomeText(L"WorkspaceSelectMachine"));
         this->WorkspaceSelectedDetail().Text(Selected ? winrt::hstring(Found->Managed ? Found->SourcePath : Found->Path) : winrt::hstring());
+        if (Selected && !Found->LastError.empty() && Found->RuntimeState == "Stopped")
+            this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionFailed") + winrt::to_hstring(Found->LastError));
     }
 
     std::wstring QuickStartPage::BrowseWorkspace()
@@ -978,6 +1007,19 @@ namespace winrt::NanaBox::implementation
     void QuickStartPage::BeginManagedWorkspaceAction(char const* Action, Workspace const& Entry,
         std::shared_ptr<std::atomic_bool> RpcCompleted)
     {
+        if (this->m_WorkspaceRpcCompleted && (!this->m_WorkspaceRpcCompleted->load() || this->m_WorkspaceActionAwaitRefresh))
+        {
+            if (RpcCompleted) RpcCompleted->store(true);
+            this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionPending"));
+            return;
+        }
+        if (!RpcCompleted) RpcCompleted = std::make_shared<std::atomic_bool>(false);
+        this->m_WorkspaceRpcCompleted = RpcCompleted;
+        this->m_WorkspaceActionAwaitRefresh = true;
+        this->m_WorkspaceActionStarted = ::GetTickCount64();
+        this->m_WorkspaceActionCompletedAt = 0;
+        this->UpdateWorkspaceActions();
+        this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionPending"));
         auto Dispatcher = this->Dispatcher();
         auto Weak = this->get_weak();
         RunManagedWorkspaceAction({{"Action", Action}, {"Root", winrt::to_string(Entry.ServiceRoot)},
@@ -993,6 +1035,16 @@ namespace winrt::NanaBox::implementation
         try
         {
             if (!::IsWindow(this->m_WindowHandle) || !this->IsLoaded()) return;
+            if (this->m_WorkspaceRpcCompleted)
+            {
+                this->m_WorkspaceActionCompletedAt = ::GetTickCount64();
+                if (FAILED(Result))
+                {
+                    this->m_WorkspaceActionAwaitRefresh = false;
+                    this->m_WorkspaceRpcCompleted.reset();
+                }
+            }
+            this->UpdateWorkspaceActions();
             if (FAILED(Result))
             {
                 try { ::ShowErrorMessageDialog(this->m_WindowHandle, winrt::hresult_error(Result, Message)); }
@@ -1014,6 +1066,23 @@ namespace winrt::NanaBox::implementation
         catch (...) {}
     }
 
+    void QuickStartPage::ConnectWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
+    {
+        try
+        {
+            auto path = this->SelectedWorkspacePath();
+            auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& entry)
+            { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
+            if (found == this->m_Workspaces.end() || (found->RuntimeState != "Running" && found->RuntimeState != "Paused"))
+            {
+                this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceConnectStopped"));
+                return;
+            }
+            this->LaunchWorkspace(path);
+        }
+        catch (...) { this->ReportWorkspaceActionError(true); }
+    }
+
     void QuickStartPage::StartWorkspaceButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {
         bool RefreshOnError = false;
@@ -1024,7 +1093,7 @@ namespace winrt::NanaBox::implementation
             { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path) && (entry.RuntimeState == "Running" || entry.RuntimeState == "Paused"); });
             if (running != this->m_Workspaces.end())
             {
-                this->LaunchWorkspace(path);
+                this->StopWorkspaceButtonClick(nullptr, nullptr);
                 return;
             }
 
@@ -1119,7 +1188,7 @@ namespace winrt::NanaBox::implementation
             auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
                 [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
             if (found == this->m_Workspaces.end()) return;
-            this->WorkspaceStopButton().IsEnabled(false);
+            this->WorkspaceStartButton().IsEnabled(false);
             this->BeginManagedWorkspaceAction("Stop", *found);
         }
         catch (...) { this->ReportWorkspaceActionError(true); }

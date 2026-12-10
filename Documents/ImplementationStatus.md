@@ -1,3 +1,7 @@
+## Workspace power and connection controls (2026-12-10)
+
+Native258 separates the accented Connect action from a single power action that switches between Start and Stop. Double-tapping a list item connects only; it does not start a stopped VM. In-flight management requests retain their launch debounce until actual RPC completion and a fresh successful inventory refresh. Failed startup messages are displayed, and internal build diagnostics are removed from normal cards. The incremental build, new resource pairs and 24-file deployment package passed scoped checks. Actual new GUI actions have not been exercised against a guest; installation is awaiting Windows elevation confirmation. A reported startup failure was independently traced to network-adapter initialization, which is not claimed fixed by the UI changes.
+
 ## Home-user filesystem permissions (2026-12-10)
 
 Local runtime/checkpoint catalogs, storage ancestors and artifact files no longer reject a directory merely because Explorer added the current user's ACE, ownership is local-user based, or ACL inheritance is enabled. Windows still enforces the actual operation's access rights. Object identity, disk-chain consistency and guest-to-host/VM access boundaries remain separate. The welcome-page wordmark is corrected to HCSBOX. A conventional desktop installer now places the application under Program Files\HCSBox with Users read/execute access, Start Menu/desktop shortcuts and an uninstall entry; it retains VM data and runtime service registrations.

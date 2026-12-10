@@ -22,6 +22,7 @@ class RuntimePresence
         ~Key() { if (Value) ::RegCloseKey(Value); }
     };
     std::wstring Entry;
+    HWND OwnerWindow = nullptr;
     static std::uint64_t Created(HANDLE process)
     {
         FILETIME c{}, e{}, k{}, u{};
@@ -49,6 +50,8 @@ class RuntimePresence
         }
     }
 public:
+    static constexpr ULONG_PTR ShutdownMessage = 0x4E425301;
+    void SetOwnerWindow(HWND window) noexcept { OwnerWindow = window; }
     void Publish(std::wstring const& configuration, std::string const& name,
                  std::string const& runtimeId, std::string const& state) noexcept
     {
@@ -76,10 +79,12 @@ public:
             winrt::check_win32(::RegCreateKeyExW(root.Value, Entry.c_str(), 0, nullptr, 0,
                 KEY_READ | KEY_WRITE | READ_CONTROL, &attributes, &entry.Value, nullptr));
             Validate(entry.Value);
-            auto body = nlohmann::json{{"Version", 1}, {"ProcessId", ::GetCurrentProcessId()},
+            auto record = nlohmann::json{{"Version", 1}, {"ProcessId", ::GetCurrentProcessId()},
                 {"CreationTime", Created(::GetCurrentProcess())}, {"ConfigurationPath", winrt::to_string(std::filesystem::absolute(configuration).lexically_normal().wstring())},
                 {"Name", name}, {"RuntimeId", runtimeId}, {"State", state},
-                {"RuntimeBuildIdentity", RuntimeBuild::Current()}}.dump();
+                {"RuntimeBuildIdentity", RuntimeBuild::Current()}};
+            if (OwnerWindow) record["OwnerWindow"] = reinterpret_cast<std::uintptr_t>(OwnerWindow);
+            auto body = record.dump();
             if (body.size() > 128 * 1024) throw winrt::hresult_invalid_argument();
             // A single registry value publishes a coherent record.
             winrt::check_win32(::RegSetValueExW(entry.Value, L"Record", 0, REG_BINARY,
@@ -99,6 +104,42 @@ public:
     RuntimePresence() = default;
     RuntimePresence(RuntimePresence const&) = delete;
     RuntimePresence& operator=(RuntimePresence const&) = delete;
+    static void ShutdownForeground(std::wstring const& configuration, std::string const& expectedRuntimeId)
+    {
+        bool chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+        auto fail = [&](HRESULT code, wchar_t const* english, wchar_t const* translated)
+        { throw winrt::hresult_error(code, chinese ? translated : english); };
+        nlohmann::json owner;
+        auto path = std::filesystem::absolute(configuration).lexically_normal().wstring();
+        for (auto const& record : Discover())
+        {
+            auto candidate = winrt::to_hstring(record.at("ConfigurationPath").get<std::string>());
+            if (::_wcsicmp(path.c_str(), std::filesystem::path(candidate.c_str()).lexically_normal().c_str())) continue;
+            if (!owner.is_null()) fail(HRESULT_FROM_WIN32(ERROR_DUP_NAME), L"Multiple foreground owners were found. Open the VM console to shut down.", L"发现多个前台所有者，请在虚拟机控制台中关机。");
+            owner = record;
+        }
+        if (owner.is_null() || !owner.contains("OwnerWindow"))
+            fail(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), L"The foreground owner does not support welcome-page shutdown. Shut down from its console.", L"前台所有者不支持欢迎页关机，请在其控制台中关机。");
+        if (expectedRuntimeId.empty() || owner.at("RuntimeId").get<std::string>() != expectedRuntimeId)
+            fail(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), L"The selected VM instance changed. Refresh before requesting shutdown.", L"所选虚拟机实例已变更，请刷新后再请求关机。");
+        auto pid = owner.at("ProcessId").get<DWORD>();
+        winrt::handle process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
+        auto window = reinterpret_cast<HWND>(owner.at("OwnerWindow").get<std::uintptr_t>());
+        DWORD windowPid = 0; ::GetWindowThreadProcessId(window, &windowPid);
+        if (!process || ::WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT ||
+            Created(process.get()) != owner.at("CreationTime").get<std::uint64_t>() || windowPid != pid)
+            fail(HRESULT_FROM_WIN32(ERROR_NOT_READY), L"The foreground owner is no longer available. Refresh the workspace.", L"前台所有者已不可用，请刷新工作区。");
+        auto body = nlohmann::json{{"Version", 1}, {"Command", "Shutdown"},
+            {"ConfigurationPath", owner.at("ConfigurationPath")}, {"RuntimeId", owner.at("RuntimeId")}}.dump();
+        COPYDATASTRUCT data{ShutdownMessage, static_cast<DWORD>(body.size()), body.data()};
+        DWORD_PTR result = 0;
+        ::SetLastError(ERROR_SUCCESS);
+        if (!::SendMessageTimeoutW(window, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 5000, &result))
+            fail(HRESULT_FROM_WIN32(ERROR_TIMEOUT), L"Shutdown acknowledgement was not received. The request may have been submitted; check the console before retrying.", L"未收到关机确认。请求可能已提交，请检查控制台后再决定是否重试。");
+        if (result != 1)
+            fail(result ? static_cast<HRESULT>(result) : E_NOTIMPL, L"The foreground owner rejected normal shutdown (see error code). Check its state and shutdown capability in the console.", L"前台所有者拒绝正常关机（请查看错误代码）。请在控制台检查状态及关机能力。");
+    }
     static nlohmann::json Discover()
     {
         auto records = nlohmann::json::array();
@@ -123,7 +164,8 @@ public:
                 winrt::check_win32(::RegQueryValueExW(entry.Value, L"Record", nullptr, &type, reinterpret_cast<BYTE*>(body.data()), &size));
                 if (type != REG_BINARY || size != body.size()) continue;
                 auto record = nlohmann::json::parse(body);
-                if (record.at("Version") != 1 || (record.size() != 7 && record.size() != 8)) continue;
+                if (record.at("Version") != 1 || (record.size() != 7 && record.size() != 8 && record.size() != 9)) continue;
+                if (record.contains("OwnerWindow") && (!record.contains("RuntimeBuildIdentity") || !record.at("OwnerWindow").is_number_unsigned())) continue;
                 auto pid = record.at("ProcessId").get<DWORD>();
                 winrt::handle process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
                 if (!process || ::WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT ||

@@ -1571,6 +1571,36 @@ void NanaBox::MainWindow::OnClose()
     }
 }
 
+LRESULT NanaBox::MainWindow::OnForegroundShutdown(UINT, WPARAM, LPARAM parameter, BOOL&)
+{
+    auto data = reinterpret_cast<COPYDATASTRUCT const*>(parameter);
+    if (!data || data->dwData != RuntimePresence::ShutdownMessage) return 0;
+    HRESULT result = S_OK;
+    try
+    {
+        if (!data->lpData || !data->cbData || data->cbData > 128 * 1024)
+            throw winrt::hresult_invalid_argument();
+        auto request = nlohmann::json::parse(static_cast<char const*>(data->lpData),
+            static_cast<char const*>(data->lpData) + data->cbData);
+        if (request.size() != 4 || request.at("Version") != 1 || request.at("Command") != "Shutdown")
+            throw winrt::hresult_invalid_argument();
+        auto path = winrt::to_hstring(request.at("ConfigurationPath").get<std::string>());
+        if (this->m_ConnectedRuntime || request.at("RuntimeId").get<std::string>() != this->RuntimeId() ||
+            ::_wcsicmp(path.c_str(), std::filesystem::absolute(this->m_ConfigurationFilePath).lexically_normal().c_str()))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        if (!this->m_RuntimeStatusKnown || !this->m_VirtualMachineRunning || !this->m_VirtualMachine)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY));
+        if (!::IsWindowEnabled(this->m_hWnd) || this->m_ConsoleClosing || this->IsPowerTransitionPending())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        NanaBox::RequestVmStop(false, this->m_PowerTransitionPending, this->m_VirtualMachineRestarting,
+            [&]() { this->RequestShutdown(); });
+    }
+    catch (...) { result = Mile::WinRT::ToHResultError().code(); }
+    try { this->UpdatePowerControls(); } catch (...) {}
+    // One is the explicit acceptance token; zero means unsupported protocol.
+    return SUCCEEDED(result) ? 1 : static_cast<LRESULT>(result);
+}
+
 void NanaBox::MainWindow::UpdatePowerControls()
 {
     if (!this->m_MainWindowControl) return;
@@ -1929,10 +1959,14 @@ void NanaBox::MainWindow::InitializeVirtualMachine()
         this->RefreshConnectedRuntime();
         this->SetTimer(4, 2000);
     }
-    else this->Start([WindowHandle](UINT_PTR Generation)
+    else
     {
-        ::PostMessageW(WindowHandle, WM_APP + 0x42, Generation, 0);
-    });
+        this->m_Presence.SetOwnerWindow(WindowHandle);
+        this->Start([WindowHandle](UINT_PTR Generation)
+        {
+            ::PostMessageW(WindowHandle, WM_APP + 0x42, Generation, 0);
+        });
+    }
     if (this->m_Configuration.MirroredNetworking)
         this->SetTimer(NanaBox::MainWindowTimerEvents::MirroredNetworkStatus, 1500);
     this->m_WindowTitle = Mile::ToWideString(

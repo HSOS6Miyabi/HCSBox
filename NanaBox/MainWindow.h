@@ -75,6 +75,7 @@ namespace NanaBox
             MSG_WM_CLOSE(OnClose)
             MSG_WM_DESTROY(OnDestroy)
             MSG_WM_QUERYENDSESSION(OnQueryEndSession)
+            MESSAGE_HANDLER(WM_COPYDATA, OnForegroundShutdown)
             MESSAGE_HANDLER(WM_APP + 0x42, OnVirtualMachineExited)
             MESSAGE_HANDLER(WM_APP + 0x43, OnDisplayZoomChanged)
             MESSAGE_HANDLER(WM_APP + 0x44, OnDisplayModeChanged)
@@ -215,6 +216,7 @@ namespace NanaBox
         bool m_VirtualMachineRestarting = false;
         std::shared_ptr<NativeCheckpointOwnerQueue> m_CheckpointQueue;
         std::shared_ptr<HcsProcessOwnerQueue> m_ProcessQueue;
+        LRESULT OnForegroundShutdown(UINT, WPARAM, LPARAM, BOOL&);
         LRESULT OnProcessWork(UINT,WPARAM,LPARAM,BOOL&);
         RdpClientMode m_RdpClientMode = RdpClientMode::BasicSession;
         bool m_RedirectKeyboardNavigation = true;

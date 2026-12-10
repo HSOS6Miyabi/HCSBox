@@ -395,7 +395,7 @@ namespace winrt::NanaBox::implementation
         this->m_LastManagedRefresh = ::GetTickCount64();
         this->m_Refreshing = true;
         std::vector<Workspace> Records;
-        bool Failed = false, ManagedUnavailable = false;
+        bool Failed = false, ManagedUnavailable = false, PresenceDiscovered = false;
         auto CachedManaged = this->m_Workspaces;
         std::erase_if(CachedManaged, [](auto const& entry) { return !entry.Managed; });
         ::NanaBox::WorkspaceCatalog::Discovery Discovery;
@@ -441,7 +441,8 @@ namespace winrt::NanaBox::implementation
                 try
                 {
                 auto live = nlohmann::json::array();
-                try { live = ::NanaBox::RuntimePresence::Discover(); } catch (...) { ManagedUnavailable = true; }
+                try { live = ::NanaBox::RuntimePresence::Discover(); PresenceDiscovered = true; }
+                catch (...) { ManagedUnavailable = true; }
                 for (auto const& runtime : live)
                 {
                     auto path = winrt::to_hstring(runtime.at("ConfigurationPath").get<std::string>());
@@ -457,6 +458,7 @@ namespace winrt::NanaBox::implementation
                         entry.Name = winrt::to_hstring(runtime.at("Name").get<std::string>()).c_str();
                         entry.Exists = ::GetFileAttributesW(entry.Path.c_str()) != INVALID_FILE_ATTRIBUTES;
                         entry.RuntimeState = runtime.at("State").get<std::string>();
+                        entry.ForegroundRuntimeId = runtime.at("RuntimeId").get<std::string>();
                         entry.RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(runtime.value("RuntimeBuildIdentity", nlohmann::json(nullptr)));
                         try
                         {
@@ -471,6 +473,7 @@ namespace winrt::NanaBox::implementation
                         Records.insert(Records.begin(), std::move(entry));
                     }
                     else { found->RuntimeState = runtime.at("State").get<std::string>();
+                        found->ForegroundRuntimeId = runtime.at("RuntimeId").get<std::string>();
                         found->RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(runtime.value("RuntimeBuildIdentity", nlohmann::json(nullptr))); }
                 }
                 auto inventory = ::NanaBox::DiscoverRuntimeServiceMachines();
@@ -540,7 +543,7 @@ namespace winrt::NanaBox::implementation
             this->m_Refreshing = false;
             if (this->m_WorkspaceRpcCompleted && this->m_WorkspaceRpcCompleted->load() &&
                 this->m_WorkspaceActionCompletedAt && RefreshStarted > this->m_WorkspaceActionCompletedAt &&
-                DiscoverManaged && !Failed && !ManagedUnavailable)
+                DiscoverManaged && !Failed && (this->m_WorkspaceActionManaged ? !ManagedUnavailable : PresenceDiscovered))
             {
                 this->m_WorkspaceActionAwaitRefresh = false;
                 this->m_WorkspaceRpcCompleted.reset();
@@ -826,7 +829,7 @@ namespace winrt::NanaBox::implementation
         this->WorkspaceWerReportMenu().Text(::NanaBox::CloneViewText(L"DiagnosticsWerReportMenu",L"Retained crash report (WER)…",L"保留的崩溃报告（WER）…"));
         this->WorkspaceDiagnosticsMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceDiagnosticsMenu().IsEnabled(Managed&&Valid);
-        this->WorkspaceStartButton().IsEnabled(!Busy && Valid && (Connect ? Managed :
+        this->WorkspaceStartButton().IsEnabled(!Busy && Valid && (Connect ||
             (Managed ? Stopped && Found->PendingAction.empty() : Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr)));
         this->QuickStartCreateVirtualMachineButton().Style(
             winrt::Windows::UI::Xaml::Application::Current().Resources().Lookup(winrt::box_value(
@@ -869,15 +872,32 @@ namespace winrt::NanaBox::implementation
                 {
                     auto path = winrt::to_hstring(runtime.at("ConfigurationPath").get<std::string>());
                     if (!::NanaBox::WorkspaceHistory::SamePath(Path, path.c_str())) continue;
-                    struct WindowSearch { DWORD Process; HWND Window = nullptr; } search{runtime.at("ProcessId").get<DWORD>()};
+                    auto process = runtime.at("ProcessId").get<DWORD>();
+                    if (runtime.contains("OwnerWindow"))
+                    {
+                        auto window = reinterpret_cast<HWND>(runtime.at("OwnerWindow").get<std::uintptr_t>());
+                        DWORD windowProcess = 0; ::GetWindowThreadProcessId(window, &windowProcess);
+                        wchar_t windowClass[80]{}; ::GetClassNameW(window, windowClass, 80);
+                        if (!::IsWindow(window) || windowProcess != process || wcscmp(windowClass, L"NanaBoxMainWindow"))
+                            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY));
+                        ::ShowWindow(window, SW_RESTORE); ::SetForegroundWindow(window); return;
+                    }
+                    // Legacy owners do not publish a per-VM HWND. Only reuse a
+                    // single unambiguous console, never another VM's window.
+                    struct WindowSearch { DWORD Process; HWND Window = nullptr; unsigned Count = 0; } search{process};
                     ::EnumWindows([](HWND window, LPARAM parameter) -> BOOL
                     {
                         auto& search = *reinterpret_cast<WindowSearch*>(parameter); DWORD pid = 0;
                         ::GetWindowThreadProcessId(window, &pid); wchar_t name[80]{};
                         ::GetClassNameW(window, name, 80);
                         if (pid == search.Process && ::IsWindowVisible(window) && !wcscmp(name, L"NanaBoxMainWindow"))
-                        { search.Window = window; return FALSE; } return TRUE;
+                        { search.Window = window; ++search.Count; } return TRUE;
                     }, reinterpret_cast<LPARAM>(&search));
+                    if (search.Count > 1)
+                        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME),
+                            ::NanaBox::CloneViewText(L"WorkspaceAmbiguousForegroundOwner",
+                                L"This older owner has multiple consoles. Select the matching VM window directly.",
+                                L"\u6b64\u65e7\u7248\u672c\u6240\u6709\u8005\u6709\u591a\u4e2a\u63a7\u5236\u53f0\uff0c\u8bf7\u76f4\u63a5\u9009\u62e9\u5bf9\u5e94\u865a\u62df\u673a\u7a97\u53e3\u3002"));
                     if (search.Window) { ::ShowWindow(search.Window, SW_RESTORE); ::SetForegroundWindow(search.Window); return; }
                 }
             auto image = ::GetCurrentProcessModulePath();
@@ -978,7 +998,9 @@ namespace winrt::NanaBox::implementation
                 try
                 {
                     co_await winrt::resume_background();
-                    (void)::NanaBox::ExecuteRuntimeServiceAction(Request);
+                    if (Request.contains("ForegroundShutdownPath"))
+                        ::NanaBox::RuntimePresence::ShutdownForeground(winrt::to_hstring(Request.at("ForegroundShutdownPath").get<std::string>()).c_str(), Request.at("ExpectedRuntimeId").get<std::string>());
+                    else (void)::NanaBox::ExecuteRuntimeServiceAction(Request);
                 }
                 catch (...)
                 {
@@ -1015,6 +1037,7 @@ namespace winrt::NanaBox::implementation
         }
         if (!RpcCompleted) RpcCompleted = std::make_shared<std::atomic_bool>(false);
         this->m_WorkspaceRpcCompleted = RpcCompleted;
+        this->m_WorkspaceActionManaged = Entry.Managed;
         this->m_WorkspaceActionAwaitRefresh = true;
         this->m_WorkspaceActionStarted = ::GetTickCount64();
         this->m_WorkspaceActionCompletedAt = 0;
@@ -1022,8 +1045,10 @@ namespace winrt::NanaBox::implementation
         this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionPending"));
         auto Dispatcher = this->Dispatcher();
         auto Weak = this->get_weak();
-        RunManagedWorkspaceAction({{"Action", Action}, {"Root", winrt::to_string(Entry.ServiceRoot)},
-            {"ServiceName", winrt::to_string(Entry.ServiceName)}, {"Id", Entry.ManagedId}},
+        auto Request = Entry.Managed ? nlohmann::json{{"Action", Action}, {"Root", winrt::to_string(Entry.ServiceRoot)},
+            {"ServiceName", winrt::to_string(Entry.ServiceName)}, {"Id", Entry.ManagedId}} :
+            nlohmann::json{{"ForegroundShutdownPath", winrt::to_string(Entry.Path)}, {"ExpectedRuntimeId", Entry.ForegroundRuntimeId}};
+        RunManagedWorkspaceAction(std::move(Request),
             Dispatcher, [Weak](HRESULT Result, winrt::hstring const& Message)
             {
                 if (auto Page = Weak.get()) Page->CompleteWorkspaceAction(Result, Message, true);
@@ -1186,7 +1211,7 @@ namespace winrt::NanaBox::implementation
         {
             auto path = this->SelectedWorkspacePath();
             auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
-                [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
+                [&](auto const& entry) { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
             if (found == this->m_Workspaces.end()) return;
             this->WorkspaceStartButton().IsEnabled(false);
             this->BeginManagedWorkspaceAction("Stop", *found);

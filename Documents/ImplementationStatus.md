@@ -995,3 +995,26 @@ returned HTTP 200, and its serial console was usable. These observations verify
 the startup regression repair. A separate host Default Switch/ICS recovery issue
 remains under investigation; temporarily disconnecting an unavailable optional
 adapter is an explicit VM configuration choice, not an automatic network remap.
+
+### Welcome-page shutdown for foreground-owned VMs
+
+The welcome-page power toggle also supports VMs owned directly by a connection
+window. Discovery retains the selected runtime instance ID; the background stop
+request locates its live owning process and window, and the owner validates the
+configuration path and runtime ID before submitting normal shutdown. It uses the
+existing power transition and guest shutdown behavior, without terminating the
+owner process. Modal/closing/busy owners reject the request. A timeout reports
+that submission may already have occurred and is never automatically retried.
+Older foreground owners without this protocol return an explanatory error.
+Service-managed VM actions retain their existing service path. A foreground
+action's completed-state refresh is independent of unrelated service discovery
+failures. Nine isolated owner-window checks passed using extracted product
+methods and hidden mock windows; no VM or machine registry was used. The
+same-thread fixture did not cover transport timeout. Native264 compiled and its
+24-file deployment package passed manifest verification. Desktop-only deployment
+preserved the running service and guest worker processes. Visual acceptance of
+the real welcome page remains unverified.
+
+Foreground console activation now uses the published per-instance owner window.
+Older owners with only one console can still be reused; ambiguous multiple-window
+legacy owners report an error instead of activating an unrelated VM console.

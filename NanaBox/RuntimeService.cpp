@@ -494,6 +494,9 @@ namespace
     {
         Json Profile;
         winrt::handle Process, Ready;
+        // Only freshly launched workers have a known boundary in the append-only log.
+        winrt::handle StartupLog;
+        LONGLONG StartupLogOffset = 0;
         bool ReadyReported = false;
         Json LastOwnerStatus;
         std::unique_ptr<PendingHcsTermination> PendingTermination;
@@ -503,6 +506,56 @@ namespace
         bool HcsTerminationConfirmed = false;
     };
     bool Alive(Worker const& Vm) { return Vm.Process && ::WaitForSingleObject(Vm.Process.get(), 0) == WAIT_TIMEOUT; }
+    std::string WorkerFailure(Worker const& Vm, DWORD Exit)
+    {
+        if (!Vm.StartupLog) return {};
+        constexpr LONGLONG Limit = 64 * 1024;
+        LARGE_INTEGER Size{};
+        if (!::GetFileSizeEx(Vm.StartupLog.get(), &Size) || Size.QuadPart <= Vm.StartupLogOffset) return {};
+        LARGE_INTEGER Start{};
+        Start.QuadPart = (std::max)(Vm.StartupLogOffset, Size.QuadPart - Limit);
+        if (!::SetFilePointerEx(Vm.StartupLog.get(), Start, nullptr, FILE_BEGIN)) return {};
+        std::string Text(static_cast<std::size_t>(Size.QuadPart - Start.QuadPart), '\0');
+        DWORD Read = 0;
+        if (!::ReadFile(Vm.StartupLog.get(), Text.data(), static_cast<DWORD>(Text.size()), &Read, nullptr)) return {};
+        Text.resize(Read);
+        char Marker[64]{};
+        ::sprintf_s(Marker, "Runtime worker failed: 0x%08lX ", Exit);
+        std::size_t Position = 0;
+        while ((Position = Text.find(Marker, Position)) != std::string::npos)
+        {
+            // A bounded tail may start in the middle of an older line.
+            if ((Position == 0 && Start.QuadPart == Vm.StartupLogOffset) ||
+                (Position > 0 && Text[Position - 1] == '\n'))
+            {
+                auto Begin = Position + std::char_traits<char>::length(Marker);
+                auto End = (std::min)(Text.size(), Begin + 4096);
+                // Keep multiline diagnostics, including the affected resource IDs.
+                // If capped, exclude the entire UTF-8 character crossing the boundary.
+                while (End < Text.size() && End > Begin &&
+                    (static_cast<unsigned char>(Text[End]) & 0xC0) == 0x80) --End;
+                while (End > Begin && (Text[End - 1] == '\r' || Text[End - 1] == '\n')) --End;
+                if (End > Begin)
+                {
+                    auto Detail = Text.substr(Begin, End - Begin);
+                    auto Length = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Detail.data(),
+                        static_cast<int>(Detail.size()), nullptr, 0);
+                    if (Length > 0)
+                    {
+                        std::wstring Wide(static_cast<std::size_t>(Length), L'\0');
+                        if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Detail.data(),
+                            static_cast<int>(Detail.size()), Wide.data(), Length) == Length &&
+                            std::none_of(Wide.begin(), Wide.end(), [](wchar_t Ch)
+                            { return (Ch < 0x20 && Ch != L'\t' && Ch != L'\r' && Ch != L'\n') ||
+                                (Ch >= 0x7F && Ch <= 0x9F); }))
+                            return std::string(Marker + std::char_traits<char>::length("Runtime worker failed: ")) + Detail;
+                    }
+                }
+            }
+            ++Position;
+        }
+        return {};
+    }
     Json Control(Worker const& Vm, std::string const& Command, DWORD Timeout, Json* OwnerStatus = nullptr)
     {
         if (!Alive(Vm)) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_PROCESS_ABORTED));
@@ -574,6 +627,16 @@ namespace
         winrt::handle Input(::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
             &Inheritable, OPEN_EXISTING, 0, nullptr));
         if (Log.get() == INVALID_HANDLE_VALUE || Input.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+        // Keep the same file open without sharing deletion, rather than reopening a
+        // path after exit. Diagnostic capture is best-effort and cannot block launch.
+        winrt::handle StartupLog(::CreateFileW(LogPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        LARGE_INTEGER LogSize{};
+        if (StartupLog.get() != INVALID_HANDLE_VALUE && ::GetFileSizeEx(StartupLog.get(), &LogSize))
+        {
+            Vm.StartupLog = std::move(StartupLog);
+            Vm.StartupLogOffset = LogSize.QuadPart;
+        }
         SIZE_T Bytes = 0; ::InitializeProcThreadAttributeList(nullptr, 1, 0, &Bytes);
         std::vector<unsigned char> Storage(Bytes);
         auto AttributesList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(Storage.data());
@@ -1144,16 +1207,17 @@ namespace
                 {
                     if (!ConfirmForcedWorkerExit(State.Store, Found->second)) continue;
                     DWORD Exit = 0; auto ExitKnown = ::GetExitCodeProcess(Found->second.Process.get(), &Exit);
+                    auto Failure = ExitKnown && Exit != 0 ? WorkerFailure(Found->second, Exit) : std::string();
                     State.Store.Patch(Id, [&](Json& Vm)
                     {
                         Vm["ProcessId"] = 0; Vm["Phase"] = "Stopped"; Vm["ExitCode"] = Exit; Vm["WasRunning"] = false;
-                        // Publish a verified failure without parsing arbitrary worker output.
+                        // Only use this launch's marked failure with its verified exit code.
                         // Keep a more specific control error if one was already recorded.
                         if (ExitKnown && Exit != 0 && Vm.value("LastError", std::string()).empty())
                         {
                             char Message[128]{};
                             ::sprintf_s(Message, "The virtual machine runtime exited with code 0x%08lX. Inspect its worker log for details.", Exit);
-                            Vm["LastError"] = Message;
+                            Vm["LastError"] = Failure.empty() ? std::string(Message) : Failure;
                         }
                     });
                     Workers.erase(Found); Found = Workers.end();

@@ -2941,15 +2941,20 @@ $ErrorActionPreference='Stop'
 $namespace='root\virtualization\v2'
 $queryOptions=[System.Management.EnumerationOptions]::new()
 $queryOptions.Timeout=[TimeSpan]::FromSeconds(8)
-$queryOptions.ReturnImmediately=$false
+# Semi-synchronous enumeration allows the timeout to apply to result retrieval.
+$queryOptions.ReturnImmediately=$true
 function Get-PortWmi([string]$Class,[string]$Filter=''){
     $query='SELECT * FROM '+$Class
     if($Filter){$query+=' WHERE '+$Filter}
     $searcher=[System.Management.ManagementObjectSearcher]::new($namespace,$query,$queryOptions)
-    try{return @($searcher.Get())}finally{$searcher.Dispose()}
+    try{return @($searcher.Get())}catch{throw ('Switch port query failed ('+$Class+'): '+$_.Exception.Message)}finally{$searcher.Dispose()}
 }
 function Get-PortRelated($Object,[string]$Class){
-    return @($Object.GetRelated($Class,$null,$null,$null,$null,$null,$false,$queryOptions))
+    # Constrain association traversal to the Hyper-V networking relation.
+    # An unconstrained traversal can block on unrelated providers on older hosts.
+    $association=if($Class -eq 'Msvm_EthernetPortAllocationSettingData'){'Msvm_ElementSettingData'}else{'Msvm_EthernetPortSettingDataComponent'}
+    try{return @($Object.GetRelated($Class,$association,$null,$null,$null,$null,$false,$queryOptions))}
+    catch{throw ('Switch port association query failed ('+$Class+'): '+$_.Exception.Message)}
 }
 function Invoke-PortFeature([string]$Method,[string[]]$Features){
     $parameters=$service.GetMethodParameters($Method)

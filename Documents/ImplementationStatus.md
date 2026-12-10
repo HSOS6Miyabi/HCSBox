@@ -962,3 +962,28 @@ also avoids opening a missing system Default Switch, which can trigger a long
 Windows ICS recovery attempt and obscure the missing-switch error with a generic
 invalid-parameter result. This check does not repair Windows ICS or substitute
 for validating host networking.
+
+### Runtime startup error visibility and switch-port query timeouts (2026-12-10)
+
+The runtime supervisor retains the start offset and a read handle for each new
+worker log. On failure it can publish that launch's marked diagnostic, matched to
+the verified process exit code, as the existing LastError shown in the manager.
+Reads are bounded; multiline resource details survive. Missing or malformed
+records retain the generic exit-code fallback, and an existing specific control
+error takes precedence. Adopted workers without a known launch boundary also use
+the fallback. Focused helper verification covers stale attempts, exit-code
+matching, multiline UTF-8, truncation and absent markers (5 cases).
+
+Switch-port WMI queries use semi-synchronous enumeration so the configured result
+retrieval timeout applies. Query failures identify their WMI class. Feature
+application, readback and rollback remain in place; this is not a bypass of
+requested network settings. The outer child-process timeout remains necessary
+for provider calls that do not honor an enumeration timeout.
+
+The switch-port queries also constrain the association class as in Microsoft's
+Hyper-V networking example: port allocation uses Msvm_ElementSettingData, and
+port features use Msvm_EthernetPortSettingDataComponent. On the affected host, a
+read-only comparison of the same port reproduced the unconstrained association
+query timeout; the constrained allocation query returned one object in about
+0.06 seconds. This verifies the query correction, while a subsequent complete
+VM startup remains the end-to-end acceptance check.

@@ -10,20 +10,26 @@ function AssertProtectedKey($key) {
  # merely because its registry owner is the installing user.
  $null=Get-Item -LiteralPath $key -ErrorAction Stop
 }
-function ProtectKey($key) {
- $acl=New-Object System.Security.AccessControl.RegistrySecurity
- $acl.SetAccessRuleProtection($true,$false)
- foreach($sidText in @('S-1-5-18','S-1-5-32-544')) { $sid=New-Object System.Security.Principal.SecurityIdentifier($sidText); $rule=New-Object System.Security.AccessControl.RegistryAccessRule($sid,'FullControl','ContainerInherit','None','Allow'); $acl.AddAccessRule($rule) }
- $readers=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545'); $readRule=New-Object System.Security.AccessControl.RegistryAccessRule($readers,'ReadKey','ContainerInherit','None','Allow'); $acl.AddAccessRule($readRule)
- $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'))); Set-Acl -LiteralPath $key -AclObject $acl
+function SaveRecord($r) {
+ # Native open-or-create preserves all existing records. Registry-provider
+ # New-Item -Force can replace an existing key; Set-Acl -LiteralPath can also
+ # resolve a registry drive path through the filesystem provider. Inherit the
+ # existing Windows registry ACL; normal writes never replace ownership/ACLs.
+ $journal=$null;$key=$null
+ try {
+  $journal=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\NanaBox\HostNatDhcp',$true)
+  if($null-eq$journal){$journal=[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\NanaBox\HostNatDhcp')}
+  $key=$journal.OpenSubKey([string]$r.Id,$true)
+  if($null-eq$key){$key=$journal.CreateSubKey([string]$r.Id)}
+  $key.SetValue('Record',($r|ConvertTo-Json -Depth 20 -Compress),[Microsoft.Win32.RegistryValueKind]::String)
+ } finally {if($null-ne$key){$key.Dispose()};if($null-ne$journal){$journal.Dispose()}}
 }
-function SaveRecord($r) { $parent=Split-Path $root; if(Test-Path $parent){AssertProtectedKey $parent}else{$null=New-Item -Path $parent -Force}; if(Test-Path $root){AssertProtectedKey $root}; $null=New-Item -Path $root -Force; ProtectKey $root; $key=Join-Path $root $r.Id; if(Test-Path $key){AssertProtectedKey $key}; $null=New-Item -Path $key -Force; ProtectKey $key; Set-ItemProperty -LiteralPath $key -Name Record -Value ($r|ConvertTo-Json -Depth 20 -Compress) }
 function ReadRecord($id) { $g=[guid]::Parse($id); $key=Join-Path $root $g.ToString('D'); AssertProtectedKey (Split-Path $root); AssertProtectedKey $root; AssertProtectedKey $key; $r=(Get-ItemProperty -LiteralPath $key -Name Record -ErrorAction Stop).Record|ConvertFrom-Json; if($r.Id-ne$g.ToString('D')){throw 'Ownership journal mismatch'}; foreach($key in @('OwnsSwitch','OwnsNat')){if(-not$r.PSObject.Properties[$key]){$r|Add-Member -NotePropertyName $key -NotePropertyValue $true}};if(-not$r.PSObject.Properties['NatCidr']){$r|Add-Member -NotePropertyName NatCidr -NotePropertyValue $r.Cidr}; FirewallFields $r; return $r }
 function OwnedSwitch($r) {
  $s=Get-VMSwitch -Id ([guid]$r.SwitchId) -ErrorAction Stop
  if($s.SwitchType-ne'Internal'-or$s.Name-eq'Default Switch'){throw 'Owned Internal switch identity changed'}
  $v=@(Get-VMNetworkAdapter -ManagementOS -SwitchName $s.Name -ErrorAction Stop)
- $n=@(Get-NetAdapter -IncludeHidden|Where-Object {$_.InterfaceGuid.ToString('D')-eq$r.InterfaceGuid})
+ $n=@(Get-NetAdapter -IncludeHidden|Where-Object {([guid]$_.InterfaceGuid).ToString('D')-eq$r.InterfaceGuid})
  if($n.Count-ne1){throw 'Owned host interface identity changed'}
  $mac=$n[0].MacAddress.Replace('-','')
  if(@($v|Where-Object {$_.MacAddress.Replace('-','')-eq$mac}).Count-ne1){throw 'Recorded host interface is not a unique management adapter on the selected switch'}
@@ -63,6 +69,12 @@ function ExistingNat($cfg) {
  if($first-lt$start-or$last-gt$end){throw 'Selected NAT prefix does not cover this scope'}
  return $nat
 }
+function NatMappings($name) {
+ # An unfiltered inventory legitimately returns zero entries. The provider's
+ # -NatName lookup instead raises ObjectNotFound for a NAT with no mappings.
+ # Preserve all other provider failures; never hide them as an empty inventory.
+ Get-NetNatStaticMapping -ErrorAction Stop|Where-Object {$_.NatName-eq$name}
+}
 function OwnedNat($r, $verifiedMappings=$null) {
  if($null-ne$verifiedMappings){$verifiedMappings.Value=@()}
  if(-not(Owns $r 'OwnsNat')){
@@ -75,7 +87,7 @@ function OwnedNat($r, $verifiedMappings=$null) {
  if($n-and(-not(Enabled $r.Settings 'EnableNat'))){throw 'An unexpected NAT uses the disabled scope identity'}
  if($n-and($n.InternalIPInterfaceAddressPrefix.ToString()-ne$r.Cidr)){throw 'Owned NAT configuration changed'}
  if($n){
-  $actual=@(Get-NetNatStaticMapping -NatName $r.NatName -ErrorAction Stop);$expected=@($r.Settings.Mappings | Where-Object {$null-ne$_})
+  $actual=@(NatMappings $r.NatName);$expected=@($r.Settings.Mappings | Where-Object {$null-ne$_})
   $transitional=$r.State-in@('Preparing','Updating','RecoveryRequired')
   if(($actual.Count-ne$expected.Count-or$actual.Count-ne@($r.MappingIds).Count)-and-not($transitional-and$actual.Count-le$expected.Count-and$actual.Count-le@($r.MappingIds).Count)){throw 'Owned NAT mapping count changed'}
   foreach($item in $actual){
@@ -160,7 +172,7 @@ LR"PS(function RemoveOwned($r) {
  $null=OwnedFirewall $r
  if($nat-and(Owns $r 'OwnsNat')){
   AssertNatUnshared $r
-  $m=@(Get-NetNatStaticMapping -NatName $r.NatName -ErrorAction Stop)
+  $m=@(NatMappings $r.NatName)
   foreach($item in $m){if(@($r.MappingIds)-notcontains [string]$item.StaticMappingID){throw 'NAT contains unowned mappings; recovery requires review'}}
   foreach($item in $m){Remove-NetNatStaticMapping -StaticMappingID $item.StaticMappingID -Confirm:$false -ErrorAction Stop}
   Remove-NetNat -Name $r.NatName -Confirm:$false -ErrorAction Stop
@@ -176,7 +188,7 @@ switch($a.Action){
  # Include journal and rollback dependencies, not just the creation cmdlets.
  $read=@('Get-Item','Get-Acl','Split-Path','Join-Path','Test-Path','Get-ItemProperty','ConvertFrom-Json','ConvertTo-Json','Add-Member')
  $list=$read+@('Get-ChildItem')
- $write=$read+@('New-Object','Set-Acl','New-Item','Set-ItemProperty','ConvertTo-Json')
+ $write=$read+@('New-Object','ConvertTo-Json')
  $firewallRead=@('Get-NetFirewallRule','Get-NetFirewallPortFilter','Get-NetFirewallInterfaceFilter','Get-NetFirewallServiceFilter','Get-NetFirewallAddressFilter','Get-NetFirewallApplicationFilter')
  $firewallWrite=$firewallRead+@('Get-Service','New-NetFirewallRule','Set-NetFirewallRule','Remove-NetFirewallRule')
  $inspect=$read+$firewallRead+@('Get-ChildItem','Get-VMSwitch','Get-VMNetworkAdapter','Get-NetAdapter','Get-NetIPAddress','Get-NetNat','Get-NetNatStaticMapping','Where-Object')
@@ -197,7 +209,7 @@ switch($a.Action){
  @{Available=($missing.Count-eq0);Missing=$missing;Actions=$actions;DhcpBackend='NanaBox user-mode DHCP';RequiresElevation=$true}|ConvertTo-Json -Depth 10 -Compress;break
 }
 'HostNatDhcpCandidates' {
- $switches=@(Get-VMSwitch -ErrorAction Stop|Where-Object {$_.SwitchType-eq'Internal'-and$_.Name-ne'Default Switch'}|ForEach-Object {@{Id=$_.Id.ToString('D');Name=$_.Name}})
+ $switches=@(Get-VMSwitch -ErrorAction Stop|Where-Object {$_.SwitchType-eq'Internal'-and$_.Name-ne'Default Switch'}|ForEach-Object {@{Id=([guid]$_.Id).ToString('D');Name=$_.Name}})
  $nats=@(Get-NetNat -ErrorAction Stop|ForEach-Object {@{Name=$_.Name;InternalIPInterfaceAddressPrefix=$_.InternalIPInterfaceAddressPrefix.ToString()}})
  @{Switches=$switches;Nats=$nats}|ConvertTo-Json -Depth 10 -Compress;break
 }
@@ -229,7 +241,7 @@ LR"PS('HostNatDhcpCreate' {
   if($selected.SwitchType-ne'Internal'-or$selected.Name-eq'Default Switch'){throw 'Select an ordinary Internal switch'}
   $name=$selected.Name
   $hostNic=GatewayInterface $name $cfg
-  if(Test-Path $root){foreach($key in Get-ChildItem $root){$other=ReadRecord $key.PSChildName;if($other.SwitchId-eq$selected.Id.ToString('D')){throw 'This switch already has a managed scope; edit that scope instead'}}}
+  if(Test-Path $root){foreach($key in Get-ChildItem $root){$other=ReadRecord $key.PSChildName;if($other.SwitchId-eq([guid]$selected.Id).ToString('D')){throw 'This switch already has a managed scope; edit that scope instead'}}}
  } else {if($a.PSObject.Properties['Name']){$name=[string]$a.Name};if(Get-VMSwitch -Name $name -ErrorAction SilentlyContinue){throw 'A switch with this name already exists'}}
  $associated=$null;if($cfg.EnableNat-and$cfg.ExistingNatName){$associated=ExistingNat $cfg}
  $r=[pscustomobject]@{Id=$id;OwnsSwitch=($null-eq$selected);OwnsNat=($null-eq$associated);NatCidr='';SwitchId='';SwitchName=$name;InterfaceGuid='';NatName=('NanaBox.Nat.'+$id);Cidr=$cidr;Settings=$cfg;MappingIds=@();State='Preparing';DhcpApproved=$false;Revision=[guid]::NewGuid().ToString('D')}
@@ -237,16 +249,16 @@ LR"PS('HostNatDhcpCreate' {
  SaveRecord $r
  try {
 )PS"
-LR"PS(  $s=$selected;if(-not$s){$s=New-VMSwitch -Name $name -SwitchType Internal -ErrorAction Stop};$r.SwitchId=$s.Id.ToString('D');SaveRecord $r
+LR"PS(  $s=$selected;if(-not$s){$s=New-VMSwitch -Name $name -SwitchType Internal -ErrorAction Stop};$r.SwitchId=([guid]$s.Id).ToString('D');SaveRecord $r
   if($selected){
    $resolved=GatewayInterface $s.Name $cfg
-   if($resolved.InterfaceGuid.ToString('D')-ne$hostNic.InterfaceGuid.ToString('D')){throw 'Configured gateway interface changed during scope creation'}
+   if(([guid]$resolved.InterfaceGuid).ToString('D')-ne([guid]$hostNic.InterfaceGuid).ToString('D')){throw 'Configured gateway interface changed during scope creation'}
    $n=@($resolved)
   } else {
    $v=@(Get-VMNetworkAdapter -ManagementOS -SwitchName $s.Name -ErrorAction Stop);if($v.Count-ne1){throw 'Unable to resolve newly created host vNIC'}
    $mac=$v[0].MacAddress.Replace('-','');$n=@(Get-NetAdapter -IncludeHidden|Where-Object {$_.MacAddress.Replace('-','')-eq$mac});if($n.Count-ne1){throw 'New host vNIC MAC is ambiguous'}
   }
-  $r.InterfaceGuid=$n[0].InterfaceGuid.ToString('D');SaveRecord $r
+  $r.InterfaceGuid=([guid]$n[0].InterfaceGuid).ToString('D');SaveRecord $r
   $null=OwnedSwitch $r
   if($r.OwnsSwitch){
   if(@(Get-NetIPAddress -InterfaceIndex $n[0].ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {$_.IPAddress-notlike'169.254.*'}).Count){throw 'New host vNIC unexpectedly has a configured address'}
@@ -302,7 +314,7 @@ LR"PS('HostNatDhcpUpdate' {
  try {
   $r.State='Updating';$r.DhcpApproved=$false;SaveRecord $r
   if($oldNat){
-   foreach($map in @(Get-NetNatStaticMapping -NatName $r.NatName -ErrorAction Stop)){Remove-NetNatStaticMapping -StaticMappingID $map.StaticMappingID -Confirm:$false -ErrorAction Stop}
+   foreach($map in @(NatMappings $r.NatName)){Remove-NetNatStaticMapping -StaticMappingID $map.StaticMappingID -Confirm:$false -ErrorAction Stop}
    Remove-NetNat -Name $r.NatName -Confirm:$false -ErrorAction Stop
   }
   $r.Settings=$cfg;$r.MappingIds=@();$r.DhcpApproved=$false;$r.State='Updating';SaveRecord $r
@@ -317,7 +329,7 @@ LR"PS('HostNatDhcpUpdate' {
   try {
    # Verify the complete current resource snapshot before rollback removal.
    $current=OwnedNat $r
-   if($current){foreach($map in @(Get-NetNatStaticMapping -NatName $r.NatName -ErrorAction Stop)){Remove-NetNatStaticMapping -StaticMappingID $map.StaticMappingID -Confirm:$false -ErrorAction Stop};Remove-NetNat -Name $r.NatName -Confirm:$false -ErrorAction Stop}
+   if($current){foreach($map in @(NatMappings $r.NatName)){Remove-NetNatStaticMapping -StaticMappingID $map.StaticMappingID -Confirm:$false -ErrorAction Stop};Remove-NetNat -Name $r.NatName -Confirm:$false -ErrorAction Stop}
    $r=$before|ConvertFrom-Json;$restoredState=$r.State;$restoredApproval=$r.DhcpApproved;$r.State='Updating';$r.DhcpApproved=$false;$r.MappingIds=@();SaveRecord $r
    if(Enabled $r.Settings 'EnableNat'){
     $null=New-NetNat -Name $r.NatName -InternalIPInterfaceAddressPrefix $r.Cidr -ErrorAction Stop

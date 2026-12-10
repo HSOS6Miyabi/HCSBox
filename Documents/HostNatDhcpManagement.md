@@ -86,3 +86,13 @@ manifest verification. Actual isolated multi-switch DHCP
 traffic and production deployment are not yet accepted. These fixtures do not
 constitute packet-level acceptance of the new transport. DHCPv6 and DHCP relays
 are not implemented.
+
+Preparing a disabled scope on a real host exposed a PowerShell registry-provider
+failure in the old ACL-writing path, before switching DHCP or restarting a VM.
+The journal now uses native registry open/create and value updates. It does not
+rewrite owners/ACLs or recreate existing keys. An isolated real-registry
+preservation fixture passed six assertions. The provider boundary also handles
+GUIDs returned as strings and treats a NAT with zero static mappings as normal;
+three focused provider checks passed. Native267 compiled with stable input
+hashes and its 24-file package passed manifest verification. Native265 and
+Native266 are superseded for deployment; live DHCP packet acceptance is pending.

@@ -1052,3 +1052,16 @@ service or VM changes; actual DHCP packet traffic and live guest IPv4 changes
 remain unaccepted. No new runtime or production network configuration has been
 deployed. See
 [the detailed switch DHCP status](HostNatDhcpManagement.md).
+
+Real-host preparation of a disabled scope subsequently found the journal's
+PowerShell `Set-Acl -LiteralPath` resolving a registry path through the filesystem
+provider. No VM restart or DHCP switch had occurred. SaveRecord now opens or
+creates native registry keys and updates only the Record value, preserving
+other scopes, sibling values and inherited Windows access controls. It removes
+the ACL rewrite and avoids force-recreating existing registry keys. A disposable
+HKCU preservation fixture passed six checks. GUID strings from CIM providers are
+explicitly converted, and zero-mapping NAT inventory uses enumeration rather
+than a filtered lookup that can report a normal empty result as an error. Three
+focused provider checks passed. Native267 incremental compilation and 24-file
+manifest verification succeeded; Native265/266 are superseded. Runtime and
+packet-level acceptance remain pending.

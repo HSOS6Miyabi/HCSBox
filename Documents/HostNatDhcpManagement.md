@@ -61,9 +61,10 @@ reservation never immediately frees an address that a guest may still use:
 incompatible unexpired leases remain quarantined until their original expiry.
 Reducing the configured duration does not shorten an outstanding lease.
 
-The service validates the interface GUID/LUID, gateway and scope revision.
-Expensive switch inspection is cached by revision and periodically refreshed;
-packet processing does not launch a PowerShell process for each reply.
+The service validates the interface GUID/LUID, gateway and scope revision using
+native Windows APIs and the machine journal. DHCP startup and packet processing
+do not launch PowerShell or query WMI. Switch and NAT inspection belongs to the
+management operation; its repeated inventory reads are cached within that action.
 
 ## Guest static IP configuration
 
@@ -96,3 +97,11 @@ GUIDs returned as strings and treats a NAT with zero static mappings as normal;
 three focused provider checks passed. Native267 compiled with stable input
 hashes and its 24-file package passed manifest verification. Native265 and
 Native266 are superseded for deployment; live DHCP packet acceptance is pending.
+
+Live activation subsequently exposed an interface-index byte-order error:
+`IP_ADD_IFLIST` and `IP_DEL_IFLIST` require a host-order interface index, unlike
+`IP_UNICAST_IF`. A real UDP socket probe on an ephemeral port confirmed that the
+host-order value succeeds and the converted value fails with WSA 10022. The
+responder now uses the host-order index and reports operation names and numeric
+native errors. Packet-level DHCP acceptance remains pending; a successful socket
+probe alone does not establish that guests receive leases.

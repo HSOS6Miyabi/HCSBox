@@ -1065,3 +1065,12 @@ than a filtered lookup that can report a normal empty result as an error. Three
 focused provider checks passed. Native267 incremental compilation and 24-file
 manifest verification succeeded; Native265/266 are superseded. Runtime and
 packet-level acceptance remain pending.
+
+Native272 was built with stable source hashes and its 24-file package was
+verified, then deployed successfully. The first live activation exposed a
+Winsock interface-index byte-order defect; an ephemeral socket probe isolated
+WSA 10022 to the converted index. The corrected host-order implementation now
+reaches `DhcpRunning` on the live host while its VM remains running. Native
+startup and packet handling no longer spawn PowerShell/WMI inventory queries.
+Actual guest lease acceptance and the additional NAT interface migration remain
+pending; service startup alone is not packet-level verification.

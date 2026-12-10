@@ -24,14 +24,25 @@ namespace
         SOCKET Value = INVALID_SOCKET;
         ~Socket() { if (Value != INVALID_SOCKET) closesocket(Value); }
     };
-    void SocketCheck(int result)
-    { if (result == SOCKET_ERROR) winrt::throw_hresult(HRESULT_FROM_WIN32(WSAGetLastError())); }
+    [[noreturn]] void SocketError(wchar_t const* operation, int error)
+    {
+        auto message = std::wstring(L"DHCP ") + operation + L" failed (WSA " + std::to_wstring(error) + L").";
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(error), winrt::hstring(message));
+    }
+    void SocketCheck(int result, wchar_t const* operation)
+    { if (result == SOCKET_ERROR) SocketError(operation, WSAGetLastError()); }
+    void NativeCheck(ULONG result, wchar_t const* operation)
+    {
+        if (result == NO_ERROR) return;
+        auto message = std::wstring(L"DHCP ") + operation + L" failed (Win32 " + std::to_wstring(result) + L").";
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(result), winrt::hstring(message));
+    }
     uint64_t Now()
     { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
     ULONG CheckInterface(ServiceBinding const& b)
     {
         MIB_IF_ROW2 row{}; row.InterfaceLuid = b.InterfaceLuid;
-        winrt::check_win32(GetIfEntry2(&row));
+        NativeCheck(GetIfEntry2(&row), L"GetIfEntry2(interface)");
         auto expectedGuid = winrt::guid(b.InterfaceGuid);
         if (row.OperStatus != IfOperStatusUp || row.InterfaceLuid.Value != b.InterfaceLuid.Value ||
             std::memcmp(&row.InterfaceGuid, &expectedGuid, sizeof(GUID)) != 0)
@@ -40,7 +51,7 @@ namespace
         address.InterfaceLuid = b.InterfaceLuid;
         address.Address.Ipv4.sin_family = AF_INET;
         address.Address.Ipv4.sin_addr.s_addr = htonl(b.Configuration.Gateway);
-        winrt::check_win32(GetUnicastIpAddressEntry(&address));
+        NativeCheck(GetUnicastIpAddressEntry(&address), L"GetUnicastIpAddressEntry(gateway)");
         if (address.OnLinkPrefixLength != b.Configuration.Prefix || address.DadState != IpDadStatePreferred)
             throw winrt::hresult_access_denied(L"Managed DHCP gateway changed.");
         return row.InterfaceIndex;
@@ -167,22 +178,23 @@ void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
         initial = scopes();
     }
     if (stopped()) return;
-    WSADATA wsa{}; winrt::check_win32(WSAStartup(MAKEWORD(2, 2), &wsa));
+    WSADATA wsa{}; auto startup = WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (startup) SocketError(L"WSAStartup(2.2)", startup);
     struct Cleanup { ~Cleanup() { WSACleanup(); } } cleanup;
     Socket socket; socket.Value = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, nullptr, 0, WSA_FLAG_OVERLAPPED);
-    if (socket.Value == INVALID_SOCKET) SocketCheck(SOCKET_ERROR);
+    if (socket.Value == INVALID_SOCKET) SocketCheck(SOCKET_ERROR, L"WSASocketW(UDP/IPv4)");
     BOOL yes = TRUE; DWORD timeout = 500;
-    SocketCheck(setsockopt(socket.Value, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<char*>(&yes), sizeof(yes)));
-    SocketCheck(setsockopt(socket.Value, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<char*>(&yes), sizeof(yes)));
-    SocketCheck(setsockopt(socket.Value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout)));
-    SocketCheck(setsockopt(socket.Value, IPPROTO_IP, IP_PKTINFO, reinterpret_cast<char*>(&yes), sizeof(yes)));
-    SocketCheck(setsockopt(socket.Value, IPPROTO_IP, IP_IFLIST, reinterpret_cast<char*>(&yes), sizeof(yes)));
+    SocketCheck(setsockopt(socket.Value, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<char*>(&yes), sizeof(yes)), L"setsockopt(SO_EXCLUSIVEADDRUSE)");
+    SocketCheck(setsockopt(socket.Value, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<char*>(&yes), sizeof(yes)), L"setsockopt(SO_BROADCAST)");
+    SocketCheck(setsockopt(socket.Value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout)), L"setsockopt(SO_RCVTIMEO)");
+    SocketCheck(setsockopt(socket.Value, IPPROTO_IP, IP_PKTINFO, reinterpret_cast<char*>(&yes), sizeof(yes)), L"setsockopt(IP_PKTINFO)");
+    SocketCheck(setsockopt(socket.Value, IPPROTO_IP, IP_IFLIST, reinterpret_cast<char*>(&yes), sizeof(yes)), L"setsockopt(IP_IFLIST)");
     sockaddr_in local{}; local.sin_family = AF_INET; local.sin_port = htons(67);
-    SocketCheck(bind(socket.Value, reinterpret_cast<sockaddr*>(&local), sizeof(local)));
+    SocketCheck(bind(socket.Value, reinterpret_cast<sockaddr*>(&local), sizeof(local)), L"bind(0.0.0.0:67)");
     LPFN_WSARECVMSG receive = nullptr; LPFN_WSASENDMSG send = nullptr; DWORD bytes = 0;
     GUID receiveId = WSAID_WSARECVMSG, sendId = WSAID_WSASENDMSG;
-    SocketCheck(WSAIoctl(socket.Value, SIO_GET_EXTENSION_FUNCTION_POINTER, &receiveId, sizeof(receiveId), &receive, sizeof(receive), &bytes, nullptr, nullptr));
-    SocketCheck(WSAIoctl(socket.Value, SIO_GET_EXTENSION_FUNCTION_POINTER, &sendId, sizeof(sendId), &send, sizeof(send), &bytes, nullptr, nullptr));
+    SocketCheck(WSAIoctl(socket.Value, SIO_GET_EXTENSION_FUNCTION_POINTER, &receiveId, sizeof(receiveId), &receive, sizeof(receive), &bytes, nullptr, nullptr), L"WSAIoctl(WSARecvMsg)");
+    SocketCheck(WSAIoctl(socket.Value, SIO_GET_EXTENSION_FUNCTION_POINTER, &sendId, sizeof(sendId), &send, sizeof(send), &bytes, nullptr, nullptr), L"WSAIoctl(WSASendMsg)");
     struct Scope
     {
         ServiceBinding Binding;
@@ -199,9 +211,11 @@ void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
         if (fault) fault(b, error);
     };
     auto interfaceOption = [&](int option, ULONG index) {
-        ULONG networkIndex = htonl(index);
+        // IP_ADD_IFLIST/IP_DEL_IFLIST consume a host-order interface index.
+        // IP_UNICAST_IF uses network order, but is a different socket option.
         SocketCheck(setsockopt(socket.Value, IPPROTO_IP, option,
-            reinterpret_cast<char*>(&networkIndex), sizeof(networkIndex)));
+            reinterpret_cast<char*>(&index), sizeof(index)),
+            option == IP_ADD_IFLIST ? L"setsockopt(IP_ADD_IFLIST)" : L"setsockopt(IP_DEL_IFLIST)");
     };
     auto errorText = []() {
         try { throw; }
@@ -289,7 +303,7 @@ void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
         {
             auto error = WSAGetLastError();
             if (error == WSAETIMEDOUT || error == WSAEMSGSIZE || error == WSAECONNRESET) continue;
-            winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+            SocketError(L"WSARecvMsg", error);
         }
         if (received > packet.size() || message.dwFlags & (MSG_TRUNC | MSG_CTRUNC) ||
             peer.sin_family != AF_INET || peer.sin_port != htons(68)) continue;
@@ -327,7 +341,7 @@ void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
                     }
                 }
                 else if (status != ERROR_BAD_NET_NAME && status != ERROR_NOT_FOUND && status != ERROR_TIMEOUT)
-                    winrt::check_win32(status);
+                    NativeCheck(status, L"ResolveIpNetEntry2(offer conflict probe)");
             }
             authorize(b); if (CheckInterface(b) != index) throw winrt::hresult_access_denied();
             if (reply.Leases != leases) { scope.Store.Save(reply.Leases); leases = std::move(reply.Leases); }
@@ -349,7 +363,7 @@ void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
             header->cmsg_len = WSA_CMSG_LEN(sizeof(IN_PKTINFO));
             auto info = reinterpret_cast<IN_PKTINFO*>(WSA_CMSG_DATA(header)); info->ipi_ifindex = index;
             info->ipi_addr.s_addr = htonl(b.Configuration.Gateway);
-            DWORD sent = 0; SocketCheck(send(socket.Value, &output, 0, &sent, nullptr, nullptr));
+            DWORD sent = 0; SocketCheck(send(socket.Value, &output, 0, &sent, nullptr, nullptr), L"WSASendMsg(DHCP reply)");
             if (sent != reply.Bytes.size()) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));
         }
         catch (...)

@@ -23,8 +23,9 @@ namespace NanaBox::HostNatDhcp
         Settings Configuration;
     };
     // Reread machine approval and verify the generation, interface identity and
-    // settings. Lifecycle validates the live Internal switch at initial/revised
-    // binding and periodically; transport checks the gateway/LUID before sends.
+    // settings. Lifecycle validates initial/revised machine journal records and
+    // resolves native interface identities without launching host management.
+    // Management validates the switch; transport checks gateway/LUID before sends.
     // Throw on withdrawal/change. Invoked before bind and before each send.
     using Reauthorize = std::function<void(ServiceBinding const&)>;
     struct ServiceScope { ServiceBinding Binding; std::filesystem::path Directory; };

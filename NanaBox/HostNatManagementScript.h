@@ -5,6 +5,30 @@ namespace NanaBox::HostNatDhcp
 // The caller validates Settings::Parse before invoking Create or Update.
 inline constexpr wchar_t ManagementScript[] = LR"PS(
 $root='HKLM:\SOFTWARE\NanaBox\HostNatDhcp'
+# Request-local snapshots only: never reuse observations across script invocations.
+$script:nbNetwork=@{};$script:nbSwitchChecks=@{};$script:nbGatewayChecks=@{};$script:nbFirewallFilters=@{}
+function InvalidateNetworkSnapshot {
+ $script:nbNetwork=@{};$script:nbSwitchChecks=@{};$script:nbGatewayChecks=@{}
+}
+function CachedAdapters {
+ if(-not$script:nbNetwork.ContainsKey('Adapters')){$script:nbNetwork['Adapters']=@(Get-NetAdapter -IncludeHidden -ErrorAction Stop)}
+ $script:nbNetwork['Adapters']
+}
+function CachedVnics($name) {
+ $key='Vnics|'+$name
+ if(-not$script:nbNetwork.ContainsKey($key)){$script:nbNetwork[$key]=@(Get-VMNetworkAdapter -ManagementOS -SwitchName $name -ErrorAction Stop)}
+ $script:nbNetwork[$key]
+}
+function CachedIPv4($index) {
+ $key='IPv4|'+$index
+ if(-not$script:nbNetwork.ContainsKey($key)){$script:nbNetwork[$key]=@(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -ErrorAction Stop)}
+ $script:nbNetwork[$key]
+}
+function CachedSwitch($id) {
+ $key='Switch|'+([guid]$id).ToString('D')
+ if(-not$script:nbNetwork.ContainsKey($key)){$script:nbNetwork[$key]=Get-VMSwitch -Id ([guid]$id) -ErrorAction Stop}
+ $script:nbNetwork[$key]
+}
 function AssertProtectedKey($key) {
  # Access is enforced by Windows. Do not reject a usable portable installation
  # merely because its registry owner is the installing user.
@@ -26,31 +50,37 @@ function SaveRecord($r) {
 }
 function ReadRecord($id) { $g=[guid]::Parse($id); $key=Join-Path $root $g.ToString('D'); AssertProtectedKey (Split-Path $root); AssertProtectedKey $root; AssertProtectedKey $key; $r=(Get-ItemProperty -LiteralPath $key -Name Record -ErrorAction Stop).Record|ConvertFrom-Json; if($r.Id-ne$g.ToString('D')){throw 'Ownership journal mismatch'}; foreach($key in @('OwnsSwitch','OwnsNat')){if(-not$r.PSObject.Properties[$key]){$r|Add-Member -NotePropertyName $key -NotePropertyValue $true}};if(-not$r.PSObject.Properties['NatCidr']){$r|Add-Member -NotePropertyName NatCidr -NotePropertyValue $r.Cidr}; FirewallFields $r; return $r }
 function OwnedSwitch($r) {
- $s=Get-VMSwitch -Id ([guid]$r.SwitchId) -ErrorAction Stop
+ $cacheKey=([guid]$r.SwitchId).ToString('D')+'|'+([guid]$r.InterfaceGuid).ToString('D')+'|'+$r.Settings.Gateway+'/'+$r.Settings.PrefixLength
+ if($script:nbSwitchChecks.ContainsKey($cacheKey)){$cached=$script:nbSwitchChecks[$cacheKey];$r.SwitchName=$cached.SwitchName;return $cached.Nic}
+ $s=CachedSwitch $r.SwitchId
  if($s.SwitchType-ne'Internal'-or$s.Name-eq'Default Switch'){throw 'Owned Internal switch identity changed'}
- $v=@(Get-VMNetworkAdapter -ManagementOS -SwitchName $s.Name -ErrorAction Stop)
- $n=@(Get-NetAdapter -IncludeHidden|Where-Object {([guid]$_.InterfaceGuid).ToString('D')-eq$r.InterfaceGuid})
+ $v=@(CachedVnics $s.Name)
+ $n=@(CachedAdapters|Where-Object {([guid]$_.InterfaceGuid).ToString('D')-eq$r.InterfaceGuid})
  if($n.Count-ne1){throw 'Owned host interface identity changed'}
  $mac=$n[0].MacAddress.Replace('-','')
  if(@($v|Where-Object {$_.MacAddress.Replace('-','')-eq$mac}).Count-ne1){throw 'Recorded host interface is not a unique management adapter on the selected switch'}
  $r.SwitchName=$s.Name
- $addresses=@(Get-NetIPAddress -InterfaceIndex $n[0].ifIndex -AddressFamily IPv4 -ErrorAction Stop | Where-Object {$_.IPAddress -eq $r.Settings.Gateway -and $_.PrefixLength -eq $r.Settings.PrefixLength})
+ $addresses=@(CachedIPv4 $n[0].ifIndex | Where-Object {$_.IPAddress -eq $r.Settings.Gateway -and $_.PrefixLength -eq $r.Settings.PrefixLength})
  if($r.State-ne'Preparing'-and$addresses.Count-ne1){throw 'Owned gateway or prefix changed'}
+ if($addresses.Count-eq1){$script:nbSwitchChecks[$cacheKey]=@{Nic=$n[0];SwitchName=$s.Name}}
  return $n[0]
 }
 function GatewayInterface($switchName,$cfg) {
- $v=@(Get-VMNetworkAdapter -ManagementOS -SwitchName $switchName -ErrorAction Stop)
+ $cacheKey=$switchName+'|'+$cfg.Gateway+'/'+$cfg.PrefixLength
+ if($script:nbGatewayChecks.ContainsKey($cacheKey)){return $script:nbGatewayChecks[$cacheKey]}
+ $v=@(CachedVnics $switchName)
  $candidates=@()
- foreach($nic in @(Get-NetAdapter -IncludeHidden)){
+ foreach($nic in @(CachedAdapters)){
   $mac=$nic.MacAddress.Replace('-','');$matches=@($v|Where-Object {$_.MacAddress.Replace('-','')-eq$mac})
   if(-not$matches.Count){continue}
-  $addresses=@(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction Stop|Where-Object {$_.IPAddress-eq$cfg.Gateway-and$_.PrefixLength-eq$cfg.PrefixLength})
+  $addresses=@(CachedIPv4 $nic.ifIndex|Where-Object {$_.IPAddress-eq$cfg.Gateway-and$_.PrefixLength-eq$cfg.PrefixLength})
   if($addresses.Count){
    if($addresses.Count-ne1-or$matches.Count-ne1){throw 'Configured gateway management interface is ambiguous'}
    $candidates+=$nic
   }
  }
  if($candidates.Count-ne1){throw 'Existing switch must have exactly one management interface with the configured gateway and prefix'}
+ $script:nbGatewayChecks[$cacheKey]=$candidates[0]
  return $candidates[0]
 }
 function Enabled($cfg,$key) { if($cfg.PSObject.Properties[$key]){return [bool]$cfg.$key};return $true }
@@ -60,7 +90,8 @@ function NormalizeSettings($cfg) {
 }
 function Owns($r,$key) { if($r.PSObject.Properties[$key]){return [bool]$r.$key};return $true }
 function IPNumber([string]$text){$b=[Net.IPAddress]::Parse($text).GetAddressBytes();if($b.Length-ne4){throw 'IPv4 required'};return ([uint64]$b[0]*16777216+[uint64]$b[1]*65536+[uint64]$b[2]*256+$b[3])}
-function ExistingNat($cfg) {
+)PS"
+LR"PS(function ExistingNat($cfg) {
  if(-not$cfg.ExistingNatName){throw 'Select an existing NAT explicitly'}
  if(@($cfg.Mappings|Where-Object {$null-ne$_}).Count){throw 'Mappings on an existing shared NAT are read-only'}
  $nat=Get-NetNat -Name $cfg.ExistingNatName -ErrorAction Stop
@@ -117,15 +148,26 @@ function OwnedFirewall($r,$store='PersistentStore') {
  if(-not$r.FirewallRuleCreated){if($rules.Count){throw 'Firewall name is already used by an unowned rule'};return $null}
  if($rules.Count-ne1){throw 'Owned DHCP firewall rule is missing or ambiguous'}
  $rule=$rules[0]
+ if($rule.Direction-ne'Inbound'-or$rule.Action-ne'Allow'-or[string]$rule.Profile-ne'Any'-or([string]$rule.Enabled-ne([string]$r.FirewallEnabled))){throw 'Owned DHCP firewall rule policy changed'}
+ $filterKey=$r.FirewallRuleName+'|'+$r.FirewallInterfaceAlias
+ if(-not$script:nbFirewallFilters.ContainsKey($filterKey)){
  $port=@($rule|Get-NetFirewallPortFilter -ErrorAction Stop);$iface=@($rule|Get-NetFirewallInterfaceFilter -ErrorAction Stop)
  $service=@($rule|Get-NetFirewallServiceFilter -ErrorAction Stop);$address=@($rule|Get-NetFirewallAddressFilter -ErrorAction Stop)
  $app=@($rule|Get-NetFirewallApplicationFilter -ErrorAction Stop)
- if($rule.Direction-ne'Inbound'-or$rule.Action-ne'Allow'-or[string]$rule.Profile-ne'Any'-or([string]$rule.Enabled-ne([string]$r.FirewallEnabled))){throw 'Owned DHCP firewall rule policy changed'}
  if($port.Count-ne1-or[string]$port[0].Protocol-notin@('UDP','17')-or@($port[0].LocalPort).Count-ne1-or[string]$port[0].LocalPort-ne'67'-or@($port[0].RemotePort).Count-ne1-or[string]$port[0].RemotePort-ne'68'){throw 'Owned DHCP firewall port filter changed'}
  if($iface.Count-ne1-or@($iface[0].InterfaceAlias).Count-ne1-or[string]$iface[0].InterfaceAlias-ne$r.FirewallInterfaceAlias){throw 'Owned DHCP firewall interface filter changed'}
  if($service.Count-ne1-or$service[0].Service-ne'NanaBox.Runtime'-or$app.Count-ne1-or$app[0].Program-ne'Any'){throw 'Owned DHCP firewall service filter changed'}
  if($address.Count-ne1-or[string]$address[0].LocalAddress-ne'Any'-or[string]$address[0].RemoteAddress-ne'Any'){throw 'Owned DHCP firewall address filter changed'}
+  $script:nbFirewallFilters[$filterKey]=$true
+ }
  return $rule
+}
+function EffectiveFirewall($r) {
+ $filterKey=$r.FirewallRuleName+'|'+$r.FirewallInterfaceAlias
+ if(-not$script:nbFirewallFilters.ContainsKey($filterKey)){$null=OwnedFirewall $r}
+ # OwnedFirewall always reads a fresh rule row (including Enabled/Action/Profile).
+ # Its immutable filters have already passed the PersistentStore ownership check.
+ OwnedFirewall $r 'ActiveStore'
 }
 function SetOwnedFirewall($r,$enabled) {
  $nic=OwnedSwitch $r
@@ -133,13 +175,19 @@ function SetOwnedFirewall($r,$enabled) {
  $rule=OwnedFirewall $r
  $value=if($enabled){'True'}else{'False'}
  if($rule){
-  $null=Set-NetFirewallRule -PolicyStore PersistentStore -Name $r.FirewallRuleName -Enabled $value -InterfaceAlias $nic.Name -ErrorAction Stop
+  if($r.FirewallInterfaceAlias-ne$nic.Name){
+   $null=Set-NetFirewallRule -PolicyStore PersistentStore -Name $r.FirewallRuleName -Enabled $value -InterfaceAlias $nic.Name -ErrorAction Stop
+   $script:nbFirewallFilters.Remove($r.FirewallRuleName+'|'+$nic.Name)
+  }elseif([bool]$r.FirewallEnabled-ne[bool]$enabled){
+   $null=Set-NetFirewallRule -PolicyStore PersistentStore -Name $r.FirewallRuleName -Enabled $value -ErrorAction Stop
+  }
  } else {
   # Service-scoped, interface-scoped DHCP only. Any addresses are required for
   # initial 0.0.0.0:68 -> 255.255.255.255:67 discovery on Public profiles.
   $null=Get-Service -Name 'NanaBox.Runtime' -ErrorAction Stop
   $null=New-NetFirewallRule -PolicyStore PersistentStore -Name $r.FirewallRuleName -DisplayName ('NanaBox DHCP '+$r.Id) -Direction Inbound -Action Allow -Enabled $value -Profile Any -Protocol UDP -LocalPort 67 -RemotePort 68 -LocalAddress Any -RemoteAddress Any -Service 'NanaBox.Runtime' -Program Any -InterfaceAlias $nic.Name -EdgeTraversalPolicy Block -ErrorAction Stop
   $r.FirewallRuleCreated=$true
+  $script:nbFirewallFilters.Remove($r.FirewallRuleName+'|'+$nic.Name)
  }
  $r.FirewallInterfaceAlias=$nic.Name;$r.FirewallEnabled=[bool]$enabled
  $null=OwnedFirewall $r
@@ -151,7 +199,7 @@ function RemoveOwnedFirewall($r) {
 function CommitRecord($r) {
  FirewallFields $r
  $oldCreated=[bool]$r.FirewallRuleCreated;$oldEnabled=[bool]$r.FirewallEnabled;$oldAlias=$r.FirewallInterfaceAlias
- try {SetOwnedFirewall $r ([bool]$r.DhcpApproved);if($r.DhcpApproved){$null=OwnedFirewall $r 'ActiveStore'};SaveRecord $r}
+ try {SetOwnedFirewall $r ([bool]$r.DhcpApproved);if($r.DhcpApproved){$null=EffectiveFirewall $r};SaveRecord $r}
  catch {
   $original=$_
   try {
@@ -186,7 +234,7 @@ LR"PS(function RemoveOwned($r) {
 switch($a.Action){
 'HostNatDhcpCapabilities' {
  # Include journal and rollback dependencies, not just the creation cmdlets.
- $read=@('Get-Item','Get-Acl','Split-Path','Join-Path','Test-Path','Get-ItemProperty','ConvertFrom-Json','ConvertTo-Json','Add-Member')
+ $read=@('Get-Item','Split-Path','Join-Path','Test-Path','Get-ItemProperty','ConvertFrom-Json','ConvertTo-Json','Add-Member')
  $list=$read+@('Get-ChildItem')
  $write=$read+@('New-Object','ConvertTo-Json')
  $firewallRead=@('Get-NetFirewallRule','Get-NetFirewallPortFilter','Get-NetFirewallInterfaceFilter','Get-NetFirewallServiceFilter','Get-NetFirewallAddressFilter','Get-NetFirewallApplicationFilter')
@@ -220,7 +268,7 @@ switch($a.Action){
 'HostNatDhcpInspect' {
  $r=ReadRecord $a.Id
  if($a.PSObject.Properties['ExpectedRevision']-and$r.Revision-ne$a.ExpectedRevision){throw 'Network revision changed'}
- $nic=OwnedSwitch $r;$mappings=@();$nat=OwnedNat $r ([ref]$mappings);$firewall=OwnedFirewall $r;$effective=$null;if($firewall){$effective=OwnedFirewall $r 'ActiveStore'}
+ $nic=OwnedSwitch $r;$mappings=@();$nat=OwnedNat $r ([ref]$mappings);$firewall=OwnedFirewall $r;$effective=$null;if($firewall){$effective=EffectiveFirewall $r}
  @{Record=$r;InterfaceIndex=$nic.ifIndex;NatPresent=($null-ne$nat);Mappings=$mappings;Firewall=@{Present=($null-ne$firewall);EffectivePresent=($null-ne$effective);EnforcementStatus=([string]$effective.EnforcementStatus);PrimaryStatus=([string]$effective.PrimaryStatus);PolicyStore='ActiveStore';Name=$r.FirewallRuleName;Enabled=$r.FirewallEnabled;InterfaceAlias=$r.FirewallInterfaceAlias;Service='NanaBox.Runtime';Protocol='UDP';LocalPort=67;RemotePort=68;Profiles='Any'}}|ConvertTo-Json -Depth 20 -Compress;break
 }
 )PS"
@@ -237,7 +285,7 @@ LR"PS('HostNatDhcpCreate' {
  $id=[guid]::NewGuid().ToString('D');$name='NanaBox.Internal.'+$id
  $selected=$null
  if($a.PSObject.Properties['SwitchId']){
-  $selected=Get-VMSwitch -Id ([guid]$a.SwitchId) -ErrorAction Stop
+  $selected=CachedSwitch $a.SwitchId
   if($selected.SwitchType-ne'Internal'-or$selected.Name-eq'Default Switch'){throw 'Select an ordinary Internal switch'}
   $name=$selected.Name
   $hostNic=GatewayInterface $name $cfg
@@ -249,22 +297,23 @@ LR"PS('HostNatDhcpCreate' {
  SaveRecord $r
  try {
 )PS"
-LR"PS(  $s=$selected;if(-not$s){$s=New-VMSwitch -Name $name -SwitchType Internal -ErrorAction Stop};$r.SwitchId=([guid]$s.Id).ToString('D');SaveRecord $r
+LR"PS(  $s=$selected;if(-not$s){$s=New-VMSwitch -Name $name -SwitchType Internal -ErrorAction Stop;InvalidateNetworkSnapshot};$r.SwitchId=([guid]$s.Id).ToString('D');SaveRecord $r
   if($selected){
    $resolved=GatewayInterface $s.Name $cfg
    if(([guid]$resolved.InterfaceGuid).ToString('D')-ne([guid]$hostNic.InterfaceGuid).ToString('D')){throw 'Configured gateway interface changed during scope creation'}
    $n=@($resolved)
   } else {
-   $v=@(Get-VMNetworkAdapter -ManagementOS -SwitchName $s.Name -ErrorAction Stop);if($v.Count-ne1){throw 'Unable to resolve newly created host vNIC'}
-   $mac=$v[0].MacAddress.Replace('-','');$n=@(Get-NetAdapter -IncludeHidden|Where-Object {$_.MacAddress.Replace('-','')-eq$mac});if($n.Count-ne1){throw 'New host vNIC MAC is ambiguous'}
+   $v=@(CachedVnics $s.Name);if($v.Count-ne1){throw 'Unable to resolve newly created host vNIC'}
+   $mac=$v[0].MacAddress.Replace('-','');$n=@(CachedAdapters|Where-Object {$_.MacAddress.Replace('-','')-eq$mac});if($n.Count-ne1){throw 'New host vNIC MAC is ambiguous'}
   }
   $r.InterfaceGuid=([guid]$n[0].InterfaceGuid).ToString('D');SaveRecord $r
   $null=OwnedSwitch $r
   if($r.OwnsSwitch){
-  if(@(Get-NetIPAddress -InterfaceIndex $n[0].ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {$_.IPAddress-notlike'169.254.*'}).Count){throw 'New host vNIC unexpectedly has a configured address'}
+  if(@(CachedIPv4 $n[0].ifIndex | Where-Object {$_.IPAddress-notlike'169.254.*'}).Count){throw 'New host vNIC unexpectedly has a configured address'}
   $null=New-NetIPAddress -InterfaceIndex $n[0].ifIndex -IPAddress $cfg.Gateway -PrefixLength $cfg.PrefixLength -AddressFamily IPv4 -ErrorAction Stop
+  InvalidateNetworkSnapshot
   } else {
-   $addresses=@(Get-NetIPAddress -InterfaceIndex $n[0].ifIndex -AddressFamily IPv4 -ErrorAction Stop|Where-Object {$_.IPAddress-eq$cfg.Gateway-and$_.PrefixLength-eq$cfg.PrefixLength})
+   $addresses=@(CachedIPv4 $n[0].ifIndex|Where-Object {$_.IPAddress-eq$cfg.Gateway-and$_.PrefixLength-eq$cfg.PrefixLength})
    if($addresses.Count-ne1){throw 'Existing switch must already have exactly the configured gateway and prefix. Configure its host address explicitly before adding a scope.'}
   }
   if($cfg.EnableNat-and$r.OwnsNat){$null=New-NetNat -Name $r.NatName -InternalIPInterfaceAddressPrefix $cidr -ErrorAction Stop

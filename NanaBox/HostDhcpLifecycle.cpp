@@ -1,13 +1,11 @@
 ﻿// Compile without precompiled headers: winsock2 must precede Windows.h.
 #include "HostDhcpService.h"
 #include "HostDhcpLifecycle.h"
-#include "HostCompute.h"
 #include "RuntimeStorageTrust.h"
 #include "ProtectedMachineMutex.h"
 #include <winrt/base.h>
 #include <sddl.h>
 #include <thread>
-#include <chrono>
 #include <map>
 #include <set>
 #pragma comment(lib, "iphlpapi.lib")
@@ -119,31 +117,33 @@ namespace
         // approval rotation must not invalidate unchanged historical leases.
         result.SettingsFingerprint = record.at("Settings").dump();
         result.Configuration = Settings::Parse(record.at("Settings"));
-        auto inspect = Json::parse(winrt::to_string(RunHostManagement(L"HostNatDhcpInspect",
-            winrt::to_hstring(Json{{"Id", result.NetworkId}}.dump()))));
-        auto observed = inspect.at("Record");
-        // Inspect checks the real dedicated Internal switch, host vNIC, gateway,
-        // prefix and effective WinNAT state. Never accept a caller observation.
-        // A friendly switch rename does not change its stable identities.
-        for (auto field : {"Id", "Revision", "SwitchId", "InterfaceGuid", "NatName", "Cidr", "Settings", "MappingIds"})
-            if (observed.at(field) != record.at(field)) throw winrt::hresult_access_denied();
-        if (result.Configuration.EnableNat && !inspect.at("NatPresent").get<bool>()) throw winrt::hresult_access_denied();
-        auto guid = winrt::guid(record.at("InterfaceGuid").get<std::string>());
+        // The management API validates switch ownership/type and publishes this
+        // administrator-controlled HKLM journal. The native service consumes it
+        // directly; starting or serving DHCP must never launch host management.
+        Canonical(result.NetworkId);
+        Canonical(result.ApprovalRevision);
+        Canonical(record.at("SwitchId").get<std::string>());
+        Canonical(result.InterfaceGuid);
+        auto guid = winrt::guid(result.InterfaceGuid);
         Check(::ConvertInterfaceGuidToLuid(reinterpret_cast<GUID const*>(&guid), &result.InterfaceLuid));
         NET_IFINDEX index{}; Check(::ConvertInterfaceLuidToIndex(&result.InterfaceLuid, &index));
-        if (index != inspect.at("InterfaceIndex").get<NET_IFINDEX>()) throw winrt::hresult_access_denied();
+        if (!index) throw winrt::hresult_invalid_argument(L"DHCP interface has no native interface index.");
+        // Transport checks the current interface GUID/LUID, gateway and prefix
+        // before binding and before each send.
         return result;
     }
     std::filesystem::path ScopeDirectory(std::filesystem::path const& root, std::string const& id)
     {
         auto parent = root / L"Dhcp";
-        auto guard = RuntimeStorage::RequireProtectedStorage(parent);
+        auto rootGuard = RuntimeStorage::RequireProtectedStorage(root);
         auto path = parent / Canonical(id);
         PSECURITY_DESCRIPTOR descriptor{};
         winrt::check_bool(::ConvertStringSecurityDescriptorToSecurityDescriptorW(
             L"O:BAG:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)", SDDL_REVISION_1, &descriptor, nullptr));
         struct Free { PSECURITY_DESCRIPTOR Value; ~Free() { ::LocalFree(Value); } } free{descriptor};
         SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
+        if (!::CreateDirectoryW(parent.c_str(), &attributes) && ::GetLastError() != ERROR_ALREADY_EXISTS) winrt::throw_last_error();
+        auto guard = RuntimeStorage::RequireProtectedStorage(parent);
         if (!::CreateDirectoryW(path.c_str(), &attributes) && ::GetLastError() != ERROR_ALREADY_EXISTS) winrt::throw_last_error();
         auto child = RuntimeStorage::RequireProtectedStorage(path);
         return path;
@@ -179,7 +179,6 @@ struct Lifecycle::Impl
     {
         std::map<std::string, Json> activeRecords;
         std::map<std::string, ServiceScope> cached;
-        std::map<std::string, std::chrono::steady_clock::time_point> inspected;
         std::map<std::string, std::string> faulted;
         std::vector<Json> pendingStops;
         auto errorText = []() {
@@ -215,14 +214,11 @@ struct Lifecycle::Impl
                 if (faulted.count(id) && faulted.at(id) == revision) continue;
                 try
                 {
-                    auto now = std::chrono::steady_clock::now();
-                    if (!cached.count(id) || cached.at(id).Binding.ApprovalRevision != revision ||
-                        now - inspected.at(id) >= std::chrono::seconds(30))
+                    if (!cached.count(id) || cached.at(id).Binding.ApprovalRevision != revision)
                     {
                         auto binding = Bind(record);
                         auto directory = ScopeDirectory(RootPath, id);
                         cached[id] = ServiceScope{std::move(binding), std::move(directory)};
-                        inspected[id] = now;
                     }
                     activeRecords[id] = record;
                     retained.insert(id);
@@ -235,7 +231,7 @@ struct Lifecycle::Impl
                 }
             }
             for (auto it = cached.begin(); it != cached.end();)
-                if (!retained.count(it->first)) { inspected.erase(it->first); it = cached.erase(it); } else ++it;
+                if (!retained.count(it->first)) it = cached.erase(it); else ++it;
             for (auto it = activeRecords.begin(); it != activeRecords.end();)
                 if (!retained.count(it->first)) it = activeRecords.erase(it); else ++it;
             return desired;
@@ -274,7 +270,7 @@ struct Lifecycle::Impl
                 faulted[entry.first] = entry.second.at("Revision").get<std::string>();
                 status(entry.second, "DhcpFaulted", error);
             }
-            cached.clear(); inspected.clear(); activeRecords.clear();
+            cached.clear(); activeRecords.clear();
             for (auto const& record : pendingStops) status(record, "DhcpStopped");
             pendingStops.clear();
             auto wait = ::WaitForSingleObject(Closing.get(), 500);

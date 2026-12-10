@@ -190,3 +190,21 @@ WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos. [WinFsp re
 Install the signed WinFsp runtime from its [official releases](https://github.com/winfsp/winfsp/releases), then run `InstallWindowsGpuTool.ps1 -EnableWinFspPlan9` in an elevated native PowerShell session in the Windows guest. Virtual SMB remains the default GPU driver transport. Configured user 9P shares use the native C++ 9P2000.L WinFsp client over a parent-partition Hyper-V socket. Automatic mounts appear at `%ProgramData%\NanaBox Guest 9P\<share>`. The host Guest tools display both 9P and Virtual SMB mounts. Use the share name to mount or unmount it, optionally specifying a direct child directory of the protected 9P root. The target must not already exist. Manual mount and unmount preferences are stored in the service registry and reset when the published share definition changes. Open files and mapped file objects prevent normal unmount. Windows may retain cached executable image sections after the application closes; in that case, the guest reports the share as busy until Windows releases the file object. Retry unmount after the references have been released, or restart the guest to release the remaining references. Unmount managed shares before stopping the service. To change the host provider configuration for a Windows guest, shut down and recreate the VM.
 
 For an independent mount, run `nanabox-plan9-winfsp.exe --hvsocket 564 Projects X:` from the GuestTools directory; add `--read-only` for a read-only mount. Close open files before stopping an independent mount. Directory mounts require a nonexistent target. The client implements ordinary files and directories, random read/write, metadata, directory enumeration, rename, create, remove, truncate, flush and file-backed memory mapping, including PE image sections. Host share permissions remain authoritative. Symbolic links, special files, extended attributes and NTFS ACL translation are not implemented. The managed service grants local users access to configured shares according to their read-only setting. Install WinFsp separately; the runtime is not embedded in the executable.
+
+### IPv4 configuration by adapter MAC
+
+The core authenticated service exposes `GuestNetworkIPv4`. Query uses
+`RequestType: Query` and `Settings: {AdapterMac: "00155d123456"}`. Static updates
+use `RequestType: Update` with `AdapterMac`, `Mode: "Static"`, `Address`,
+`PrefixLength`, `Gateway` (empty for no default gateway), `DnsServers`, and
+`AllowNonPersistent`. Windows also accepts `{AdapterMac, Mode: "Dhcp"}`.
+
+Windows changes are persistent. Linux/DSM changes currently affect runtime
+static IPv4 only, require `AllowNonPersistent: true` and an empty DNS list, and
+may be overwritten by a guest network manager or DHCP client. DHCP-client
+control, persistent Linux configuration and Linux DNS updates report unsupported
+before changing anything. Query reports capabilities and does not infer DHCP
+ownership from an address. This guest configuration is distinct from reserving
+an IPv4 address in the switch's DHCP server. The Windows guest service compiled
+and focused production-function IPv4 fixtures passed; live guest configuration
+has not been accepted or applied to the production guest.

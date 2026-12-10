@@ -1,77 +1,88 @@
-# Internal WinNAT and DHCP management
+# Switch NAT and DHCP management
 
-## Implementation status
+## Configuration model
 
-The current working tree includes a guided settings page, typed IPv4/scope
-validation, an elevated WinNAT backend, and a user-mode DHCP worker supervised
-by the NanaBox runtime service. The complete application compiled in Native197;
-isolated real-network acceptance is still pending. The existing
-HCN ICS editor is a separate feature.
+NAT and the DHCP server belong to a host virtual switch. Switch settings contain
+NAT/DHCP enable switches, subnet and gateway, pool, lease duration, DNS, excluded
+ranges, MAC reservations and port mappings. Saving applies DHCP automatically;
+a separate DHCP authorization button is not required.
 
-The manager creates a new dedicated Internal switch and host vNIC. It refuses
-existing WinNAT instances, Default Switch, ICS/HCN networks and overlapping host
-addresses/routes. It never adopts an existing network merely by its name or
-subnet. One native NAT prefix and one approved DHCP scope are supported per host.
-The Windows Server DHCP role is not required.
+A VM network adapter exposes only its MAC-specific reserved IPv4 address and an
+explicit managed-switch selection. Saving merges that reservation into the
+switch configuration while preserving the other settings; clearing it removes
+the reservation. The guest must use DHCP and retain the configured MAC. This
+is different from configuring a static address inside the guest.
 
-## Guided configuration
+The native C++ responder runs in the runtime service; Windows Server DHCP and
+third-party DHCP servers are not dependencies. One exclusive UDP/67 socket
+serves independently configured switch scopes. Received interface metadata
+selects the scope, and replies use that same interface. No socket is opened when
+no scope is enabled. Another DHCP server occupying UDP/67 is reported as a
+failure rather than silently sharing the port.
 
-The settings navigation contains a WinNAT and DHCP child page under host network
-management. Creation uses a canonical RFC1918 network, prefix, gateway, DHCP
-pool, DNS servers and lease duration. Structured optional rows configure excluded
-pool ranges, MAC reservations and TCP/UDP port forwarding. Validation rejects
-out-of-range, exhausted pools, invalid ports and duplicate entries.
+Each scope installs an inbound firewall rule for the runtime service and its
+selected host interface, allowing UDP destination 67 from source 68 on all
+profiles. Address filters allow initial DHCP broadcasts. The manager updates
+and removes only its own rule; it does not disable the host firewall. Runtime
+installation enables a service SID so the rule follows the service across
+version directories.
 
-Creating the network does not authorize DHCP. Authorize DHCP is a separate
-confirmed operation. Stop DHCP revokes approval; deletion is available only after
-the runtime service has stopped and joined the worker and acknowledged
-`DhcpStopped`. Confirmations bind to the inspected network ID and revision;
-the backend repeats revision checks before authorizing, revoking or deleting.
-Inspection may also supply an expected revision, while service inspection can
-request a fresh observation by ID alone.
+## Switch and NAT ownership
 
-The public management actions are `HostNatDhcpCapabilities`, `HostNatDhcpList`,
-`HostNatDhcpInspect`, `HostNatDhcpCreate`, `HostNatDhcpAuthorize`,
-`HostNatDhcpRevoke`, and `HostNatDhcpDelete`. Mutations use the existing protected
-host-network mutex. The backend validates effective switch/interface/gateway,
-NAT prefix and every owned static mapping rather than trusting caller JSON.
+Create a dedicated Internal switch or explicitly select an existing Internal
+switch. An existing switch must already have the configured host gateway and
+prefix; registration does not rewrite its addresses. A borrowed switch is not
+deleted when its DHCP registration is removed.
 
-## Service and ownership boundaries
+Windows WinNAT has a single-internal-prefix constraint. Multiple DHCP scopes do
+not imply support for arbitrary multiple WinNAT prefixes. A selected existing
+NAT may cover a scope; its prefix is checked, and it remains externally managed.
+Borrowed NAT mappings cannot be edited here. Detaching a borrowed NAT does not
+disable that NAT for its other users. Creation of a new owned NAT is rejected
+when another NAT conflicts with this configuration.
 
-Approval records are protected machine state, not per-user preferences. The
-service derives its binding from that state, checks owner/ACLs and real interface
-identity, and rechecks approval before binding and handling traffic. The UDP
-worker uses interface-scoped receive/send metadata, an exclusive port binding,
-ARP conflict checks and persistent leases written before replies. It does not
-serve arbitrary host interfaces supplied by a caller.
+Subnet, prefix and host gateway are immutable after scope registration. Pool,
+lease, DNS, exclusions, reservations, enable switches and owned mappings can be
+updated with an expected revision. Stale edits fail instead of overwriting a
+newer configuration. Resource identifiers and effective configuration are
+checked before changing or deleting owned resources; arbitrary names do not
+confer ownership.
 
-Lease identity uses the owned network, interface GUID and canonical settings;
-approval revision is a live authorization fence. Normal revoke/authorize and
-service restart can retain leases for the same configuration. Changed scope or
-interface identity retains the old ledger and refuses implicit migration.
-Worker failures are exposed as `DhcpFaulted`; the same failed approval generation
-is not continuously restarted. Uncertain creation/rollback preserves its recovery
-record. Foreign mappings or changed resource identities prevent destructive
-cleanup.
+## Runtime and lease state
 
-Updating an existing scope, adopting an existing external NAT, multiple active
-DHCP scopes, DHCPv6, relay operation and arbitrary lease migration are not
-implemented. A failed/uncertain setup is not automatically discarded.
+Records are machine state under `HKLM\SOFTWARE\NanaBox\HostNatDhcp`; leases live
+in the runtime store's `Dhcp/<scope-id>/dhcp-leases.json`. Windows access checks
+apply; a separate installer-owner whitelist is not required. Runtime diagnostics
+report per-scope startup, running, stopping and fault states.
 
-## Verification
+Configuration revisions reload without restarting the VM or the runtime
+service. Leases are written before replies. Changing the pool, exclusions or a
+reservation never immediately frees an address that a guest may still use:
+incompatible unexpired leases remain quarantined until their original expiry.
+Reducing the configured duration does not shorten an outstanding lease.
 
-Independent pure fixtures exercised the actual settings parser and DHCP packet
-handler, including malformed/truncated packets, lease conflicts, expiry,
-reservations, exclusions and pool exhaustion; no failures remained. The UDP
-worker compiled with MSVC `/W4 /WX` and passed 18 static checks. The lifecycle
-compiled separately and passed 12 static checks; its final diagnostic-write retry
-change has separate review. The UI header passed a standalone syntax check.
+The service validates the interface GUID/LUID, gateway and scope revision.
+Expensive switch inspection is cached by revision and periodically refreshed;
+packet processing does not launch a PowerShell process for each reply.
 
-These results did not start a service, bind UDP 67, mutate a host interface,
-create a switch/NAT, or verify actual DHCP traffic. An isolated real-network
-gate must verify creation, effective settings, packets/leases, revoke/join,
-restart recovery and exact-owned-resource deletion. Never use a shared or
-production network as the disposable test target.
+## Guest static IP configuration
 
-See Microsoft's [NAT setup guide](https://learn.microsoft.com/windows-server/virtualization/hyper-v/setup-nat-network)
-and [static mapping reference](https://learn.microsoft.com/en-us/powershell/module/netnat/add-netnatstaticmapping).
+The authenticated Guest Tool resource `GuestNetworkIPv4` provides MAC-targeted
+query/update operations. Windows supports persistent DHCP/static IPv4 and DNS.
+Linux/DSM currently supports explicitly acknowledged runtime static IPv4 only;
+it reports that a network manager or DHCP client may overwrite those changes.
+Linux persistent configuration, DHCP-client control and DNS changes are not
+claimed. See [Guest Tool documentation](../GuestTool/README.md).
+
+## Verification status
+
+Eight lease-reconfiguration assertions, ten isolated management assertions and
+six scoped firewall assertions
+passed, including outstanding lease preservation, borrowed resource retention,
+revision checks and exact-gateway interface selection. The Guest Tool compiled
+and its focused IPv4 validation fixtures passed. Native265's incremental host
+build succeeded with stable source hashes; its 24-file deployment package passed
+manifest verification. Actual isolated multi-switch DHCP
+traffic and production deployment are not yet accepted. These fixtures do not
+constitute packet-level acceptance of the new transport. DHCPv6 and DHCP relays
+are not implemented.

@@ -689,6 +689,7 @@ namespace
     }
 
 #include "GuestNetwork.h"
+#include "GuestIPv4Configuration.h"
 
     class Agent
     {
@@ -746,7 +747,7 @@ namespace
                 auto const& settings = request.at("Settings");
                 Json result;
                 if (resource == "Heartbeat" || resource == "GuestInformation" ||
-                    resource == "TimeSync" || resource == "FileExchange" || resource == "KeyboardInput" || resource == "Checkpoint" || resource == "GuestLifecycle"||resource=="GuestGpuDeployment" || resource == "GuestMemory")
+                    resource == "TimeSync" || resource == "FileExchange" || resource == "KeyboardInput" || resource == "Checkpoint" || resource == "GuestLifecycle"||resource=="GuestGpuDeployment" || resource == "GuestMemory" || resource == "GuestNetworkIPv4")
                     Fields(request, {"Version","ResourceType","RequestType","Settings"});
                 if (resource == "Heartbeat" && action == "Query")
                 {
@@ -763,9 +764,19 @@ namespace
                     result["Capabilities"]["GpuPackageManagement"]=GpuManagement;
                     result["QueryCapabilities"].push_back("GuestLifecycle");
                     if (!Net) result["QueryCapabilities"].push_back("GuestMemory");
+                    if (!Net)
+                    {
+                        result["QueryCapabilities"].push_back("GuestNetworkIPv4");
+                        result["Capabilities"]["GuestNetworkIPv4"]=GuestIPv4Capabilities();
+                    }
 #ifndef _WIN32
                     result["Capabilities"]["GuestToolShutdown"]=Shutdown.Query();
 #endif
+                }
+                else if (resource == "GuestNetworkIPv4")
+                {
+                    if(Net)GuestFail("Guest IPv4 configuration requires the core guest service");
+                    result=GuestIPv4Dispatch(action,settings);
                 }
                 else if (resource == "GuestMemory" && action == "QueryMemory")
                 {

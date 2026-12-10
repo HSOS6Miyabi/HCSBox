@@ -24,8 +24,15 @@ namespace NanaBox::HostNatDhcp
             bool reserved = false, foreignReservation = false;
             for (auto const& r : s.Reservations) { reserved |= r.Mac == mac && r.Ip == ip; foreignReservation |= r.Mac != mac && r.Ip == ip; }
             if (expiry <= now) continue;
-            if (!s.Usable(ip) || ip == s.Gateway || (!reserved && (!s.Pool.Contains(ip) || s.Excluded(ip))) || foreignReservation ||
-                (state != "offer" && state != "bound" && state != "declined") || mac.size() != 12 || expiry - now > s.LeaseSeconds || (state != "declined" && !seenMac.insert(mac).second) || !seenIp.insert(ip).second)
+            // A settings edit cannot revoke an address already in use. Retain
+            // incompatible live leases as quarantines until their original
+            // expiry; even a new reservation must not reuse such an address.
+            bool quarantine = state == "declined";
+            if (!s.Usable(ip) || ip == s.Gateway ||
+                (!quarantine && ((!reserved && (!s.Pool.Contains(ip) || s.Excluded(ip))) || foreignReservation)) ||
+                (state != "offer" && state != "bound" && state != "declined") || mac.size() != 12 ||
+                mac.find_first_not_of("0123456789abcdef") != std::string::npos || expiry - now > 604800 ||
+                (!quarantine && !seenMac.insert(mac).second) || !seenIp.insert(ip).second)
                 throw std::invalid_argument("Lease store does not match the authorized scope");
             result.Leases.push_back(lease);
         }

@@ -15,6 +15,7 @@ copyright notices and licensing are retained.
 - [Configuration reference](Documents/ConfigurationReference.md)
 - [Guest Tool installation](GuestTool/README.md)
 - [Guest file access](Documents/GuestFilesystem.md)
+- [Switch NAT and DHCP settings](Documents/HostNatDhcpManagement.md)
 
 Recent work includes native demand-driven memory adjustment and a Linux guest
 cache-reclaim setting modeled on WSL's DropCache behavior. Cache reclaim is
@@ -51,6 +52,8 @@ enabled both during installation and in the VM settings.
 - Grouped device settings, named network adapters and SCSI controller placement.
 - Host virtual-switch and adapter management, with capability-dependent network
   policies and physical uplinks.
+- Switch-scoped native DHCP, MAC address reservations and WinNAT configuration
+  are under development; see the linked acceptance status before deployment.
 - Checkpoint tree, restore and merge/delete operations. Running checkpoint modes
   depend on guest, storage and device capabilities; cold recovery has separate
   acceptance evidence.

@@ -2220,6 +2220,27 @@ nlohmann::json NanaBox::RequestGuestGpuMaintenance(winrt::guid const& runtime,st
     return result;
 }
 
+nlohmann::json NanaBox::RequestGuestIPv4Configuration(winrt::guid const& runtime,
+    std::string const& action, nlohmann::json const& settings,
+    std::shared_ptr<std::atomic<bool>> const& cancellation)
+{
+    if (runtime == winrt::guid{} || (action != "Query" && action != "Update") ||
+        !settings.is_object() || settings.dump().size() > 16384)
+        throw winrt::hresult_invalid_argument();
+    RegisterGuestSocket(false, false, false, true);
+    WSADATA data{};
+    auto error = ::WSAStartup(MAKEWORD(2, 2), &data);
+    if (error) winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+    auto cleanup = Mile::ScopeExitTaskHandler([]() { ::WSACleanup(); });
+    std::atomic<bool> localStop{false};
+    auto const& stop = cancellation ? *cancellation : localStop;
+    // The guest validates the MAC and settings and reports its platform's
+    // persistence limits. Never retry an update after an ambiguous timeout.
+    return GuestRequest(runtime, {{"Version", 1}, {"ResourceType", "GuestNetworkIPv4"},
+        {"RequestType", action}, {"Settings", settings}}, stop,
+        action == "Query" ? 8 : 30, GuestToolServiceId);
+}
+
 nlohmann::json NanaBox::QueryGuestCheckpointQuiesce(winrt::guid const& runtime)
 {
     std::atomic<bool> stop{false};RegisterGuestSocket(false,false,false,true);

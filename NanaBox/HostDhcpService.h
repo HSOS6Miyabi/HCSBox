@@ -22,10 +22,18 @@ namespace NanaBox::HostNatDhcp
         std::string ApprovalRevision;
         Settings Configuration;
     };
-    // Must reread protected machine approval and verify the live HCN network is
-    // NanaBox-owned, Internal, and still owns this interface LUID and settings.
+    // Reread machine approval and verify the generation, interface identity and
+    // settings. Lifecycle validates the live Internal switch at initial/revised
+    // binding and periodically; transport checks the gateway/LUID before sends.
     // Throw on withdrawal/change. Invoked before bind and before each send.
     using Reauthorize = std::function<void(ServiceBinding const&)>;
+    struct ServiceScope { ServiceBinding Binding; std::filesystem::path Directory; };
+    using ScopeProvider = std::function<std::vector<ServiceScope>()>;
+    using ScopeReady = std::function<void(ServiceBinding const&)>;
+    using ScopeFault = std::function<void(ServiceBinding const&, std::string const&)>;
+    // One persistent exclusive UDP/67 transport, refreshed between receives.
+    void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
+        Reauthorize const& authorize, ScopeReady const& ready = {}, ScopeFault const& fault = {});
     // Blocking service worker. Stopping is the RuntimeService Context::Stopping
     // event. On failure propagate to the service supervisor; never silently
     // advertise a functioning DHCP service. No DHCP Server role is required.

@@ -439,6 +439,10 @@ namespace
             winrt::check_bool(::ChangeServiceConfigW(Service.get(), SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
                 Command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
         }
+        // Let the DHCP inbound rule identify this service across executable
+        // version directories. This adds an identity, not a restricted token.
+        SERVICE_SID_INFO ServiceIdentity{SERVICE_SID_TYPE_UNRESTRICTED};
+        winrt::check_bool(::ChangeServiceConfig2W(Service.get(), SERVICE_CONFIG_SERVICE_SID_INFO, &ServiceIdentity));
         SC_ACTION RecoveryActions[]{{SC_ACTION_RESTART, 5000}, {SC_ACTION_RESTART, 10000}, {SC_ACTION_RESTART, 30000}};
         SERVICE_FAILURE_ACTIONSW Recovery{};
         Recovery.dwResetPeriod = 86400; Recovery.cActions = ARRAYSIZE(RecoveryActions); Recovery.lpsaActions = RecoveryActions;

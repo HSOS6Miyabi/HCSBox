@@ -32,6 +32,8 @@ namespace NanaBox::HostNatDhcp
     struct Mapping { std::string Protocol; uint16_t ExternalPort{}, InternalPort{}; uint32_t InternalAddress{}; };
     struct Settings
     {
+        bool EnableNat{true}, EnableDhcp{true};
+        std::string ExistingNatName;
         uint32_t Network{}, Mask{}, Gateway{}; unsigned Prefix{}, LeaseSeconds{};
         Range Pool; std::vector<uint32_t> Dns; std::vector<Range> Exclusions;
         std::vector<Reservation> Reservations; std::vector<Mapping> Mappings;
@@ -48,14 +50,24 @@ namespace NanaBox::HostNatDhcp
                 if (!(value.is_number_unsigned() || (value.is_number_integer() && value.get<int64_t>() >= 0)) || value.get<uint64_t>() > maximum)
                     throw std::invalid_argument("Expected bounded nonnegative integer");
             };
-            object(data,{"Network","PrefixLength","Gateway","PoolStart","PoolEnd","LeaseSeconds","Dns","Exclusions","Reservations","Mappings"});
+            object(data,{"ExistingNatName","EnableNat","EnableDhcp","Network","PrefixLength","Gateway","PoolStart","PoolEnd","LeaseSeconds","Dns","Exclusions","Reservations","Mappings"});
             number(data.at("PrefixLength"),32); number(data.at("LeaseSeconds"),604800);
             for (auto const& key : {"Dns","Exclusions","Reservations","Mappings"})
                 if (data.contains(key) && (!data.at(key).is_array() || data.at(key).size() > 256)) throw std::invalid_argument("Invalid settings list");
             for (auto const& item : data.value("Exclusions",Json::array())) object(item,{"Start","End"});
             for (auto const& item : data.value("Reservations",Json::array())) object(item,{"Mac","Address"});
             for (auto const& item : data.value("Mappings",Json::array())) { object(item,{"Protocol","ExternalPort","InternalPort","InternalAddress"}); number(item.at("ExternalPort"),65535); number(item.at("InternalPort"),65535); }
-            Settings s; s.Prefix = data.at("PrefixLength").get<unsigned>();
+            Settings s;
+            for (auto key : {"EnableNat", "EnableDhcp"})
+                if (data.contains(key) && !data.at(key).is_boolean()) throw std::invalid_argument("Enable flags must be booleans");
+            if (data.contains("ExistingNatName"))
+            {
+                s.ExistingNatName = data.at("ExistingNatName").get<std::string>();
+                if (s.ExistingNatName.size() > 256 || s.ExistingNatName.find_first_of("\r\n") != std::string::npos || s.ExistingNatName.find('\0') != std::string::npos)
+                    throw std::invalid_argument("Invalid existing NAT name");
+            }
+            s.EnableNat = data.value("EnableNat", true); s.EnableDhcp = data.value("EnableDhcp", true);
+            s.Prefix = data.at("PrefixLength").get<unsigned>();
             if (s.Prefix < 8 || s.Prefix > 29) throw std::invalid_argument("Prefix length must be 8 through 29");
             s.Mask = 0xffffffffu << (32 - s.Prefix); s.Network = Address(data.at("Network").get<std::string>());
             if ((s.Network & s.Mask) != s.Network || !((s.Network >> 24) == 10 || (s.Network >> 20) == 0xac1 || (s.Network >> 16) == 0xc0a8))
@@ -89,9 +101,10 @@ namespace NanaBox::HostNatDhcp
                 if ((protocol != "TCP" && protocol != "UDP") || !external || external > 65535 || !internal || internal > 65535 || !s.Usable(ip) || ip == s.Gateway || !ports.insert({protocol, external}).second) throw std::invalid_argument("Invalid or duplicate port mapping");
                 s.Mappings.push_back({protocol, static_cast<uint16_t>(external), static_cast<uint16_t>(internal), ip});
             }
+            if (!s.ExistingNatName.empty() && !s.Mappings.empty()) throw std::invalid_argument("Mappings on an existing shared NAT are read-only");
             bool available=false;
             for(uint32_t ip=s.Pool.First;;++ip) { bool reserved=false; for(auto const& r:s.Reservations) reserved |= r.Ip==ip; if(!reserved&&!s.Excluded(ip)){available=true;break;} if(ip==s.Pool.Last)break; }
-            if(!available) throw std::invalid_argument("DHCP pool has no dynamic addresses after exclusions and reservations");
+            if(s.EnableDhcp && !available) throw std::invalid_argument("DHCP pool has no dynamic addresses after exclusions and reservations");
             return s;
         }
     };

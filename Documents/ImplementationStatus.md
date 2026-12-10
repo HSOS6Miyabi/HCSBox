@@ -1018,3 +1018,37 @@ the real welcome page remains unverified.
 Foreground console activation now uses the published per-instance owner window.
 Older owners with only one console can still be reused; ambiguous multiple-window
 legacy owners report an error instead of activating an unrelated VM console.
+
+### Switch-scoped native DHCP and fixed interface addresses (in acceptance)
+
+The new DHCP/NAT changes supersede the earlier single-scope/explicit-authorize
+UI description. Switch settings own pool, DNS, gateway, lease, exclusions,
+reservations and NAT mappings. VM adapters can edit their MAC reservation without
+owning a DHCP scope. The native responder supports multiple switch interfaces
+through one lazily bound UDP/67 socket; no approved scopes leave that port free.
+Updates retain outstanding leases, quarantining incompatible leases until their
+original expiry. Per-packet processing uses native interface/registry checks;
+PowerShell inspection is cached rather than launched for each packet.
+
+Existing Internal switches can be explicitly registered when their host address
+matches the scope. A selected covering WinNAT can be associated without adopting
+its deletion rights. Borrowed switches/NATs survive registration removal, and
+borrowed mappings are read-only. Windows' internal-prefix limitation remains;
+multiple DHCP scopes do not establish arbitrary multi-prefix WinNAT support.
+
+The core Guest Tool now has MAC-targeted IPv4 query/update operations and a host
+client API. Windows configuration is persistent; Linux/DSM runtime static IPv4
+requires explicit nonpersistent acknowledgment, with DHCP-client/persistent/DNS
+control reported unsupported. DHCP reservation is separate and works without
+using this Guest Tool API. UI access to guest static configuration is not yet
+implemented; the NIC reservation editor is implemented.
+
+Native265 incremental compilation succeeded, with stable before/after input
+hashes and a verified 24-file deployment package. Eight production lease-load /
+protocol assertions, ten mocked backend assertions and six mocked scoped
+firewall assertions passed. The Windows Guest Tool compiled and focused IPv4
+production-function fixtures passed. These checks made no production network,
+service or VM changes; actual DHCP packet traffic and live guest IPv4 changes
+remain unaccepted. No new runtime or production network configuration has been
+deployed. See
+[the detailed switch DHCP status](HostNatDhcpManagement.md).

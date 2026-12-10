@@ -5,12 +5,10 @@
 #include "RuntimeStorageTrust.h"
 #include "ProtectedMachineMutex.h"
 #include <winrt/base.h>
-#include <aclapi.h>
 #include <sddl.h>
-#include <future>
 #include <thread>
 #include <chrono>
-#include <optional>
+#include <map>
 #include <set>
 #pragma comment(lib, "iphlpapi.lib")
 namespace NanaBox::HostNatDhcp
@@ -37,38 +35,11 @@ namespace
     void Check(LSTATUS result) { if (result != ERROR_SUCCESS) winrt::throw_hresult(HRESULT_FROM_WIN32(result)); }
     void Open(Key& key, HKEY parent, wchar_t const* path, REGSAM access)
     {
-        Check(::RegOpenKeyExW(parent, path, REG_OPTION_OPEN_LINK, access | READ_CONTROL | KEY_WOW64_64KEY, &key.Value));
+        Check(::RegOpenKeyExW(parent, path, REG_OPTION_OPEN_LINK, access | KEY_WOW64_64KEY, &key.Value));
         DWORD linkType{};
         auto link = ::RegQueryValueExW(key.Value, L"SymbolicLinkValue", nullptr, &linkType, nullptr, nullptr);
         if (link == ERROR_SUCCESS || link == ERROR_MORE_DATA) throw winrt::hresult_access_denied();
-        DWORD size{};
-        auto result = ::RegGetKeySecurity(key.Value, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, nullptr, &size);
-        if (result != ERROR_INSUFFICIENT_BUFFER || size > 65536) throw winrt::hresult_access_denied();
-        std::vector<BYTE> bytes(size);
-        Check(::RegGetKeySecurity(key.Value, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            reinterpret_cast<PSECURITY_DESCRIPTOR>(bytes.data()), &size));
-        auto descriptor = reinterpret_cast<PSECURITY_DESCRIPTOR>(bytes.data());
-        BYTE system[SECURITY_MAX_SID_SIZE]{}, admins[SECURITY_MAX_SID_SIZE]{};
-        DWORD systemSize = sizeof(system), adminSize = sizeof(admins);
-        winrt::check_bool(::CreateWellKnownSid(WinLocalSystemSid, nullptr, system, &systemSize));
-        winrt::check_bool(::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins, &adminSize));
-        auto trusted = [&](PSID sid) { return ::EqualSid(sid, system) || ::EqualSid(sid, admins); };
-        PSID owner{}; BOOL defaulted{}, present{}; PACL acl{};
-        winrt::check_bool(::GetSecurityDescriptorOwner(descriptor, &owner, &defaulted));
-        winrt::check_bool(::GetSecurityDescriptorDacl(descriptor, &present, &acl, &defaulted));
-        if (!owner || !trusted(owner) || !present || !acl) throw winrt::hresult_access_denied();
-        for (DWORD i = 0; i < acl->AceCount; ++i)
-        {
-            void* raw{}; winrt::check_bool(::GetAce(acl, i, &raw));
-            auto ace = static_cast<ACCESS_ALLOWED_ACE*>(raw);
-            if (ace->Header.AceFlags & INHERIT_ONLY_ACE) continue;
-            if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE) continue;
-            // Unknown allow/object/callback ACE forms fail closed.
-            if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) throw winrt::hresult_access_denied();
-            constexpr ACCESS_MASK write = KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_CREATE_LINK |
-                DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
-            if ((ace->Mask & write) && !trusted(&ace->SidStart)) throw winrt::hresult_access_denied();
-        }
+
     }
     std::wstring Canonical(std::string const& id)
     {
@@ -139,7 +110,7 @@ namespace
     ServiceBinding Bind(Json const& record)
     {
         auto state = record.at("State").get<std::string>();
-        if (!record.value("DhcpApproved", false) || (state != "DhcpStarting" && state != "DhcpRunning" &&
+        if (!record.value("DhcpApproved", false) || !record.at("Settings").value("EnableDhcp", true) || (state != "DhcpStarting" && state != "DhcpRunning" &&
             state != "DhcpStopped" && state != "DhcpFaulted")) throw winrt::hresult_access_denied();
         ServiceBinding result;
         result.NetworkId = record.at("Id"); result.ApprovalRevision = record.at("Revision");
@@ -153,9 +124,10 @@ namespace
         auto observed = inspect.at("Record");
         // Inspect checks the real dedicated Internal switch, host vNIC, gateway,
         // prefix and effective WinNAT state. Never accept a caller observation.
-        for (auto field : {"Id", "Revision", "SwitchId", "SwitchName", "InterfaceGuid", "NatName", "Cidr", "Settings", "MappingIds"})
+        // A friendly switch rename does not change its stable identities.
+        for (auto field : {"Id", "Revision", "SwitchId", "InterfaceGuid", "NatName", "Cidr", "Settings", "MappingIds"})
             if (observed.at(field) != record.at(field)) throw winrt::hresult_access_denied();
-        if (!inspect.at("NatPresent").get<bool>()) throw winrt::hresult_access_denied();
+        if (result.Configuration.EnableNat && !inspect.at("NatPresent").get<bool>()) throw winrt::hresult_access_denied();
         auto guid = winrt::guid(record.at("InterfaceGuid").get<std::string>());
         Check(::ConvertInterfaceGuidToLuid(reinterpret_cast<GUID const*>(&guid), &result.InterfaceLuid));
         NET_IFINDEX index{}; Check(::ConvertInterfaceLuidToIndex(&result.InterfaceLuid, &index));
@@ -182,8 +154,13 @@ namespace
         auto record = ReadRecord(binding.NetworkId);
         if (!record.value("DhcpApproved", false) || record.at("Revision") != binding.ApprovalRevision)
             throw winrt::hresult_access_denied(L"DHCP approval was withdrawn or changed.");
-        auto current = Bind(record);
-        if (current.InterfaceLuid.Value != binding.InterfaceLuid.Value) throw winrt::hresult_access_denied();
+        if (!record.at("Settings").value("EnableDhcp", true) ||
+            record.at("InterfaceGuid") != binding.InterfaceGuid || record.at("Settings").dump() != binding.SettingsFingerprint)
+            throw winrt::hresult_access_denied(L"DHCP scope identity changed.");
+        auto guid = winrt::guid(binding.InterfaceGuid);
+        NET_LUID current{};
+        Check(::ConvertInterfaceGuidToLuid(reinterpret_cast<GUID const*>(&guid), &current));
+        if (current.Value != binding.InterfaceLuid.Value) throw winrt::hresult_access_denied();
     }
 }
 struct Lifecycle::Impl
@@ -200,121 +177,110 @@ struct Lifecycle::Impl
     ~Impl() { ::SetEvent(Closing.get()); if (Monitor.joinable()) Monitor.join(); }
     void Run() noexcept
     {
-        winrt::handle stop(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
-        std::future<void> worker;
-        std::optional<Json> active;
-        std::string attempted;
-        std::set<std::string> faulted;
-        std::set<std::string> diagnosed;
-        std::vector<Json> knownRecords;
-        auto generationOf = [](Json const& record)
-        { return record.at("Id").get<std::string>() + ":" + record.at("Revision").get<std::string>(); };
-        auto diagnose = [&](std::vector<Json> const& records, std::string const& error) noexcept
-        {
+        std::map<std::string, Json> activeRecords;
+        std::map<std::string, ServiceScope> cached;
+        std::map<std::string, std::chrono::steady_clock::time_point> inspected;
+        std::map<std::string, std::string> faulted;
+        std::vector<Json> pendingStops;
+        auto errorText = []() {
+            try { throw; }
+            catch (winrt::hresult_error const& e) { return winrt::to_string(e.message()); }
+            catch (std::exception const& e) { return std::string(e.what()); }
+            catch (...) { return std::string("DHCP authorization or lifecycle failed."); }
+        };
+        auto status = [](Json const& record, char const* state, std::string const& error = {}) noexcept {
+            try { Status(record, state, error); } catch (...) {}
+        };
+        auto provider = [&]() {
+            // Acknowledge withdrawal only after the transport applied the last
+            // snapshot and released old interface memberships and lease locks.
+            for (auto const& record : pendingStops) status(record, "DhcpStopped");
+            pendingStops.clear();
+            if (Signaled(ServiceStopping, 0) || Signaled(Closing.get(), 0))
+            { ::SetEvent(Closing.get()); return std::vector<ServiceScope>{}; }
+            std::vector<Json> records;
+            { ProtectedMachineMutex lock(L"Global\\NanaBox.HostNetwork.Mutation.v1"); records = Records(); }
+            std::vector<ServiceScope> desired;
+            std::set<std::string> retained;
             for (auto const& record : records)
             {
+                auto id = record.at("Id").get<std::string>();
+                auto revision = record.at("Revision").get<std::string>();
+                bool approved = record.value("DhcpApproved", false) && record.at("Settings").value("EnableDhcp", true);
+                if (!approved)
+                {
+                    if (activeRecords.count(id) || record.value("State", std::string()) == "DhcpStopping") pendingStops.push_back(record);
+                    continue;
+                }
+                if (faulted.count(id) && faulted.at(id) == revision) continue;
                 try
                 {
-                    if (!record.value("DhcpApproved", false)) continue;
-                    auto generation = generationOf(record);
-                    faulted.insert(generation); // Block startup even while diagnosis persistence is pending.
-                    if (!diagnosed.contains(generation) && Status(record, "DhcpFaulted", error)) diagnosed.insert(generation);
+                    auto now = std::chrono::steady_clock::now();
+                    if (!cached.count(id) || cached.at(id).Binding.ApprovalRevision != revision ||
+                        now - inspected.at(id) >= std::chrono::seconds(30))
+                    {
+                        auto binding = Bind(record);
+                        auto directory = ScopeDirectory(RootPath, id);
+                        cached[id] = ServiceScope{std::move(binding), std::move(directory)};
+                        inspected[id] = now;
+                    }
+                    activeRecords[id] = record;
+                    retained.insert(id);
+                    desired.push_back(cached.at(id));
                 }
-                catch (...) {}
+                catch (...)
+                {
+                    faulted[id] = revision;
+                    status(record, "DhcpFaulted", errorText());
+                }
             }
+            for (auto it = cached.begin(); it != cached.end();)
+                if (!retained.count(it->first)) { inspected.erase(it->first); it = cached.erase(it); } else ++it;
+            for (auto it = activeRecords.begin(); it != activeRecords.end();)
+                if (!retained.count(it->first)) it = activeRecords.erase(it); else ++it;
+            return desired;
         };
-        auto finish = [&](bool normal, std::string error = {})
+        for (;;)
         {
-            if (!active) return;
-            ::SetEvent(stop.get());
-            try { if (worker.valid()) worker.get(); }
-            catch (winrt::hresult_error const& e) { if (error.empty()) error = winrt::to_string(e.message()); }
-            catch (std::exception const& e) { if (error.empty()) error = e.what(); }
-            catch (...) { if (error.empty()) error = "DHCP worker failed."; }
-            try
-            {
-                auto latest = ReadRecord(active->at("Id"));
-                // Revocation rotates the generation; acknowledge that generation
-                // only after the old socket is closed and its worker is joined.
-                if (!latest.value("DhcpApproved", false)) Status(latest, "DhcpStopped", error);
-                else Status(*active, normal ? "DhcpStopped" : "DhcpFaulted", error);
-            }
-            catch (...) {}
-            active.reset();
-        };
         try
         {
-            winrt::check_pointer(stop.get());
-            for (;;)
-            {
-                if (Signaled(Closing.get(), 0)) break;
-                bool stopping = Signaled(ServiceStopping, 0);
-                try
-                {
-                    std::vector<Json> records, approved;
-                    { ProtectedMachineMutex lock(L"Global\\NanaBox.HostNetwork.Mutation.v1"); records = Records(); }
-                    knownRecords = records;
-                    for (auto const& record : records) if (record.value("DhcpApproved", false)) approved.push_back(record);
-                    std::vector<Json> pendingDiagnostics;
-                    for (auto const& record : approved)
-                        if (faulted.contains(generationOf(record))) pendingDiagnostics.push_back(record);
-                    diagnose(pendingDiagnostics, "Only one approved DHCP scope is supported.");
-                    // Exclusive UDP/67 transport supports exactly one scope.
-                    if (approved.size() > 1)
-                    {
-                        constexpr char error[] = "Only one approved DHCP scope is supported.";
-                        finish(false, error);
-                        diagnose(approved, error);
-                    }
-                    else
-                    {
-                        auto generation = approved.empty() ? std::string() : approved[0].at("Id").get<std::string>() + ":" + approved[0].at("Revision").get<std::string>();
-                        if (active && (stopping || generation != active->at("Id").get<std::string>() + ":" + active->at("Revision").get<std::string>())) finish(true);
-                        if (active && worker.valid() && worker.wait_for(std::chrono::seconds(0)) == std::future_status::ready) finish(false);
-                        // A revoked scope may never have bound, or a previous service
-                        // process may have exited before publishing its stop ack.
-                        for (auto const& record : records)
-                            if (!record.value("DhcpApproved", false) && record.value("State", std::string()) == "DhcpStopping" &&
-                                (!active || active->at("Id") != record.at("Id"))) Status(record, "DhcpStopped");
-                        if (stopping) attempted.clear();
-                        else if (!active && !generation.empty() && generation != attempted && !faulted.contains(generation))
-                        {
-                            attempted = generation; active = approved[0];
-                            auto binding = Bind(*active); Authorize(binding);
-                            auto directory = ScopeDirectory(RootPath, binding.NetworkId);
-                            ::ResetEvent(stop.get());
-                            auto record = *active;
-                            worker = std::async(std::launch::async, [binding, directory, event = stop.get(), record]
-                            { RunDhcpService(binding, directory, event, Authorize, [record] { Status(record, "DhcpRunning"); }); });
-                        }
-                    }
-                }
-                catch (winrt::hresult_error const& error) { finish(false, winrt::to_string(error.message())); }
-                catch (std::exception const& error) { finish(false, error.what()); }
-                catch (...) { finish(false, "DHCP authorization or lifecycle failed."); }
-                if (Signaled(Closing.get(), 500)) break;
-            }
+            RunDhcpServices(provider, Closing.get(), Authorize,
+                [&](ServiceBinding const& b) {
+                    auto found = activeRecords.find(b.NetworkId);
+                    if (found == activeRecords.end() || !Status(found->second, "DhcpRunning"))
+                        throw winrt::hresult_access_denied(L"DHCP scope changed before it became ready.");
+                },
+                [&](ServiceBinding const& b, std::string const& error) {
+                    // Revisions can rotate during an in-flight packet. Status
+                    // is conditional on that revision and never overwrites it.
+                    faulted[b.NetworkId] = b.ApprovalRevision;
+                    auto found = activeRecords.find(b.NetworkId);
+                    if (found != activeRecords.end() && found->second.at("Revision") == b.ApprovalRevision)
+                        status(found->second, "DhcpFaulted", error);
+                });
+            for (auto const& record : pendingStops) status(record, "DhcpStopped");
+            for (auto const& entry : activeRecords) status(entry.second, "DhcpStopped");
+            pendingStops.clear();
+            if (!Signaled(Closing.get(), 0) && !Signaled(ServiceStopping, 0)) continue;
+            return;
         }
         catch (...)
         {
-            std::string error = "DHCP lifecycle event wait failed; the service was stopped.";
-            try { throw; }
-            catch (winrt::hresult_error const& e) { error += " " + winrt::to_string(e.message()); }
-            catch (std::exception const& e) { error += " " + std::string(e.what()); }
-            catch (...) {}
-            finish(false, error);
-            // A wait can fail before the first normal registry poll. Read the
-            // protected approvals once for diagnostics, without starting work.
-            try
+            auto error = errorText();
+            // Diagnose exactly the generations this transport attempted. A
+            // concurrent edit must remain eligible for the next startup.
+            for (auto const& entry : activeRecords)
             {
-                ProtectedMachineMutex lock(L"Global\\NanaBox.HostNetwork.Mutation.v1");
-                knownRecords = Records();
+                faulted[entry.first] = entry.second.at("Revision").get<std::string>();
+                status(entry.second, "DhcpFaulted", error);
             }
-            catch (...) {}
-            diagnose(knownRecords, error);
-            return;
+            cached.clear(); inspected.clear(); activeRecords.clear();
+            for (auto const& record : pendingStops) status(record, "DhcpStopped");
+            pendingStops.clear();
+            auto wait = ::WaitForSingleObject(Closing.get(), 500);
+            if (wait != WAIT_TIMEOUT) return;
         }
-        finish(true);
+        }
     }
 };
 Lifecycle::Lifecycle(std::filesystem::path const& root, void* stopping) : m_impl(std::make_unique<Impl>(root, stopping)) {}

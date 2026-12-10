@@ -3698,7 +3698,7 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
     auto lower = std::wstring(Action.c_str(), Action.size());
     ::CharLowerBuffW(lower.data(), static_cast<DWORD>(lower.size()));
     bool hostNat = std::wstring_view(Action.c_str()).starts_with(L"HostNatDhcp");
-    bool hostNatRead = Action == L"HostNatDhcpCapabilities" || Action == L"HostNatDhcpList" || Action == L"HostNatDhcpInspect";
+    bool hostNatRead = Action == L"HostNatDhcpCapabilities" || Action == L"HostNatDhcpList" || Action == L"HostNatDhcpCandidates" || Action == L"HostNatDhcpInspect";
     bool networkMutation = (hostNat && !hostNatRead) || lower == L"disconnectednetworkcreate" || lower == L"switchcreate" || lower == L"switchdelete" ||
         lower.starts_with(L"hostswitch") || (lower.starts_with(L"hostnic") && lower != L"hostniclist") ||
         lower == L"hcncreate" || lower == L"hcnmodify" || lower == L"hcndelete" || lower == L"hcnadoptnetwork" || lower == L"hcnnamespacecontaineradd" || lower == L"hcnnamespacecontainerremove" || lower == L"hcnnamespacecontainerreconcile";
@@ -3711,16 +3711,30 @@ winrt::hstring NanaBox::RunHostManagement(winrt::hstring const& Action, winrt::h
     if (hostNat)
     {
         bool create = Action == L"HostNatDhcpCreate";
-        bool read = Action == L"HostNatDhcpCapabilities" || Action == L"HostNatDhcpList";
+        bool update = Action == L"HostNatDhcpUpdate";
+        bool read = Action == L"HostNatDhcpCapabilities" || Action == L"HostNatDhcpList" || Action == L"HostNatDhcpCandidates";
         bool generation = Action == L"HostNatDhcpAuthorize" || Action == L"HostNatDhcpRevoke";
-        bool requireRevision = generation || Action == L"HostNatDhcpDelete";
+        bool requireRevision = update || generation || Action == L"HostNatDhcpDelete";
         bool allowRevision = requireRevision || Action == L"HostNatDhcpInspect";
-        if (!create && !read && !generation && Action != L"HostNatDhcpInspect" && Action != L"HostNatDhcpDelete")
+        if (!create && !update && !read && !generation && Action != L"HostNatDhcpInspect" && Action != L"HostNatDhcpDelete")
             throw winrt::hresult_invalid_argument();
         for (auto const& [key, value] : Data.items())
-            if (key != "Action" && !(create && key == "Settings") && !(!create && !read && key == "Id") && !(allowRevision && key == "ExpectedRevision"))
+            if (key != "Action" && !((create || update) && key == "Settings") && !(create && (key == "Name" || key == "SwitchId")) && !(!create && !read && key == "Id") && !(allowRevision && key == "ExpectedRevision"))
                 throw winrt::hresult_invalid_argument(L"Unexpected native NAT management argument.");
-        if (create) (void)HostNatDhcp::Settings::Parse(Data.at("Settings"));
+        if (create || update) (void)HostNatDhcp::Settings::Parse(Data.at("Settings"));
+        if (create && Data.contains("SwitchId"))
+        {
+            auto id = Data.at("SwitchId").get<std::string>();
+            if (id.size() != 36 || winrt::guid(id) == winrt::guid{}) throw winrt::hresult_invalid_argument();
+            if (Data.contains("Name")) throw winrt::hresult_invalid_argument(L"An existing switch cannot be renamed through scope creation.");
+        }
+        if (create && Data.contains("Name"))
+        {
+            auto name = Data.at("Name").get<std::string>();
+            if (name.empty() || name.size() > 256 || name.find_first_of("\r\n") != name.npos || name.find('\0') != name.npos ||
+                _stricmp(name.c_str(), "Default Switch") == 0)
+                throw winrt::hresult_invalid_argument(L"Specify a nonempty, nonreserved switch name up to 256 bytes.");
+        }
         if (!create && !read)
         {
             auto id = Data.at("Id").get<std::string>();

@@ -2335,9 +2335,9 @@ namespace winrt::NanaBox::implementation
             this->SectionGuestTools(), GuestTools, this->GuestFilesystemAccessPanel());
         auto Host = Add(L"TabHostManagement", ::GetSettingsString(L"TabHostManagement.Content"),
             this->SectionHostManagement(), nullptr, this->HostNetworkToolsPanel());
-        if (this->m_HostNatDhcp) Add(L"TabHostNatDhcp", PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L"WinNAT 和 DHCP" : L"WinNAT and DHCP", this->SectionHostManagement(), this->m_HostOnly ? TreeViewNode{nullptr} : Host, this->m_HostNatDhcp->Root);
         auto Switches = Add(L"TabHostSwitches", ::GetSettingsString(L"ManagedSwitchTitle.Text"),
             this->SectionHostManagement(), this->m_HostOnly ? TreeViewNode{nullptr} : Host, this->HostSwitchOverviewPanel());
+        if (this->m_HostNatDhcp) Add(L"TabHostNatDhcp", PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L"交换机 NAT 和 DHCP 设置" : L"Switch NAT and DHCP settings", this->SectionHostManagement(), Switches, this->m_HostNatDhcp->Root);
         Add(L"HostSwitchCreate", ::GetSettingsString(L"HostSwitchNewTitle"), this->SectionHostManagement(), Switches, this->HostSwitchToolsPanel());
         auto NicInventory = nlohmann::json::parse(this->m_HostNicInventory);
         for (auto const& Switch : nlohmann::json::parse(this->m_HostSwitchInventory))
@@ -6919,6 +6919,16 @@ namespace winrt::NanaBox::implementation
             Row.NetworkPicker = ::MakeHostPicker(Row.Container, Row.NetworkId, L"HostNetworkLabel", L"HostNetworkHelp");
             ::FillNetworkPicker(Row.NetworkPicker, this->m_HostNetworks, true, Row.NetworkId.Text());
         }
+        winrt::TextBlock AddressNote;
+        AddressNote.Text(PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE
+            ? L"固定地址由客户机内配置；DHCP 地址保留属于交换机，使用此接口的固定 MAC 地址。此处不会直接修改客户机 IP。"
+            : L"Configure a fixed IP inside the guest. DHCP reservations belong to the switch and use this interface's static MAC address. These settings do not directly change the guest IP.");
+        AddressNote.TextWrapping(winrt::TextWrapping::Wrap);Row.Container.Children().Append(AddressNote);
+        auto ReservationMac=std::make_shared<winrt::TextBox>(nullptr);
+        winrt::Windows::UI::Xaml::Controls::Button Reservations;
+        Reservations.Content(winrt::box_value(PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L"打开交换机 DHCP 地址保留设置" : L"Open switch DHCP reservation settings"));
+        Reservations.Click([Weak=get_weak(),ReservationMac](auto const&,auto const&){if(auto self=Weak.get()){if(self->m_HostNatDhcp && *ReservationMac)self->m_HostNatDhcp->PrepareReservation(winrt::to_string(ReservationMac->Text()));for(auto const& entry:self->m_NavigationEntries)if(entry.Id==L"TabHostNatDhcp"){self->SelectNavigation(entry.Node);break;}}});
+        Row.Container.Children().Append(Reservations);
         auto const& Port = Configuration.PortSettings;
         Row.ProtectedNetwork = Port.ProtectedNetwork;
         Row.GuestDeviceNaming = Port.GuestDeviceNaming;
@@ -6940,6 +6950,8 @@ namespace winrt::NanaBox::implementation
         ::AddSettingRow(Row.Container, Row.MacAddressMode, L"NetworkAdapterMacModeLabel", L"NetworkAdapterMacModeHelp", true);
         Row.MacAddress = ::AddSettingTextBox(Row.Container, L"NetworkAdapterMacAddressLabel", L"NetworkMacAddressHelp",
             winrt::to_hstring(Configuration.MacAddress), false);
+        *ReservationMac=Row.MacAddress;
+        if(this->m_HostNatDhcp)this->m_HostNatDhcp->AddInterfaceReservationEditor(Row.Container,[ReservationMac,Mode=Row.MacAddressMode](){return winrt::unbox_value<winrt::hstring>(Mode.Tag())==L"Static" ? winrt::to_string(ReservationMac->Text()) : std::string{};});
         Row.MacAddress.IsReadOnly(Row.InitialMacAddressMode == "Dynamic");
         Row.MacAddress.PlaceholderText(::GetSettingsString(Row.InitialMacAddressMode == "Dynamic" ? L"NetworkMacDynamicPlaceholder" : L"NetworkMacStaticPlaceholder"));
         winrt::Windows::UI::Xaml::Controls::MenuFlyout MacModes;

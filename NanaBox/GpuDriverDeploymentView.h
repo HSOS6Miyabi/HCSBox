@@ -43,7 +43,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGpuDriverDeployment(
                     devices.push_back(
                         winrt::to_string(winrt::unbox_value<winrt::hstring>(item.as<Controls::ListViewItem>().Tag())));
             if (!All.IsChecked().Value() && devices.empty())
-                throw winrt::hresult_invalid_argument(L"Select at least one host graphics adapter.");
+                throw winrt::hresult_invalid_argument(Text(L"Select at least one host graphics adapter.", L"请至少选择一张宿主显卡。"));
             return {{"All", All.IsChecked().Value()}, {"Devices", devices}};
         }
         std::string TargetName() const
@@ -78,7 +78,8 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGpuDriverDeployment(
     state->Adapters.SelectionMode(Controls::ListViewSelectionMode::Multiple);
     state->Adapters.MaxHeight(220);
     state->Target.Header(winrt::box_value(state->Text(L"Guest package target", L"客体部署包目标")));
-    for (auto label : {L"Linux GPU-PV user-mode libraries", L"Windows installed driver packages"})
+    for (auto label : {state->Text(L"Linux GPU-PV user-mode libraries", L"Linux GPU-PV 用户态库"),
+                      state->Text(L"Windows installed driver packages", L"Windows 已安装驱动程序包")})
     {
         Controls::ComboBoxItem item;
         item.Content(winrt::box_value(label));

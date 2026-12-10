@@ -281,4 +281,13 @@
   <data name="AutoResolutionFallback" xml:space="preserve"><value>客体未确认分辨率变更，已回退等比例缩放并停止自动请求。可点击重试或重新连接。</value></data>
   <data name="AutoResolutionUnknown" xml:space="preserve"><value>尚未验证客体的动态分辨率支持；需要不同尺寸时，自动分辨率将发送一次有时限的请求。</value></data>
   <data name="AutoResolutionRetry.Content" xml:space="preserve"><value>重试自动设置分辨率</value></data>
+  <data name="InitializeRuntime" xml:space="preserve"><value>初始化虚拟机运行时</value></data>
+  <data name="InitializeRdpPlatform" xml:space="preserve"><value>初始化远程桌面平台</value></data>
+  <data name="InitializeRdpClient" xml:space="preserve"><value>初始化远程桌面客户端</value></data>
+  <data name="KeyboardSettingsStage" xml:space="preserve"><value>键盘设置</value></data>
+  <data name="EnhancedSessionSettingsStage" xml:space="preserve"><value>增强会话设置</value></data>
+  <data name="RdpClientInitializationStage" xml:space="preserve"><value>远程桌面客户端初始化</value></data>
+  <data name="ReconnectRemoteDesktopStage" xml:space="preserve"><value>重新连接远程桌面</value></data>
+  <data name="VirtualPciOperationTitle" xml:space="preserve"><value>正在执行虚拟 PCI 操作</value></data>
+  <data name="VirtualPciClosePending" xml:space="preserve"><value>请先处理尚未完成的虚拟 PCI 操作，或明确强制关闭此虚拟机后再关闭窗口。</value></data>
 </root>

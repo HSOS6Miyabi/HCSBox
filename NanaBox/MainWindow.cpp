@@ -57,6 +57,14 @@ namespace winrt
 
 namespace
 {
+    winrt::hstring ConsoleUiText(wchar_t const* key, wchar_t const* english, wchar_t const* chinese)
+    {
+        auto fallback = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? chinese : english;
+        auto resource = std::wstring(L"MainWindow/") + key;
+        auto text = ::NanaBox::GetAppLocalizedString(resource.c_str(), fallback);
+        return text.empty() || std::wstring_view(text.c_str()) == std::wstring_view(resource) ? winrt::hstring(fallback) : text;
+    }
+
     std::wstring DisplayZoomPreferencesPath()
     {
         return ::GetLocalStateFolderPath() + L"\\ConsoleDisplayPreferences.json";
@@ -529,7 +537,7 @@ int NanaBox::MainWindow::OnCreate(
         return -1;
     }
 
-    const wchar_t* initializationStage = L"Initialize runtime";
+    std::wstring initializationStage = ConsoleUiText(L"InitializeRuntime", L"Initialize runtime", L"初始化虚拟机运行时").c_str();
     try
     {
         this->m_CheckpointQueue=std::make_shared<NativeCheckpointOwnerQueue>(this->m_hWnd);
@@ -544,7 +552,7 @@ int NanaBox::MainWindow::OnCreate(
         this->m_RedirectKeyboardNavigation =
             this->m_Configuration.Keyboard.RedirectKeyCombinations;
 
-        initializationStage = L"Initialize RDP platform";
+        initializationStage = ConsoleUiText(L"InitializeRdpPlatform", L"Initialize RDP platform", L"初始化远程桌面平台").c_str();
         winrt::check_hresult(::RDPBASE_CreateInstance(
             nullptr,
             CLSID_RDPRuntimeSTAContext,
@@ -552,7 +560,7 @@ int NanaBox::MainWindow::OnCreate(
             this->m_PlatformContext.put_void()));
         winrt::check_hresult(this->m_PlatformContext->InitializeInstance());
 
-        initializationStage = L"Initialize RDP client";
+        initializationStage = ConsoleUiText(L"InitializeRdpClient", L"Initialize RDP client", L"初始化远程桌面客户端").c_str();
         this->RdpClientInitialize();
     }
     catch (...)
@@ -1077,8 +1085,8 @@ void NanaBox::MainWindow::OnTimer(
     {
         if (this->m_MirroredNetworking)
         {
-            std::wstring Title = this->m_WindowTitle + L" · " + this->m_RuntimeBuildDiagnostic + (this->m_ConsoleState.empty() ? L"" : L" · " + this->m_ConsoleState) + L" | Mirrored: " +
-                (this->m_VirtualMachinePaused ? std::wstring(L"Paused") : this->m_MirroredNetworking->Status());
+            std::wstring Title = this->m_WindowTitle + L" · " + this->m_RuntimeBuildDiagnostic + (this->m_ConsoleState.empty() ? L"" : L" · " + this->m_ConsoleState) + (PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L" | 镜像网络：" : L" | Mirrored: ") +
+                (this->m_VirtualMachinePaused ? std::wstring(PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? L"已暂停" : L"Paused") : this->m_MirroredNetworking->Status());
             this->SetWindowTextW(Title.c_str());
         }
         return;
@@ -1515,7 +1523,7 @@ void NanaBox::MainWindow::OnActivate(
 void NanaBox::MainWindow::OnClose()
 {
     if(!this->m_ConnectedRuntime&&this->m_VirtualMachineRunning&&this->HasVirtualPciTransition())
-    {::ShowMessageDialog(this->m_hWnd,L"Virtual PCI operation in progress",L"Settle the retained Virtual PCI operation, or explicitly force power off this runtime before closing.");return;}
+    {::ShowMessageDialog(this->m_hWnd,ConsoleUiText(L"VirtualPciOperationTitle", L"Virtual PCI operation in progress", L"正在执行虚拟 PCI 操作").c_str(),ConsoleUiText(L"VirtualPciClosePending", L"Settle the retained Virtual PCI operation, or explicitly force power off this runtime before closing.", L"请先处理尚未完成的虚拟 PCI 操作，或明确强制关闭此虚拟机后再关闭窗口。").c_str());return;}
     if (this->m_ConnectedRuntime) { this->DestroyWindow(); return; }
     if (!this->m_VirtualMachineRunning)
     {
@@ -1980,7 +1988,7 @@ void NanaBox::MainWindow::TryReloadVirtualMachine()
         }
         catch (...)
         {
-            Report(L"Keyboard settings");
+            Report(ConsoleUiText(L"KeyboardSettingsStage", L"Keyboard settings", L"键盘设置").c_str());
         }
 
         try
@@ -1993,12 +2001,12 @@ void NanaBox::MainWindow::TryReloadVirtualMachine()
         }
         catch (...)
         {
-            Report(L"Enhanced session settings");
+            Report(ConsoleUiText(L"EnhancedSessionSettingsStage", L"Enhanced session settings", L"增强会话设置").c_str());
         }
     }
     catch (...)
     {
-        Report(L"RDP client initialization");
+        Report(ConsoleUiText(L"RdpClientInitializationStage", L"RDP client initialization", L"远程桌面客户端初始化").c_str());
     }
 
     {
@@ -2022,7 +2030,7 @@ void NanaBox::MainWindow::TryReloadVirtualMachine()
     if (this->m_RdpClient)
     {
         try { this->m_RdpClient->Disconnect(); }
-        catch (...) { Report(L"Reconnect remote desktop"); }
+        catch (...) { Report(ConsoleUiText(L"ReconnectRemoteDesktopStage", L"Reconnect remote desktop", L"重新连接远程桌面").c_str()); }
     }
     if (!Errors.empty())
         throw winrt::hresult_error(E_FAIL, winrt::hstring(Errors));

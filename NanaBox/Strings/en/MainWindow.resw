@@ -281,4 +281,13 @@
   <data name="AutoResolutionFallback" xml:space="preserve"><value>The guest did not confirm the resolution change. Using aspect-preserving scaling; automatic requests have stopped. Retry or reconnect to try again.</value></data>
   <data name="AutoResolutionUnknown" xml:space="preserve"><value>Guest resolution support is unverified. Automatic resolution sends one bounded request when a different size is needed.</value></data>
   <data name="AutoResolutionRetry.Content" xml:space="preserve"><value>Retry automatic resolution</value></data>
+  <data name="InitializeRuntime" xml:space="preserve"><value>Initialize runtime</value></data>
+  <data name="InitializeRdpPlatform" xml:space="preserve"><value>Initialize RDP platform</value></data>
+  <data name="InitializeRdpClient" xml:space="preserve"><value>Initialize RDP client</value></data>
+  <data name="KeyboardSettingsStage" xml:space="preserve"><value>Keyboard settings</value></data>
+  <data name="EnhancedSessionSettingsStage" xml:space="preserve"><value>Enhanced session settings</value></data>
+  <data name="RdpClientInitializationStage" xml:space="preserve"><value>RDP client initialization</value></data>
+  <data name="ReconnectRemoteDesktopStage" xml:space="preserve"><value>Reconnect remote desktop</value></data>
+  <data name="VirtualPciOperationTitle" xml:space="preserve"><value>Virtual PCI operation in progress</value></data>
+  <data name="VirtualPciClosePending" xml:space="preserve"><value>Settle the retained Virtual PCI operation, or explicitly force power off this runtime before closing.</value></data>
 </root>

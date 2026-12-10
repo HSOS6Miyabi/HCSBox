@@ -21,6 +21,29 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
     if (!anchor || !anchor.IsLoaded() || !execute) co_return;
     struct State
     {
+        static std::string DisplayLabel(std::string const& value)
+        {
+            if(value == "Registered") return winrt::to_string(Text(L"Registered", L"已注册"));
+            if(value == "Creating") return winrt::to_string(Text(L"Creating", L"正在创建"));
+            if(value == "Created") return winrt::to_string(Text(L"Created", L"已创建"));
+            if(value == "Starting") return winrt::to_string(Text(L"Starting", L"正在启动"));
+            if(value == "Running") return winrt::to_string(Text(L"Running", L"正在运行"));
+            if(value == "Stopping") return winrt::to_string(Text(L"Stopping", L"正在停止"));
+            if(value == "Stopped") return winrt::to_string(Text(L"Stopped", L"已停止"));
+            if(value == "Terminated") return winrt::to_string(Text(L"Terminated", L"已终止"));
+            if(value == "Failed") return winrt::to_string(Text(L"Failed", L"失败"));
+            if(value == "Unknown") return winrt::to_string(Text(L"Unknown", L"未知"));
+            if(value == "Ready") return winrt::to_string(Text(L"Ready", L"就绪"));
+            if(value == "Deleted") return winrt::to_string(Text(L"Deleted", L"已删除"));
+            if(value == "ReadOnly") return winrt::to_string(Text(L"ReadOnly", L"只读"));
+            if(value == "Writable") return winrt::to_string(Text(L"Writable", L"可写"));
+            if(value == "Scratch") return winrt::to_string(Text(L"Scratch", L"临时磁盘"));
+            if(value == "Active") return winrt::to_string(Text(L"Active", L"活动"));
+            if(value == "Exited") return winrt::to_string(Text(L"Exited", L"已退出"));
+            if(value == "Pending") return winrt::to_string(Text(L"Pending", L"等待中"));
+            if(value == "Retained") return winrt::to_string(Text(L"Retained", L"已保留"));
+            return value;
+        }
         static winrt::hstring Text(wchar_t const* english, wchar_t const* chinese)
         { return PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? chinese : english; }
         Controls::ContentDialog Dialog;
@@ -135,15 +158,15 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
             {
                 auto next=response.at(DiskAction()?"Disks":"Catalog");
                 if(!next.is_object()||!next.at("Layers").is_array()||next.at("Layers").size()>4096)
-                    throw winrt::hresult_invalid_argument(L"The storage catalog response is invalid.");
+                    throw winrt::hresult_invalid_argument(Text(L"The storage catalog response is invalid.", L"存储目录响应无效。"));
                 (void)HcsLayers::Unsigned(next.at("Revision"));
                 Catalog=std::move(next);Layers.Items().Clear(); Parents.Items().Clear();
                 for (auto const& layer : Catalog.at("Layers"))
                 {
                     if (layer.at("Phase") == "Deleted") continue;
                     auto id = layer.at("Id").get<std::string>();
-                    auto label = winrt::to_hstring(layer.at("Kind").get<std::string>() + " · " +
-                        layer.at("Phase").get<std::string>() + " · " + id);
+                    auto label = winrt::to_hstring(DisplayLabel(layer.at("Kind").get<std::string>()) + " · " +
+                        DisplayLabel(layer.at("Phase").get<std::string>()) + " · " + id);
                     Controls::ComboBoxItem choice; choice.Content(winrt::box_value(label)); choice.Tag(winrt::box_value(winrt::to_hstring(id)));
                     Layers.Items().Append(choice);
                     if (layer.at("Phase") == "Ready" && layer.at("Kind") == "ReadOnly")

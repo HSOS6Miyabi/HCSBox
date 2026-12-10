@@ -1423,4 +1423,17 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="CacheReclaimStateResetting" xml:space="preserve"><value>正在重置空闲计时</value></data>
   <data name="CacheReclaimIdleSeconds" xml:space="preserve"><value>空闲时间（秒）</value></data>
   <data name="CacheReclaimCount" xml:space="preserve"><value>回收次数</value></data>
+  <data name="HcnOwnedContainerMembership.Content" xml:space="preserve"><value>受管容器成员…</value></data>
+  <data name="HcnModifyNote.Text" xml:space="preserve"><value>修改已检查的受管网络或终结点：选择资源和操作，然后编辑其类型化设置。DNS/扩展使用“更新”。子网/IP 子网需要 Windows 10 2004（架构 2.6）。在能够验证虚拟机和交换机端口的所有权之前，终结点端口保持只读；无法接管远程端口或已附加到命名空间的端口。创建操作使用常规资源属性。</value></data>
+  <data name="HcnModifyResourceComboBox.Header" xml:space="preserve"><value>修改资源</value></data>
+  <data name="HcnModifyVerbComboBox.Header" xml:space="preserve"><value>修改操作</value></data>
+  <data name="HcnModifyPolicy.Content" xml:space="preserve"><value>网络/终结点：策略</value></data>
+  <data name="HcnModifyDns.Content" xml:space="preserve"><value>网络：DNS</value></data>
+  <data name="HcnModifyExtension.Content" xml:space="preserve"><value>网络：扩展</value></data>
+  <data name="HcnModifySubnet.Content" xml:space="preserve"><value>网络：子网（架构 2.6）</value></data>
+  <data name="HcnModifyIpSubnet.Content" xml:space="preserve"><value>网络：IP 子网（架构 2.6）</value></data>
+  <data name="HcnModifyPort.Content" xml:space="preserve"><value>终结点：端口（无法验证所有权）</value></data>
+  <data name="HcnModifyUpdate.Content" xml:space="preserve"><value>更新</value></data>
+  <data name="HcnModifyAdd.Content" xml:space="preserve"><value>添加</value></data>
+  <data name="HcnModifyRemove.Content" xml:space="preserve"><value>移除</value></data>
 </root>

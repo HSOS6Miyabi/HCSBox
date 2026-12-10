@@ -40,6 +40,15 @@ namespace
 {
     struct WelcomeString { wchar_t const* Key; wchar_t const* English; wchar_t const* Chinese; };
     constexpr WelcomeString WelcomeStrings[] = {
+        {L"WorkspaceWcowUtilityVm", L"Windows container host…", L"Windows 容器宿主…"},
+        {L"WorkspaceManagedContainers", L"Managed Windows containers", L"受管 Windows 容器"},
+        {L"WorkspaceHostedContainers", L"Hosted Windows containers", L"托管 Windows 容器"},
+        {L"WorkspaceContainerCredentialGuard", L"Container Credential Guard", L"容器凭据保护"},
+        {L"WorkspaceManagedContainersUnavailable", L"Managed container options are unavailable. Refresh and try again.", L"暂时无法打开受管容器设置，请刷新后重试。"},
+        {L"WorkspaceHostedContainersUnavailable", L"Hosted container management is unavailable. Refresh and try again.", L"暂时无法打开托管容器管理，请刷新后重试。"},
+        {L"WorkspaceCredentialGuardUnavailable", L"Container Credential Guard management is unavailable.", L"暂时无法打开容器凭据保护管理。"},
+        {L"WorkspaceLayersBackendUnavailable", L"This workspace does not support host storage layer management.", L"当前工作区不支持管理宿主存储层。"},
+
         {L"WorkspaceFolderShort", L"Folder", L"\u6587\u4ef6\u5939"},
         {L"WorkspaceRemoveShort", L"Remove", L"\u79fb\u9664"},
         {L"WorkspaceFolderCount", L"workspaces", L"\u4e2a\u5de5\u4f5c\u533a"},
@@ -122,6 +131,15 @@ namespace
 
     struct WelcomeBinding { wchar_t const* Name; wchar_t const* Key; wchar_t const* Property; };
     constexpr WelcomeBinding WelcomeBindings[] = {
+        {L"QuickStartWcowUtilityVmButton", L"WorkspaceWcowUtilityVm", L"Content"},
+        {L"QuickStartWcowUtilityVmButton", L"WorkspaceWcowUtilityVm", L"Name"},
+        {L"QuickStartManagedContainersButton", L"WorkspaceManagedContainers", L"Content"},
+        {L"QuickStartManagedContainersButton", L"WorkspaceManagedContainers", L"Name"},
+        {L"QuickStartHostedContainersButton", L"WorkspaceHostedContainers", L"Content"},
+        {L"QuickStartHostedContainersButton", L"WorkspaceHostedContainers", L"Name"},
+        {L"QuickStartContainerCredentialGuardButton", L"WorkspaceContainerCredentialGuard", L"Content"},
+        {L"QuickStartContainerCredentialGuardButton", L"WorkspaceContainerCredentialGuard", L"Name"},
+
         {L"WorkspaceScopeBox", L"WorkspaceScopeChoose", L"Name"},
         {L"WorkspaceAddFolderButton", L"WorkspaceFolderAdd", L"Name"},
         {L"WorkspaceRemoveFolderButton", L"WorkspaceFolderRemove", L"Name"},
@@ -1250,7 +1268,7 @@ namespace winrt::NanaBox::implementation
         try
         {
             if (!this->m_DefaultDesktopFilesystemBackend)
-                throw winrt::hresult_not_implemented(L"This embedded workspace has no host layer management backend.");
+                throw winrt::hresult_not_implemented(::WelcomeText(L"WorkspaceLayersBackendUnavailable"));
             auto execute = [](nlohmann::json const& request)
             {
                 auto action = winrt::to_hstring(request.at("Action").get<std::string>());
@@ -1268,7 +1286,7 @@ namespace winrt::NanaBox::implementation
             if(!this->m_DefaultDesktopFilesystemBackend)throw winrt::hresult_not_implemented();
             co_await ::NanaBox::ShowManagedContainerOptions(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
         }
-        catch(...){this->WorkspaceStatusText().Text(L"Managed container options are unavailable. Open an authorized desktop session and refresh.");}
+        catch(...){this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceManagedContainersUnavailable"));}
     }
     winrt::fire_and_forget QuickStartPage::HostedContainersButtonClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
     {
@@ -1278,7 +1296,7 @@ namespace winrt::NanaBox::implementation
             if(!this->m_DefaultDesktopFilesystemBackend)throw winrt::hresult_not_implemented();
             co_await ::NanaBox::HostedSystems::ShowHostedContainers(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
         }
-        catch(...){this->WorkspaceStatusText().Text(L"Hosted container management is unavailable. Refresh in an authorized desktop session.");}
+        catch(...){this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceHostedContainersUnavailable"));}
     }
     winrt::fire_and_forget QuickStartPage::ContainerCredentialGuardButtonClick(winrt::IInspectable const&,winrt::RoutedEventArgs const&)
     {
@@ -1288,7 +1306,7 @@ namespace winrt::NanaBox::implementation
             if(!this->m_DefaultDesktopFilesystemBackend)throw winrt::hresult_not_implemented();
             co_await ::NanaBox::ShowContainerCredentialGuardManager(lifetime.as<winrt::Windows::UI::Xaml::FrameworkElement>());
         }
-        catch(...){::ShowMessageDialog(this->m_WindowHandle,L"Container Credential Guard",L"Container Credential Guard management is unavailable.");}
+        catch(...){::ShowMessageDialog(this->m_WindowHandle,::WelcomeText(L"WorkspaceContainerCredentialGuard").c_str(),::WelcomeText(L"WorkspaceCredentialGuardUnavailable").c_str());}
     }
     void QuickStartPage::HostNetworkButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&)
     {

@@ -172,4 +172,12 @@
   <data name="WorkspaceRuntimeUnavailable" xml:space="preserve"><value>Some registered virtual machines could not be refreshed. Their state remains unconfirmed.</value></data>
   <data name="WorkspaceStarting" xml:space="preserve"><value>Starting</value></data>
   <data name="WorkspaceConnect" xml:space="preserve"><value>Connect</value></data>
+  <data name="WorkspaceWcowUtilityVm" xml:space="preserve"><value>Windows container host…</value></data>
+  <data name="WorkspaceManagedContainers" xml:space="preserve"><value>Managed Windows containers</value></data>
+  <data name="WorkspaceHostedContainers" xml:space="preserve"><value>Hosted Windows containers</value></data>
+  <data name="WorkspaceContainerCredentialGuard" xml:space="preserve"><value>Container Credential Guard</value></data>
+  <data name="WorkspaceManagedContainersUnavailable" xml:space="preserve"><value>Managed container options are unavailable. Refresh and try again.</value></data>
+  <data name="WorkspaceHostedContainersUnavailable" xml:space="preserve"><value>Hosted container management is unavailable. Refresh and try again.</value></data>
+  <data name="WorkspaceCredentialGuardUnavailable" xml:space="preserve"><value>Container Credential Guard management is unavailable.</value></data>
+  <data name="WorkspaceLayersBackendUnavailable" xml:space="preserve"><value>This workspace does not support host storage layer management.</value></data>
 </root>

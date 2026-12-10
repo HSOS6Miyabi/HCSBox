@@ -172,4 +172,12 @@
   <data name="WorkspaceRuntimeUnavailable" xml:space="preserve"><value>部分已注册虚拟机暂时无法刷新，其状态尚未确认。</value></data>
   <data name="WorkspaceStarting" xml:space="preserve"><value>正在启动</value></data>
   <data name="WorkspaceConnect" xml:space="preserve"><value>连接</value></data>
+  <data name="WorkspaceWcowUtilityVm" xml:space="preserve"><value>Windows 容器宿主…</value></data>
+  <data name="WorkspaceManagedContainers" xml:space="preserve"><value>受管 Windows 容器</value></data>
+  <data name="WorkspaceHostedContainers" xml:space="preserve"><value>托管 Windows 容器</value></data>
+  <data name="WorkspaceContainerCredentialGuard" xml:space="preserve"><value>容器凭据保护</value></data>
+  <data name="WorkspaceManagedContainersUnavailable" xml:space="preserve"><value>暂时无法打开受管容器设置，请刷新后重试。</value></data>
+  <data name="WorkspaceHostedContainersUnavailable" xml:space="preserve"><value>暂时无法打开托管容器管理，请刷新后重试。</value></data>
+  <data name="WorkspaceCredentialGuardUnavailable" xml:space="preserve"><value>暂时无法打开容器凭据保护管理。</value></data>
+  <data name="WorkspaceLayersBackendUnavailable" xml:space="preserve"><value>当前工作区不支持管理宿主存储层。</value></data>
 </root>

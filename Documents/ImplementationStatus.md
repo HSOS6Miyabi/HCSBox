@@ -2,7 +2,7 @@
 
 Local runtime/checkpoint catalogs, storage ancestors and artifact files no longer reject a directory merely because Explorer added the current user's ACE, ownership is local-user based, or ACL inheritance is enabled. Windows still enforces the actual operation's access rights. Object identity, disk-chain consistency and guest-to-host/VM access boundaries remain separate. The welcome-page wordmark is corrected to HCSBOX. A conventional desktop installer now places the application under Program Files\HCSBox with Users read/execute access, Start Menu/desktop shortcuts and an uninstall entry; it retains VM data and runtime service registrations.
 
-These changes address a reported real startup failure. New-build and focused local-ACL regression results are pending; earlier passed suites are not being rerun.
+These changes address a reported real startup failure. Native256 built successfully and the focused actual-Win32 local-ACL regression passed 19 checks, including explicit and inherited current-user ACEs. Its 24-component deployment package passed manifest verification and was installed to the desktop application and stopped runtime service. No guest was started by deployment; earlier passed suites were not rerun. Later localization fixes cover welcome container buttons, container dialogs, HCN controls, console status context and GPU deployment target labels; their final build/deployment is tracked separately.
 
 ## Native255 build follow-up (2026-12-09)
 

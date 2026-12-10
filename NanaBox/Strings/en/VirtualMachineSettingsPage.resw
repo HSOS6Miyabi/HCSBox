@@ -1423,4 +1423,17 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="CacheReclaimStateResetting" xml:space="preserve"><value>Resetting idle tracking</value></data>
   <data name="CacheReclaimIdleSeconds" xml:space="preserve"><value>Idle time (seconds)</value></data>
   <data name="CacheReclaimCount" xml:space="preserve"><value>Reclaim count</value></data>
+  <data name="HcnOwnedContainerMembership.Content" xml:space="preserve"><value>Owned container membership…</value></data>
+  <data name="HcnModifyNote.Text" xml:space="preserve"><value>Modify an inspected managed Network or Endpoint: select a resource and operation, then edit its typed settings. DNS/Extension use Update. Subnet/IPSubnet require Windows 10 2004 (schema 2.6). Endpoint Port remains read-only until VM and switch-port ownership can be verified; remote and namespace-attached ports cannot be taken over. Creation uses normal resource properties.</value></data>
+  <data name="HcnModifyResourceComboBox.Header" xml:space="preserve"><value>Modification resource</value></data>
+  <data name="HcnModifyVerbComboBox.Header" xml:space="preserve"><value>Modification operation</value></data>
+  <data name="HcnModifyPolicy.Content" xml:space="preserve"><value>Network / Endpoint: Policy</value></data>
+  <data name="HcnModifyDns.Content" xml:space="preserve"><value>Network: DNS</value></data>
+  <data name="HcnModifyExtension.Content" xml:space="preserve"><value>Network: Extension</value></data>
+  <data name="HcnModifySubnet.Content" xml:space="preserve"><value>Network: Subnet (schema 2.6)</value></data>
+  <data name="HcnModifyIpSubnet.Content" xml:space="preserve"><value>Network: IPSubnet (schema 2.6)</value></data>
+  <data name="HcnModifyPort.Content" xml:space="preserve"><value>Endpoint: Port (ownership unavailable)</value></data>
+  <data name="HcnModifyUpdate.Content" xml:space="preserve"><value>Update</value></data>
+  <data name="HcnModifyAdd.Content" xml:space="preserve"><value>Add</value></data>
+  <data name="HcnModifyRemove.Content" xml:space="preserve"><value>Remove</value></data>
 </root>

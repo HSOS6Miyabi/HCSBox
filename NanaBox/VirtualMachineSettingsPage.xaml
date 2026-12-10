@@ -1994,7 +1994,7 @@
                 </ComboBox>
               </StackPanel>
               <StackPanel x:Name="HcnNamespacePanel" Visibility="Collapsed" Spacing="8">
-                <Button Content="Owned container membership… / 受管容器成员…" Tag="HcnNamespaceContainerUi" Click="HcnResourceButtonClick" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnNamespaceContainerManager" />
+                <Button x:Uid="/VirtualMachineSettingsPage/HcnOwnedContainerMembership" Content="Owned container membership…" Tag="HcnNamespaceContainerUi" Click="HcnResourceButtonClick" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnNamespaceContainerManager" />
                 <ComboBox x:Name="HcnNamespaceTypeComboBox" x:Uid="/VirtualMachineSettingsPage/HcnNamespaceType" Header="Network namespace type" HorizontalAlignment="Stretch" SelectedIndex="0" AutomationProperties.AutomationId="HcnNamespaceTypeComboBox">
                   <ComboBoxItem x:Name="HcnNamespaceHost" x:Uid="/VirtualMachineSettingsPage/HcnNamespaceHost" Content="Host namespace" Tag="Host" AutomationProperties.AutomationId="HcnNamespaceHost" />
                   <ComboBoxItem x:Name="HcnNamespaceGuest" x:Uid="/VirtualMachineSettingsPage/HcnNamespaceGuest" Content="Guest namespace" Tag="Guest" AutomationProperties.AutomationId="HcnNamespaceGuest" />
@@ -2028,19 +2028,19 @@
             <StackPanel x:Name="HcnExpertCheckBoxPanel" Visibility="Collapsed" Spacing="8">
               <TextBlock x:Name="SettingsLabel232" x:Uid="/VirtualMachineSettingsPage/HcnSettingsNote" Text="Use property groups and lists to configure advanced resource settings. Existing guided forms remain available for common operations." TextWrapping="Wrap" Opacity="0.75" />
               <StackPanel x:Name="HcnModifyControls" Visibility="Collapsed" Spacing="8">
-                <TextBlock Text="Modify an inspected managed Network or Endpoint: select a resource and operation, then edit its typed settings. DNS/Extension use Update. Subnet/IPSubnet require Windows 10 2004 (schema 2.6). Endpoint Port remains read-only until VM and switch-port ownership can be verified; remote and namespace-attached ports cannot be taken over. Creation uses normal resource properties." TextWrapping="Wrap" />
-                <ComboBox x:Name="HcnModifyResourceComboBox" Header="Modification resource" SelectedIndex="0" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnModifyResourceComboBox">
-                  <ComboBoxItem Content="Network / Endpoint: Policy" Tag="Policy" />
-                  <ComboBoxItem Content="Network: DNS" Tag="DNS" />
-                  <ComboBoxItem Content="Network: Extension" Tag="Extension" />
-                  <ComboBoxItem Content="Network: Subnet (schema 2.6)" Tag="Subnet" />
-                  <ComboBoxItem Content="Network: IPSubnet (schema 2.6)" Tag="IPSubnet" />
-                  <ComboBoxItem Content="Endpoint: Port (ownership unavailable)" Tag="Port" />
+                <TextBlock x:Uid="/VirtualMachineSettingsPage/HcnModifyNote" Text="Modify an inspected managed Network or Endpoint: select a resource and operation, then edit its typed settings. DNS/Extension use Update. Subnet/IPSubnet require Windows 10 2004 (schema 2.6). Endpoint Port remains read-only until VM and switch-port ownership can be verified; remote and namespace-attached ports cannot be taken over. Creation uses normal resource properties." TextWrapping="Wrap" />
+                <ComboBox x:Uid="/VirtualMachineSettingsPage/HcnModifyResourceComboBox" x:Name="HcnModifyResourceComboBox" Header="Modification resource" SelectedIndex="0" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnModifyResourceComboBox">
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifyPolicy" Content="Network / Endpoint: Policy" Tag="Policy" />
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifyDns" Content="Network: DNS" Tag="DNS" />
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifyExtension" Content="Network: Extension" Tag="Extension" />
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifySubnet" Content="Network: Subnet (schema 2.6)" Tag="Subnet" />
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifyIpSubnet" Content="Network: IPSubnet (schema 2.6)" Tag="IPSubnet" />
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifyPort" Content="Endpoint: Port (ownership unavailable)" Tag="Port" />
                 </ComboBox>
-                <ComboBox x:Name="HcnModifyVerbComboBox" Header="Modification operation" SelectedIndex="0" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnModifyVerbComboBox">
-                  <ComboBoxItem Content="Update" Tag="Update" />
-                  <ComboBoxItem Content="Add" Tag="Add" />
-                  <ComboBoxItem Content="Remove" Tag="Remove" />
+                <ComboBox x:Uid="/VirtualMachineSettingsPage/HcnModifyVerbComboBox" x:Name="HcnModifyVerbComboBox" Header="Modification operation" SelectedIndex="0" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="HcnModifyVerbComboBox">
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifyUpdate" Content="Update" Tag="Update" />
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifyAdd" Content="Add" Tag="Add" />
+                  <ComboBoxItem x:Uid="/VirtualMachineSettingsPage/HcnModifyRemove" Content="Remove" Tag="Remove" />
                 </ComboBox>
               </StackPanel>
               <TextBlock x:Name="HcnSettingsEditorLabel" x:Uid="/VirtualMachineSettingsPage/HcnProperties" Text="Network resource properties" TextWrapping="Wrap" />

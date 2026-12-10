@@ -330,6 +330,29 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     }
 
     Report("Validating network endpoints");
+    // Resolve all explicitly selected networks before changing any endpoint.
+    // Never silently replace a removed switch with a different network.
+    auto AvailableNetworks = NanaBox::EnumerateHostNetworks();
+    std::wstring MissingNetworks;
+    for (auto const& Adapter : this->m_Configuration.NetworkAdapters)
+    {
+        if (!Adapter.Connected || Adapter.NetworkId.empty()) continue;
+        auto SelectedNetwork = winrt::guid(Adapter.NetworkId);
+        if (std::none_of(AvailableNetworks.begin(), AvailableNetworks.end(),
+            [&](auto const& Network) { return Network.Id == SelectedNetwork; }))
+        {
+            if (!MissingNetworks.empty()) MissingNetworks += L"\n";
+            MissingNetworks += winrt::to_hstring(Adapter.Name.empty() ? Adapter.EndpointId : Adapter.Name);
+            MissingNetworks += L" (" + winrt::to_hstring(Adapter.NetworkId) + L")";
+        }
+    }
+    if (!MissingNetworks.empty())
+    {
+        throw winrt::hresult_error(HCN_E_NETWORK_NOT_FOUND,
+            (PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ?
+                L"\u6240\u9009\u865a\u62df\u7f51\u7edc\u5df2\u4e0d\u5b58\u5728\uff0c\u8bf7\u5728\u7f51\u7edc\u8bbe\u7f6e\u4e2d\u91cd\u65b0\u9009\u62e9\u4ea4\u6362\u673a\uff1a\n" :
+                L"Selected virtual networks no longer exist. Select their switches again in network settings:\n") + MissingNetworks);
+    }
     // Validate every existing endpoint before modifying any host resource.
     for (auto const& Adapter : this->m_Configuration.NetworkAdapters)
         (void)NanaBox::HcnOpenOwnedEndpoint(winrt::guid(Adapter.EndpointId), this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name));

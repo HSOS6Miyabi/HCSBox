@@ -951,3 +951,14 @@ pipe details. Record the exact source revision and build used by each receipt.
 Separate source review, pure/mock tests, real subsystem execution and end-to-end
 acceptance. A stopped observation, stale PID, exported API, self-reported success
 or green parser test is not authority to mutate or delete an object.
+
+### Network startup preflight (2026-12-10)
+
+Startup now checks every explicitly selected connected network against the live
+HCN inventory before changing any endpoint. If a switch has disappeared, the
+error lists the affected adapters and asks the user to select their switches
+again. It does not silently move adapters to another network. Inventory lookup
+also avoids opening a missing system Default Switch, which can trigger a long
+Windows ICS recovery attempt and obscure the missing-switch error with a generic
+invalid-parameter result. This check does not repair Windows ICS or substitute
+for validating host networking.

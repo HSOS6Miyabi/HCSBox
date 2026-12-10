@@ -51,21 +51,8 @@ namespace NanaBox::CheckpointArtifacts
                 FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));if(file.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
             FILE_ATTRIBUTE_TAG_INFO attributes{};winrt::check_bool(::GetFileInformationByHandleEx(file.get(),FileAttributeTagInfo,&attributes,sizeof(attributes)));
             if(!(attributes.FileAttributes&FILE_ATTRIBUTE_DIRECTORY)||(attributes.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))throw winrt::hresult_access_denied();
-            PSID owner=nullptr;PACL acl=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;
-            winrt::check_win32(::GetSecurityInfo(file.get(),SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&acl,nullptr,&descriptor));
-            struct Local{PSECURITY_DESCRIPTOR Value;~Local(){::LocalFree(Value);}} memory{descriptor};
-            PSID installer=nullptr;winrt::check_bool(::ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",&installer));
-            struct Sid{PSID Value;~Sid(){::LocalFree(Value);}} installerOwner{installer};
-            auto trusted=[&](PSID value){return Trusted(value)||(value&&::EqualSid(value,installer));};
-            if(!trusted(owner)||!acl||!::IsValidAcl(acl))throw winrt::hresult_access_denied();
-            for(DWORD index=0;index<acl->AceCount;++index)
-            {
-                void* raw=nullptr;winrt::check_bool(::GetAce(acl,index,&raw));auto header=static_cast<ACE_HEADER*>(raw);
-                if(header->AceFlags&INHERIT_ONLY_ACE||header->AceType==ACCESS_DENIED_ACE_TYPE)continue;
-                if(header->AceType!=ACCESS_ALLOWED_ACE_TYPE)throw winrt::hresult_access_denied();auto allowed=static_cast<ACCESS_ALLOWED_ACE*>(raw);auto mask=allowed->Mask;
-                GENERIC_MAPPING mapping{FILE_GENERIC_READ,FILE_GENERIC_WRITE,FILE_GENERIC_EXECUTE,FILE_ALL_ACCESS};::MapGenericMask(&mask,&mapping);
-                if((mask&(DELETE|WRITE_OWNER|WRITE_DAC|FILE_DELETE_CHILD|FILE_WRITE_ATTRIBUTES|FILE_WRITE_EA))&&!trusted(&allowed->SidStart))throw winrt::hresult_access_denied();
-            }
+            // Keep the parent handles and no-reparse checks; local owners and
+            // inherited user ACEs are governed by Windows access checks.
             result.push_back(std::move(file));if(result.size()>128)throw winrt::hresult_invalid_argument();
         }
         return result;

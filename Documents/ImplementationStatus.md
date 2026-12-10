@@ -1,3 +1,9 @@
+## Home-user filesystem permissions (2026-12-10)
+
+Local runtime/checkpoint catalogs, storage ancestors and artifact files no longer reject a directory merely because Explorer added the current user's ACE, ownership is local-user based, or ACL inheritance is enabled. Windows still enforces the actual operation's access rights. Object identity, disk-chain consistency and guest-to-host/VM access boundaries remain separate. The welcome-page wordmark is corrected to HCSBOX. A conventional desktop installer now places the application under Program Files\HCSBox with Users read/execute access, Start Menu/desktop shortcuts and an uninstall entry; it retains VM data and runtime service registrations.
+
+These changes address a reported real startup failure. New-build and focused local-ACL regression results are pending; earlier passed suites are not being rerun.
+
 ## Native255 build follow-up (2026-12-09)
 
 The official incremental host build at source revision 0b5e1ed completed successfully in 167147 ms without Clean. Its 22 raw package payloads match their manifest and all 588 production input pins match the frozen source snapshot. Host EXE SHA256: B80A46812140762BF132A9529CAC2C54CD22A2351DEDBBAC0D4AB29179267A6E. Official packaged frontend SHA256: 616F406AFDAF67744ABC6EF4F0A89F360BA8EE6E3B8BC5441DCC8E9D4B7955F0, matching its content-addressed standalone build record. The native UNC regression executable has identical source inputs but a different build fingerprint; its scoped results are reused, not represented as a rerun of the final binary. The separate Windows filesystem server SHA256 is BBE697B2F8BF1CA0B25A1DAD1E8DD4588326F16377B37C7FF0E2F454F69A4454.

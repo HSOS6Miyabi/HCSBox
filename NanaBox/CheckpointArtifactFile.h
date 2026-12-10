@@ -2,11 +2,11 @@
 #pragma once
 #include "HcsLayerVmPathRoot.h"
 #include "CheckpointArtifactGraph.h"
-#include "CheckpointArtifactAncestorAcl.h"
 #include "RuntimeStorageTrust.h"
 #include "Utils.h"
 #include <sddl.h>
 #include <filesystem>
+#include <cstring>
 
 namespace NanaBox::CheckpointArtifacts
 {
@@ -50,16 +50,24 @@ namespace NanaBox::CheckpointArtifacts
         PSID owner=nullptr;PACL acl=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;
         winrt::check_win32(::GetSecurityInfo(file,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&acl,nullptr,&descriptor));
         struct Local{PSECURITY_DESCRIPTOR Value;~Local(){::LocalFree(Value);}} storage{descriptor};
-        SECURITY_DESCRIPTOR_CONTROL control{};DWORD revision=0;winrt::check_bool(::GetSecurityDescriptorControl(descriptor,&control,&revision));
-        if(!Trusted(owner)||!acl||!::IsValidAcl(acl)||!(control&SE_DACL_PROTECTED))throw winrt::hresult_access_denied(L"Checkpoint artifact ownership or private ACL changed.");
+        // Windows evaluates local users' access when handles are opened. Explorer
+        // may add the administrator's own SID; it is not an exposure boundary.
+        // Explicit VM access still has to be retired before artifact deletion.
+        if(!acl||!::IsValidAcl(acl))throw winrt::hresult_access_denied();
         for(DWORD index=0;index<acl->AceCount;++index)
         {
             void* raw=nullptr;winrt::check_bool(::GetAce(acl,index,&raw));auto header=static_cast<ACE_HEADER*>(raw);
             if(header->AceType==ACCESS_DENIED_ACE_TYPE)continue;
-            if(header->AceType!=ACCESS_ALLOWED_ACE_TYPE||!Trusted(&static_cast<ACCESS_ALLOWED_ACE*>(raw)->SidStart))
-                throw winrt::hresult_access_denied(L"Checkpoint artifact exposure is no longer closed to managed storage.");
+            // Unknown ACE layouts cannot establish that VM access is closed.
+            if(header->AceType!=ACCESS_ALLOWED_ACE_TYPE)throw winrt::hresult_access_denied();
+            auto sid=&static_cast<ACCESS_ALLOWED_ACE*>(raw)->SidStart;
+            SID_IDENTIFIER_AUTHORITY nt=SECURITY_NT_AUTHORITY;
+            if(::IsValidSid(sid)&&!std::memcmp(::GetSidIdentifierAuthority(sid),&nt,sizeof(nt))&&
+                *::GetSidSubAuthorityCount(sid)>0&&*::GetSidSubAuthority(sid,0)==83)
+                throw winrt::hresult_access_denied(L"Checkpoint artifact still grants virtual machine access.");
         }
     }
+
     inline std::wstring Canonical(std::string const& path)
     {
         if(path.empty()||path.find('\0')!=std::string::npos)throw winrt::hresult_invalid_argument();
@@ -71,7 +79,7 @@ namespace NanaBox::CheckpointArtifacts
     }
     inline bool Below(std::wstring const& path,std::wstring const& root)
     {return path.size()>root.size()&&path[root.size()]==L'\\'&&!::_wcsnicmp(path.c_str(),root.c_str(),root.size());}
-    inline std::vector<winrt::handle> PinAncestors(std::filesystem::path path,bool creatingLeaf=false)
+    inline std::vector<winrt::handle> PinAncestors(std::filesystem::path path,bool /*creatingLeaf*/=false)
     {
         std::vector<winrt::handle> result;
         auto root=HcsLayers::VmStorageFilesystemRoot(path.wstring());
@@ -83,14 +91,8 @@ namespace NanaBox::CheckpointArtifacts
             if(file.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();FILE_ATTRIBUTE_TAG_INFO attributes{};
             winrt::check_bool(::GetFileInformationByHandleEx(file.get(),FileAttributeTagInfo,&attributes,sizeof(attributes)));
             if(!(attributes.FileAttributes&FILE_ATTRIBUTE_DIRECTORY)||(attributes.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))throw winrt::hresult_access_denied();
-            PSID owner=nullptr;PACL acl=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;
-            winrt::check_win32(::GetSecurityInfo(file.get(),SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&acl,nullptr,&descriptor));
-            struct Local{PSECURITY_DESCRIPTOR Value;~Local(){::LocalFree(Value);}} storage{descriptor};
-            PSID installer=nullptr;winrt::check_bool(::ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",&installer));
-            struct Sid{PSID Value;~Sid(){::LocalFree(Value);}} installerOwner{installer};
-            auto trusted=[&](PSID value){return Trusted(value)||(value&&::EqualSid(value,installer));};
-            if(!trusted(owner)||!acl||!::IsValidAcl(acl))throw winrt::hresult_access_denied(L"Checkpoint artifact ancestor ownership changed.");
-            RequireAncestorAclSafe(acl,creatingLeaf,directory.wstring()==first,installer);
+            // The pinned no-reparse parent chain prevents replacement while
+            // ordinary directory permissions remain Windows' responsibility.
             result.push_back(std::move(file));if(result.size()>128)throw winrt::hresult_invalid_argument();
             auto parent=HcsLayers::VmStorageFilesystemParent(directory.wstring(),root);if(parent==directory.wstring())break;directory=std::move(parent);
         }

@@ -8,7 +8,7 @@
   <Grid x:Name="WelcomeHeader" Padding="24,20,24,18" ColumnSpacing="20">
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <StackPanel Spacing="5">
-    <TextBlock x:Name="WelcomeWordmark" Text="NANABOX" FontSize="11" CharacterSpacing="180" Opacity="0.65"/>
+    <TextBlock x:Name="WelcomeWordmark" Text="HCSBOX" FontSize="11" CharacterSpacing="180" Opacity="0.65"/>
     <TextBlock x:Name="WelcomeHeading" Text="Your virtual machine library" FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.AutomationId="WorkspaceHeading"/>
     <TextBlock x:Name="WelcomeSubtitle" Text="Pick up where you left off, or organize machines into a workspace." FontSize="13" TextWrapping="Wrap" Opacity="0.7"/>
    </StackPanel>

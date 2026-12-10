@@ -52,9 +52,6 @@ namespace
             Owner, nullptr, Acl, nullptr)));
     }
 
-    bool TrustedSid(PSID Sid);
-    void ValidateTrustedAcl(PSID Owner, PACL Acl);
-
     winrt::handle OpenProtectedDirectory(Fs::path const& Path)
     {
         NoReparse(Path);
@@ -62,7 +59,7 @@ namespace
         bool Created = ::CreateDirectoryW(Path.c_str(), &Attributes) != FALSE;
         if (!Created && ::GetLastError() != ERROR_ALREADY_EXISTS) winrt::throw_last_error();
         winrt::file_handle Directory(::CreateFileW(Path.c_str(),
-            FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC | WRITE_OWNER,
+            FILE_READ_ATTRIBUTES | READ_CONTROL | (Created ? WRITE_DAC | WRITE_OWNER : 0),
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!Directory) winrt::throw_last_error();
@@ -70,37 +67,11 @@ namespace
         winrt::check_bool(::GetFileInformationByHandle(Directory.get(), &Info));
         if (!(Info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (Info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
             throw winrt::hresult_access_denied();
-        // Do not repair an untrusted pre-existing directory by propagating a
-        // privileged ACL into its children. Those could contain attacker links.
+        // Set defaults only for newly created directories. Existing local user
+        // permissions are accepted and never recursively rewritten.
         if (Created) Protect(Directory.get());
-        else
-        {
-            PSECURITY_DESCRIPTOR Existing = nullptr; PSID Owner = nullptr; PACL Acl = nullptr;
-            winrt::check_hresult(HRESULT_FROM_WIN32(::GetSecurityInfo(Directory.get(), SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &Owner, nullptr, &Acl, nullptr, &Existing)));
-            auto Free = Mile::ScopeExitTaskHandler([&]() { ::LocalFree(Existing); });
-            ValidateTrustedAcl(Owner, Acl);
-        }
         // Hold directory handles without DELETE sharing for the store lifetime.
         return winrt::handle(Directory.detach());
-    }
-
-    bool TrustedSid(PSID Sid)
-    {
-        return Sid && (::IsWellKnownSid(Sid, WinLocalSystemSid) || ::IsWellKnownSid(Sid, WinBuiltinAdministratorsSid));
-    }
-
-    void ValidateTrustedAcl(PSID Owner, PACL Acl)
-    {
-        if (!TrustedSid(Owner) || !Acl || !::IsValidAcl(Acl))
-            throw winrt::hresult_access_denied(L"Checkpoint metadata has an untrusted owner or ACL.");
-        for (DWORD Index = 0; Index < Acl->AceCount; ++Index)
-        {
-            void* Raw = nullptr; winrt::check_bool(::GetAce(Acl, Index, &Raw));
-            auto Ace = static_cast<ACCESS_ALLOWED_ACE*>(Raw);
-            if (Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !TrustedSid(&Ace->SidStart))
-                throw winrt::hresult_access_denied(L"Checkpoint metadata permits an untrusted principal.");
-        }
     }
 
     void ValidateMetadataFile(std::wstring const& Path)
@@ -111,12 +82,6 @@ namespace
         if ((Info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
             (static_cast<std::uint64_t>(Info.nFileSizeHigh) << 32 | Info.nFileSizeLow) > MaximumCatalogBytes)
             throw winrt::hresult_invalid_argument(L"Invalid checkpoint catalog file.");
-        PSECURITY_DESCRIPTOR Descriptor = nullptr; PSID Owner = nullptr; PACL Acl = nullptr;
-        winrt::check_hresult(HRESULT_FROM_WIN32(::GetNamedSecurityInfoW(const_cast<LPWSTR>(Path.c_str()),
-            SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &Owner, nullptr, &Acl, nullptr, &Descriptor)));
-        auto Free = Mile::ScopeExitTaskHandler([&]() { ::LocalFree(Descriptor); });
-        ValidateTrustedAcl(Owner, Acl);
     }
 
     void WriteProtectedMetadata(std::wstring const& Path, std::string const& Content, bool Exists)

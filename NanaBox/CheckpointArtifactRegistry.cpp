@@ -260,14 +260,12 @@ void NanaBox::CheckpointArtifactRegistry::RetirePublished(std::wstring const& co
         catch(winrt::hresult_error const& error)
         {
             if(error.code()!=E_ACCESSDENIED)throw;
-            // Creation established a protected SYSTEM/administrators owner.
-            // Do not change an exposed or replaced object's access policy.
+            // Local owner/user ACEs do not prevent retirement. Preserve the
+            // DACL and revoke only this stopped VM's explicit access.
             PSID owner=nullptr;PACL acl=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;
             winrt::check_win32(::GetSecurityInfo(file.get(),SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&acl,nullptr,&descriptor));
             struct Local {PSECURITY_DESCRIPTOR Value;~Local(){::LocalFree(Value);}} storage{descriptor};
-            SECURITY_DESCRIPTOR_CONTROL control{};DWORD revision=0;
-            winrt::check_bool(::GetSecurityDescriptorControl(descriptor,&control,&revision));
-            if(!Files::Trusted(owner)||!acl||!::IsValidAcl(acl)||!(control&SE_DACL_PROTECTED))throw;
+            if(!acl||!::IsValidAcl(acl))throw;
             // The official API removes only the account derived from this
             // stopped compute-system ID. Never reset the DACL or revoke a
             // whole VM group; unrelated VM/user ACEs must remain observable.

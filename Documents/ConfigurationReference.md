@@ -1347,19 +1347,7 @@ continuation and failed-capture execution-state recovery explicitly skip this
 automatic action, including while a production freeze lease is active. A failed
 automatic transaction prevents startup until its protected journal is recovered.
 
-An empty location normally keeps bulk files under the protected checkpoint store.
-If that location has untrusted ancestors, new bulk outputs instead use the
-protected Program Files known folder's `NanaBox.Checkpoints` subdirectory.
-Catalogs, journals and existing checkpoint paths stay in place; this fallback
-does not migrate data or repair any parent permissions. A
-custom location selects an existing folder on a local fixed volume. Its owner
-and ancestor access rules must permit protected storage; links and unsafe
-ancestor mutation are rejected. NanaBox creates a protected per-configuration
-subdirectory and retains directory handles during the transaction. It never
-repairs an untrusted existing directory by propagating an elevated ACL into its
-children. Catalogs and operation journals remain in their fixed protected
-system location. Changing this preference affects new output files and does
-not move or delete older checkpoint files.
+An empty location normally keeps bulk files under the checkpoint store. If Windows refuses access to that location, new bulk outputs may use the Program Files known folder's `NanaBox.Checkpoints` subdirectory. Catalogs, journals and existing paths remain in place; no data is migrated automatically. A custom location selects an existing folder on a local fixed volume. Local owners and inherited/user ACLs are accepted according to Windows access rights, without an additional SYSTEM/Administrators SID allowlist. HCSBox retains directory handles and checks links and file identities during operations. Changing this preference affects new output files only; older checkpoint files are not moved or deleted.
 
 Native checkpoint policy, storage switching and automatic startup capture need
 their own isolated integration gates. Compilation alone does not prove RAM,

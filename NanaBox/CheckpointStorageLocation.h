@@ -1,4 +1,4 @@
-﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsLayerVmPathRoot.h"
 #include "RuntimeStorageTrust.h"
@@ -16,14 +16,6 @@ namespace NanaBox
     class CheckpointStorageLocation
     {
         std::vector<winrt::handle> Guards;
-        static bool Trusted(PSID sid)
-        {
-            if(!sid)return false;
-            if(::IsWellKnownSid(sid,WinLocalSystemSid)||::IsWellKnownSid(sid,WinBuiltinAdministratorsSid))return true;
-            PSID installer=nullptr;
-            if(!::ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",&installer))return false;
-            auto same=::EqualSid(sid,installer)!=FALSE;::LocalFree(installer);return same;
-        }
         void PinAncestors(std::filesystem::path current)
         {
             auto root=HcsLayers::VmStorageFilesystemRoot(current.wstring());
@@ -37,25 +29,8 @@ namespace NanaBox
                 winrt::check_bool(::GetFileInformationByHandleEx(handle.get(),FileAttributeTagInfo,&tag,sizeof(tag)));
                 if(!(tag.FileAttributes&FILE_ATTRIBUTE_DIRECTORY)||(tag.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))
                     throw winrt::hresult_access_denied(L"Checkpoint storage cannot traverse a linked directory.");
-                PSID owner=nullptr;PACL acl=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;
-                winrt::check_win32(::GetSecurityInfo(handle.get(),SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,
-                    &owner,nullptr,&acl,nullptr,&descriptor));
-                struct Free {PSECURITY_DESCRIPTOR Value;~Free(){::LocalFree(Value);}} free{descriptor};
-                if(!Trusted(owner)||!acl||!::IsValidAcl(acl))throw winrt::hresult_access_denied(L"Checkpoint storage has an untrusted ancestor owner or ACL.");
-                // Creating unrelated siblings does not authorize modifying the
-                // protected per-VM directory. Deleting/retargeting ancestors or
-                // changing their security is refused even while handles pin it.
-                constexpr DWORD mutation=DELETE|WRITE_DAC|WRITE_OWNER|FILE_DELETE_CHILD|FILE_WRITE_ATTRIBUTES|FILE_WRITE_EA;
-                for(DWORD i=0;i<acl->AceCount;++i)
-                {
-                    void* raw=nullptr;winrt::check_bool(::GetAce(acl,i,&raw));auto header=static_cast<ACE_HEADER*>(raw);
-                    if(header->AceFlags&INHERIT_ONLY_ACE)continue;
-                    if(header->AceType==ACCESS_DENIED_ACE_TYPE)continue;
-                    if(header->AceType!=ACCESS_ALLOWED_ACE_TYPE)throw winrt::hresult_access_denied(L"Checkpoint storage has an unsupported ancestor access rule.");
-                    auto ace=static_cast<ACCESS_ALLOWED_ACE*>(raw);DWORD mask=ace->Mask;GENERIC_MAPPING mapping{FILE_GENERIC_READ,FILE_GENERIC_WRITE,FILE_GENERIC_EXECUTE,FILE_ALL_ACCESS};
-                    ::MapGenericMask(&mask,&mapping);
-                    if((mask&mutation)&&!Trusted(&ace->SidStart))throw winrt::hresult_access_denied(L"Checkpoint storage permits untrusted ancestor modification.");
-                }
+                // Honor ordinary Windows access rights; local user/ancestor ACLs
+                // are not subject to an additional principal allowlist.
                 Guards.emplace_back(std::move(handle));if(++depth>128)throw winrt::hresult_invalid_argument();
                 auto parent=HcsLayers::VmStorageFilesystemParent(current.wstring(),root);if(parent==current.wstring())break;current=std::move(parent);
             }
@@ -67,8 +42,7 @@ namespace NanaBox
             struct Free{PSECURITY_DESCRIPTOR Value;~Free(){::LocalFree(Value);}} free{descriptor};
             SECURITY_ATTRIBUTES attributes{sizeof(attributes),descriptor,FALSE};
             if(!::CreateDirectoryW(path.c_str(),&attributes)&&::GetLastError()!=ERROR_ALREADY_EXISTS)winrt::throw_last_error();
-            // A pre-existing folder is verified; its ACL is never repaired or
-            // recursively propagated into potentially foreign children.
+            // Keep file identity checks without rewriting existing folder ACLs.
             Guards.emplace_back(RuntimeStorage::RequireProtectedStorage(path));
         }
     public:

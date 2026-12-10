@@ -39,32 +39,15 @@ namespace NanaBox::RuntimeStorage
         winrt::check_bool(::GetFileInformationByHandleEx(File.get(), FileStandardInfo, &Information, sizeof(Information)));
         if (!Information.Directory && Information.NumberOfLinks != 1)
             throw winrt::hresult_access_denied(L"Runtime service storage cannot use hard links.");
-        PSID Owner = nullptr; PACL Acl = nullptr; PSECURITY_DESCRIPTOR Security = nullptr;
-        winrt::check_win32(::GetSecurityInfo(File.get(), SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &Owner, nullptr, &Acl, nullptr, &Security));
-        struct DescriptorGuard { PSECURITY_DESCRIPTOR Value; ~DescriptorGuard() { ::LocalFree(Value); } } Free{ Security };
-        auto Trusted = [](PSID Sid)
-        { return Sid && (::IsWellKnownSid(Sid, WinLocalSystemSid) || ::IsWellKnownSid(Sid, WinBuiltinAdministratorsSid)); };
-        SECURITY_DESCRIPTOR_CONTROL Control{}; DWORD Revision = 0;
-        winrt::check_bool(::GetSecurityDescriptorControl(Security, &Control, &Revision));
-        if (!Trusted(Owner) || !Acl || (Information.Directory && !(Control & SE_DACL_PROTECTED)))
-            throw winrt::hresult_access_denied(L"Runtime service storage requires a protected Administrators/SYSTEM owner and ACL.");
-        for (DWORD Index = 0; Index != Acl->AceCount; ++Index)
-        {
-            void* Value = nullptr; winrt::check_bool(::GetAce(Acl, Index, &Value));
-            auto Header = static_cast<ACE_HEADER*>(Value);
-            if (Header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
-            if (Header->AceType != ACCESS_ALLOWED_ACE_TYPE ||
-                !Trusted(&static_cast<ACCESS_ALLOWED_ACE*>(Value)->SidStart))
-                throw winrt::hresult_access_denied(L"Runtime service storage grants access outside Administrators/SYSTEM.");
-        }
+        // Local home-user storage follows Windows access checks. An explicit
+        // user ACE or inherited ACL must not invalidate an otherwise usable VM.
         // Keep this handle alive while accessing children. Omitting DELETE
         // sharing prevents the validated entry from being renamed or replaced.
         return File;
     }
 
     // The caller retains protected ancestor directory handles. Read the same
-    // leaf handle whose identity and ACL were checked, rather than reopening it.
+    // leaf handle whose identity was checked, rather than reopening it.
     inline std::string ReadProtectedText(Fs::path const& Path, DWORD MaximumBytes = 1024 * 1024)
     {
         if (!MaximumBytes) throw winrt::hresult_invalid_argument(L"A storage read limit is required.");

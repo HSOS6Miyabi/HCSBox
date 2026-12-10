@@ -987,3 +987,11 @@ read-only comparison of the same port reproduced the unconstrained association
 query timeout; the constrained allocation query returned one object in about
 0.06 seconds. This verifies the query correction, while a subsequent complete
 VM startup remains the end-to-end acceptance check.
+
+Native263 end-to-end startup on the affected host subsequently reached Ready and
+Running after applying switch-port policies; the supervisor had no pending
+operation or startup error. The guest's HTTP and HTTPS management endpoints both
+returned HTTP 200, and its serial console was usable. These observations verify
+the startup regression repair. A separate host Default Switch/ICS recovery issue
+remains under investigation; temporarily disconnecting an unavailable optional
+adapter is an explicit VM configuration choice, not an automatic network remap.

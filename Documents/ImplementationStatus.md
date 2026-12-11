@@ -1077,3 +1077,20 @@ and ACK for its reservation, and the native lease journal recorded the matching
 MAC/address in `bound` state with a fresh future expiry. The probe used a no-op
 configuration script, so it did not apply guest address, route or DNS changes.
 The additional NAT interface migration remains pending.
+
+The guest IPv4 settings editor and managed-runtime forwarding route are now
+implemented in source and undergoing validation. The per-adapter editor is
+collapsed by default, makes no automatic guest requests, and discovers operation
+capabilities through an explicit query. It pins the queried runtime instance,
+supports the actual runtime MAC, and separates immediate guest changes from VM
+configuration saves and DHCP reservations. It does not claim persistent Linux
+configuration or perform automatic updates on the production guest.
+
+Native274 compiled this editor and route successfully; all 24 deployment payloads
+passed manifest size/hash verification. Four fake-service binding assertions
+passed for query routing, exact instance forwarding, and rejection of changed
+registration/runtime identities before Update dispatch. Nine UI source-contract
+checks passed; these are not visual or interactive UI acceptance. The official
+Linux workflow built both architectures, and the downloaded amd64 package passed
+manifest/checksum verification and contains `GuestNetworkIPv4`. Installation and
+a live query of the new route remain pending; no production guest Update was run.

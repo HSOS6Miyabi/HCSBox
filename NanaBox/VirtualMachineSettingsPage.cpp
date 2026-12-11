@@ -24,6 +24,7 @@
 #include "GuestLinuxLifecycleManagement.h"
 #include "GpuDriverDeploymentView.h"
 #include "GuestGpuPackageManagement.h"
+#include "GuestIPv4View.h"
 #include "NativeCheckpointListing.h"
 #include "NativeCheckpointCoordinator.h"
 #include "CheckpointArtifactManagement.h"
@@ -6921,8 +6922,8 @@ namespace winrt::NanaBox::implementation
         }
         winrt::TextBlock AddressNote;
         AddressNote.Text(PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE
-            ? L"固定地址由客户机内配置；DHCP 地址保留属于交换机，使用此接口的固定 MAC 地址。此处不会直接修改客户机 IP。"
-            : L"Configure a fixed IP inside the guest. DHCP reservations belong to the switch and use this interface's static MAC address. These settings do not directly change the guest IP.");
+            ? L"下方 Guest Tool 编辑器可按实际 MAC 配置运行中的客体 IPv4。交换机 DHCP 地址保留使用此接口的固定 MAC 地址，需单独设置。"
+            : L"The Guest Tool editor below configures running guest IPv4 by actual MAC. Switch DHCP reservations use this interface's static MAC address and are configured separately.");
         AddressNote.TextWrapping(winrt::TextWrapping::Wrap);Row.Container.Children().Append(AddressNote);
         auto ReservationMac=std::make_shared<winrt::TextBox>(nullptr);
         winrt::Windows::UI::Xaml::Controls::Button Reservations;
@@ -6951,6 +6952,35 @@ namespace winrt::NanaBox::implementation
         Row.MacAddress = ::AddSettingTextBox(Row.Container, L"NetworkAdapterMacAddressLabel", L"NetworkMacAddressHelp",
             winrt::to_hstring(Configuration.MacAddress), false);
         *ReservationMac=Row.MacAddress;
+        ::NanaBox::GuestIPv4Execute GuestIPv4Execute;
+        auto Operations=this->m_HostOperations;
+        if(Operations->GuestIPv4Configuration)
+        {
+            auto Execute=Operations->GuestIPv4Configuration;
+            GuestIPv4Execute=[Execute](std::string const& Action,nlohmann::json const& Settings)
+            {return nlohmann::json::parse(Execute(nlohmann::json{{"Action",Action},{"Settings",Settings}}.dump()));};
+        }
+        else if(Operations->RuntimeServiceAction)
+        {
+            auto Execute=Operations->RuntimeServiceAction;
+            GuestIPv4Execute=::NanaBox::CreateGuestIPv4Operations(this->m_ConfigurationFilePath,
+                [Execute](nlohmann::json const& Request){return nlohmann::json::parse(Execute(Request.dump()));});
+        }
+        else if(Operations->GuestAction||this->m_GuestQuery)
+            GuestIPv4Execute=[](std::string const&,nlohmann::json const&)->nlohmann::json
+            {throw winrt::hresult_illegal_method_call(PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE
+                ?L"此设置后端需要显式提供客体 IPv4 操作。":L"This settings backend must provide an explicit guest IPv4 operation.");};
+        else if(this->m_MainWindow)
+        {
+            auto Runtime=this->m_MainWindow->GuestRuntimeId();
+            GuestIPv4Execute=[Runtime](std::string const& Action,nlohmann::json const& Settings)
+            {return ::NanaBox::RequestGuestIPv4Configuration(Runtime,Action,Settings);};
+        }
+        else GuestIPv4Execute=::NanaBox::CreateGuestIPv4Operations(this->m_ConfigurationFilePath);
+        Row.GuestIPv4=::NanaBox::GuestIPv4View::Create(Row.Container,
+            [Mac=Row.MacAddress](){return winrt::to_string(Mac.Text());},std::move(GuestIPv4Execute));
+        Row.MacAddress.TextChanged([Weak=std::weak_ptr<::NanaBox::GuestIPv4View>(Row.GuestIPv4)](auto const&,auto const&)
+            {if(auto View=Weak.lock())View->TargetChanged();});
         if(this->m_HostNatDhcp)this->m_HostNatDhcp->AddInterfaceReservationEditor(Row.Container,[ReservationMac,Mode=Row.MacAddressMode](){return winrt::unbox_value<winrt::hstring>(Mode.Tag())==L"Static" ? winrt::to_string(ReservationMac->Text()) : std::string{};});
         Row.MacAddress.IsReadOnly(Row.InitialMacAddressMode == "Dynamic");
         Row.MacAddress.PlaceholderText(::GetSettingsString(Row.InitialMacAddressMode == "Dynamic" ? L"NetworkMacDynamicPlaceholder" : L"NetworkMacStaticPlaceholder"));

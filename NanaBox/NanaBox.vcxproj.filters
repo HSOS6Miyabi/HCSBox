@@ -363,6 +363,7 @@
     <ClInclude Include="GpuDriverDeploymentView.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GpuDeploymentMock.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestGpuPackageView.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GuestIPv4View.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestGpuPackageManagement.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HeadlessGuestQuery.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestFilesystemCatalogView.h"><Filter>HostCompute</Filter></ClInclude>

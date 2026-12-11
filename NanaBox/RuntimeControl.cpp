@@ -6,6 +6,7 @@
 #include "VirtualMachineRuntime.h"
 #include "Utils.h"
 #include "NetworkPortSettings.h"
+#include "MirroredNetworking.h"
 #include <Mile.Helpers.h>
 #include <ShlObj.h>
 #include <sddl.h>
@@ -185,6 +186,15 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             {
                 if(Restarting)throw winrt::hresult_error(E_PENDING);
                 auto result=Runtime.ExecuteVirtualPciRequest(Request.at("Request"));result["Instance"]=Identity;return result;
+            }
+            if(Command=="GuestNetworkIPv4")
+            {
+                if(Restarting||!Runtime.IsRunning()||Runtime.IsPaused()||Runtime.IsPowerTransitionPending())
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),L"Guest IPv4 requires a running guest with no pending power transition.");
+                auto const& input=Request.at("Request");
+                auto result=NanaBox::RequestGuestIPv4Configuration(winrt::guid(Runtime.RuntimeId()),
+                    input.at("Action").get<std::string>(),input.at("Settings"));
+                result["Instance"]=Identity;return result;
             }
             if(Command=="HcsMigration"||Command=="GuestCrash"||Command=="HcsWerReport")
             {

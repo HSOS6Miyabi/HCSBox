@@ -68,6 +68,14 @@ management operation; its repeated inventory reads are cached within that action
 
 ## Guest static IP configuration
 
+Each VM network adapter has a collapsed **Guest Tool · IPv4 configuration**
+section. Enter the actual guest MAC (including a runtime-assigned MAC), then
+choose **Query guest IPv4**. No request is sent simply by opening settings.
+The editor enables only operations reported by that guest. **Apply inside guest**
+changes the running guest immediately and is separate from saving the VM file
+or editing switch DHCP reservations. A changed MAC requires another query; a
+changed runtime instance requires reopening settings.
+
 The authenticated Guest Tool resource `GuestNetworkIPv4` provides MAC-targeted
 query/update operations. Windows supports persistent DHCP/static IPv4 and DNS.
 Linux/DSM currently supports explicitly acknowledged runtime static IPv4 only;

@@ -193,6 +193,12 @@ For an independent mount, run `nanabox-plan9-winfsp.exe --hvsocket 564 Projects 
 
 ### IPv4 configuration by adapter MAC
 
+In VM settings, expand **Guest Tool · IPv4 configuration** under the selected
+network adapter. Query the actual guest MAC before applying changes. Unsupported
+DHCP/DNS options remain disabled; runtime-only Linux changes require an explicit
+acknowledgement. The source editor and managed-runtime route are currently in
+validation; installing an older GuestTool package does not add this resource.
+
 The core authenticated service exposes `GuestNetworkIPv4`. Query uses
 `RequestType: Query` and `Settings: {AdapterMac: "00155d123456"}`. Static updates
 use `RequestType: Update` with `AdapterMac`, `Mode: "Static"`, `Address`,

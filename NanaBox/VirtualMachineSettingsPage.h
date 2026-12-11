@@ -26,6 +26,7 @@ namespace NanaBox
     class VirtualPMemView;
     class VirtualPciView;
     class HostNatDhcpView;
+    class GuestIPv4View;
 
     struct SettingsHostOperations
     {
@@ -50,6 +51,7 @@ namespace NanaBox
         std::function<std::string()> GuestProcessBind;
         std::function<std::string(std::string const&,std::string const&)> GuestLinuxShutdown;
         std::function<std::string(std::string const&)> GuestGpuMaintenance;
+        std::function<std::string(std::string const&)> GuestIPv4Configuration;
         std::function<std::string(std::string const&)> CheckpointArtifactAction;
         std::function<std::string(std::string const&)> LinuxGuestProfileExport;
         std::function<std::string(std::wstring const&)> CapturePhysicalDiskIdentity;
@@ -212,6 +214,7 @@ namespace winrt::NanaBox::implementation
             winrt::Windows::UI::Xaml::Controls::Button MacAddressMode = nullptr;
             std::string InitialMacAddressMode, InitialMacAddress;
             std::shared_ptr<::NanaBox::HcsNetworkAdapterOptionsView> HcsOptions;
+            std::shared_ptr<::NanaBox::GuestIPv4View> GuestIPv4;
             bool MacModeExplicit = false;
             winrt::TextBox NetworkId = nullptr;
             winrt::ComboBox NetworkPicker = nullptr;

@@ -54,6 +54,9 @@ enabled both during installation and in the VM settings.
   policies and physical uplinks.
 - Switch-scoped native DHCP, MAC address reservations and WinNAT configuration
   are under development; see the linked acceptance status before deployment.
+- Guest Tool IPv4 editor with actual-MAC targeting and capability-aware options:
+  persistent Windows configuration or explicitly acknowledged runtime-only Linux
+  static configuration. The new editor is undergoing validation.
 - Checkpoint tree, restore and merge/delete operations. Running checkpoint modes
   depend on guest, storage and device capabilities; cold recovery has separate
   acceptance evidence.

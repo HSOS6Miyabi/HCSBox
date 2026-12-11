@@ -105,3 +105,10 @@ host-order value succeeds and the converted value fails with WSA 10022. The
 responder now uses the host-order index and reports operation names and numeric
 native errors. Packet-level DHCP acceptance remains pending; a successful socket
 probe alone does not establish that guests receive leases.
+
+Native272 live acceptance subsequently completed a real DISCOVER/OFFER/REQUEST/
+ACK exchange using the guest's DHCP client with its configuration script replaced
+by `/bin/true`. The native journal contained the matching reserved address in
+`bound` state with a fresh future expiry. This verified one live scope without
+applying guest address, route or DNS changes. The additional scope/NAT interface
+migration remains pending.

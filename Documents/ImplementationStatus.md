@@ -1072,5 +1072,8 @@ Winsock interface-index byte-order defect; an ephemeral socket probe isolated
 WSA 10022 to the converted index. The corrected host-order implementation now
 reaches `DhcpRunning` on the live host while its VM remains running. Native
 startup and packet handling no longer spawn PowerShell/WMI inventory queries.
-Actual guest lease acceptance and the additional NAT interface migration remain
-pending; service startup alone is not packet-level verification.
+Actual guest lease acceptance subsequently passed: the guest received an OFFER
+and ACK for its reservation, and the native lease journal recorded the matching
+MAC/address in `bound` state with a fresh future expiry. The probe used a no-op
+configuration script, so it did not apply guest address, route or DNS changes.
+The additional NAT interface migration remains pending.

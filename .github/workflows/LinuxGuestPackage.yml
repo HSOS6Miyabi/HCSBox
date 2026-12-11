@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'GuestTool/GuestTool.cpp'
+      - 'GuestTool/GuestIPv4Configuration.h'
       - 'GuestTool/GuestMemoryTelemetry.h'
       - 'GuestTool/GuestCacheReclaim.h'
       - 'GuestTool/GuestNetworkInventory.h'
@@ -52,6 +53,7 @@ on:
   pull_request:
     paths:
       - 'GuestTool/GuestTool.cpp'
+      - 'GuestTool/GuestIPv4Configuration.h'
       - 'GuestTool/GuestCacheReclaim.h'
       - 'GuestTool/GuestGpuEnvironmentCompatibility.sh'
       - 'GuestTool/BuildLinuxGuestPackage.sh'

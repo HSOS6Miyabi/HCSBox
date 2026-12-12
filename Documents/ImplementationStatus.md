@@ -1092,5 +1092,14 @@ passed for query routing, exact instance forwarding, and rejection of changed
 registration/runtime identities before Update dispatch. Nine UI source-contract
 checks passed; these are not visual or interactive UI acceptance. The official
 Linux workflow built both architectures, and the downloaded amd64 package passed
-manifest/checksum verification and contains `GuestNetworkIPv4`. Installation and
-a live query of the new route remain pending; no production guest Update was run.
+manifest/checksum verification and contains `GuestNetworkIPv4`. The host runtime and
+Linux amd64 guest package were installed on 2026-12-12. A live read-only
+query through the runtime service returned the expected adapter, IPv4 address,
+prefix and default gateway. The guest reported runtime-only static configuration
+support. No production guest Update was run. Interactive UI acceptance is pending.
+
+On guests that mount `/opt` late, wait for the existing supervisor executable
+before backing up an installation. A login prompt alone does not prove that
+the application volume is mounted. The upgraded guest service was active and
+its executable matched the package hash. The only change to service settings
+was an explicit disabled default for cache reclaim.

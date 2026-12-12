@@ -120,3 +120,8 @@ by `/bin/true`. The native journal contained the matching reserved address in
 `bound` state with a fresh future expiry. This verified one live scope without
 applying guest address, route or DNS changes. The additional scope/NAT interface
 migration remains pending.
+
+After the Native274 runtime upgrade the existing scope returned to
+`DhcpRunning`, with UDP port 67 owned by the new runtime service. Both
+pre-existing WinNAT prefixes remained active. This checks service recovery
+after upgrade. The packet exchange above was performed on Native272.

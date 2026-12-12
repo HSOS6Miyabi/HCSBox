@@ -1096,7 +1096,10 @@ manifest/checksum verification and contains `GuestNetworkIPv4`. The host runtime
 Linux amd64 guest package were installed on 2026-12-12. A live read-only
 query through the runtime service returned the expected adapter, IPv4 address,
 prefix and default gateway. The guest reported runtime-only static configuration
-support. No production guest Update was run. Interactive UI acceptance is pending.
+support. No production guest Update was run. The Native274 isolated Linux mock
+`--edit-config-test` rendered collapsed and expanded adapter IPv4 controls;
+fields and Apply were disabled before query. A live Query was verified separately
+through the service; interactive Query and Apply were not clicked.
 
 On guests that mount `/opt` late, wait for the existing supervisor executable
 before backing up an installation. A login prompt alone does not prove that

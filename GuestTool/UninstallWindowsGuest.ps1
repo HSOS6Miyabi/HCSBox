@@ -60,6 +60,8 @@ if (Test-Path -LiteralPath $nativeDir) {
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe native GuestTool directory.' }
     $nativeFile = Join-Path $nativeDir 'nanabox-guest-tool.exe'
     if (Test-Path -LiteralPath $nativeFile) { Remove-Item -LiteralPath $nativeFile -Force }
+    $removeTarget = Join-Path $nativeDir 'UninstallWindowsGuest.ps1'
+    if (Test-Path -LiteralPath $removeTarget -PathType Leaf) { Remove-Item -LiteralPath $removeTarget -Force }
     if (-not (Get-ChildItem -LiteralPath $nativeDir -Force)) { Remove-Item -LiteralPath $nativeDir }
 }
 $taskName = 'NanaBox Guest Network Service'

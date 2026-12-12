@@ -77,6 +77,11 @@
 #include "GuestMemoryTelemetry.h"
 #include "GuestCacheReclaim.h"
 #include "GuestNetworkInventory.h"
+#ifdef _WIN32
+#include "GuestPackageWindows.h"
+#else
+#include "GuestPackageLinux.h"
+#endif
 
 namespace
 {
@@ -688,11 +693,13 @@ namespace
                 {"NativeGuestTool", true}}}};
     }
 
+#include "GuestPackageProtocol.h"
 #include "GuestNetwork.h"
 #include "GuestIPv4Configuration.h"
 
     class Agent
     {
+        GuestPackageProtocol Package;
         std::unique_ptr<Exchange> Files;
         bool Clock;
         bool UnicodeInput;
@@ -721,6 +728,7 @@ namespace
         }
         void Reap()
         {
+            Package.Reap();
             if(Files)Files->Reap();
 #ifndef _WIN32
             Shutdown.Reap();
@@ -733,7 +741,7 @@ namespace
 #endif
         }
         void EnableDns() { if (Net) Net->EnableDns(); }
-        Json Dispatch(Json const& request)
+        Json Dispatch(Json const& request, bool parentSocket = false)
         {
 #ifndef _WIN32
             ShutdownReplyNonce.clear();
@@ -759,6 +767,7 @@ namespace
                 {
                     Fields(settings, {});
                     result = Information(static_cast<bool>(Files), Clock);
+                    if (!Net) result["GuestPackage"] = Package.Information(parentSocket);
                     result["Capabilities"]["UnicodeInput"] = UnicodeInput;
                     result["Capabilities"]["HcsGuestComputeProtocolProvided"]=false;
                     result["Capabilities"]["GpuPackageManagement"]=GpuManagement;
@@ -772,6 +781,12 @@ namespace
 #ifndef _WIN32
                     result["Capabilities"]["GuestToolShutdown"]=Shutdown.Query();
 #endif
+                }
+                else if (resource == "GuestPackage")
+                {
+                    if (Net || !parentSocket) GuestFail("Guest package maintenance requires the parent on the core service");
+                    Fields(request, {"Version","ResourceType","RequestType","Settings"});
+                    result = Package.Dispatch(action, settings);
                 }
                 else if (resource == "GuestNetworkIPv4")
                 {
@@ -1036,24 +1051,27 @@ namespace
         Transfer(s, body.data(), body.size(), true, end);
     }
 
-    void Handle(SocketType s, Agent& agent)
+    void Handle(SocketType s, Agent& agent, bool parentSocket = false)
     {
         Nonblocking(s);
         auto end = Mono::now() + std::chrono::seconds(10);
         Json response;
-        try { response = agent.Dispatch(Receive(s, end)); }
+        try { response = agent.Dispatch(Receive(s, end), parentSocket); }
         catch (std::exception const& e) { response = {{"Version", 1}, {"Success", false}, {"Error", e.what()}}; }
         Send(s, response, Mono::now() + std::chrono::seconds(5));
         if(response.value("Success",false))agent.AfterReply();
     }
 
+#ifdef _WIN32
+    // HV_GUID_PARENT from hvsocket.h, shared by the listener and accepted-peer check.
+    constexpr GUID ParentVmId{0xa42e7cda,0xd03f,0x480c,{0x9c,0xc2,0xa4,0xde,0x20,0xab,0xb8,0x78}};
+#endif
     std::unique_ptr<Socket> OpenParentListener(unsigned port,int backlog)
     {
 #ifdef _WIN32
         auto server=std::make_unique<Socket>(socket(AF_HYPERV,SOCK_STREAM,HV_PROTOCOL_RAW));
-        constexpr GUID parent{0xa42e7cda,0xd03f,0x480c,{0x9c,0xc2,0xa4,0xde,0x20,0xab,0xb8,0x78}};
         GUID service{port,0xfacb,0x11e6,{0xbd,0x58,0x64,0,0x6a,0x79,0x86,0xd3}};
-        SOCKADDR_HV address{};address.Family=AF_HYPERV;address.VmId=parent;address.ServiceId=service;
+        SOCKADDR_HV address{};address.Family=AF_HYPERV;address.VmId=ParentVmId;address.ServiceId=service;
 #else
         auto server=std::make_unique<Socket>(socket(AF_VSOCK,SOCK_STREAM|SOCK_CLOEXEC,0));
         sockaddr_vm address{};address.svm_family=AF_VSOCK;address.svm_cid=VMADDR_CID_ANY;address.svm_port=port;
@@ -1067,11 +1085,18 @@ namespace
     {
 #ifdef _WIN32
         SOCKADDR_HV peer{};int length=sizeof(peer);
-        return accept(listener,reinterpret_cast<sockaddr*>(&peer),&length);
+        auto value=accept(listener,reinterpret_cast<sockaddr*>(&peer),&length);
+        if(value!=InvalidSocket && (length!=static_cast<int>(sizeof(peer)) || peer.Family!=AF_HYPERV ||
+            !IsEqualGUID(peer.VmId,ParentVmId)))
+        {
+            closesocket(value);
+            return InvalidSocket;
+        }
+        return value;
 #else
         sockaddr_vm peer{};socklen_t length=sizeof(peer);
         auto value=accept4(listener,reinterpret_cast<sockaddr*>(&peer),&length,SOCK_CLOEXEC);
-        if(value!=InvalidSocket&&peer.svm_cid!=VMADDR_CID_HOST){close(value);return InvalidSocket;}
+        if(value!=InvalidSocket&&(length!=sizeof(peer)||peer.svm_family!=AF_VSOCK||peer.svm_cid!=VMADDR_CID_HOST)){close(value);return InvalidSocket;}
         return value;
 #endif
     }
@@ -1110,7 +1135,7 @@ namespace
             if(!Wait(server->Value,false,Mono::now()+std::chrono::seconds(1)))continue;
             Socket client(AcceptParent(server->Value));
             if(client.Value==InvalidSocket)continue;
-            try{Handle(client.Value,agent);}
+            try{Handle(client.Value,agent,!network);}
             catch(std::exception const& error){std::cerr<<error.what()<<'\n';}
         }
     }

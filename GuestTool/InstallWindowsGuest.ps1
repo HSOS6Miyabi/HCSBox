@@ -11,7 +11,8 @@ param(
     [switch]$AllowGuestFilesystemWrite,
     [string]$FilesystemExecutable,
     [switch]$EnableCheckpointQuiesce,
-    [string]$CheckpointVssExecutable
+    [string]$CheckpointVssExecutable,
+    [switch]$PreserveServiceArguments
 )
 $ErrorActionPreference = 'Stop'
 if ($CheckpointVssExecutable -and -not $EnableCheckpointQuiesce) {
@@ -130,8 +131,32 @@ function Initialize-ProtectedDirectory([string]$Path,[switch]$UserExecute) {
 
 $taskName = 'NanaBox Guest Network Service'
 $nativeDir = Join-Path $env:ProgramFiles 'NanaBox GuestTool'
-Initialize-ProtectedDirectory $nativeDir -UserExecute:$EnableUnicodeInput
 $nativeTarget = Join-Path $nativeDir 'nanabox-guest-tool.exe'
+if ($PreserveServiceArguments) {
+    # Preserve registrations only for this installation. Leave independent
+    # filesystem and VSS providers in place during core upgrades.
+    $core = Get-CimInstance Win32_Service -Filter "Name='NanaBoxGuestTool'"
+    $network = Get-CimInstance Win32_Service -Filter "Name='NanaBoxGuestNetwork'"
+    $prefix = '"' + $nativeTarget + '" '
+    foreach ($registration in @($core,$network)) {
+        if (!$registration -or !$registration.PathName.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Cannot preserve a missing or unrelated service registration.'
+        }
+    }
+    $EnableUnicodeInput = $core.PathName -match '(?:^|\s)--allow-unicode-input(?:\s|$)'
+}
+Initialize-ProtectedDirectory $nativeDir -UserExecute:$EnableUnicodeInput
+$uninstaller = Join-Path $PSScriptRoot 'UninstallWindowsGuest.ps1'
+$removeTarget = Join-Path $nativeDir 'UninstallWindowsGuest.ps1'
+if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+    $temporary = Join-Path $nativeDir ([Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($uninstaller,$temporary)
+        [IO.File]::Move($temporary,$removeTarget,$true)
+    } finally { [IO.File]::Delete($temporary) }
+} elseif ($PreserveServiceArguments) {
+    throw 'Maintenance requires the package uninstaller.'
+}
 $nativeArgs = '--service'
 if ($EnableFileExchange) {
     $exchange = Join-Path $env:ProgramData 'NanaBox Guest Exchange'
@@ -168,23 +193,27 @@ if (Test-Path -LiteralPath $nativeTarget) {
 }
 Copy-Item -LiteralPath $NativeExecutable -Destination $nativeTarget -Force
 $serviceImage = '"' + $nativeTarget + '" ' + $nativeArgs
-if ($nativeService) {
-    & sc.exe config NanaBoxGuestTool binPath= $serviceImage start= auto
-} else {
-    & sc.exe create NanaBoxGuestTool binPath= $serviceImage start= auto DisplayName= 'NanaBox GuestTool'
+if (!$PreserveServiceArguments) {
+    if ($nativeService) {
+        & sc.exe config NanaBoxGuestTool binPath= $serviceImage start= auto
+    } else {
+        & sc.exe create NanaBoxGuestTool binPath= $serviceImage start= auto DisplayName= 'NanaBox GuestTool'
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'Native GuestTool service registration failed.' }
 }
-if ($LASTEXITCODE -ne 0) { throw 'Native GuestTool service registration failed.' }
 & sc.exe failure NanaBoxGuestTool reset= 86400 actions= restart/5000/restart/10000/restart/30000
 if ($LASTEXITCODE -ne 0) { throw 'Native GuestTool recovery configuration failed.' }
 if ($task) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false }
 $networkImage = '"' + $nativeTarget + '" --service --network'
 if ($EnableDnsTunnel) { $networkImage += ' --dns-tunnel' }
-if ($networkService) {
-    & sc.exe config NanaBoxGuestNetwork binPath= $networkImage start= auto
-} else {
-    & sc.exe create NanaBoxGuestNetwork binPath= $networkImage start= auto DisplayName= 'NanaBox Guest Network'
+if (!$PreserveServiceArguments) {
+    if ($networkService) {
+        & sc.exe config NanaBoxGuestNetwork binPath= $networkImage start= auto
+    } else {
+        & sc.exe create NanaBoxGuestNetwork binPath= $networkImage start= auto DisplayName= 'NanaBox Guest Network'
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'Native network service registration failed.' }
 }
-if ($LASTEXITCODE -ne 0) { throw 'Native network service registration failed.' }
 & sc.exe failure NanaBoxGuestNetwork reset= 86400 actions= restart/5000/restart/10000/restart/30000
 if ($LASTEXITCODE -ne 0) { throw 'Native network service recovery configuration failed.' }
 Start-Service -Name 'NanaBoxGuestNetwork'

@@ -5,6 +5,7 @@ on:
     paths:
       - 'GuestTool/GuestTool.cpp'
       - 'GuestTool/GuestIPv4Configuration.h'
+      - 'GuestTool/GuestPackage*.h'
       - 'GuestTool/GuestMemoryTelemetry.h'
       - 'GuestTool/GuestCacheReclaim.h'
       - 'GuestTool/GuestNetworkInventory.h'
@@ -54,6 +55,7 @@ on:
     paths:
       - 'GuestTool/GuestTool.cpp'
       - 'GuestTool/GuestIPv4Configuration.h'
+      - 'GuestTool/GuestPackage*.h'
       - 'GuestTool/GuestCacheReclaim.h'
       - 'GuestTool/GuestGpuEnvironmentCompatibility.sh'
       - 'GuestTool/BuildLinuxGuestPackage.sh'

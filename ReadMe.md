@@ -49,6 +49,41 @@ configuration and use the documented runtime upgrade workflow when updating an
 installed deployment. Guest cache reclaim remains disabled until explicitly
 enabled both during installation and in the VM settings.
 
+## Screenshots
+
+These captures show the HCSBox interface with isolated sample configuration.
+The sample workspace is empty, and the settings pages contain no private VM
+paths, host network identifiers or credentials.
+
+<p align="center">
+  <img src="Documents/Screenshots/workspace.png" width="48%" alt="HCSBox virtual machine workspace">
+  <img src="Documents/Screenshots/vm-resources.png" width="48%" alt="Grouped VM settings and CPU and memory controls">
+</p>
+<p align="center"><em>Workspace library and grouped VM resource settings.</em></p>
+
+<p align="center">
+  <img src="Documents/Screenshots/network.png" width="48%" alt="Virtual network adapter settings">
+  <img src="Documents/Screenshots/graphics.png" width="48%" alt="Graphics and GPU paravirtualization settings">
+</p>
+<p align="center"><em>Per-VM network options and GPU graphics controls (GPU acceleration is disabled in this sample).</em></p>
+
+<p align="center">
+  <img src="Documents/Screenshots/checkpoints.png" width="48%" alt="Native checkpoint management controls">
+  <img src="Documents/Screenshots/guest-tools.png" width="48%" alt="Guest Tool maintenance actions">
+</p>
+<p align="center"><em>Checkpoint management entry point and guest maintenance actions over Hyper-V sockets.</em></p>
+
+<p align="center">
+  <img src="Documents/Screenshots/serial-ports.png" width="48%" alt="COM1 and COM2 serial pipe settings">
+  <img src="Documents/Screenshots/display-scaling.png" width="48%" alt="Display resolution and scaling controls">
+</p>
+<p align="center"><em>COM1/COM2 pipe configuration and display scaling options.</em></p>
+
+For guest package updates, VSOCK maintenance and connecting COM1/COM2 in
+Windows Terminal, see the [Guest Tool maintenance guide](Documents/GuestToolMaintenance.md).
+The current screenshot set does not include a dynamic-memory control page or
+an active COM terminal session.
+
 ## VM management
 
 - Workspace and recent-VM list, running-VM discovery, connect/start/stop controls.

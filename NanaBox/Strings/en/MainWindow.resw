@@ -157,6 +157,18 @@
     <value>Enhanced Session</value>
     <comment>Enhanced Session</comment>
   </data>
+  <data name="SerialTerminalButton.AutomationProperties.Name" xml:space="preserve">
+    <value>Open COM1 in Windows Terminal</value>
+  </data>
+  <data name="SerialTerminalButton.ToolTipService.ToolTip" xml:space="preserve">
+    <value>Open COM1 in Windows Terminal</value>
+  </data>
+  <data name="SerialTerminal2Button.AutomationProperties.Name" xml:space="preserve">
+    <value>Open COM2 in Windows Terminal</value>
+  </data>
+  <data name="SerialTerminal2Button.ToolTipService.ToolTip" xml:space="preserve">
+    <value>Open COM2 in Windows Terminal</value>
+  </data>
   <data name="FullScreenButton.AutomationProperties.Name" xml:space="preserve">
     <value>Full Screen</value>
     <comment>Full Screen</comment>

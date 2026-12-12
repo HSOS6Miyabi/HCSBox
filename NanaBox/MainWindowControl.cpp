@@ -152,6 +152,13 @@ namespace winrt::NanaBox::implementation
             0);
     }
 
+    void MainWindowControl::SerialTerminalButtonClick(winrt::IInspectable const& sender, winrt::RoutedEventArgs const&)
+    {
+        ::PostMessageW(this->m_WindowHandle, WM_COMMAND,
+            MAKEWPARAM(sender == this->SerialTerminal2Button() ? NanaBox::MainWindowCommands::OpenSerialTerminal2 :
+                NanaBox::MainWindowCommands::OpenSerialTerminal, BN_CLICKED), 0);
+    }
+
     void MainWindowControl::FullScreenButtonClick(
         winrt::IInspectable const& sender,
         winrt::RoutedEventArgs const& e)

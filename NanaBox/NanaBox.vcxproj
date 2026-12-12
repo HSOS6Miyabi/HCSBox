@@ -578,6 +578,13 @@
     <ClInclude Include="GpuDeploymentMock.h" />
     <ClInclude Include="GuestGpuPackageView.h" />
     <ClInclude Include="GuestIPv4View.h" />
+    <ClInclude Include="GuestPackageManage.h" />
+    <ClInclude Include="GuestPackageView.h" />
+    <ClInclude Include="GuestPackageFetch.h" />
+    <ClInclude Include="GuestPackageSsh.h" />
+    <ClInclude Include="GuestToolMedia.h" />
+    <ClInclude Include="SerialConsoleBroker.h" />
+    <ClInclude Include="SerialTerminal.h" />
     <ClInclude Include="GuestGpuPackageManagement.h" />
     <ClInclude Include="HeadlessGuestQuery.h" />
     <ClInclude Include="ConfigurationCheckCommand.h" />

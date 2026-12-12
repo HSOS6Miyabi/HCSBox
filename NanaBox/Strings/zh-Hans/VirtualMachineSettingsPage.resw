@@ -178,8 +178,8 @@
   <data name="ChoicePhysicalDevice" xml:space="preserve"><value>物理设备</value></data>
   <data name="ChoiceVirtualDisk" xml:space="preserve"><value>虚拟磁盘</value></data>
   <data name="ChoiceVirtualImage" xml:space="preserve"><value>虚拟光盘</value></data>
-  <data name="ClearCom1.Content" xml:space="preserve"><value>断开 COM1</value></data>
-  <data name="ClearCom2.Content" xml:space="preserve"><value>断开 COM2</value></data>
+  <data name="ClearCom1.Content" xml:space="preserve"><value>下次开机自动分配 COM1</value></data>
+  <data name="ClearCom2.Content" xml:space="preserve"><value>下次开机自动分配 COM2</value></data>
   <data name="ClipboardGtkUnicodeCheckBox.Content" xml:space="preserve"><value>GTK Unicode 输入（Linux）</value></data>
   <data name="ClipboardGtkUnicodeHelp.Text" xml:space="preserve"><value>仅在当前 Linux 应用程序支持 Ctrl+Shift+U Unicode 输入时启用。无法直接输入的字符将通过十六进制码位输入。</value></data>
   <data name="ClipboardKeyboardLayoutHelp.Text" xml:space="preserve"><value>请选择与客户机一致的键盘布局。将剪贴板文本转换为键盘输入时会使用此布局。</value></data>
@@ -664,7 +664,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="SecureBootCheckBox.ToolTipService.ToolTip" xml:space="preserve"><value>在虚拟机启动时检查引导加载程序的数字签名。</value></data>
   <data name="SecureBootLabel.Text" xml:space="preserve"><value>安全启动</value></data>
   <data name="SerialLocalPipeOnly" xml:space="preserve"><value>仅可检查本地命名管道。</value></data>
-  <data name="SerialNotConfigured" xml:space="preserve"><value>未配置管道。</value></data>
+  <data name="SerialNotConfigured" xml:space="preserve"><value>下次冷启动时将自动分配管道。</value></data>
   <data name="SerialNumberLabel.Text" xml:space="preserve"><value>序列号</value></data>
   <data name="SerialNumberTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>虚拟机的序列号。</value></data>
   <data name="SerialNumberTextBox.AutomationProperties.Name" xml:space="preserve"><value>序列号</value></data>

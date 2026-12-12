@@ -157,6 +157,18 @@
     <value>增强会话</value>
     <comment>Enhanced Session</comment>
   </data>
+  <data name="SerialTerminalButton.AutomationProperties.Name" xml:space="preserve">
+    <value>在 Windows 终端中打开 COM1</value>
+  </data>
+  <data name="SerialTerminalButton.ToolTipService.ToolTip" xml:space="preserve">
+    <value>在 Windows 终端中打开 COM1</value>
+  </data>
+  <data name="SerialTerminal2Button.AutomationProperties.Name" xml:space="preserve">
+    <value>在 Windows 终端中打开 COM2</value>
+  </data>
+  <data name="SerialTerminal2Button.ToolTipService.ToolTip" xml:space="preserve">
+    <value>在 Windows 终端中打开 COM2</value>
+  </data>
   <data name="FullScreenButton.AutomationProperties.Name" xml:space="preserve">
     <value>全屏</value>
     <comment>Full Screen</comment>

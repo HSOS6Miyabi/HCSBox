@@ -2220,6 +2220,63 @@ nlohmann::json NanaBox::RequestGuestGpuMaintenance(winrt::guid const& runtime,st
     return result;
 }
 
+nlohmann::json NanaBox::ManageGuestPackage(winrt::guid const& runtime, std::string const& action,
+    std::string const& platform, std::wstring const& archive)
+{
+    if(runtime==winrt::guid{}) throw winrt::hresult_invalid_argument();
+    RegisterGuestSocket(false,false,false,true);
+    WSADATA data{};
+    auto error=::WSAStartup(MAKEWORD(2,2),&data);
+    if(error)winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+    auto cleanup=Mile::ScopeExitTaskHandler([](){::WSACleanup();});
+    std::atomic<bool> stop{false};
+    auto send=[&](std::string const& verb, Json const& settings)
+    {
+        return GuestRequest(runtime,{{"Version",1},{"ResourceType",verb=="Query"?"GuestInformation":"GuestPackage"},
+            {"RequestType",verb},{"Settings",settings}},stop,verb=="Commit"?45:12,GuestToolServiceId);
+    };
+    auto info=send("Query",Json::object());
+    if(!info.contains("GuestPackage"))
+    {
+        if(action!="Query")throw winrt::hresult_error(E_NOTIMPL,L"Upgrade this legacy guest once using installation media.");
+        std::string detected=info.value("OperatingSystem","")=="Linux"?
+            (info.value("Architecture","")=="aarch64"?"linux-arm64":"linux-amd64"):"windows-x64";
+        return {{"Installed",true},{"CanManage",false},{"Version","Legacy"},{"Platform",detected}};
+    }
+    auto package=info.at("GuestPackage");
+    if(action=="Query")return package;
+    if(!package.value("CanManage",false)||package.at("Platform")!=platform)
+        throw winrt::hresult_error(E_NOTIMPL,L"Check the guest platform and maintenance capability.");
+    if(action=="Uninstall")return send("Uninstall",{{"Platform",platform}});
+    if(action!="Upgrade")throw winrt::hresult_invalid_argument();
+    auto file=OpenLocalFile(archive,GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING);
+    LARGE_INTEGER length{};
+    winrt::check_bool(::GetFileSizeEx(file.get(),&length));
+    if(length.QuadPart<=0||length.QuadPart>32*1024*1024)throw winrt::hresult_invalid_argument();
+    std::vector<BYTE> payload(static_cast<size_t>(length.QuadPart));
+    DWORD count=0;
+    winrt::check_bool(::ReadFile(file.get(),payload.data(),static_cast<DWORD>(payload.size()),&count,nullptr));
+    if(count!=payload.size())winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_HANDLE_EOF));
+    FileDigest hash;
+    hash.Update(payload.data(),count);
+    auto opened=send("Begin",{{"Platform",platform},{"Size",count},{"Sha256",hash.Finish()}});
+    auto token=opened.at("Token").get<std::string>();
+    if(token.empty()||token.size()>128)throw winrt::hresult_error(E_UNEXPECTED);
+    auto abort=Mile::ScopeExitTaskHandler([&](){
+        if(!token.empty())try{send("Abort",{{"Token",token}});}catch(...){}
+    });
+    for(DWORD offset=0;offset<count;)
+    {
+        DWORD n=(std::min)(FileChunk,count-offset);
+        auto response=send("Chunk",{{"Token",token},{"Offset",offset},{"Data",EncodeFileChunk(payload.data()+offset,n)}});
+        offset+=n;
+        if(response.at("Offset")!=offset)throw winrt::hresult_error(E_UNEXPECTED);
+    }
+    auto commit=Json{{"Token",token}};
+    token.clear(); // Never retry or abort after an ambiguous commit.
+    return send("Commit",commit);
+}
+
 nlohmann::json NanaBox::RequestGuestIPv4Configuration(winrt::guid const& runtime,
     std::string const& action, nlohmann::json const& settings,
     std::shared_ptr<std::atomic<bool>> const& cancellation)

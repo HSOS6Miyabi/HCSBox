@@ -187,6 +187,12 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 if(Restarting)throw winrt::hresult_error(E_PENDING);
                 auto result=Runtime.ExecuteVirtualPciRequest(Request.at("Request"));result["Instance"]=Identity;return result;
             }
+            if(Command=="GuestToolMedia")
+            {
+                if(Restarting)throw winrt::hresult_error(E_PENDING);
+                auto result=Runtime.ExecuteGuestToolMediaRequest(Request.at("Request"));
+                result["Instance"]=Identity;return result;
+            }
             if(Command=="GuestNetworkIPv4")
             {
                 if(Restarting||!Runtime.IsRunning()||Runtime.IsPaused()||Runtime.IsPowerTransitionPending())
@@ -272,7 +278,7 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                     {"MacAddressMode", NanaBox::UsesDynamicMacAddress(Adapter) ? "Dynamic" : "Static"},
                     {"ExplicitMacAddressMode", !Adapter.MacAddressMode.empty()}});
             return Json{{"State", !Runtime.IsRunning() ? "Stopped" : Runtime.HasHcsTemplateTransition() ? "TemplateTransition" : Runtime.IsPowerTransitionPending() ? "Stopping" : Runtime.IsPaused() ? "Paused" : "Running"},
-                {"Name", Runtime.Configuration().Name}, {"HcsIdentity",Runtime.Configuration().HcsIdentity.Describe()}, {"KernelId",Runtime.Configuration().HcsIdentity.KernelName(Runtime.Configuration().Name)}, {"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
+                {"ComPort1",Runtime.Configuration().ComPorts.ComPort1},{"ComPort2",Runtime.Configuration().ComPorts.ComPort2},{"Name", Runtime.Configuration().Name}, {"HcsIdentity",Runtime.Configuration().HcsIdentity.Describe()}, {"KernelId",Runtime.Configuration().HcsIdentity.KernelName(Runtime.Configuration().Name)}, {"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()},
                 {"RuntimeBuildIdentity", NanaBox::RuntimeBuild::Current()},
                 {"DynamicMemory", Runtime.DynamicMemoryStatus()},

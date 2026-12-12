@@ -12,6 +12,7 @@
 #include "VirtualPMemPreflight.h"
 #include "VirtualPciNative.h"
 #include "CheckpointArtifactNative.h"
+#include "CheckpointArtifactFile.h"
 #include "HcsNamespaceApi.h"
 #include "HcsLayerVmStorageScope.h"
 #include "DisconnectedNetworkStore.h"
@@ -81,7 +82,12 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     DynamicMemoryTransition MemoryTransition(*this, true);
     if(m_TerminationAccepted)throw winrt::hresult_error(E_PENDING,L"Await the original accepted termination epoch exit before startup.");
     RequireNoVirtualPciTransition();
-    if(!m_VirtualMachineRunning)m_VirtualPciLive.reset();
+    if (!m_VirtualMachineRunning)
+    {
+        m_VirtualPciLive.reset();
+        m_GuestToolMedia.reset();
+        m_GuestToolStage.reset();
+    }
     if(Reason==RuntimeStartReason::Normal&&m_PendingProductionState&&m_PendingProductionState->Recovery)
         throw winrt::hresult_error(E_PENDING,L"Reconcile the retained production save and confirm original guest thaw before normal startup.");
     // A new startup never inherits another VM epoch's report or grace timer.
@@ -403,6 +409,21 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     }
 
     Report("Building compute configuration");
+    // Assign missing ports on a cold boot. Persist only after HCS starts,
+    // along with the rest of the effective device configuration. A saved
+    // execution state must keep its original virtual hardware.
+    if (this->m_Configuration.SaveStateFile.empty() && Reason == RuntimeStartReason::Normal)
+    {
+        auto assign = [](std::string& pipe, char const* suffix)
+        {
+            if (!pipe.empty()) return;
+            GUID id{};
+            winrt::check_hresult(::CoCreateGuid(&id));
+            pipe = std::string(R"(\\.\pipe\HCSBox-)") + winrt::to_string(winrt::to_hstring(winrt::guid(id))) + suffix;
+        };
+        assign(this->m_Configuration.ComPorts.ComPort1, "-COM1");
+        assign(this->m_Configuration.ComPorts.ComPort2, "-COM2");
+    }
     auto HcsCreationConfiguration = this->m_Configuration;
     HcsCreationConfiguration.VirtualPMem = PreparedPMem.CreationConfiguration(this->m_Configuration.VirtualPMem);
     auto HcsConfiguration = NanaBox::MakeHcsConfiguration(HcsCreationConfiguration);
@@ -599,6 +620,8 @@ void NanaBox::VirtualMachineRuntime::PublishPlan9Inventory()
 
 void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
 {
+    m_GuestToolMedia.reset();
+    m_GuestToolStage.reset();
     m_CacheReclaim.reset();
     m_DynamicMemory.reset();
     m_WcowAssets.reset(); // Only called after the exact native epoch exit was observed.
@@ -642,6 +665,197 @@ void NanaBox::VirtualMachineRuntime::ReleaseExitedResources()
          this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name),this->m_VirtualMachineGuid,this->m_Configuration.HcsIdentity.NamespaceId);
      return this->m_ProcessManager->Execute(request);
  }
+struct NanaBox::VirtualMachineRuntime::GuestToolStage
+{
+    std::filesystem::path Iso;
+    std::vector<winrt::handle> Parents;
+    winrt::handle Directory, File;
+    CheckpointArtifacts::FileStamp Stamp;
+    bool Mounted = false;
+
+    static void RequireProtected(HANDLE handle)
+    {
+        PSID owner = nullptr;
+        PACL acl = nullptr;
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        winrt::check_win32(::GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION |
+            DACL_SECURITY_INFORMATION, &owner, nullptr, &acl, nullptr, &descriptor));
+        std::unique_ptr<void, decltype(&::LocalFree)> release(descriptor, ::LocalFree);
+        SECURITY_DESCRIPTOR_CONTROL control{};
+        DWORD revision{};
+        winrt::check_bool(::GetSecurityDescriptorControl(descriptor, &control, &revision));
+        if (!(control & SE_DACL_PROTECTED) || !CheckpointArtifacts::Trusted(owner) || !acl || !::IsValidAcl(acl))
+            throw winrt::hresult_access_denied();
+        for (DWORD i = 0; i < acl->AceCount; ++i)
+        {
+            void* raw = nullptr;
+            winrt::check_bool(::GetAce(acl, i, &raw));
+            auto ace = static_cast<ACCESS_ALLOWED_ACE*>(raw);
+            if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE) continue;
+            if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || !::IsValidSid(&ace->SidStart))
+                throw winrt::hresult_access_denied();
+            // HCS can add a read ACE for the VM. Never admit an untrusted writer.
+            constexpr DWORD readOnly = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE;
+            if (!CheckpointArtifacts::Trusted(&ace->SidStart) && (ace->Mask & ~readOnly))
+                throw winrt::hresult_access_denied();
+        }
+    }
+
+    static std::filesystem::path Resolve(std::string const& stage)
+    {
+        GUID id{};
+        wchar_t canonical[40]{}, windows[MAX_PATH]{};
+        if (stage.size() != 38 || stage.front() != '{' || stage.back() != '}' ||
+            FAILED(::CLSIDFromString(winrt::to_hstring(stage).c_str(), &id)) ||
+            !::StringFromGUID2(id, canonical, 40) || _wcsicmp(canonical, winrt::to_hstring(stage).c_str()))
+            throw winrt::hresult_invalid_argument();
+        auto length = ::GetSystemWindowsDirectoryW(windows, MAX_PATH);
+        if (!length || length >= MAX_PATH) throw winrt::hresult_error(E_FAIL);
+        auto dir = std::filesystem::path(windows) / L"Temp" / (std::wstring(L"NanaBox-") + canonical);
+        return dir / L"GuestTools.iso";
+    }
+
+    explicit GuestToolStage(std::filesystem::path const& iso) : Iso(iso)
+    {
+        auto dir = Iso.parent_path();
+        Parents = CheckpointArtifacts::PinAncestors(dir);
+        Directory = winrt::handle(::CreateFileW(dir.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES | DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (Directory.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+        FILE_ATTRIBUTE_TAG_INFO attributes{};
+        winrt::check_bool(::GetFileInformationByHandleEx(Directory.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)));
+        if (!(attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            throw winrt::hresult_access_denied();
+        RequireProtected(Directory.get());
+        File = winrt::handle(::CreateFileW(Iso.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (File.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+        Stamp = CheckpointArtifacts::Inspect(File.get());
+        RequireProtected(File.get());
+    }
+
+    ~GuestToolStage() noexcept
+    {
+        if (!Mounted) return;
+        try
+        {
+            // The read pin excludes DELETE. Recheck identity on the exclusive delete
+            // handle while the original directory and its ancestors remain pinned.
+            File.close();
+            winrt::handle target(::CreateFileW(Iso.c_str(), DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+                0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            if (target.get() == INVALID_HANDLE_VALUE) return;
+            auto current = CheckpointArtifacts::Inspect(target.get());
+            if (current.Identity != Stamp.Identity || current.Creation != Stamp.Creation) return;
+            RequireProtected(target.get());
+            FILE_DISPOSITION_INFO remove{ TRUE };
+            if (!::SetFileInformationByHandle(target.get(), FileDispositionInfo, &remove, sizeof(remove))) return;
+            target.close();
+            // Windows rejects directory disposition if any other item remains.
+            ::SetFileInformationByHandle(Directory.get(), FileDispositionInfo, &remove, sizeof(remove));
+        }
+        catch (...) { /* Retain any file whose identity or protection cannot be verified. */ }
+    }
+};
+
+nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteGuestToolMediaRequest(nlohmann::json const& request)
+{
+    if (!request.is_object() || !request.contains("Action") || !request.at("Action").is_string())
+        throw winrt::hresult_invalid_argument();
+    if (request.at("Action") == "Eject" && request.size() == 1)
+        EjectGuestToolMedia();
+    else if (request.at("Action") == "Mount" && request.size() == 2 &&
+        request.contains("Stage") && request.at("Stage").is_string())
+    {
+        auto iso = GuestToolStage::Resolve(request.at("Stage").get<std::string>());
+        if (m_GuestToolStage && m_GuestToolStage->Iso == iso)
+        {
+            MountGuestToolMedia(iso);
+            return {{"Success", true}};
+        }
+        auto stage = std::make_shared<GuestToolStage>(iso);
+        MountGuestToolMedia(stage->Iso);
+        stage->Mounted = true;
+        m_GuestToolStage = std::move(stage);
+    }
+    else throw winrt::hresult_invalid_argument();
+    return {{"Success", true}};
+}
+
+void NanaBox::VirtualMachineRuntime::RequireGuestToolMediaChange() const
+{
+    RequireNoVirtualPciTransition();
+    if (!m_VirtualMachineRunning || !m_VirtualMachine || m_VirtualMachinePaused ||
+        m_PowerTransitionPending || HasHcsTemplateTransition() || HasHcsMigrationTransition() ||
+        HasRetainedWerReport() || !NativeCheckpointCoordinator(m_ConfigurationFilePath).List().at("PendingOperation").is_null())
+        throw winrt::hresult_error(E_PENDING, L"Guest tools require a running, unpaused VM with no pending transitions.");
+    if (m_GuestToolMedia)
+        for (auto const& device : m_Configuration.ScsiDevices)
+            if (SameScsiAddress(device, *m_GuestToolMedia))
+                throw winrt::hresult_illegal_method_call(L"The guest tools address is now reserved by a configured device.");
+}
+
+void NanaBox::VirtualMachineRuntime::MountGuestToolMedia(std::filesystem::path const& iso)
+{
+    HostedSystems::ParentMutationGuard guard(m_Configuration, m_ConfigurationFilePath);
+    DynamicMemoryTransition transition(*this, true);
+    RequireGuestToolMediaChange();
+    auto path = std::filesystem::absolute(iso);
+    if (path.native().find(L'\0') != std::wstring::npos || _wcsicmp(path.extension().c_str(), L".iso") ||
+        !std::filesystem::is_regular_file(path))
+        throw winrt::hresult_invalid_argument(L"Select an existing guest tools ISO file.");
+
+    ScsiDeviceConfiguration media{};
+    if (m_GuestToolMedia)
+        media = *m_GuestToolMedia;
+    else
+    {
+        // Prefer high LUNs so sequential disk additions can still use low slots.
+        auto topology = m_Configuration;
+        NormalizeScsiTopology(topology);
+        for (auto const& controller : topology.ScsiControllers)
+        {
+            media.ControllerId = controller.Id;
+            for (unsigned slot = 64; slot > 0; --slot)
+            {
+                media.Location = slot - 1;
+                if (std::none_of(topology.ScsiDevices.begin(), topology.ScsiDevices.end(),
+                    [&](auto const& device) { return SameScsiAddress(device, media); })) break;
+                media.Location = UnassignedScsiLocation;
+            }
+            if (media.Location != UnassignedScsiLocation) break;
+        }
+        if (media.Location == UnassignedScsiLocation)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), L"No free SCSI location for guest tools.");
+    }
+    media.Type = ScsiDeviceType::VirtualImage;
+    media.Path = winrt::to_string(path.native());
+    ValidateScsiDeviceConfiguration(winrt::to_hstring(m_Configuration.HcsIdentity.KernelName(m_Configuration.Name)), media);
+    if (m_GuestToolMedia)
+        ComputeSystemUpdateScsiDevice(m_VirtualMachine, media);
+    else
+        ComputeSystemAddScsiDevice(m_VirtualMachine, media);
+    m_GuestToolMedia = std::move(media);
+    if (m_GuestToolStage && _wcsicmp(path.c_str(), m_GuestToolStage->Iso.c_str()))
+        m_GuestToolStage.reset();
+}
+
+void NanaBox::VirtualMachineRuntime::EjectGuestToolMedia()
+{
+    if (!m_GuestToolMedia) return;
+    HostedSystems::ParentMutationGuard guard(m_Configuration, m_ConfigurationFilePath);
+    DynamicMemoryTransition transition(*this, true);
+    RequireGuestToolMediaChange();
+    nlohmann::json request = {
+        {"ResourcePath", ScsiAttachmentResourcePath(*m_GuestToolMedia)},
+        {"RequestType", "Remove"}
+    };
+    m_VirtualMachine->Modify(winrt::to_hstring(request.dump()));
+    m_GuestToolMedia.reset();
+    m_GuestToolStage.reset();
+}
+
 void NanaBox::VirtualMachineRuntime::SetPaused(bool Paused)
 {
     DynamicMemoryTransition MemoryTransition(*this, true);
@@ -685,6 +899,8 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSav
 {
     DynamicMemoryTransition MemoryTransition(*this, true);
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
+    if (m_GuestToolMedia)
+        throw winrt::hresult_illegal_method_call(L"Eject guest tools before saving execution state.");
     RequireNoVirtualPciTransition();
     if(m_VirtualMachineRunning&&!m_Configuration.VirtualPci.Devices.empty())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"Saved execution state is unavailable while physical Virtual PCI devices are assigned.");
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending) return;
@@ -1154,6 +1370,13 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
         throw winrt::hresult_illegal_method_call(L"Recover the pending online checkpoint before changing device configuration.");
     if (!this->m_VirtualMachineRunning || !this->m_VirtualMachine || this->m_PowerTransitionPending)
         throw winrt::hresult_error(E_PENDING, L"The virtual machine is changing power state.");
+    if (m_GuestToolMedia)
+    {
+        NormalizeScsiTopology(Configuration);
+        for (auto const& device : Configuration.ScsiDevices)
+            if (SameScsiAddress(device, *m_GuestToolMedia))
+                throw winrt::hresult_illegal_method_call(L"Eject guest tools before using their SCSI location.");
+    }
     auto Report = [&](std::wstring const& Setting)
     {
         auto Error = Mile::WinRT::ToHResultError();

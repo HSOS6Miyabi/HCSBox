@@ -1106,3 +1106,7 @@ before backing up an installation. A login prompt alone does not prove that
 the application volume is mounted. The upgraded guest service was active and
 its executable matched the package hash. The only change to service settings
 was an explicit disabled default for cache reclaim.
+
+## Serial terminals and Guest Tool maintenance (2026-12-12)
+
+See [Guest Tool maintenance and serial terminals](GuestToolMaintenance.md) for the debugger API, bootstrap flow and maintenance prerequisites. An elevated broker connected two non-elevated clients of the same user to an isolated backend. Both clients survived pause and resume, received separate status events, and did not replay offline input. The Linux staging harness accepted a matching archive and rejected invalid offsets and hashes. Windows guest self-test and offline ISO generation passed. Real guest installation, upgrade, uninstall and a full VM reboot with Terminal attached still require live verification.

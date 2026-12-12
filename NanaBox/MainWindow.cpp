@@ -627,8 +627,31 @@ void NanaBox::MainWindow::OnCommand(
 
     switch (nID)
     {
+    case NanaBox::MainWindowCommands::StartVirtualMachine:
+        if (!this->m_ConnectedRuntime && this->m_RuntimeCanStart && !this->m_VirtualMachineRunning)
+            this->StartStoppedVirtualMachine();
+        break;
+    case NanaBox::MainWindowCommands::OpenSerialTerminal2:
+    case NanaBox::MainWindowCommands::OpenSerialTerminal:
+    {
+        try
+        {
+            if (this->m_ConnectedRuntime) this->RefreshConnectedRuntime();
+            unsigned index = nID == NanaBox::MainWindowCommands::OpenSerialTerminal2 ? 1u : 0u;
+            auto const& ports = this->m_Configuration.ComPorts;
+            auto const& pipe = index ? ports.ComPort2 : ports.ComPort1;
+            if (this->CanOpenSerialTerminal(pipe))
+            {
+                this->m_SerialPipes[index] = pipe;
+                this->m_SerialTerminals[index].Open(Mile::ToWideString(CP_UTF8, pipe), index + 1);
+            }
+        }
+        catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Mile::WinRT::ToHResultError()); }
+        break;
+    }
     case NanaBox::MainWindowCommands::EnterBasicSession:
     {
+        if (!this->m_RdpClient) break;
         this->m_RdpClientMode = RdpClientMode::BasicSession;
         this->m_NeedRdpClientModeChange = true;
         if (this->m_ConnectedRuntime) this->m_VirtualMachineNeverConnected = false;
@@ -639,6 +662,7 @@ void NanaBox::MainWindow::OnCommand(
     }
     case NanaBox::MainWindowCommands::EnterEnhancedSession:
     {
+        if (!this->m_RdpClient) break;
         this->m_RdpClientMode = RdpClientMode::EnhancedSession;
         this->m_NeedRdpClientModeChange = true;
         if (this->m_ConnectedRuntime) this->m_VirtualMachineNeverConnected = false;
@@ -649,6 +673,7 @@ void NanaBox::MainWindow::OnCommand(
     }
     case NanaBox::MainWindowCommands::EnterFullScreen:
     {
+        if (!this->m_RdpClient) break;
         this->m_RdpClient->FullScreen(true);
 
         break;
@@ -722,6 +747,7 @@ void NanaBox::MainWindow::OnCommand(
     case NanaBox::MainWindowCommands::RedirectKeyboardNavigation:
     case NanaBox::MainWindowCommands::ReleaseKeyboardNavigation:
     {
+        if (!this->m_RdpClient) break;
         this->m_RedirectKeyboardNavigation =
             nID == NanaBox::MainWindowCommands::RedirectKeyboardNavigation;
         this->m_NeedRdpClientModeChange = true;
@@ -1502,7 +1528,7 @@ void NanaBox::MainWindow::OnSetFocus(
 {
     UNREFERENCED_PARAMETER(wndOld);
 
-    this->m_RdpClientWindow.SetFocus();
+    if (this->m_RdpClientWindow.IsWindow()) this->m_RdpClientWindow.SetFocus();
 }
 
 void NanaBox::MainWindow::OnActivate(
@@ -1517,7 +1543,7 @@ void NanaBox::MainWindow::OnActivate(
         return;
     }
 
-    this->m_RdpClientWindow.SetFocus();
+    if (this->m_RdpClientWindow.IsWindow()) this->m_RdpClientWindow.SetFocus();
 }
 
 void NanaBox::MainWindow::OnClose()
@@ -1561,6 +1587,7 @@ void NanaBox::MainWindow::OnClose()
         {
             NanaBox::RequestVmStop(false, this->m_PowerTransitionPending,
                 this->m_VirtualMachineRestarting, [&]() { this->ForcePowerOff(); });
+            this->m_CloseAfterStop = true;
         }
         catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Mile::WinRT::ToHResultError()); }
         this->UpdatePowerControls();
@@ -1601,12 +1628,37 @@ LRESULT NanaBox::MainWindow::OnForegroundShutdown(UINT, WPARAM, LPARAM parameter
     return SUCCEEDED(result) ? 1 : static_cast<LRESULT>(result);
 }
 
+bool NanaBox::MainWindow::CanOpenSerialTerminal(std::string const& pipe) const noexcept
+{
+    return !this->m_ConsoleClosing && this->m_RuntimeStatusKnown && this->m_VirtualMachineRunning &&
+        !this->m_PowerTransitionPending && !pipe.empty();
+}
+
 void NanaBox::MainWindow::UpdatePowerControls()
 {
+    auto const& ports = this->m_Configuration.ComPorts;
+    for (unsigned index = 0; index < 2; ++index)
+    {
+        auto& pipe = this->m_SerialPipes[index];
+        if (pipe.empty()) continue;
+        auto& terminal = this->m_SerialTerminals[index];
+        // A stopped worker may omit its runtime-generated pipe until the next start.
+        if (this->m_RuntimeStatusKnown && this->m_VirtualMachineRunning &&
+            pipe != (index ? ports.ComPort2 : ports.ComPort1))
+        {
+            terminal.Close();
+            pipe.clear();
+        }
+        else terminal.Pause(!this->m_RuntimeStatusKnown || !this->m_VirtualMachineRunning);
+    }
     if (!this->m_MainWindowControl) return;
     auto Control = winrt::get_self<winrt::NanaBox::implementation::MainWindowControl>(this->m_MainWindowControl);
     bool Enabled = this->m_RuntimeStatusKnown && this->m_VirtualMachineRunning && !this->m_PowerTransitionPending;
     Control->SetToggleState(Control->PauseVirtualMachineButton(), this->m_VirtualMachinePaused);
+    Control->SerialTerminalButton().IsEnabled(this->CanOpenSerialTerminal(ports.ComPort1));
+    Control->SerialTerminal2Button().IsEnabled(this->CanOpenSerialTerminal(ports.ComPort2));
+    Control->EnhancedSessionButton().IsEnabled(Enabled);
+    Control->RedirectKeyboardNavigationButton().IsEnabled(Enabled);
     Control->PauseVirtualMachineButton().IsEnabled(Enabled);
     Control->RestartAction().IsEnabled(Enabled);
     // Recovery remains reachable after the manager closes during a pending save.
@@ -1691,42 +1743,38 @@ LRESULT NanaBox::MainWindow::OnVirtualMachineExited(UINT, WPARAM Generation, LPA
     if (!this->AcceptExit(Generation)) return 0;
     bool Restart = this->m_VirtualMachineRestarting;
     this->m_VirtualMachineRestarting = false;
+    if (this->m_RdpClient) this->RdpClientUninitialize();
+    this->SetConsoleState(L"ConsoleDisconnected");
+    this->m_RuntimeCanStart = !this->m_OwnsVmResources && !this->m_CloseAfterStop;
     this->UpdatePowerControls();
-    if (Restart)
-    {
-        try
-        {
-            if (this->m_RdpNamedPipe)
-            {
-                this->m_RdpNamedPipe->TerminateInstance();
-                this->m_RdpNamedPipe = nullptr;
-            }
-            if (this->m_RdpClient) this->RdpClientUninitialize();
-            this->InitializeVirtualMachine();
-            this->RdpClientInitialize();
-            this->UpdatePowerControls();
-            return 0;
-        }
-        catch (...)
-        {
-            auto Error = Mile::WinRT::ToHResultError();
-            if (this->m_VirtualMachineRunning && this->m_VirtualMachine)
-            {
-                try { this->m_VirtualMachine->Terminate(); }
-                catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Error); return 0; }
-                this->m_VirtualMachineRunning = false;
-                this->CleanupExitedVirtualMachine();
-            }
-            ::ShowErrorMessageDialog(this->m_hWnd, Error);
-        }
-    }
-    this->PostMessageW(WM_CLOSE);
+    if (this->m_CloseAfterStop) this->PostMessageW(WM_CLOSE);
+    else if (Restart && this->m_RuntimeCanStart) this->StartStoppedVirtualMachine();
     return 0;
+}
+
+void NanaBox::MainWindow::StartStoppedVirtualMachine()
+{
+    this->m_RuntimeCanStart = false;
+    this->UpdatePowerControls();
+    try
+    {
+        this->m_VirtualMachineNeverConnected = false;
+        this->m_NeedRdpClientModeChange = false;
+        this->InitializeVirtualMachine();
+        this->RdpClientInitialize();
+    }
+    catch (...)
+    {
+        auto Error = Mile::WinRT::ToHResultError();
+        this->m_RuntimeCanStart = !this->m_VirtualMachineRunning && !this->m_OwnsVmResources;
+        ::ShowErrorMessageDialog(this->m_hWnd, Error);
+    }
+    this->UpdatePowerControls();
 }
 
 void NanaBox::MainWindow::SaveAndCloseVirtualMachine()
 {
-    try { this->SaveAndStop(); }
+    try { this->SaveAndStop(); this->m_CloseAfterStop = true; }
     catch (...) { this->UpdatePowerControls(); throw; }
     this->UpdatePowerControls();
 }
@@ -1736,6 +1784,7 @@ void NanaBox::MainWindow::OnDestroy()
     // Invalidate asynchronous transport callbacks before child controls and
     // XAML content begin teardown. Closing a console must leave its owner VM running.
     this->m_ConsoleClosing = true;
+    for (auto& terminal : this->m_SerialTerminals) terminal.Close();
     try { this->RdpClientUninitialize(); }
     catch (...) { ::OutputDebugStringW(L"Console teardown failed.\n"); }
     this->KillTimer(NanaBox::MainWindowTimerEvents::SaveDisplayZoom);
@@ -1784,7 +1833,7 @@ BOOL NanaBox::MainWindow::OnQueryEndSession(
 
     // Notify the OS to prevent shut down because shut down automatically
     // without exiting NanaBox may corrupt the user's virtual machine.
-    return this->m_ConnectedRuntime ? TRUE : FALSE;
+    return this->m_ConnectedRuntime || !this->m_VirtualMachineRunning ? TRUE : FALSE;
 }
 
 nlohmann::json NanaBox::MainWindow::ConnectedRequest(std::string const& Command, nlohmann::json Extra)
@@ -1897,13 +1946,15 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
         adapters.push_back(std::move(adapter));
     }
     this->m_Configuration.NetworkAdapters=std::move(adapters);
-    this->UpdatePowerControls();
+    this->m_Configuration.ComPorts.ComPort1 = status.value("ComPort1", this->m_Configuration.ComPorts.ComPort1);
+    this->m_Configuration.ComPorts.ComPort2 = status.value("ComPort2", this->m_Configuration.ComPorts.ComPort2);
     bool runtimeChanged = previous != this->m_VirtualMachineGuid || previousGeneration != this->m_VirtualMachineGeneration ||
         previousOwner != this->m_ConnectedInstance || wasRunning != this->m_VirtualMachineRunning;
     // Despite its historical name, this flag is true after a successful login.
     // Keep it across retries in one runtime epoch; a new owner/start gets a new
     // chance to connect even if the preceding epoch had an established session.
     if (runtimeChanged) this->m_VirtualMachineNeverConnected = false;
+    this->UpdatePowerControls();
     if (runtimeChanged ||
         (this->m_VirtualMachineRunning && (!this->m_RdpClient || this->m_RdpReconnectPending)))
     {
@@ -1912,6 +1963,7 @@ void NanaBox::MainWindow::RefreshConnectedRuntime()
         if (this->m_PlatformContext)
         {
             if (this->m_RdpClient) this->RdpClientUninitialize();
+            if (!this->m_VirtualMachineRunning) this->SetConsoleState(L"ConsoleDisconnected");
             this->m_RdpReconnectPending = false;
             this->m_NeedRdpClientModeChange = false;
             if (this->m_VirtualMachineRunning)
@@ -2002,6 +2054,7 @@ void NanaBox::MainWindow::TryReloadVirtualMachine()
         NanaBox::DeserializeConfiguration(ConfigurationFileContent);
 
     this->ApplyDeviceConfiguration(Configuration, Errors);
+    this->UpdatePowerControls();
 
     try
     {
@@ -2564,8 +2617,10 @@ void NanaBox::MainWindow::RdpClientUninitialize()
     this->KillTimer(
         NanaBox::MainWindowTimerEvents::SyncDisplaySettings);
     if (this->m_RdpClient) this->m_RdpClient->DisableEventsDispatcher();
-    this->m_RdpClientWindow.DestroyWindow();
+    if (this->m_RdpClientWindow.IsWindow()) this->m_RdpClientWindow.DestroyWindow();
     this->m_RdpClient = nullptr;
+    if (!this->m_ConsoleClosing && this->m_RecommendedMainWindowControlHeight == 0)
+        this->RdpClientOnRequestLeaveFullScreen();
 }
 
 void NanaBox::MainWindow::RdpClientConnect()
@@ -2641,6 +2696,16 @@ LRESULT NanaBox::MainWindow::OnProcessWork(UINT,WPARAM,LPARAM,BOOL&)
 {
     if(this->m_ProcessQueue)this->m_ProcessQueue->Drain([this](nlohmann::json const& request)
     {
+        if(request.value("OwnerWork",std::string())=="GuestToolIdentity")
+            return nlohmann::json{{"RuntimeId",winrt::to_string(winrt::to_hstring(this->GuestRuntimeId()))}};
+        if(request.value("OwnerWork",std::string())=="GuestToolMedia")
+        {
+            if(request.at("RuntimeId")!=winrt::to_string(winrt::to_hstring(this->GuestRuntimeId())))
+                throw winrt::hresult_error(E_CHANGED_STATE);
+            if(this->m_ConnectedRuntime)return this->ConnectedRequest("GuestToolMedia",{{"Request",request.at("Request")}});
+            if(this->m_VirtualMachineRestarting)throw winrt::hresult_error(E_PENDING);
+            return this->ExecuteGuestToolMediaRequest(request.at("Request"));
+        }
         if(request.value("OwnerWork",std::string())=="VirtualPci")
         {
             if(this->m_ConnectedRuntime)return this->ConnectedRequest("VirtualPci",{{"Request",request.at("Request")}});

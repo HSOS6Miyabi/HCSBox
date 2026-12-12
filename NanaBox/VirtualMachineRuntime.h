@@ -12,6 +12,7 @@
 #include "HcsWerReport.h"
 #include "RuntimePresence.h"
 #include "VirtualPciLiveManager.h"
+#include <filesystem>
 #include <optional>
 #include <functional>
 #include <memory>
@@ -38,6 +39,9 @@ namespace NanaBox
         VirtualMachineRuntime& operator=(VirtualMachineRuntime const&) = delete;
 
         void Start(ExitCallback Exited, std::function<void(char const*)> Progress = {},RuntimeStartReason Reason = RuntimeStartReason::Normal);
+        nlohmann::json ExecuteGuestToolMediaRequest(nlohmann::json const& request);
+        void MountGuestToolMedia(std::filesystem::path const& iso);
+        void EjectGuestToolMedia();
         void SetPaused(bool Paused);
         void SaveAndStop(std::function<void()> BeforeSave = {},
             std::function<void(winrt::hstring const&)> SaveOverride = {},std::function<void()> AfterPublish = {},
@@ -121,6 +125,10 @@ namespace NanaBox
         void AttachNetworkAdapter(NetworkAdapterConfiguration& Adapter);
         void SetRetainedNetworkConnected(size_t Index, bool Connected);
         void ReleaseExitedResources();
+        void RequireGuestToolMediaChange() const;
+        struct GuestToolStage;
+        std::shared_ptr<GuestToolStage> m_GuestToolStage;
+        std::optional<ScsiDeviceConfiguration> m_GuestToolMedia;
 
         RuntimePresence m_Presence;
         std::wstring m_ConfigurationFilePath;

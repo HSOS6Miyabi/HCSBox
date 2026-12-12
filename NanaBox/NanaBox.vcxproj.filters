@@ -364,6 +364,13 @@
     <ClInclude Include="GpuDeploymentMock.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestGpuPackageView.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestIPv4View.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GuestPackageManage.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GuestPackageView.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GuestPackageFetch.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GuestPackageSsh.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GuestToolMedia.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="SerialConsoleBroker.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="SerialTerminal.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestGpuPackageManagement.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="HeadlessGuestQuery.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestFilesystemCatalogView.h"><Filter>HostCompute</Filter></ClInclude>

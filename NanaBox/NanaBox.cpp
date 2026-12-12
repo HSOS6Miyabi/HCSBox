@@ -14,6 +14,7 @@
 #include <ShlObj.h>
 
 #include "pch.h"
+#include "SerialTerminal.h"
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
 
@@ -148,6 +149,8 @@ int WINAPI wWinMain(
         auto Arguments = ::CommandLineToArgvW(::GetCommandLineW(), &Count);
         if (!Arguments) return static_cast<int>(::GetLastError());
         auto Free = Mile::ScopeExitTaskHandler([&]() { ::LocalFree(Arguments); });
+        if(Count>1&&0==::_wcsicmp(Arguments[1],L"--serial-terminal"))
+            return Count==3 ? NanaBox::RunSerialTerminal(Arguments[2]) : ERROR_INVALID_PARAMETER;
         if(Count>1&&0==::_wcsicmp(Arguments[1],L"--check-config"))
         {
             if(Count!=4)return ERROR_INVALID_PARAMETER;

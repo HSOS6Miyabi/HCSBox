@@ -144,6 +144,15 @@ namespace NanaBox::RuntimeControlDetail
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH), L"The virtual machine runtime instance has changed.");
     }
 
+    inline void ValidateGuestMediaRequest(Json const& request)
+    {
+        if (!request.is_object()) throw winrt::hresult_invalid_argument();
+        if (request.size()==1 && request.at("Action")=="Eject") return;
+        if (request.size()!=2 || request.at("Action")!="Mount" ||
+            !request.at("Stage").is_string() || request.at("Stage").get<std::string>().size()!=38)
+            throw winrt::hresult_invalid_argument();
+    }
+
     inline void ValidateGuestIPv4Request(Json const& request)
     {
         if(!request.is_object()||request.size()!=2||!request.contains("Action")||!request.contains("Settings")||
@@ -166,8 +175,9 @@ namespace NanaBox::RuntimeControlDetail
         bool Crash = Command == "GuestCrash";
         bool Wer = Command == "HcsWerReport";
         bool Pci = Command == "VirtualPci";
+        bool GuestMedia = Command == "GuestToolMedia";
         bool GuestIPv4 = Command == "GuestNetworkIPv4";
-        if (!Network && !Checkpoint && !Process && !Clone && !Migration && !Crash && !Wer && !Pci && !GuestIPv4 && Command != "Status" && Command != "Pause" && Command != "Resume" &&
+        if (!Network && !Checkpoint && !Process && !Clone && !Migration && !Crash && !Wer && !Pci && !GuestIPv4 && !GuestMedia && Command != "Status" && Command != "Pause" && Command != "Resume" &&
             Command != "Shutdown" && Command != "Restart" && Command != "ForcePowerOff" &&
             Command != "ForceRestart" && Command != "Save" && Command != "Reload" && Command != "SaveConfigurationAndReload")
             throw winrt::hresult_invalid_argument(L"Unknown runtime operation.");
@@ -175,7 +185,7 @@ namespace NanaBox::RuntimeControlDetail
             if (It.key() != "Version" && It.key() != "Command" && It.key() != "ExpectedInstance" &&
                 !((Command == "Reload" || Command == "SaveConfigurationAndReload") && It.key() == "ExpectedConfigurationContent") &&
                 !(Command == "SaveConfigurationAndReload" && It.key() == "DesiredConfiguration") &&
-                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process||Clone||Migration||Crash||Wer||Pci||GuestIPv4) && It.key() == "Request"))
+                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process||Clone||Migration||Crash||Wer||Pci||GuestIPv4||GuestMedia) && It.key() == "Request"))
                 throw winrt::hresult_invalid_argument(L"Unexpected runtime control argument.");
         if (Request.contains("ExpectedInstance")) ValidateInstance(Request.at("ExpectedInstance"));
         if (Request.contains("ExpectedConfigurationContent") &&
@@ -189,6 +199,11 @@ namespace NanaBox::RuntimeControlDetail
         {
             if(!Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument(L"Virtual PCI requires the exact runtime owner instance.");
             VirtualPciLive::Validate(Request.at("Request"));
+        }
+        if(GuestMedia)
+        {
+            if(!Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument();
+            ValidateGuestMediaRequest(Request.at("Request"));
         }
         if(GuestIPv4)
         {

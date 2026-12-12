@@ -50,6 +50,8 @@ namespace NanaBox
             ConfirmedPowerOff = 0x1018,
             NativeCheckpoints = 0x1019,
             StartVirtualMachine = 0x101A,
+            OpenSerialTerminal = 0x101B,
+            OpenSerialTerminal2 = 0x101C,
         };
     }
 }
@@ -74,6 +76,8 @@ namespace winrt::NanaBox::implementation
         void EnhancedSessionButtonChanged(
             winrt::IInspectable const& sender,
             winrt::RoutedEventArgs const& e);
+
+        void SerialTerminalButtonClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
 
         void FullScreenButtonClick(
             winrt::IInspectable const& sender,

@@ -18,6 +18,7 @@
 #include "HcsProcessOwnerQueue.h"
 
 #include "MainWindowControl.h"
+#include "SerialTerminal.h"
 #include "VirtualMachineCapture.h"
 #include <atomic>
 #include <functional>
@@ -177,6 +178,11 @@ namespace NanaBox
 
     private:
 
+        NanaBox::SerialTerminal m_SerialTerminals[2];
+        std::string m_SerialPipes[2];
+        bool CanOpenSerialTerminal(std::string const& pipe) const noexcept;
+        bool m_CloseAfterStop = false;
+        void StartStoppedVirtualMachine();
         ATL::CWindow m_DisplayViewport;
         DisplayMode m_ClassicDisplayMode = DisplayMode::Manual;
         // Confirmation is scoped to this connection, never persisted as a

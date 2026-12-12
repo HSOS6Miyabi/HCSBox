@@ -5,6 +5,10 @@ Host Compute Network (HCN), Hyper-V management APIs and XAML Islands. This fork
 extends NanaBox with a persistent VM workspace, background runtime management,
 host networking, guest integration and capability-gated checkpoints.
 
+[Guest Tool installation, VSOCK maintenance and serial terminal API](Documents/GuestToolMaintenance.md)
+covers initial setup, guest package updates, COM1 and COM2 in Windows Terminal,
+and simultaneous local debugger access during a guest reboot.
+
 The public product name is **HCSBox**. Existing configuration formats, executable
 names, namespaces, service identifiers and storage paths retain their NanaBox
 names for compatibility. This project is derived from M2-Team/NanaBox; original

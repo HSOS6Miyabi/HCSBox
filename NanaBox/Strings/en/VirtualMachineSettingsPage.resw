@@ -178,8 +178,8 @@
   <data name="ChoicePhysicalDevice" xml:space="preserve"><value>Physical Device</value></data>
   <data name="ChoiceVirtualDisk" xml:space="preserve"><value>Virtual Hard Disk</value></data>
   <data name="ChoiceVirtualImage" xml:space="preserve"><value>ISO Image</value></data>
-  <data name="ClearCom1.Content" xml:space="preserve"><value>Disconnect COM1</value></data>
-  <data name="ClearCom2.Content" xml:space="preserve"><value>Disconnect COM2</value></data>
+  <data name="ClearCom1.Content" xml:space="preserve"><value>Auto-assign COM1 on next boot</value></data>
+  <data name="ClearCom2.Content" xml:space="preserve"><value>Auto-assign COM2 on next boot</value></data>
   <data name="ClipboardGtkUnicodeCheckBox.Content" xml:space="preserve"><value>GTK Unicode input (Linux)</value></data>
   <data name="ClipboardGtkUnicodeHelp.Text" xml:space="preserve"><value>Enable only when the focused Linux application supports Ctrl+Shift+U Unicode input. Unmapped characters are entered using hexadecimal code points.</value></data>
   <data name="ClipboardKeyboardLayoutHelp.Text" xml:space="preserve"><value>Choose the keyboard layout that matches the guest. This is used when sending clipboard text as keystrokes.</value></data>
@@ -664,7 +664,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="SecureBootCheckBox.ToolTipService.ToolTip" xml:space="preserve"><value>Check the boot loader signature during startup.</value></data>
   <data name="SecureBootLabel.Text" xml:space="preserve"><value>Secure Boot</value></data>
   <data name="SerialLocalPipeOnly" xml:space="preserve"><value>Status is available for local named pipes only.</value></data>
-  <data name="SerialNotConfigured" xml:space="preserve"><value>No pipe configured.</value></data>
+  <data name="SerialNotConfigured" xml:space="preserve"><value>A new pipe is assigned at the next cold boot.</value></data>
   <data name="SerialNumberLabel.Text" xml:space="preserve"><value>Serial Number</value></data>
   <data name="SerialNumberTextBox.AutomationProperties.HelpText" xml:space="preserve"><value>The serial number of virtual machine.</value></data>
   <data name="SerialNumberTextBox.AutomationProperties.Name" xml:space="preserve"><value>Serial Number</value></data>

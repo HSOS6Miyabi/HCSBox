@@ -35,6 +35,18 @@
         Icon="NewWindow"
         LabelPosition="Collapsed"
         ToolTipService.ToolTip="[Enhanced Session]" AutomationProperties.AutomationId="EnhancedSessionButton" />
+      <AppBarButton x:Name="SerialTerminalButton" x:Uid="/MainWindow/SerialTerminalButton"
+        Label="COM1" IsEnabled="False" Width="48" LabelPosition="Collapsed" Click="SerialTerminalButtonClick"
+        AutomationProperties.Name="Open COM1 in Windows Terminal" AutomationProperties.AutomationId="SerialTerminalButton"
+        ToolTipService.ToolTip="Open COM1 in Windows Terminal">
+        <AppBarButton.Icon><PathIcon Data="M0,2 H22 V20 H0 Z M2,4 V18 H20 V4 Z M3,7 L5,6 L10,11 L5,16 L3,15 L7,11 Z M13,8 L16,6 H18 V16 H16 V8.5 L13,10 Z" /></AppBarButton.Icon>
+      </AppBarButton>
+      <AppBarButton x:Name="SerialTerminal2Button" x:Uid="/MainWindow/SerialTerminal2Button"
+        Label="COM2" IsEnabled="False" Width="48" LabelPosition="Collapsed" Click="SerialTerminalButtonClick"
+        AutomationProperties.Name="Open COM2 in Windows Terminal" AutomationProperties.AutomationId="SerialTerminal2Button"
+        ToolTipService.ToolTip="Open COM2 in Windows Terminal">
+        <AppBarButton.Icon><PathIcon Data="M0,2 H22 V20 H0 Z M2,4 V18 H20 V4 Z M3,7 L5,6 L10,11 L5,16 L3,15 L7,11 Z M12,7 Q19,3 19,9 Q19,11 15,14 H19 V16 H12 V14 Q17,10 17,9 Q17,7 12,9 Z" /></AppBarButton.Icon>
+      </AppBarButton>
       <AppBarButton
         x:Uid="/MainWindow/FullScreenButton"
         Width="48"

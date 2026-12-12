@@ -25,6 +25,7 @@
 #include "GpuDriverDeploymentView.h"
 #include "GuestGpuPackageManagement.h"
 #include "GuestIPv4View.h"
+#include "GuestPackageManage.h"
 #include "NativeCheckpointListing.h"
 #include "NativeCheckpointCoordinator.h"
 #include "CheckpointArtifactManagement.h"
@@ -1897,6 +1898,18 @@ namespace winrt::NanaBox::implementation
                 Margin.Bottom += 8;
                 Field.Margin(Margin);
             }
+        }
+        if (!this->m_HostOnly && !this->m_ConfigurationFilePath.empty())
+        {
+            auto binding=std::make_shared<::NanaBox::GuestPackageBinding>();
+            binding->Path=::GetAbsolutePath(this->m_ConfigurationFilePath.c_str());
+            if(this->m_MainWindow)binding->Local=this->m_MainWindow->GuestProcessOperation();
+            else if(auto execute=this->m_HostOperations->RuntimeServiceAction)
+                binding->Service=[execute](auto const& input){return nlohmann::json::parse(execute(input.dump()));};
+            else if(this->m_HostOperations->ReportTestResult||this->m_GuestQuery)
+                binding->Service=[](auto const&)->nlohmann::json{throw winrt::hresult_error(E_NOTIMPL);};
+            ::AppendGuestPackageView(this->GuestStatusPanel(),[binding](auto const& action,auto const& platform)
+                {return binding->Run(action,platform);});
         }
         this->m_QueryEditor = std::make_shared<::NanaBox::StructuredSettingsEditor>(this->HcsQueryEditor(), L"HcsQueryEditor");
         this->m_SystemEditor = std::make_shared<::NanaBox::StructuredSettingsEditor>(this->AdditionalHcsSettingsEditor(), L"AdditionalHcsSettingsEditor");

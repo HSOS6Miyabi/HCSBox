@@ -1680,7 +1680,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
     if (Action == "RefreshConfiguration") return RefreshRuntimeServiceConfiguration(Store, Request);
     if (Action == "List") { auto Data = Store.Edit([](Json&) {}); Data["Success"] = true; return Data; }
     if(Action=="SaveConfigurationAndReload"||Action=="ReloadConfiguration"||Action=="GuestProcess"||Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsClone"||Action=="HcsCloneStatus"||
-        Action=="HcsMigration"||Action=="HcsMigrationStatus"||Action=="GuestCrash"||Action=="HcsWerReport"||Action=="VirtualPci"||Action=="GuestNetworkIPv4")
+        Action=="HcsMigration"||Action=="HcsMigrationStatus"||Action=="GuestCrash"||Action=="HcsWerReport"||Action=="VirtualPci"||Action=="GuestNetworkIPv4"||Action=="GuestToolMedia")
     {
         for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Id"&&key!="Request"&&
             key!="ExpectedInstance"&&key!="Root"&&key!="ServiceName"&&
@@ -1694,6 +1694,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         bool clone=Action=="HcsClone"||Action=="HcsCloneStatus";
         bool migration=Action=="HcsMigration"||Action=="HcsMigrationStatus";
         bool crash=Action=="GuestCrash",wer=Action=="HcsWerReport",pci=Action=="VirtualPci";
+        bool guestMedia=Action=="GuestToolMedia";
         bool guestIPv4=Action=="GuestNetworkIPv4";
         bool statusOnly=Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsCloneStatus"||Action=="HcsMigrationStatus";
         if(!statusOnly && !reload)
@@ -1703,6 +1704,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             else if(crash)(void)HcsGuestCrash::Parse(Request.at("Request"));
             else if(wer)HcsWerReports::ValidateRequest(Request.at("Request"));
             else if(pci)VirtualPciLive::Validate(Request.at("Request"));
+            else if(guestMedia)RuntimeControlDetail::ValidateGuestMediaRequest(Request.at("Request"));
             else if(guestIPv4)RuntimeControlDetail::ValidateGuestIPv4Request(Request.at("Request"));
             else (void)HcsWorkflows::ParseProcessRequest(Request.at("Request"));
         }
@@ -1739,7 +1741,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
                 {"DesiredConfiguration",Request.at("DesiredConfiguration")}},owner,remaining());
             if(reload) return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command","Reload"},
                 {"ExpectedInstance",instance},{"ExpectedConfigurationContent",Request.at("ExpectedConfigurationContent")}},owner,remaining());
-            return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command",clone?"HcsClone":migration?"HcsMigration":crash?"GuestCrash":wer?"HcsWerReport":pci?"VirtualPci":guestIPv4?"GuestNetworkIPv4":"GuestProcess"},
+            return RequestRuntimeControlFromOwner(snapshot.wstring(),{{"Version",1},{"Command",clone?"HcsClone":migration?"HcsMigration":crash?"GuestCrash":wer?"HcsWerReport":pci?"VirtualPci":guestMedia?"GuestToolMedia":guestIPv4?"GuestNetworkIPv4":"GuestProcess"},
                 {"ExpectedInstance",instance},{"Request",Request.at("Request")}},owner,remaining());
         }
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),L"The managed runtime is not available; process work never starts or replaces it.");

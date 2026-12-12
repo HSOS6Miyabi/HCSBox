@@ -6,6 +6,19 @@ namespace NanaBox::SettingsText
 {
     struct Entry { std::wstring_view Key; wchar_t const* English; wchar_t const* Chinese; };
     inline constexpr Entry Strings[] = {
+        {L"HcnModifyAdd.Content", L"Add", L"\u6dfb\u52a0"},
+        {L"HcnModifyDns.Content", L"Network: DNS", L"\u7f51\u7edc\uff1aDNS"},
+        {L"HcnModifyExtension.Content", L"Network: Extension", L"\u7f51\u7edc\uff1a\u6269\u5c55"},
+        {L"HcnModifyIpSubnet.Content", L"Network: IPSubnet (schema 2.6)", L"\u7f51\u7edc\uff1aIP \u5b50\u7f51\uff08\u67b6\u6784 2.6\uff09"},
+        {L"HcnModifyNote.Text", L"Modify an inspected managed Network or Endpoint: select a resource and operation, then edit its typed settings. DNS/Extension use Update. Subnet/IPSubnet require Windows 10 2004 (schema 2.6). Endpoint Port remains read-only until VM and switch-port ownership can be verified; remote and namespace-attached ports cannot be taken over. Creation uses normal resource properties.", L"\u4fee\u6539\u5df2\u68c0\u67e5\u7684\u53d7\u7ba1\u7f51\u7edc\u6216\u7ec8\u7ed3\u70b9\uff1a\u9009\u62e9\u8d44\u6e90\u548c\u64cd\u4f5c\uff0c\u7136\u540e\u7f16\u8f91\u5176\u7c7b\u578b\u5316\u8bbe\u7f6e\u3002DNS/\u6269\u5c55\u4f7f\u7528\u201c\u66f4\u65b0\u201d\u3002\u5b50\u7f51/IP \u5b50\u7f51\u9700\u8981 Windows 10 2004\uff08\u67b6\u6784 2.6\uff09\u3002\u5728\u80fd\u591f\u9a8c\u8bc1\u865a\u62df\u673a\u548c\u4ea4\u6362\u673a\u7aef\u53e3\u7684\u6240\u6709\u6743\u4e4b\u524d\uff0c\u7ec8\u7ed3\u70b9\u7aef\u53e3\u4fdd\u6301\u53ea\u8bfb\uff1b\u65e0\u6cd5\u63a5\u7ba1\u8fdc\u7a0b\u7aef\u53e3\u6216\u5df2\u9644\u52a0\u5230\u547d\u540d\u7a7a\u95f4\u7684\u7aef\u53e3\u3002\u521b\u5efa\u64cd\u4f5c\u4f7f\u7528\u5e38\u89c4\u8d44\u6e90\u5c5e\u6027\u3002"},
+        {L"HcnModifyPolicy.Content", L"Network / Endpoint: Policy", L"\u7f51\u7edc/\u7ec8\u7ed3\u70b9\uff1a\u7b56\u7565"},
+        {L"HcnModifyPort.Content", L"Endpoint: Port (ownership unavailable)", L"\u7ec8\u7ed3\u70b9\uff1a\u7aef\u53e3\uff08\u65e0\u6cd5\u9a8c\u8bc1\u6240\u6709\u6743\uff09"},
+        {L"HcnModifyRemove.Content", L"Remove", L"\u79fb\u9664"},
+        {L"HcnModifyResourceComboBox.Header", L"Modification resource", L"\u4fee\u6539\u8d44\u6e90"},
+        {L"HcnModifySubnet.Content", L"Network: Subnet (schema 2.6)", L"\u7f51\u7edc\uff1a\u5b50\u7f51\uff08\u67b6\u6784 2.6\uff09"},
+        {L"HcnModifyUpdate.Content", L"Update", L"\u66f4\u65b0"},
+        {L"HcnModifyVerbComboBox.Header", L"Modification operation", L"\u4fee\u6539\u64cd\u4f5c"},
+        {L"HcnOwnedContainerMembership.Content", L"Owned container membership\u2026", L"\u53d7\u7ba1\u5bb9\u5668\u6210\u5458\u2026"},
         {L"GpuLiveShareSource.Header", L"Linux GPU library source", L"Linux GPU \u5e93\u6765\u6e90"},
         {L"GpuLiveShareAuto.Content", L"Automatic", L"\u81ea\u52a8"},
         {L"GpuLiveShareInstalled.Content", L"Installed WSL", L"\u5df2\u5b89\u88c5\u7684 WSL"},

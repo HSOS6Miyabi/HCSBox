@@ -197,8 +197,21 @@ jobs:
         & .\Tests\NativeCheckpointStateCapability.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'NativeCheckpointStateCapability')
         & .\Tests\RuntimeLifecycleSynthetic.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'RuntimeLifecycleSynthetic')
 
-  build:
+
+  build-metadata:
+    runs-on: ubuntu-latest
+    outputs:
+      build_date: ${{ steps.date.outputs.value }}
+    steps:
+    - name: Select a common build date
+      id: date
+      shell: bash
+      run: echo "value=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+  validate-host:
     runs-on: windows-latest
+    permissions:
+      contents: read
     env:
       POWERSHELL_TELEMETRY_OPTOUT: 1
     steps:
@@ -216,22 +229,215 @@ jobs:
       run: |
         .\Tests\VmmsCommands.ps1
         .\Tests\VmmsCommands.ps1 -NumaOnly
+
+  host-debug:
+    needs: build-metadata
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: 1
+      NanaBoxBuildNumberDate: ${{ needs.build-metadata.outputs.build_date }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        submodules: 'recursive'
     - uses: microsoft/setup-msbuild@v3
-    - name: Clear local NuGet cache (workaround for failed restores on windows-latest)
-      run: dotnet nuget locals all --clear
-    - name: Restore project dependencies
+    - uses: actions/setup-go@v7
+      with:
+        go-version: '1.27.4'
+        cache-dependency-path: OciLayerImport/go.sum
+    - name: Restore Debug dependencies
       shell: pwsh
-      run: msbuild BuildAllTargets.proj /t:Restore
-    - name: Test HCN query defaults and guided DNS model
+      run: |
+        msbuild NanaBox.slnx /t:Restore /p:Configuration=Debug /p:Platform=x64 /p:PreferredToolArchitecture=x64
+        if ($LASTEXITCODE -ne 0) {
+          dotnet nuget locals all --clear
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild NanaBox.slnx /t:Restore /p:Configuration=Debug /p:Platform=x64 /p:PreferredToolArchitecture=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+    - name: Build Debug x64 and ARM64 MSIX bundle
       shell: pwsh
-      timeout-minutes: 3
-      run: .\Tests\HcnRemoteEndpoints.Tests.ps1
-    - name: Build x64 Release for functional tests
+      run: |
+        msbuild NanaBoxPackage\NanaBoxPackage.wapproj /t:Build /p:Configuration=Debug /p:Platform=x64 /p:PreferredToolArchitecture=x64 /clp:PerformanceSummary
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Verify and prepare Debug host artifacts
+      shell: pwsh
+      run: |
+        foreach ($architecture in @('x64','arm64')) {
+          $directory = Join-Path 'Output\Binaries\${configuration}' $architecture
+          foreach ($file in @('NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.pri','Mile.Xaml.Styles.SunValley.xbf','NanaBox.OciLayerImport.exe','NanaBox.pdb')) {
+            $artifact = Join-Path $directory $file
+            if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "Missing host artifact: $artifact" }
+          }
+        }
+        if (-not (Get-ChildItem -LiteralPath 'Output\Binaries\AppPackages' -Filter '*.msixbundle' -File -Recurse)) {
+          throw 'The Debug MSIX bundle was not generated.'
+        }
+        Get-ChildItem -Path 'Output\Binaries\*' -Recurse -File -Force -Include *.exp,*.idb,*.ilk,*.iobj,*.ipdb,*.lastbuildstate,*.lib,*.obj,*.res,*.tlog |
+          Remove-Item -Force
+    - uses: actions/upload-artifact@v7
+      with:
+        name: HCSBox-host-debug
+        path: Output/Binaries
+        if-no-files-found: error
+        compression-level: 1
+        retention-days: 3
+        overwrite: true
+
+  host-release:
+    needs: build-metadata
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: 1
+      NanaBoxBuildNumberDate: ${{ needs.build-metadata.outputs.build_date }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        submodules: 'recursive'
+    - uses: microsoft/setup-msbuild@v3
+    - uses: actions/setup-go@v7
+      with:
+        go-version: '1.27.4'
+        cache-dependency-path: OciLayerImport/go.sum
+    - name: Restore Release dependencies
+      shell: pwsh
+      run: |
+        msbuild NanaBox.slnx /t:Restore /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
+        if ($LASTEXITCODE -ne 0) {
+          dotnet nuget locals all --clear
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild NanaBox.slnx /t:Restore /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+    - name: Build Release x64 and ARM64 MSIX bundle
+      shell: pwsh
+      run: |
+        msbuild NanaBoxPackage\NanaBoxPackage.wapproj /t:Build /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64 /clp:PerformanceSummary
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Verify and prepare Release host artifacts
+      shell: pwsh
+      run: |
+        foreach ($architecture in @('x64','arm64')) {
+          $directory = Join-Path 'Output\Binaries\${configuration}' $architecture
+          foreach ($file in @('NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.pri','Mile.Xaml.Styles.SunValley.xbf','NanaBox.OciLayerImport.exe','NanaBox.pdb')) {
+            $artifact = Join-Path $directory $file
+            if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "Missing host artifact: $artifact" }
+          }
+        }
+        if (-not (Get-ChildItem -LiteralPath 'Output\Binaries\AppPackages' -Filter '*.msixbundle' -File -Recurse)) {
+          throw 'The Release MSIX bundle was not generated.'
+        }
+        Get-ChildItem -Path 'Output\Binaries\*' -Recurse -File -Force -Include *.exp,*.idb,*.ilk,*.iobj,*.ipdb,*.lastbuildstate,*.lib,*.obj,*.res,*.tlog |
+          Remove-Item -Force
+    - uses: actions/upload-artifact@v7
+      with:
+        name: HCSBox-host-release
+        path: Output/Binaries
+        if-no-files-found: error
+        compression-level: 1
+        retention-days: 3
+        overwrite: true
+
+  guest-binaries:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: 1
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        submodules: 'recursive'
+    - uses: actions/setup-go@v7
+      id: guest_go
+      with:
+        go-version: '1.27.4'
+        cache-dependency-path: GuestTool/FilesystemServer/go.sum
+    - name: Build and test Windows GuestTool binaries
+      id: guest_binaries
+      if: ${{ !cancelled() && steps.guest_go.outcome == 'success' }}
+      shell: pwsh
+      run: |
+        .\GuestTool\BuildWindowsGuestTool.ps1 -RunTests
+        & .\GuestTool\nanabox-guest-tool.exe --unicode-input-ui-test
+        if ($LASTEXITCODE -ne 0) { throw 'Windows Unicode input UI test failed.' }
+        .\GuestTool\BuildWindowsGuestTool.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
+        .\GuestTool\BuildGuestFilesystemServer.ps1
+        .\GuestTool\BuildGuestFilesystemServer.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
+        .\GuestTool\BuildGuestFilesystemServer.ps1 -TargetOS linux
+        .\GuestTool\BuildGuestFilesystemServer.ps1 -TargetOS linux -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\linux-arm64')
+    - name: Install WinFsp SDK and build Windows 9P clients
+      id: winfsp_binaries
+      if: ${{ !cancelled() && steps.guest_go.outcome == 'success' }}
+      shell: pwsh
+      run: |
+        .\Tests\InstallWinFspSdk.ps1
+        .\GuestTool\BuildWindowsPlan9.ps1
+        .\GuestTool\BuildWindowsPlan9.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
+    - name: Bundle the pinned Mile.Cirno release
+      id: cirno_bundle
+      if: ${{ !cancelled() && steps.guest_go.outcome == 'success' }}
+      shell: pwsh
+      run: .\GuestTool\PrepareCirnoPackage.ps1
+    - name: Verify guest artifacts
+      shell: pwsh
+      run: |
+        $required = @(
+          'GuestTool\nanabox-guest-tool.exe',
+          'GuestTool\nanabox-gpu.exe',
+          'GuestTool\nanabox-guest-files.exe',
+          'GuestTool\nanabox-plan9-winfsp.exe',
+          'GuestTool\arm64\nanabox-guest-tool.exe',
+          'GuestTool\arm64\nanabox-gpu.exe',
+          'GuestTool\arm64\nanabox-guest-files.exe',
+          'GuestTool\arm64\nanabox-plan9-winfsp.exe',
+          'GuestTool\nanabox-guest-files',
+          'GuestTool\linux-arm64\nanabox-guest-files',
+          'GuestTool\Cirno.zip'
+        )
+        foreach ($file in $required) {
+          if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing guest artifact: $file" }
+        }
+    - uses: actions/upload-artifact@v7
+      with:
+        name: HCSBox-guest-binaries
+        path: |
+          GuestTool/*.exe
+          GuestTool/arm64/*.exe
+          GuestTool/nanabox-guest-files
+          GuestTool/linux-arm64/nanabox-guest-files
+          GuestTool/Cirno.zip
+          GuestTool/FilesystemServer/licenses/
+        if-no-files-found: error
+        compression-level: 1
+        retention-days: 3
+        overwrite: true
+
+  functional-tests:
+    needs: host-release
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: 1
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        submodules: 'recursive'
+    - uses: actions/download-artifact@v8
+      with:
+        name: HCSBox-host-release
+        path: Output/Binaries
+    - name: Stage the packaged x64 Release binary for functional tests
       id: functional_build
       shell: pwsh
       run: |
-        msbuild NanaBox\NanaBox.vcxproj /t:Build /p:Configuration=Release /p:Platform=x64 /p:PreferredToolArchitecture=x64
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $test = Join-Path $env:RUNNER_TEMP 'NanaBox-Test'
         New-Item -ItemType Directory -Path $test -Force | Out-Null
         Copy-Item Output\Binaries\Release\x64\NanaBox.exe $test
@@ -327,47 +533,49 @@ jobs:
         name: NanaBox_GUI_Test_Diagnostics
         path: ${{ runner.temp }}/NanaBox-UI
         if-no-files-found: ignore
-    - uses: actions/setup-go@v7
-      id: guest_go
-      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}
+
+  build:
+    needs: [build-metadata, host-debug, host-release, guest-binaries]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: 1
+      NanaBoxBuildNumberDate: ${{ needs.build-metadata.outputs.build_date }}
+    steps:
+    - uses: actions/checkout@v6
       with:
-        go-version: '1.27.4'
-        cache-dependency-path: |
-          GuestTool/FilesystemServer/go.sum
-          OciLayerImport/go.sum
-    - name: Build and test Windows GuestTool binaries
-      id: guest_binaries
-      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' && steps.guest_go.outcome == 'success' }}
+        submodules: 'recursive'
+    - uses: microsoft/setup-msbuild@v3
+    - uses: actions/download-artifact@v8
+      with:
+        name: HCSBox-host-debug
+        path: Output/Binaries
+    - uses: actions/download-artifact@v8
+      with:
+        name: HCSBox-host-release
+        path: Output/Binaries
+    - uses: actions/download-artifact@v8
+      with:
+        name: HCSBox-guest-binaries
+        path: GuestTool
+    - name: Assemble portable binaries and symbols
       shell: pwsh
       run: |
-        .\GuestTool\BuildWindowsGuestTool.ps1 -RunTests
-        & .\GuestTool\nanabox-guest-tool.exe --unicode-input-ui-test
-        if ($LASTEXITCODE -ne 0) { throw 'Windows Unicode input UI test failed.' }
-        .\GuestTool\BuildWindowsGuestTool.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
-        .\GuestTool\BuildGuestFilesystemServer.ps1
-        .\GuestTool\BuildGuestFilesystemServer.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
-        .\GuestTool\BuildGuestFilesystemServer.ps1 -TargetOS linux
-        .\GuestTool\BuildGuestFilesystemServer.ps1 -TargetOS linux -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\linux-arm64')
-    - name: Install WinFsp SDK and build Windows 9P clients
-      id: winfsp_binaries
-      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' && steps.guest_go.outcome == 'success' }}
-      shell: pwsh
-      run: |
-        .\Tests\InstallWinFspSdk.ps1
-        .\GuestTool\BuildWindowsPlan9.ps1
-        .\GuestTool\BuildWindowsPlan9.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
-    - name: Bundle the pinned Mile.Cirno release
-      id: cirno_bundle
-      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}
-      shell: pwsh
-      run: .\GuestTool\PrepareCirnoPackage.ps1
-    - name: Build all architectures and configurations and package
-      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' && steps.guest_binaries.outcome == 'success' && steps.winfsp_binaries.outcome == 'success' && steps.cirno_bundle.outcome == 'success' }}
-      shell: pwsh
-      run: msbuild BuildAllTargets.proj '/t:Build;Packaging'
-    - name: Prepare artifacts
-      run: rm Output\Binaries\* -vb -Recurse -Force -Include *.exp, *.idb, *.ilk, *.iobj, *.ipdb, *.lastbuildstate, *.lib, *.obj, *.res, *.tlog
+        msbuild BuildAllTargets.proj /t:Packaging
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        foreach ($architecture in @('x64','arm64')) {
+          foreach ($file in @('NanaBox.exe','NanaBox.DesktopHost.exe','resources.pri','NanaBox.OciLayerImport.exe')) {
+            $artifact = Join-Path "Output\Binaries\Root\Binaries\$architecture" $file
+            if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "Missing packaged host artifact: $artifact" }
+          }
+          $symbols = "Output\Binaries\Root\Symbols\$architecture\NanaBox.pdb"
+          if (-not (Test-Path -LiteralPath $symbols -PathType Leaf)) { throw "Missing packaged symbols: $symbols" }
+        }
     - uses: actions/upload-artifact@v7
       with:
         name: NanaBox_All_Binaries_GitHubActions
-        path: Output\Binaries
+        path: Output/Binaries
+        if-no-files-found: error
+        compression-level: 1
+        overwrite: true

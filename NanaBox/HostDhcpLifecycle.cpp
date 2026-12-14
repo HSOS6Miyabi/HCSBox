@@ -180,6 +180,7 @@ struct Lifecycle::Impl
         std::map<std::string, Json> activeRecords;
         std::map<std::string, ServiceScope> cached;
         std::map<std::string, std::string> faulted;
+        std::map<std::string, std::string> pendingDiagnostics;
         std::vector<Json> pendingStops;
         auto errorText = []() {
             try { throw; }
@@ -189,6 +190,25 @@ struct Lifecycle::Impl
         };
         auto status = [](Json const& record, char const* state, std::string const& error = {}) noexcept {
             try { Status(record, state, error); } catch (...) {}
+        };
+        auto persistDiagnostic = [&](Json const& record) {
+            auto id = record.at("Id").get<std::string>();
+            auto pending = pendingDiagnostics.find(id);
+            if (pending == pendingDiagnostics.end()) return;
+            // A completed CAS, including a stale revision, needs no retry.
+            // A registry or mutex failure leaves the diagnostic pending.
+            try
+            {
+                Status(record, "DhcpFaulted", pending->second);
+                pendingDiagnostics.erase(pending);
+            }
+            catch (...) {}
+        };
+        auto diagnose = [&](Json const& record, std::string const& error) {
+            auto id = record.at("Id").get<std::string>();
+            faulted[id] = record.at("Revision").get<std::string>();
+            pendingDiagnostics[id] = error;
+            persistDiagnostic(record);
         };
         auto provider = [&]() {
             // Acknowledge withdrawal only after the transport applied the last
@@ -201,17 +221,26 @@ struct Lifecycle::Impl
             { ProtectedMachineMutex lock(L"Global\\NanaBox.HostNetwork.Mutation.v1"); records = Records(); }
             std::vector<ServiceScope> desired;
             std::set<std::string> retained;
+            std::set<std::string> registered;
             for (auto const& record : records)
             {
                 auto id = record.at("Id").get<std::string>();
                 auto revision = record.at("Revision").get<std::string>();
+                registered.insert(id);
                 bool approved = record.value("DhcpApproved", false) && record.at("Settings").value("EnableDhcp", true);
                 if (!approved)
                 {
+                    pendingDiagnostics.erase(id);
                     if (activeRecords.count(id) || record.value("State", std::string()) == "DhcpStopping") pendingStops.push_back(record);
                     continue;
                 }
-                if (faulted.count(id) && faulted.at(id) == revision) continue;
+                if (faulted.count(id) && faulted.at(id) == revision)
+                {
+                    persistDiagnostic(record);
+                    continue;
+                }
+                pendingDiagnostics.erase(id);
+                faulted.erase(id);
                 try
                 {
                     if (!cached.count(id) || cached.at(id).Binding.ApprovalRevision != revision)
@@ -226,10 +255,13 @@ struct Lifecycle::Impl
                 }
                 catch (...)
                 {
-                    faulted[id] = revision;
-                    status(record, "DhcpFaulted", errorText());
+                    diagnose(record, errorText());
                 }
             }
+            for (auto it = pendingDiagnostics.begin(); it != pendingDiagnostics.end();)
+                if (!registered.count(it->first)) it = pendingDiagnostics.erase(it); else ++it;
+            for (auto it = faulted.begin(); it != faulted.end();)
+                if (!registered.count(it->first)) it = faulted.erase(it); else ++it;
             for (auto it = cached.begin(); it != cached.end();)
                 if (!retained.count(it->first)) it = cached.erase(it); else ++it;
             for (auto it = activeRecords.begin(); it != activeRecords.end();)
@@ -252,7 +284,7 @@ struct Lifecycle::Impl
                     faulted[b.NetworkId] = b.ApprovalRevision;
                     auto found = activeRecords.find(b.NetworkId);
                     if (found != activeRecords.end() && found->second.at("Revision") == b.ApprovalRevision)
-                        status(found->second, "DhcpFaulted", error);
+                        diagnose(found->second, error);
                 });
             for (auto const& record : pendingStops) status(record, "DhcpStopped");
             for (auto const& entry : activeRecords) status(entry.second, "DhcpStopped");
@@ -267,8 +299,7 @@ struct Lifecycle::Impl
             // concurrent edit must remain eligible for the next startup.
             for (auto const& entry : activeRecords)
             {
-                faulted[entry.first] = entry.second.at("Revision").get<std::string>();
-                status(entry.second, "DhcpFaulted", error);
+                diagnose(entry.second, error);
             }
             cached.clear(); activeRecords.clear();
             for (auto const& record : pendingStops) status(record, "DhcpStopped");

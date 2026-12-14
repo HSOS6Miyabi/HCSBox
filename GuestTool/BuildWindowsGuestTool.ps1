@@ -17,7 +17,15 @@ if ($JsonIncludeDirectory) {
 } else {
     if (-not $env:VCPKG_INSTALLATION_ROOT) { throw 'Set VCPKG_INSTALLATION_ROOT or pass -JsonIncludeDirectory for a provisioned nlohmann-json include directory.' }
     $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
-    & $vcpkg install "nlohmann-json:$Architecture-windows"
+    $PSNativeCommandUseErrorActionPreference = $false
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        & $vcpkg install "nlohmann-json:$Architecture-windows"
+        if ($LASTEXITCODE -eq 0) { break }
+        if ($attempt -lt 3) {
+            Write-Warning "JSON dependency installation failed (attempt $attempt of 3); retrying."
+            Start-Sleep -Seconds (5 * $attempt)
+        }
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Cannot install the JSON library. A provisioned header-only dependency can be selected with -JsonIncludeDirectory.' }
     $inc = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\$Architecture-windows\include"
 }

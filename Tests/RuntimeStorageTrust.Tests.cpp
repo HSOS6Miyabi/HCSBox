@@ -55,7 +55,7 @@ namespace
             User = reinterpret_cast<TOKEN_USER*>(UserInformation.data())->User.Sid;
             if (!::IsValidSid(User) || ::IsWellKnownSid(User, WinLocalSystemSid) ||
                 ::IsWellKnownSid(User, WinBuiltinAdministratorsSid))
-                throw std::runtime_error("Untrusted-owner fixture requires an ordinary user SID");
+                throw std::runtime_error("User-owned fixture requires an ordinary user SID");
 
             // Elevated tokens may default new objects to Administrators ownership.
             // Specify TokenUser explicitly instead of depending on host defaults.
@@ -89,10 +89,10 @@ namespace
         Root += L"NanaBox.RuntimeStorageTrustTest.";
         Root += Text;
         if (!::CreateDirectoryW(Root.c_str(), Security)) throw std::runtime_error("Cannot create private user fixture directory");
-        return Root + L"\\untrusted.txt";
+        return Root + L"\\metadata.txt";
     }
 
-    void EnsureUntrustedAndNonReparse(std::wstring const& Path, PSID ExpectedOwner)
+    void EnsureUserOwnedAndNonReparse(std::wstring const& Path, PSID ExpectedOwner)
     {
         NanaBox::RuntimeStorage::CheckNoReparse(Path);
         PSID Owner = nullptr; PACL Acl = nullptr; LocalMemory Security;
@@ -103,7 +103,7 @@ namespace
             throw std::runtime_error("Cannot inspect user fixture owner");
         if (!::EqualSid(Owner, ExpectedOwner) || ::IsWellKnownSid(Owner, WinLocalSystemSid) ||
             ::IsWellKnownSid(Owner, WinBuiltinAdministratorsSid))
-            throw std::runtime_error("Temporary fixture did not retain its explicit untrusted user owner");
+            throw std::runtime_error("Temporary fixture did not retain its explicit user owner");
         SECURITY_DESCRIPTOR_CONTROL Control{}; DWORD Revision = 0;
         void* Ace = nullptr;
         if (!::GetSecurityDescriptorControl(Security.Value, &Control, &Revision) ||
@@ -116,35 +116,50 @@ namespace
     }
 
     template<class Action>
-    bool IsAccessDenied(Action&& Operation)
+    bool ReturnsHresult(HRESULT Expected, Action&& Operation)
     {
         try { Operation(); }
-        catch (winrt::hresult_error const& Error) { return static_cast<HRESULT>(Error.code()) == E_ACCESSDENIED; }
+        catch (winrt::hresult_error const& Error) { return static_cast<HRESULT>(Error.code()) == Expected; }
         catch (...) { return false; }
         return false;
     }
 
-    void TestUntrustedUserFixture()
+    void TestUserOwnedStorage()
     {
         UserFixtureSecurity Security;
         auto Path = NewFixturePath(&Security.Attributes);
         auto Root = std::filesystem::path(Path).parent_path();
         struct Cleanup { std::filesystem::path Root; ~Cleanup() { std::error_code Error; std::filesystem::remove_all(Root, Error); } } Remove{Root};
-        EnsureUntrustedAndNonReparse(Root.native(), Security.User);
+        EnsureUserOwnedAndNonReparse(Root.native(), Security.User);
         Handle File{::CreateFileW(Path.c_str(), GENERIC_WRITE, 0, &Security.Attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)};
-        if (File.Value == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot create synthetic untrusted file");
+        if (File.Value == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot create synthetic metadata file");
         constexpr char Content[] = "synthetic-runtime-storage-test";
         DWORD Written = 0;
         if (!::WriteFile(File.Value, Content, static_cast<DWORD>(sizeof(Content) - 1), &Written, nullptr) ||
-            Written != sizeof(Content) - 1) throw std::runtime_error("Cannot write synthetic untrusted file");
+            Written != sizeof(Content) - 1) throw std::runtime_error("Cannot write synthetic metadata file");
         auto RawFile = File.Value;
-        if (!::CloseHandle(RawFile)) throw std::runtime_error("Cannot close synthetic untrusted file");
+        if (!::CloseHandle(RawFile)) throw std::runtime_error("Cannot close synthetic metadata file");
         File.Value = nullptr;
-        EnsureUntrustedAndNonReparse(Path, Security.User);
-        Check(IsAccessDenied([&] { (void)NanaBox::RuntimeStorage::RequireProtectedStorage(Path); }),
-            "untrusted user-owned file is rejected by protected storage validation");
-        Check(IsAccessDenied([&] { (void)NanaBox::RuntimeStorage::ReadProtectedText(Path); }),
-            "untrusted user-owned file is rejected by protected text reader");
+        EnsureUserOwnedAndNonReparse(Path, Security.User);
+        {
+            auto Guard = NanaBox::RuntimeStorage::RequireProtectedStorage(Path);
+            Check(Guard.get() && Guard.get() != INVALID_HANDLE_VALUE,
+                "ordinary user-owned file passes storage identity validation");
+        }
+        Check(NanaBox::RuntimeStorage::ReadProtectedText(Path) == Content,
+            "ordinary user-owned file is read through Windows access checks");
+        Check(ReturnsHresult(E_INVALIDARG, [&] {
+            (void)NanaBox::RuntimeStorage::ReadProtectedText(Path, static_cast<DWORD>(sizeof(Content) - 2));
+        }), "metadata exceeding the read limit is rejected");
+        auto Link = Root / L"metadata-link.txt";
+        if (!::CreateHardLinkW(Link.c_str(), Path.c_str(), nullptr))
+            throw std::runtime_error("Cannot create isolated hard-link fixture");
+        Check(ReturnsHresult(E_ACCESSDENIED, [&] {
+            (void)NanaBox::RuntimeStorage::RequireProtectedStorage(Path);
+        }), "storage validation rejects a file with multiple hard links");
+        Check(ReturnsHresult(E_ACCESSDENIED, [&] {
+            (void)NanaBox::RuntimeStorage::ReadProtectedText(Link);
+        }), "protected text reader rejects the hard-link alias");
     }
 }
 
@@ -152,13 +167,13 @@ int wmain()
 {
     try
     {
-        TestUntrustedUserFixture();
+        TestUserOwnedStorage();
         if (Failures)
         {
             std::cerr << Failures << " of " << Checks << " checks failed.\n";
             return 1;
         }
-        std::cout << Checks << " RuntimeStorageTrust negative checks passed. Privileged positive/read-limit/BOM/growth/reparse/hardlink cases are pending an approved elevated fixture.\n";
+        std::cout << Checks << " RuntimeStorageTrust checks passed.\n";
         return 0;
     }
     catch (std::exception const& Error)

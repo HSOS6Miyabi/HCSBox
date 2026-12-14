@@ -38,7 +38,7 @@ struct GuestPackageBinding
     {
         std::lock_guard lock(Gate);
         bool zh=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;
-        auto message=[&](char const* en,char const* cn){return Json{{"Message",zh?cn:en}};};
+        auto message=[&](char const* en,wchar_t const* cn){return Json{{"Message",zh?winrt::to_string(std::wstring_view(cn)):std::string(en)}};};
         bool ssh=action=="InstallSsh"||action=="InstallSshArm";
         auto target=platform;
         if(ssh)platform=action=="InstallSshArm"?"linux-arm64":"linux-amd64";
@@ -50,8 +50,12 @@ struct GuestPackageBinding
             auto info=ManageGuestPackage(runtime,action,platform,{});
             Expected=current;
             auto result=info.value("LastResult","");
-            if(!result.empty())info["Version"]=info.at("Version").get<std::string>()+" · "+
-                (zh?(result=="Success"?"上次维护成功":result=="Pending"?"维护进行中":"上次维护失败"):result);
+            if(!result.empty())
+            {
+                auto displayResult=zh?winrt::to_string(std::wstring_view(
+                    result=="Success"?L"上次维护成功":result=="Pending"?L"维护进行中":L"上次维护失败")):result;
+                info["Version"]=info.at("Version").get<std::string>()+" \xC2\xB7 "+displayResult;
+            }
             return info;
         }
         if(action=="Upgrade"||action=="Uninstall")
@@ -65,7 +69,7 @@ struct GuestPackageBinding
                 Service({{"Action","GuestToolMedia"},{"Id",Id},{"ExpectedInstance",current},{"Request",request}});
             if(!result.value("Success",false))throw winrt::hresult_error(E_FAIL,L"Guest media operation failed.");
         };
-        if(action=="Eject"){media({{"Action","Eject"}});return message("Installer ejected.","安装盘已弹出。");}
+        if(action=="Eject"){media({{"Action","Eject"}});return message("Installer ejected.",L"安装盘已弹出。");}
         std::filesystem::path archive,iso;
         auto cleanup=Mile::ScopeExitTaskHandler([&](){
             std::error_code ec;
@@ -84,7 +88,7 @@ struct GuestPackageBinding
         if(ssh)
         {
             InstallGuestPackageSsh(archive,target);
-            return message("SSH installer exited successfully. Check the version.","SSH 安装程序已成功退出，请查询版本。");
+            return message("SSH installer exited successfully. Check the version.",L"SSH 安装程序已成功退出，请查询版本。");
         }
         if(action=="Install")
         {
@@ -94,13 +98,13 @@ struct GuestPackageBinding
             std::filesystem::remove(archive);
             media({{"Action","Mount"},{"Stage",winrt::to_string(stage)}});
             iso.clear();
-            return platform=="windows-x64"?message("Run install.cmd on the DVD.","请运行光盘中的 install.cmd。"):
-                message("Run sudo sh install.sh on the DVD.","请在光盘目录运行 sudo sh install.sh。");
+            return platform=="windows-x64"?message("Run install.cmd on the DVD.",L"请运行光盘中的 install.cmd。"):
+                message("Run sudo sh install.sh on the DVD.",L"请在光盘目录运行 sudo sh install.sh。");
         }
         auto result=ManageGuestPackage(runtime,action,platform,archive.wstring());
         if(!result.value("Accepted",false))throw winrt::hresult_error(E_FAIL);
         return message("Guest accepted the request. Check the service after maintenance.",
-            "客体已接受维护请求。请稍后查询版本或检查服务状态。");
+            L"客体已接受维护请求。请稍后查询版本或检查服务状态。");
     }
 };
 }

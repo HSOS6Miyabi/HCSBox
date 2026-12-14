@@ -87,34 +87,34 @@ Check ((Test-Path -LiteralPath $serviceObject -PathType Leaf) -and (Test-Path -L
 
 # DHCP service source invariants.
 $identity = [regex]::Match($service, 'Json Identity\(\) const\s*\{(?<body>.*?)\n\s*\}', 'Singleline').Groups['body'].Value
-Check ((Has $service 'IP_PKTINFO') -and (Has $service 'IP_IFLIST') -and (Has $service 'IP_ADD_IFLIST') -and (Has $service 'IP_UNICAST_IF')) 'socket receive and egress filters are configured'
-Check ((Has $service 'approvedInterface\s*=\s*info->ipi_ifindex\s*==\s*index') -and (Has $service 'info->ipi_ifindex\s*=\s*index')) 'ingress and egress packet info use the approved interface index'
+Check ((Has $service 'setsockopt\(socket\.Value,\s*IPPROTO_IP,\s*IP_PKTINFO,') -and (Has $service 'setsockopt\(socket\.Value,\s*IPPROTO_IP,\s*IP_IFLIST,') -and (Has $service 'interfaceOption\(IP_ADD_IFLIST,\s*index\)') -and (Has $service 'interfaceOption\(IP_DEL_IFLIST,') -and (Has $service 'info->ipi_ifindex\s*=\s*index')) 'socket receive and egress filters are configured'
+Check ((Has $service 'index\s*=\s*reinterpret_cast<IN_PKTINFO\*>\(WSA_CMSG_DATA\(header\)\)->ipi_ifindex') -and (Has $service 'auto selected = active\.find\(index\);\s*if \(packetInfos != 1 \|\| selected == active\.end\(\)\) continue;') -and (Has $service 'auto& scope = \*selected->second; auto const& b = scope\.Binding;') -and (Has $service 'authorize\(b\);\s*if \(CheckInterface\(b\) != index\) throw winrt::hresult_access_denied\(\);') -and (Has $service 'info->ipi_ifindex\s*=\s*index')) 'ingress and egress packet info use the approved interface index'
 Check ((Has $service 'MIB_IF_ROW2 row\{\};\s*row\.InterfaceLuid\s*=\s*b\.InterfaceLuid') -and (Has $service 'address\.InterfaceLuid\s*=\s*b\.InterfaceLuid') -and (Has $service 'neighbor\.InterfaceLuid\s*=\s*b\.InterfaceLuid')) 'live interface, gateway, and neighbor checks bind to approved NET_LUID'
 Check ((Has $service 'neighbor\.Address\.Ipv4\.sin_addr\.s_addr\s*=\s*htonl\(candidate\)') -and (Has $service 'source\.Ipv4\.sin_addr\.s_addr\s*=\s*htonl\(b\.Configuration\.Gateway\)')) 'ARP probe targets the offered IP using the configured gateway source'
 Check ((Has $service 'SO_EXCLUSIVEADDRUSE') -and (Has $service 'local\.sin_port\s*=\s*htons\(67\)') -and -not (Has $service 'SO_REUSEADDR')) 'service configures an exclusive UDP/67 bind'
-$save = $service.IndexOf('store.Save(reply.Leases)')
+$save = $service.IndexOf('scope.Store.Save(reply.Leases)')
 $send = $service.IndexOf('send(socket.Value')
-Check (($save -ge 0) -and ($send -gt $save) -and (Has $service 'if \(reply\.Leases != leases\)\s*\{\s*store\.Save\(reply\.Leases\);\s*leases\s*=\s*std::move\(reply\.Leases\);\s*\}')) 'lease publication precedes reply send'
+Check (($save -ge 0) -and ($send -gt $save) -and (Has $service 'if \(reply\.Leases != leases\)\s*\{\s*scope\.Store\.Save\(reply\.Leases\);\s*leases\s*=\s*std::move\(reply\.Leases\);\s*\}')) 'lease publication precedes reply send'
 Check ((Has $service 'FlushFileBuffers\(out\.get\(\)\)') -and (Has $service 'MOVEFILE_REPLACE_EXISTING\s*\|\s*MOVEFILE_WRITE_THROUGH')) 'lease file is flushed before atomic write-through replacement'
 Check (($identity -match 'NetworkId') -and ($identity -match 'InterfaceGuid') -and ($identity -match 'SettingsFingerprint') -and ($identity -notmatch 'ApprovalRevision|Revision')) 'lease identity uses stable scope fields, not approval revision'
-$ready = $service.IndexOf('if (ready) ready();')
-Check (($ready -gt $service.IndexOf('bind(socket.Value')) -and ($ready -gt $service.LastIndexOf('WSAIoctl(',$ready))) 'ready callback follows bind and socket extension lookup'
-Check ((Has $service 'auto wait = WaitForSingleObject\(stopping, 0\);\s*if \(wait == WAIT_OBJECT_0\) return;\s*if \(wait != WAIT_TIMEOUT\)') -and (Has $service 'auto sendStop = WaitForSingleObject\(stopping, 0\);\s*if \(sendStop == WAIT_OBJECT_0\) return;\s*if \(sendStop != WAIT_TIMEOUT\) winrt::throw_last_error\(\);')) 'worker checks stop in receive loop and immediately before send'
-Check ((Has $service 'if \(reply\.Leases != leases\)\s*\{\s*store\.Save\(reply\.Leases\);') -and (Has $service 'sendStop = WaitForSingleObject\(stopping, 0\)')) 'worker saves lease changes before send and checks stop again'
+$ready = $service.IndexOf('if (ready) ready(b);')
+Check (($ready -ge 0) -and ($ready -gt $service.IndexOf('bind(socket.Value')) -and ($ready -gt $service.LastIndexOf('WSAIoctl(',$ready)) -and ($ready -gt $service.IndexOf('active.emplace(index, std::move(state))'))) 'ready callback follows bind, socket extension lookup and scope activation'
+Check ((Has $service 'auto stopped = \[&\] \{\s*auto result = WaitForSingleObject\(stopping, 0\);\s*if \(result == WAIT_OBJECT_0\) return true;\s*if \(result != WAIT_TIMEOUT\) winrt::throw_last_error\(\);') -and (Has $service 'for \(;;\)\s*\{\s*if \(stopped\(\)\) return;\s*auto desired =') -and (Has $service 'auto sendStop = WaitForSingleObject\(stopping, 0\);\s*if \(sendStop == WAIT_OBJECT_0\) return;\s*if \(sendStop != WAIT_TIMEOUT\) winrt::throw_last_error\(\);') -and ($send -gt $service.IndexOf('auto sendStop = WaitForSingleObject(stopping, 0)'))) 'worker checks stop in receive loop and immediately before send'
+Check (($save -ge 0) -and ($service.IndexOf('auto sendStop = WaitForSingleObject(stopping, 0)') -gt $save) -and (Has $service 'scope\.Store\.Save\(reply\.Leases\);\s*leases\s*=\s*std::move\(reply\.Leases\);\s*\}\s*if \(reply\.Bytes\.empty\(\)\) continue;.*?authorize\(b\);\s*if \(CheckInterface\(b\) != index\) throw winrt::hresult_access_denied\(\);\s*auto sendStop')) 'worker saves lease changes before send, reauthorizes and checks stop again'
 
 # Lifecycle, revision-envelope, script, and UI contracts.
 $statusStart = $lifecycle.IndexOf('bool Status(Json const& expected')
 $bindStart = $lifecycle.IndexOf('ServiceBinding Bind(', $statusStart)
 $status = $lifecycle.Substring($statusStart, $bindStart - $statusStart)
 Check (($status.IndexOf('return false;') -ge 0) -and ($status.IndexOf('return false;') -lt $status.IndexOf('RegSetValueExW')) -and ($status.IndexOf('return true;') -gt $status.IndexOf('RegSetValueExW'))) 'status reports CAS mismatch false and only successful registry writes true'
-Check (($lifecycle.IndexOf('faulted.insert(generation)') -lt $lifecycle.IndexOf('Status(record, "DhcpFaulted", error)')) -and ($lifecycle.IndexOf('Status(record, "DhcpFaulted", error)') -lt $lifecycle.IndexOf('diagnosed.insert(generation)'))) 'diagnostics block startup immediately and mark persisted only after successful status write'
-Check ((Has $lifecycle 'faulted\.contains\(generationOf\(record\)\)') -and (Has $lifecycle 'diagnose\(pendingDiagnostics,') -and (Has $lifecycle '!faulted\.contains\(generation\)')) 'pending diagnostics retry while the same generation remains blocked from startup'
-Check ($lifecycle.Contains('Status(*active, normal ? "DhcpStopped" : "DhcpFaulted", error);')) 'worker failure maps to DhcpFaulted'
-$requireRevision = $hostCompute.Contains('bool requireRevision = generation || Action == L"HostNatDhcpDelete";')
+Check ((Has $lifecycle 'faulted\[id\] = record\.at\("Revision"\)\.get<std::string>\(\);\s*pendingDiagnostics\[id\] = error;\s*persistDiagnostic\(record\);') -and (Has $lifecycle 'try\s*\{\s*Status\(record, "DhcpFaulted", pending->second\);\s*pendingDiagnostics\.erase\(pending\);\s*\}\s*catch \(\.\.\.\) \{\}')) 'diagnostics block startup immediately and retain failed status writes for retry'
+Check ((Has $lifecycle 'if \(faulted\.count\(id\) && faulted\.at\(id\) == revision\)\s*\{\s*persistDiagnostic\(record\);\s*continue;\s*\}\s*pendingDiagnostics\.erase\(id\);\s*faulted\.erase\(id\);') -and (Has $lifecycle 'if \(!approved\)\s*\{\s*pendingDiagnostics\.erase\(id\);')) 'pending diagnostics retry while the same generation remains blocked from startup'
+Check ((Has $lifecycle 'if \(found != activeRecords\.end\(\) && found->second\.at\("Revision"\) == b\.ApprovalRevision\)\s*diagnose\(found->second, error\);') -and (Has $lifecycle 'for \(auto const& entry : activeRecords\)\s*\{\s*diagnose\(entry\.second, error\);\s*\}') -and (Has $lifecycle 'diagnose\(record, errorText\(\)\);')) 'scope, binding and transport failures map to DhcpFaulted'
+$requireRevision = $hostCompute.Contains('bool requireRevision = update || generation || Action == L"HostNatDhcpDelete";')
 $allowRevision = $hostCompute.Contains('bool allowRevision = requireRevision || Action == L"HostNatDhcpInspect";')
 $requiredGuard = $hostCompute.Contains('if (requireRevision && !Data.contains("ExpectedRevision")) throw winrt::hresult_invalid_argument();')
 $revisionValidation = $hostCompute.Contains('if (revision.size() != 36 || winrt::guid(revision) == winrt::guid{}) throw winrt::hresult_invalid_argument();')
-Check ($requireRevision -and $allowRevision -and $requiredGuard -and $revisionValidation) 'Delete requires a valid revision while Inspect accepts it optionally'
+Check ($requireRevision -and $allowRevision -and $requiredGuard -and $revisionValidation) 'Update and Delete require a valid revision while Inspect accepts it optionally'
 $deleteStart = $management.IndexOf("'HostNatDhcpDelete' {")
 $deleteEnd = $management.IndexOf("default {throw 'Unknown native NAT management action'}", $deleteStart)
 $deleteBlock = $management.Substring($deleteStart, $deleteEnd - $deleteStart)

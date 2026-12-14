@@ -31,7 +31,7 @@ jobs:
 
   production-helper-tests:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     env:
@@ -42,11 +42,13 @@ jobs:
         submodules: 'recursive'
     - uses: microsoft/setup-msbuild@v3
     - name: Restore production helper dependencies
+      id: restore_helpers
       shell: pwsh
       run: |
         msbuild NanaBox\NanaBox.vcxproj /t:Restore /p:Configuration=Release /p:Platform=x64
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - name: Test native dynamic memory policy and configuration
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 2
       run: |
@@ -55,10 +57,12 @@ jobs:
         & .\Tests\GuestCacheReclaimClient.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GuestCacheReclaimClient')
         & .\Tests\GuestCacheReclaimController.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GuestCacheReclaimController')
     - name: Test owned XAML child quit isolation without windows
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 2
       run: .\Tests\XamlChildQuitIsolation.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'XamlChildQuitIsolation')
     - name: Test GPU production helpers
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       run: |
         & .\Tests\GpuLinuxElfMetadata.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GpuLinuxElfMetadata')
@@ -66,103 +70,128 @@ jobs:
         & .\Tests\GpuDriverInventoryCim.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GpuDriverInventoryCim')
         & .\Tests\GpuDriverInventoryWmi.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GpuDriverInventoryWmi')
     - name: Test host network recovery mocks with PowerShell 7
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       run: |
         pwsh -NoProfile -File .\Tests\HostNetworkRecoveryMocks.ps1
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - name: Test host network recovery mocks with Windows PowerShell
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       run: |
         powershell -NoProfile -File .\Tests\HostNetworkRecoveryMocks.ps1
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - name: Test workspace launch admission
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       run: .\Tests\WorkspaceLaunchAdmission.Tests.ps1
     - name: Test configuration compatibility production parser
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       run: .\Tests\ConfigurationVersionCompatibilityParser.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ConfigurationVersionCompatibilityParser')
     - name: Test HCN load balancer production helper
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       run: .\Tests\HcnLoadBalancerSettings.Tests.ps1
     - name: Test failed production save cleanup template
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\FailedProductionSaveCleanup.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'FailedProductionSaveCleanup')
     - name: Compile host NAT DHCP lifecycle and check static guards
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HostNatDhcpLifecycle.Tests.ps1
     - name: Test checkpoint artifact ancestor ACL guard
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\CheckpointArtifactAncestorAcl.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CheckpointArtifactAncestorAcl')
     - name: Test host NAT DHCP protocol fixture
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HostNatDhcpProtocol.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HostNatDhcpProtocol')
     - name: Test atomic rename client fixture
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\AtomicRenameClientFixture.Tests.ps1
     - name: Test HCS layer VM reference classification fixture
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HcsLayerVmReferenceClassification.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsLayerVmReferenceClassification')
     - name: Check GuestFS session impersonation revert source guards
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 1
       run: .\Tests\GuestFilesystemSessionRevert.Tests.ps1
     - name: Check host NAT DHCP mock source contract
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 1
       run: .\Tests\HostNatDhcpMockContract.Tests.ps1
     - name: Check current checkpoint leaf UI source and topology model
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 1
       run: .\Tests\NativeCheckpointCurrentLeafUi.Tests.ps1
     - name: Test container credential guard private JSON fixture
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\ContainerCredentialGuardPrivateJson.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ContainerCredentialGuardPrivateJson')
     - name: Test HCS process callback fixture against production source
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HcsProcessCallbacks.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsProcessCallbacks')
     - name: Test existing guest process control attachment
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HcsProcessReattach.Tests.ps1 -DraftDirectory $PWD -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsProcessReattach')
     - name: Test virtual PCI configuration version production parser
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\VirtualPciConfigurationVersionParser.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'VirtualPciConfigurationVersionParser')
     - name: Test virtual PCI termination acceptance sequence and source contracts
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\VirtualPciTerminationAccepted.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'VirtualPciTerminationAccepted')
     - name: Test HCS container typed options fixture with MSVC and Windows SDK
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       env:
         VSCMD_SKIP_SENDTELEMETRY: 1
       run: .\Tests\HcsContainerTypedOptions.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcsContainerTypedOptions')
     - name: Test combined container mappings and registry device options
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\ContainerTypedOptionsComposition.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ContainerTypedOptionsComposition')
     - name: Test HCN namespace container settings fixture
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HcnNamespaceContainerSettings.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'HcnNamespaceContainerSettings')
     - name: Test HCN remote endpoint fixture
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HcnRemoteEndpoints.Tests.ps1
     - name: Check headless guest Plan9 query source contract
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 3
       run: .\Tests\HeadlessGuestPlan9Query.Tests.ps1
     - name: Test checkpoint capability and runtime lifecycle helpers
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
       run: |
         & .\Tests\NativeCheckpointStateCapability.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'NativeCheckpointStateCapability')

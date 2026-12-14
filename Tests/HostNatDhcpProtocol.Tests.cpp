@@ -255,7 +255,21 @@ namespace
 
         RejectLeaseStore(settings, Json::object(), "nonarray lease store rejected");
         RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.50.100", now + 500, "bogus")}), "unknown lease state rejected");
-        RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.50.100", now + 601, "bound")}), "lease beyond configured duration rejected");
+        // A shorter configured duration applies to new leases and renewals.
+        // Existing leases retain their expiry up to the protocol-wide limit.
+        constexpr uint64_t historicalExpiry = now + 604800;
+        auto historical = Json::array({Lease("021122334455", "192.168.50.100", historicalExpiry, "bound")});
+        auto afterReconfiguration = Handle(settings, Request(1), historical, now);
+        Check(Read32(afterReconfiguration.Bytes, 16) == 0xc0a83265 &&
+            afterReconfiguration.Leases.size() == 2 && afterReconfiguration.Leases[0] == historical[0],
+            "a historical lease at the maximum duration is preserved and its address is not reassigned");
+        auto renewed = Handle(settings, Request(3, "021122334455", 1, 0xc0a83264), historical, now);
+        Check(ReplyType(renewed.Bytes) == 5 && renewed.Leases.size() == 1 &&
+            renewed.Leases[0].at("State") == "bound" &&
+            renewed.Leases[0].at("Expires") == now + settings.LeaseSeconds,
+            "renewing a historical lease applies the configured duration");
+        RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.50.100", historicalExpiry + 1, "bound")}),
+            "lease beyond the protocol maximum duration rejected");
         RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.51.100", now + 500, "bound")}), "lease outside subnet rejected");
         RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.50.1", now + 500, "bound")}), "gateway lease rejected");
         RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.50.100", now + 500, "bound"),

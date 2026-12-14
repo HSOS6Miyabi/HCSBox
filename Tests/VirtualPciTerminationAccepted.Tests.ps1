@@ -66,7 +66,8 @@ Assert-Check ($forceCall.Contains('HasAcceptedTerminationForCurrentEpoch()') -an
 Assert-Check ($pciRuntime.Contains('if(!forceAttempted||!HasAcceptedTerminationForCurrentEpoch())throw;')) 'only a callback-confirmed accepted submission may be converted to wait-unknown recovery'
 
 $start = Slice-Between $runtime 'void NanaBox::VirtualMachineRuntime::Start(' '    // A new startup never inherits another VM epoch'
-Assert-Order $start @('if(m_TerminationAccepted)throw', 'RequireNoVirtualPciTransition();', 'if(!m_VirtualMachineRunning)m_VirtualPciLive.reset();') 'startup must reject accepted proof before any reset that could discard its owner'
+Assert-Order $start @('if(m_TerminationAccepted)throw', 'RequireNoVirtualPciTransition();', 'm_VirtualPciLive.reset();') 'startup must reject accepted proof before any reset that could discard its owner'
+Assert-Check ($start -match 'if\s*\(\s*!m_VirtualMachineRunning\s*\)\s*(?:\{\s*)?m_VirtualPciLive\.reset\s*\(\s*\)\s*;') 'startup must reset live PCI state only when the virtual machine is not running'
 
 $proofPrepare = Slice-Between $runtimeHeader 'void PrepareOwnedTerminationProof()' '        void ObserveOwnedTerminationAccepted('
 Assert-Check ($proofPrepare.Contains('if(m_TerminationAccepted)throw') -and $proofPrepare.Contains('m_TerminationRuntimeId=m_VirtualMachineGuid;m_TerminationGeneration=m_VirtualMachineGeneration;')) 'pre-submit proof must bind exact runtime id/generation and remain retryable before acceptance'

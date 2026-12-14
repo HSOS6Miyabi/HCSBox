@@ -267,7 +267,7 @@ jobs:
       shell: pwsh
       run: |
         foreach ($architecture in @('x64','arm64')) {
-          $directory = Join-Path 'Output\Binaries\${configuration}' $architecture
+          $directory = Join-Path 'Output\Binaries\Debug' $architecture
           foreach ($file in @('NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.pri','Mile.Xaml.Styles.SunValley.xbf','NanaBox.OciLayerImport.exe','NanaBox.pdb')) {
             $artifact = Join-Path $directory $file
             if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "Missing host artifact: $artifact" }
@@ -324,7 +324,7 @@ jobs:
       shell: pwsh
       run: |
         foreach ($architecture in @('x64','arm64')) {
-          $directory = Join-Path 'Output\Binaries\${configuration}' $architecture
+          $directory = Join-Path 'Output\Binaries\Release' $architecture
           foreach ($file in @('NanaBox.exe','NanaBox.DesktopHost.exe','NanaBox.pri','Mile.Xaml.Styles.SunValley.xbf','NanaBox.OciLayerImport.exe','NanaBox.pdb')) {
             $artifact = Join-Path $directory $file
             if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "Missing host artifact: $artifact" }

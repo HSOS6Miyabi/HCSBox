@@ -81,7 +81,7 @@ try {
     Invoke-TestDialog 'exit' @('ExitCancelButton') @('0')
     }
     if ($Kind -in @('All','about')) {
-    Invoke-TestDialog 'about' @('AboutGitHubButton','AboutCancelButton') @('https://github.com/M2Team/NanaBox')
+    Invoke-TestDialog 'about' @('AboutGitHubButton','AboutCancelButton') @('https://github.com/HSOS6Miyabi/HCSBox')
     }
     if ($Kind -in @('All','message')) {
     Invoke-TestDialog 'message' @('MessageConfirmButton') @()

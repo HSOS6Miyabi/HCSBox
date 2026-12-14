@@ -129,13 +129,23 @@ namespace
             "policy off records confirmed guest disable", checks, failures);
 
         controller.SetSuspended(true);
-        Check(WaitCalls(5), "pause while policy is off reconfirms disabled state", checks, failures);
+        Check(WaitFor([&] { return controller.Status().value("GuestDisabledConfirmed", false); }),
+            "pause while policy is off reconfirms disabled state", checks, failures);
+        Check(CallsEqual({false, false, true, false, false}),
+            "pausing while policy is off sends a disable", checks, failures);
+
         controller.SetEnabled(true);
-        Check(CallsEqual({false, false, true, false, false}), "suspended policy does not enable guest", checks, failures);
+        Check(WaitFor([&] { return controller.Status().value("GuestDisabledConfirmed", false); }),
+            "enabling policy while suspended reconfirms guest disable", checks, failures);
+        Check(CallsEqual({false, false, true, false, false, false}),
+            "enabling policy while suspended sends only a disable", checks, failures);
+
         controller.SetSuspended(false);
-        Check(WaitCalls(7), "resume resets before renewing again", checks, failures);
-        Check(CallsEqual({false, false, true, false, false, false, true}),
-            "pause and resume issue disable, reset disable, then enable", checks, failures);
+        Check(WaitFor([&] { return controller.Status().value("State", "") == "WaitingForIdle" &&
+            controller.Status().value("GuestMode", "") == "DropCache"; }),
+            "resume resets and acknowledges the enabled lease", checks, failures);
+        Check(CallsEqual({false, false, true, false, false, false, false, true}),
+            "resume sends a reset disable before enable", checks, failures);
     }
 
     void TestStaleInflightReplyIgnored(unsigned& checks, unsigned& failures)

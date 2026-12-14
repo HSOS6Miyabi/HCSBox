@@ -366,27 +366,78 @@ function Show-ComboBox([string]$id) {
 }
 function Select-Choice([string]$id,[string]$choice) {
     if ([string]::IsNullOrWhiteSpace($choice)) { throw "ComboBox choice ID is empty: $id" }
-    $e = Show-ComboBox $id
-    $expand = Pattern $e ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $expand.Expand()
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    $null = Show-ComboBox $id
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
     $item = $null
-    $scroll = $null
-    $canScroll = $e.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$scroll) -and
-        $scroll.Current.VerticallyScrollable
-    $nextPercent = if ($canScroll) { [Math]::Max(0,$scroll.Current.VerticalScrollPercent) } else { 100 }
+    $expandAttempts = 0
+    $nextExpansion = [DateTime]::MinValue
+    $nextPercent = $null
+    $lastError = ''
     do {
         if ($process.HasExited) { throw "NanaBox exited while opening choice $choice (exit $($process.ExitCode))" }
-        $item = Find-Control $choice -Optional
-        if ($null -eq $item) {
-            if ($canScroll -and $nextPercent -lt 100) {
-                $step = [Math]::Max(5,$scroll.Current.VerticalViewSize * 0.75)
-                $nextPercent = [Math]::Min(100,$nextPercent + $step)
-                $scroll.SetScrollPercent(-1,$nextPercent)
+        try {
+            # Read a fresh peer on every pass. XAML may replace it when the
+            # section lays out or when the popup is opened.
+            $e = Find-Control $id -Optional
+            if ($null -ne $e) {
+                $expand = Pattern $e ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                    $nextPercent = $null
+                    if ([DateTime]::UtcNow -ge $nextExpansion) {
+                        $e = Show-ComboBox $id
+                        $expand = Pattern $e ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                        if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                            $expandAttempts++
+                            $nextExpansion = [DateTime]::UtcNow.AddMilliseconds(600)
+                            if ($expandAttempts -ge 3 -and ($expandAttempts % 2) -eq 1) {
+                                # The inbox XAML provider can accept Expand()
+                                # without opening the popup. Use the standard
+                                # ComboBox shortcut on the verified focused
+                                # control if repeated automation calls fail.
+                                $e.SetFocus()
+                                $e = Find-Control $id
+                                $expand = Pattern $e ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                                $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+                                if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                                    if ($null -ne $focused -and $focused.Current.ProcessId -eq $process.Id -and
+                                        $focused.Current.AutomationId -ceq $id) {
+                                        [System.Windows.Forms.SendKeys]::SendWait('%{DOWN}')
+                                    } else { $expand.Expand() }
+                                }
+                            } else { $expand.Expand() }
+                        }
+                    }
+                } else {
+                    $candidate = Find-Control $choice -Optional
+                    if ($null -ne $candidate) {
+                        Scroll $candidate
+                        (Pattern $candidate ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
+                        $item = $candidate
+                        break
+                    }
+                    # Long lists can realize additional items only after the
+                    # popup has opened. Query the live scrolling peer.
+                    $scroll = $null
+                    if ($e.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$scroll) -and
+                        $scroll.Current.VerticallyScrollable) {
+                        if ($null -eq $nextPercent) {
+                            $nextPercent = 0
+                            $scroll.SetScrollPercent(-1,$nextPercent)
+                        } elseif ($nextPercent -lt 100) {
+                            $step = [Math]::Max(5,$scroll.Current.VerticalViewSize * 0.75)
+                            $nextPercent = [Math]::Min(100,$nextPercent + $step)
+                            $scroll.SetScrollPercent(-1,$nextPercent)
+                        }
+                    }
+                }
             }
-            Start-Sleep -Milliseconds 100
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            $lastError = $_.Exception.Message
+        } catch [System.InvalidOperationException] {
+            $lastError = $_.Exception.Message
         }
-    } while ($null -eq $item -and [DateTime]::UtcNow -lt $deadline)
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
     if ($null -eq $item) {
         $itemType = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -419,13 +470,19 @@ function Select-Choice([string]$id,[string]$choice) {
         [IO.File]::WriteAllLines((Join-Path $OutputDirectory 'missing-combo-choice-scrollables.txt'),
             $scrollables,[Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllLines((Join-Path $OutputDirectory 'missing-combo-choice-context.txt'),@(
-            "Control=$id", "Choice=$choice", "ExpandState=$($expand.Current.ExpandCollapseState)",
+            "Control=$id", "Choice=$choice", "ExpandAttempts=$expandAttempts", "LastAutomationError=$lastError",
+            "ExpandState=$($expand.Current.ExpandCollapseState)",
             "Bounds=$($e.Current.BoundingRectangle)", "Offscreen=$($e.Current.IsOffscreen)"),[Text.UTF8Encoding]::new($false))
         throw "ComboBox choice unavailable after bounded wait: $id / $choice; candidate item evidence: missing-combo-choice-items.txt"
     }
-    Scroll $item
-    (Pattern $item ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
-    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Collapse() }
+    # Selection may rebuild the ComboBox; close only its current peer.
+    try {
+        $e = Find-Control $id -Optional
+        if ($null -ne $e) {
+            $expand = Pattern $e ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+            if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Collapse() }
+        }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {}
 }
 function Invoke-MenuFlyoutElement($element) {
     Scroll $element

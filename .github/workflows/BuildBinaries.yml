@@ -328,12 +328,16 @@ jobs:
         path: ${{ runner.temp }}/NanaBox-UI
         if-no-files-found: ignore
     - uses: actions/setup-go@v7
+      id: guest_go
+      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}
       with:
         go-version: '1.27.4'
         cache-dependency-path: |
           GuestTool/FilesystemServer/go.sum
           OciLayerImport/go.sum
     - name: Build and test Windows GuestTool binaries
+      id: guest_binaries
+      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' && steps.guest_go.outcome == 'success' }}
       shell: pwsh
       run: |
         .\GuestTool\BuildWindowsGuestTool.ps1 -RunTests
@@ -345,15 +349,20 @@ jobs:
         .\GuestTool\BuildGuestFilesystemServer.ps1 -TargetOS linux
         .\GuestTool\BuildGuestFilesystemServer.ps1 -TargetOS linux -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\linux-arm64')
     - name: Install WinFsp SDK and build Windows 9P clients
+      id: winfsp_binaries
+      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' && steps.guest_go.outcome == 'success' }}
       shell: pwsh
       run: |
         .\Tests\InstallWinFspSdk.ps1
         .\GuestTool\BuildWindowsPlan9.ps1
         .\GuestTool\BuildWindowsPlan9.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
     - name: Bundle the pinned Mile.Cirno release
+      id: cirno_bundle
+      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}
       shell: pwsh
       run: .\GuestTool\PrepareCirnoPackage.ps1
     - name: Build all architectures and configurations and package
+      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' && steps.guest_binaries.outcome == 'success' && steps.winfsp_binaries.outcome == 'success' && steps.cirno_bundle.outcome == 'success' }}
       shell: pwsh
       run: msbuild BuildAllTargets.proj '/t:Build;Packaging'
     - name: Prepare artifacts

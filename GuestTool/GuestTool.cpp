@@ -829,7 +829,7 @@ namespace
                         {
                             result["QueryCapabilities"].push_back("GuestNetworkIPv4Persistent");
                             result["Capabilities"]["GuestNetworkIPv4Persistent"]={{"Backend","SystemdNetworkd"},
-                                {"Actions",{"Inspect","SaveForNextReload"}},{"RequiresOwnedSelectedProfile",true},
+                                {"Actions",{"Inspect","SaveForNextReload","PrepareInitialProfile"}},{"RequiresOwnedSelectedProfile",true},
                                 {"RuntimeApply",false}};
                         }
 #endif

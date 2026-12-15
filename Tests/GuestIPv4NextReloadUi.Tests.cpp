@@ -42,6 +42,23 @@ int main()
     readiness["ProvisioningAvailable"]=true;
     Reject([&]{ (void)ReadSetupBlocker(readiness,mac,5); });
     readiness["ProvisioningAvailable"]=false;
+    readiness["InitialPreparation"]={{"Available",true},{"Revision",revision},{"Type","ether"},{"OtherManagerOwnershipVerified",false}};
+    assert(PreparationRevision(readiness,mac,5)==revision);
+    Reject([&]{ (void)PreparationRevision(readiness,mac,6); });
+    auto prepare=PrepareSettings<Json>(mac,5,revision,false,"ignored","ignored","ignored","ignored");
+    assert(prepare.at("Timing")=="InitialDraft"&&prepare.at("ExpectedPreparationRevision")==revision&&
+        !prepare.contains("ExpectedRevision")&&prepare.size()==7);
+    Json draft={{"AdapterMac",mac},{"InterfaceIndex",5},{"Backend","SystemdNetworkd"},{"Type","ether"},
+        {"Prepared",true},{"Written",false},{"RuntimeChanged",false},{"OtherManagerOwnershipVerified",false},
+        {"AdminInstallAuthorized",false},{"Filename","05-hcsbox-ipv4-"+mac+".network"},
+        {"Contents","# HCSBox Guest Tool managed IPv4; version=1; mac=00155d123456\n[Match]\nMACAddress=00:15:5d:12:34:56\n\n[Network]\nDHCP=ipv4\n"}};
+    assert(RequirePreparedProfile(draft,prepare).first=="05-hcsbox-ipv4-"+mac+".network");
+    auto badDraft=draft;badDraft["Filename"]="../foreign.network";
+    Reject([&]{ (void)RequirePreparedProfile(badDraft,prepare); });
+    badDraft=draft;badDraft["Contents"]=draft.at("Contents").get<std::string>()+"DNS=8.8.8.8\n";
+    Reject([&]{ (void)RequirePreparedProfile(badDraft,prepare); });
+    badDraft=draft;badDraft["AdminInstallAuthorized"]=true;
+    Reject([&]{ (void)RequirePreparedProfile(badDraft,prepare); });
     readiness["SetupReadiness"]["Reason"]="UnknownClaim";
     Reject([&]{ (void)ReadSetupBlocker(readiness,mac,5); });
 

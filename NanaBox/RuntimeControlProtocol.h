@@ -161,7 +161,8 @@ namespace NanaBox::RuntimeControlDetail
             throw winrt::hresult_invalid_argument(L"Invalid guest IPv4 request.");
         auto action=request.at("Action").get<std::string>();
         if(action=="Query"||action=="Update")return;
-        if(action!="InspectPersistent"&&action!="SaveForNextReload")
+        bool const prepare=action=="PrepareInitialProfile";
+        if(action!="InspectPersistent"&&action!="SaveForNextReload"&&!prepare)
             throw winrt::hresult_invalid_argument(L"Unsupported guest IPv4 action.");
         auto const& s=request.at("Settings");
         auto fail=[] { throw winrt::hresult_invalid_argument(L"Invalid typed persistent guest IPv4 request."); };
@@ -173,10 +174,11 @@ namespace NanaBox::RuntimeControlDetail
             mac=="000000000000"||std::string_view("13579bdf").find(mac[1])!=std::string_view::npos||
             !index||index>0x7fffffffu)fail();
         if(action=="InspectPersistent"){if(s.size()!=2)fail();return;}
+        auto const* revisionKey=prepare?"ExpectedPreparationRevision":"ExpectedRevision";
         if(s.value("Backend",std::string{})!="SystemdNetworkd"||s.value("Persistence",std::string{})!="Persistent"||
-            s.value("Timing",std::string{})!="NextReload"||!s.contains("ExpectedRevision")||
-            !s.at("ExpectedRevision").is_string())fail();
-        auto const& revision=s.at("ExpectedRevision").get_ref<std::string const&>();
+            s.value("Timing",std::string{})!=(prepare?"InitialDraft":"NextReload")||!s.contains(revisionKey)||
+            !s.at(revisionKey).is_string())fail();
+        auto const& revision=s.at(revisionKey).get_ref<std::string const&>();
         if(revision.size()!=64||revision.find_first_not_of("0123456789abcdef")!=std::string::npos)fail();
         auto mode=s.value("Mode",std::string{});
         if(mode=="Dhcp"){if(s.size()!=7)fail();return;}

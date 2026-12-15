@@ -56,6 +56,43 @@ int main()
     report["AdministrativeState"]="unmanaged";
     report.erase("NetworkFile");
     check(reason()=="UnmanagedByNetworkdOnly","networkd unmanaged state never authorizes remote provisioning");
+    check(!dispatch("Inspect",request).contains("InitialPreparation"),"missing interface type does not authorize even a draft");
+    report["Type"]="ether";
+    auto draftEvidence=dispatch("Inspect",request);
+    check(draftEvidence.at("InitialPreparation").at("Available")==true &&
+        draftEvidence.at("InitialPreparation").at("OtherManagerOwnershipVerified")==false &&
+        !draftEvidence.contains("Revision") && draftEvidence.at("SaveForNextReload")==false,
+        "unmanaged Ethernet with no selected/candidate file offers separate read-only draft revision");
+    auto prepare=request;
+    prepare.update(Json{{"Backend","SystemdNetworkd"},{"Persistence","Persistent"},{"Timing","InitialDraft"},
+        {"Mode","Dhcp"},{"ExpectedPreparationRevision",draftEvidence.at("InitialPreparation").at("Revision")}});
+    auto draft=dispatch("PrepareInitialProfile",prepare);
+    check(draft.at("Prepared")==true && draft.at("Written")==false && draft.at("AdminInstallAuthorized")==false &&
+        draft.at("OtherManagerOwnershipVerified")==false && draft.at("Filename")==fixture.Filename &&
+        draft.at("Contents")==fixture.Contents && !Read(dir.Value,fixture),"DHCP draft is canonical data only");
+    check(Denied([&]{dispatch("PrepareInitialProfile",prepare,true,false);}),"non-parent cannot render a candidate");
+    auto badDraft=prepare;badDraft["Path"]="/tmp/override";
+    check(Denied([&]{dispatch("PrepareInitialProfile",badDraft);}),"draft cannot accept a path");
+    badDraft=prepare;badDraft["ExpectedPreparationRevision"]=std::string(64,'0');
+    check(Denied([&]{dispatch("PrepareInitialProfile",badDraft);}),"stale preparation revision rejected");
+    auto staticDraft=prepare;
+    staticDraft.update(Json{{"Mode","Static"},{"Address","192.168.8.2"},{"PrefixLength",24},
+        {"Gateway","192.168.8.1"},{"DnsServers",Json::array({"1.1.1.1"})}});
+    check(dispatch("PrepareInitialProfile",staticDraft).at("Contents").get<std::string>().find("Address=192.168.8.2/24\n")!=
+        std::string::npos && !Read(dir.Value,fixture),"static draft is normalized without a file or network change");
+    staticDraft["Address"]="192.168.8.2\nDHCP=ipv4";
+    check(Denied([&]{dispatch("PrepareInitialProfile",staticDraft);}),"draft cannot inject profile syntax");
+    report["NetworkFile"]="/etc/systemd/network/foreign.network";
+    check(Denied([&]{dispatch("PrepareInitialProfile",prepare);})&&!Read(dir.Value,fixture),
+        "selected foreign profile appearing after inspection invalidates the draft");
+    report.erase("NetworkFile");
+    Publish(dir.Value,fixture,fixture.Contents,false);
+    check(Denied([&]{dispatch("PrepareInitialProfile",prepare);}),"existing candidate cannot be rendered as initial setup");
+    unlinkat(dir.Value,fixture.Filename.c_str(),0);
+    auto fakeSave=prepare;fakeSave["ExpectedRevision"]=fakeSave.at("ExpectedPreparationRevision");
+    fakeSave.erase("ExpectedPreparationRevision");fakeSave["Timing"]="NextReload";
+    check(Denied([&]{dispatch("SaveForNextReload",fakeSave);})&&!Read(dir.Value,fixture),
+        "preparation revision cannot unlock Save or create a profile");
     report["AdministrativeState"]="configured";
     report["NetworkFile"]="/etc/systemd/network/"+ManagedFilename(mac);
     unavailable=true;

@@ -90,3 +90,5 @@ python -B Tests/ExtractWinFspSdk.py --installer $msi --output-directory $sdk
 This does not execute the MSI, add a Windows service or write to the registry.
 It does not install a WinFsp DLL or make live mounting tests possible. Actual
 WinFsp driver and mount acceptance remain separate, privileged work.
+
+After the separately approved acceptance run, the [offline result verifier](NativeAcceptanceResult.md) can compare operator records with this exact plan. It does not authenticate the observations or run any test.

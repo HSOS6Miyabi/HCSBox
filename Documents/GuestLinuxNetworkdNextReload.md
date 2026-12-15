@@ -107,3 +107,36 @@ configuration. The guest administrator must establish physical/link ownership
 and arrange provisioning independently. HCSBox will not seed or adopt the
 profile, bootstrap a missing directory, reload networkd or activate IPv4 in
 this state. Inspection and refusal do not mutate the candidate file.
+
+## Prepare an initial profile draft without installing it
+
+For a first-use link, the Settings IPv4 section can offer **Render initial
+profile draft** even while **Save for next reload** remains disabled. The
+owner-authenticated guest must first verify the exact selected MAC, interface
+index, name and networkd Ethernet type, observe no selected file and
+`unmanaged` in networkd, and confirm that the fixed candidate file is absent
+in the protected configuration directory. A missing directory, a bridge/bond
+member, a selected foreign file, a stale identity or an existing candidate
+does not qualify. Networkd's unmanaged state cannot rule out another network
+manager or manual configuration.
+
+`InspectPersistent` can return a separate `InitialPreparation.Revision`
+without an editable profile revision. `PrepareInitialProfile` uses this
+value as ExpectedPreparationRevision with Backend="SystemdNetworkd",
+Persistence="Persistent", and Timing="InitialDraft", plus the exact MAC/index
+and typed DHCP or static settings. This revision cannot be used for Save.
+The guest rechecks eligibility and renders a fixed
+`05-hcsbox-ipv4-<normalized-mac>.network` filename and canonical bytes; the
+host compares them with the exact typed values before showing selectable,
+read-only content. No file or directory is created, no manager is started
+or reloaded, and no live configuration is changed.
+
+The candidate uses the existing canonical MAC match so a trusted
+administrator can install it independently after verifying link uniqueness,
+ownership by any other manager, and the effect of networkd's matching
+rules. It is not permission or evidence that installation or activation is
+safe. It does not auto-adopt, persist or activate a link. The product still
+requires an existing exact selected owned profile for Save, and read-only
+inspection after a separately authorized reload for observed effective IPv4.
+The draft path was verified with temporary files and simulated link evidence;
+no native Windows UI or live guest activation was exercised here.

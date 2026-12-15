@@ -2339,7 +2339,7 @@ nlohmann::json NanaBox::RequestGuestIPv4Configuration(winrt::guid const& runtime
     std::string const& action, nlohmann::json const& settings,
     std::shared_ptr<std::atomic<bool>> const& cancellation)
 {
-    bool const persistent = action == "InspectPersistent" || action == "SaveForNextReload";
+    bool const persistent = action == "InspectPersistent" || action == "SaveForNextReload" || action == "PrepareInitialProfile";
     if (runtime == winrt::guid{} || (!persistent && action != "Query" && action != "Update") ||
         !settings.is_object() || settings.dump().size() > 16384)
         throw winrt::hresult_invalid_argument();

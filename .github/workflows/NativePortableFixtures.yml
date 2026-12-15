@@ -16,7 +16,7 @@ on:
       - 'Tests/HcsProcessReconnectCursor.Tests.cpp'
       - 'Tests/HcnGnsNotificationRecovery.Tests.cpp'
       - 'Tests/HcsProcessReconnectWiring.Tests.py'
-      - 'Tests/NativeAcceptancePreflight*.py'
+      - 'Tests/NativeAcceptance*.py'
       - 'Tests/ExtractWinFspSdk*.py'
       - 'Tests/UefiScsiSettingsWiring.Tests.py'
       - 'Tests/GuestSetupPlan.Tests.cpp'
@@ -37,7 +37,7 @@ on:
       - 'Tests/HcsProcessReconnectCursor.Tests.cpp'
       - 'Tests/HcnGnsNotificationRecovery.Tests.cpp'
       - 'Tests/HcsProcessReconnectWiring.Tests.py'
-      - 'Tests/NativeAcceptancePreflight*.py'
+      - 'Tests/NativeAcceptance*.py'
       - 'Tests/ExtractWinFspSdk*.py'
       - 'Tests/UefiScsiSettingsWiring.Tests.py'
       - 'Tests/GuestSetupPlan.Tests.cpp'
@@ -102,6 +102,7 @@ jobs:
             Tests/HcnGnsNotificationRecovery.Tests.cpp -o "$work/HcnGnsNotificationRecovery"
           "$work/HcnGnsNotificationRecovery" NanaBox/MirroredNetworking.cpp NanaBox/HcnGuestNetworkNotificationRelay.h
           python3 Tests/NativeAcceptancePreflight.Tests.py
+          python3 -B Tests/NativeAcceptanceResult.Tests.py
           python3 Tests/HcsProcessReconnectWiring.Tests.py
           python3 -B Tests/ExtractWinFspSdkTests.py
           python3 Tests/UefiScsiSettingsWiring.Tests.py --json-include "$work/include"

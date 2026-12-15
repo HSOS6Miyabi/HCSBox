@@ -82,6 +82,19 @@ namespace NanaBox::LinuxNetworkdIPv4
         Require(drops.is_array()&&drops.empty(),"networkd profile drop-ins are present or unknown");
         return {{"Index",link.Index},{"Name",link.Name},{"Mac",link.Mac},{"File",expected}};
     }
+    inline Json VerifyInitialProfileEvidence(Link const& link,Json const& report)
+    {
+        RequireDescriptionIdentity(link,report);
+        Require(report.at("AdministrativeState")=="unmanaged"&&report.at("Type")=="ether"&&
+            !report.contains("MasterInterfaceIndex"),"Initial draft requires the exact unmanaged networkd Ethernet link");
+        auto selected=report.find("NetworkFile");
+        Require(selected==report.end()||(selected->is_string()&&*selected==""),
+            "networkd already reports a selected profile");
+        auto drops=report.find("NetworkFileDropins");
+        Require(drops==report.end()||(drops->is_array()&&drops->empty()),"Existing networkd settings are ambiguous");
+        return {{"Purpose","InitialProfileDraft/v1"},{"Mac",link.Mac},{"Name",link.Name},{"Index",link.Index},
+            {"Type","ether"},{"NetworkdState","unmanaged"},{"CandidateMissing",true}};
+    }
     inline Intent VerifyCanonicalProfile(Link const& link,std::string const& profile)
     {
         Intent original{"SystemdNetworkd","Persistent",link.Mac,"Dhcp",{}, {},0,{}};
@@ -230,15 +243,30 @@ namespace NanaBox::LinuxNetworkdIPv4
         Resolve resolve,Describe describe,Fingerprint fingerprint)
     {
         CheckAuthentication(core,parentSocket);
+        bool const prepare=action=="PrepareInitialProfile";
         if(action=="Inspect") Keys(settings,{"AdapterMac","InterfaceIndex"});
         else if(action=="SaveForNextReload") Keys(settings,{"AdapterMac","InterfaceIndex","ExpectedRevision",
+            "Backend","Persistence","Timing","Mode","Address","PrefixLength","Gateway","DnsServers"});
+        else if(prepare) Keys(settings,{"AdapterMac","InterfaceIndex","ExpectedPreparationRevision",
             "Backend","Persistence","Timing","Mode","Address","PrefixLength","Gateway","DnsServers"});
         else Require(false,"Unsupported persistent guest IPv4 action");
         auto mac=settings.at("AdapterMac").get<std::string>();
         auto index=Number(settings.at("InterfaceIndex"),1,0x7fffffffu);
-        auto identity=[&](Json* observation=nullptr) {
+        Plan const candidate{mac,ManagedFilename(mac),{}};
+        auto selectedLink=[&]() {
             auto link=resolve(index,mac);
             Require(link.Index==index&&link.Mac==mac&&!link.Name.empty(),"Selected adapter changed");
+            return link;
+        };
+        auto initialRead=[&]() {
+            VerifyDirectory(dir);
+            auto link=selectedLink();
+            auto evidence=VerifyInitialProfileEvidence(link,describe(index));
+            Require(!Read(dir,candidate).has_value(),"The candidate profile already exists");
+            return evidence;
+        };
+        auto identity=[&](Json* observation=nullptr) {
+            auto link=selectedLink();
             auto report=describe(index);
             auto evidence=VerifyDescription(link,report);
             if(observation)*observation=std::move(report);
@@ -253,9 +281,8 @@ namespace NanaBox::LinuxNetworkdIPv4
         };
         if(action=="Inspect")
         {
-            Plan const file{mac,ManagedFilename(mac),{}};
-            auto link=resolve(index,mac);
-            Require(link.Index==index&&link.Mac==mac&&!link.Name.empty(),"Selected adapter changed");
+            auto const& file=candidate;
+            auto link=selectedLink();
             std::string disk="Unavailable", state="Unknown";
             auto blocked=[&](char const* reason) -> Json {
                 return {{"Backend","SystemdNetworkd"},{"AdapterMac",mac},{"InterfaceIndex",index},
@@ -301,7 +328,22 @@ namespace NanaBox::LinuxNetworkdIPv4
             auto expectedPath="/etc/systemd/network/"+file.Filename;
             if(selected!=report.end()&&selected->is_string()&&*selected!=""&&*selected!=expectedPath)
                 return blocked("ForeignProfileSelected");
-            if(state=="unmanaged")return blocked("UnmanagedByNetworkdOnly");
+            if(state=="unmanaged")
+            {
+                auto result=blocked("UnmanagedByNetworkdOnly");
+                if(disk=="Missing")
+                {
+                    try
+                    {
+                        auto before=VerifyInitialProfileEvidence(link,report);
+                        if(initialRead()==before)
+                            result["InitialPreparation"]={{"Available",true},{"Revision",fingerprint(before.dump())},
+                                {"Type","ether"},{"OtherManagerOwnershipVerified",false}};
+                    }
+                    catch(std::exception const&) {} // Blocked inspection remains non-authorizing.
+                }
+                return result;
+            }
             if(disk=="DirectoryMissing")return blocked("ProfileDirectoryMissing");
             if(disk=="Missing")return blocked("ProfileMissing");
             if(disk=="UnsafeOrForeign")return blocked("ProfileUnsafeOrForeign");
@@ -323,10 +365,11 @@ namespace NanaBox::LinuxNetworkdIPv4
                 {"RuntimeChanged",false},{"ObservedIPv4",ObserveIPv4(*desired,live,index)}};
         }
         VerifyDirectory(dir);
-        auto expected=settings.at("ExpectedRevision").get<std::string>();
+        auto expected=settings.at(prepare?"ExpectedPreparationRevision":"ExpectedRevision").get<std::string>();
         Require(expected.size()==64&&expected.find_first_not_of("0123456789abcdef")==std::string::npos,
-            "Inspect the selected owned networkd profile before saving");
-        Require(settings.at("Timing")=="NextReload","Explicit NextReload timing is required; no runtime reload is supported");
+            "Inspect the selected profile before requesting this operation");
+        Require(settings.at("Timing")== (prepare?"InitialDraft":"NextReload"),
+            "Explicit InitialDraft or NextReload timing is required for its corresponding operation");
         Intent wanted{settings.at("Backend").get<std::string>(),settings.at("Persistence").get<std::string>(),
             mac,settings.at("Mode").get<std::string>(),{}, {},0,{}};
         if(wanted.Mode=="Static")
@@ -341,6 +384,15 @@ namespace NanaBox::LinuxNetworkdIPv4
         else Require(!settings.contains("Address")&&!settings.contains("PrefixLength")&&!settings.contains("Gateway")&&
             !settings.contains("DnsServers"),"DHCP mode must not include static settings");
         auto next=Build(wanted);
+        if(prepare)
+        {
+            auto evidence=initialRead();
+            Require(fingerprint(evidence.dump())==expected&&initialRead()==evidence,
+                "Initial preparation evidence changed; inspect the exact link again");
+            return {{"Backend","SystemdNetworkd"},{"AdapterMac",mac},{"InterfaceIndex",index},{"Type","ether"},
+                {"Prepared",true},{"Written",false},{"RuntimeChanged",false},{"OtherManagerOwnershipVerified",false},
+                {"AdminInstallAuthorized",false},{"Filename",next.Filename},{"Contents",next.Contents}};
+        }
         Json evidence;
         Apply(dir,wanted,[&](Plan const&,std::optional<std::string> const& previous) {
             evidence=identity();

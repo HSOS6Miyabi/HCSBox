@@ -74,12 +74,12 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
     CheckBox Acknowledge;
     StackPanel PersistentPanel;
     TextBlock PersistentStatus,PersistentObservation;
-    Button PersistentInspect,PersistentSave;
+    Button PersistentInspect,PersistentSave,PersistentPrepare;
     ComboBox PersistentMode;
-    TextBox PersistentAddress,PersistentPrefix,PersistentGateway,PersistentDns;
+    TextBox PersistentAddress,PersistentPrefix,PersistentGateway,PersistentDns,PersistentCandidate;
     CheckBox PersistentConsent;
     unsigned PersistentIndex=0;
-    std::string InspectedRevision;
+    std::string InspectedRevision,InitialRevision;
     std::function<std::string()> Mac;
     GuestIPv4Execute Execute;
     Json Capabilities=Json::object();
@@ -105,8 +105,8 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
     std::string Target() const{return winrt::to_string(TargetMac.Text());}
     void ClearPersistentInspection()
     {
-        InspectedRevision.clear();
-        PersistentObservation.Text(L"");
+        InspectedRevision.clear();InitialRevision.clear();
+        PersistentObservation.Text(L"");PersistentCandidate.Text(L"");
         PersistentConsent.IsChecked(false);
     }
     void ClearPersistentTarget()
@@ -136,12 +136,16 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
 
         bool link=selected&&PersistentIndex!=0;
         bool inspected=link&&!InspectedRevision.empty();
+        bool initial=link&&!InitialRevision.empty();
         bool persistentStatic=PersistentMode.SelectedIndex()==0;
         bool chosen=persistentStatic||PersistentMode.SelectedIndex()==1;
         PersistentPanel.Visibility(link?winrt::Windows::UI::Xaml::Visibility::Visible:winrt::Windows::UI::Xaml::Visibility::Collapsed);
         PersistentInspect.IsEnabled(!Busy&&link);
-        PersistentMode.IsEnabled(!Busy&&inspected);
-        PersistentAddress.IsEnabled(!Busy&&inspected&&persistentStatic);
+        PersistentMode.IsEnabled(!Busy&&(inspected||initial));
+        PersistentAddress.IsEnabled(!Busy&&(inspected||initial)&&persistentStatic);
+        PersistentPrepare.IsEnabled(!Busy&&initial&&chosen);
+        PersistentPrepare.Visibility(initial?winrt::Windows::UI::Xaml::Visibility::Visible:winrt::Windows::UI::Xaml::Visibility::Collapsed);
+        PersistentCandidate.Visibility(PersistentCandidate.Text().empty()?winrt::Windows::UI::Xaml::Visibility::Collapsed:winrt::Windows::UI::Xaml::Visibility::Visible);
         PersistentPrefix.IsEnabled(PersistentAddress.IsEnabled());PersistentGateway.IsEnabled(PersistentAddress.IsEnabled());
         PersistentDns.IsEnabled(PersistentAddress.IsEnabled());
         PersistentConsent.IsEnabled(!Busy&&inspected&&chosen);
@@ -242,15 +246,16 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
                 L"此次检查未能验证当前 IPv4 是否与已保存配置一致。");
         }
     }
-    static winrt::Windows::Foundation::IAsyncAction RunPersistent(std::shared_ptr<GuestIPv4View> self,bool save)
+    static winrt::Windows::Foundation::IAsyncAction RunPersistent(std::shared_ptr<GuestIPv4View> self,bool save,bool prepare)
     {
         using namespace NanaBox::GuestIPv4NextReloadUi;
-        if(self->Closed||self->Busy||!(save?self->PersistentSave.IsEnabled():self->PersistentInspect.IsEnabled()))co_return;
+        if(self->Closed||self->Busy||!(prepare?self->PersistentPrepare.IsEnabled():
+            save?self->PersistentSave.IsEnabled():self->PersistentInspect.IsEnabled()))co_return;
         auto revision=self->Revision, targetRevision=self->TargetRevision;
         auto ui=winrt::apartment_context();
         auto index=self->PersistentIndex;
         auto target=self->QueriedMac;
-        auto inspected=self->InspectedRevision;
+        auto inspected=prepare?self->InitialRevision:self->InspectedRevision;
         self->ClearPersistentInspection(); // Never replay a receipt after an attempted save.
         bool dispatched=false;
         winrt::hstring error;
@@ -259,14 +264,15 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
             if(!index||target.empty()||CanonicalMac(self->Target())!=target)
                 throw winrt::hresult_invalid_argument(self->Text(L"Query this Linux interface again.",L"请重新查询此 Linux 接口。"));
             Json settings={{"AdapterMac",target},{"InterfaceIndex",index}};
-            if(save)
+            if(save||prepare)
             {
                 if(!ValidRevision(inspected))throw winrt::hresult_invalid_argument();
                 auto selected=self->PersistentMode.SelectedIndex();
                 if(selected!=0&&selected!=1)throw winrt::hresult_invalid_argument();
                 try
                 {
-                    settings=SaveSettings<Json>(target,index,inspected,selected==0,
+                    auto makeSettings=prepare?&PrepareSettings<Json>:&SaveSettings<Json>;
+                    settings=makeSettings(target,index,inspected,selected==0,
                         winrt::to_string(self->PersistentAddress.Text()),
                         winrt::to_string(self->PersistentPrefix.Text()),winrt::to_string(self->PersistentGateway.Text()),
                         winrt::to_string(self->PersistentDns.Text()));
@@ -279,26 +285,43 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
                 }
             }
             self->Busy=true;self->Buttons();
-            self->PersistentStatus.Text(save?self->Text(L"Saving the profile for the next reload…",L"正在保存配置，供下次重新加载使用…"):
+            self->PersistentStatus.Text(prepare?self->Text(L"Rendering a read-only profile candidate…",L"正在生成只读配置草稿…"):
+                save?self->Text(L"Saving the profile for the next reload…",L"正在保存配置，供下次重新加载使用…"):
                 self->Text(L"Checking ownership of the selected networkd profile…",L"正在检查所选 networkd 配置文件的归属…"));
             auto execute=self->Execute;
             co_await winrt::resume_background();
             dispatched=true;
-            auto result=execute(save?"SaveForNextReload":"InspectPersistent",settings);
-            auto blocked=save?SetupBlocker::None:ReadSetupBlocker(result,target,index);
-            auto returned=blocked==SetupBlocker::None?RequireReceipt(result,target,index,save):std::string();
-            auto observed=save||blocked!=SetupBlocker::None?Observation{}:ReadObservation(result);
+            auto result=execute(prepare?"PrepareInitialProfile":save?"SaveForNextReload":"InspectPersistent",settings);
+            auto blocked=save||prepare?SetupBlocker::None:ReadSetupBlocker(result,target,index);
+            auto returned=!prepare&&blocked==SetupBlocker::None?RequireReceipt(result,target,index,save):std::string();
+            auto initial=save||prepare?std::string():PreparationRevision(result,target,index);
+            auto draft=prepare?RequirePreparedProfile(result,settings):std::pair<std::string,std::string>{};
+            auto observed=save||prepare||blocked!=SetupBlocker::None?Observation{}:ReadObservation(result);
             co_await ui;
             if(self->Closed||self->Revision!=revision)co_return;
             if(self->TargetRevision==targetRevision&&self->PersistentIndex==index&&self->QueriedMac==target&&CanonicalMac(self->Target())==target)
             {
-                if(!save)
+                if(prepare)
+                {
+                    self->InitialRevision=std::move(inspected);
+                    self->PersistentCandidate.Text(winrt::to_hstring(draft.second));
+                    std::wstring status=self->Text(
+                        L"Draft only. Nothing was written or activated. Another manager may control this link; a guest administrator must review any installation. Candidate filename: ",
+                        L"仅为草稿。未写入或激活任何设置。此接口可能由其他服务管理；安装前须由客体管理员检查。候选文件名：").c_str();
+                    status+=winrt::to_hstring(draft.first).c_str();
+                    self->PersistentStatus.Text(winrt::hstring(status));
+                }
+                else if(!save)
                 {
                     self->InspectedRevision=std::move(returned);
+                    self->InitialRevision=std::move(initial);
                     self->PersistentObservation.Text(blocked==SetupBlocker::None?self->ObservationText(observed):winrt::hstring{});
                 }
-                if(blocked!=SetupBlocker::None)
-                    self->PersistentStatus.Text(self->SetupBlockerText(blocked));
+                if(prepare) {}
+                else if(blocked!=SetupBlocker::None)
+                    self->PersistentStatus.Text(self->InitialRevision.empty()?self->SetupBlockerText(blocked):
+                        self->Text(L"networkd does not manage this Ethernet link. You can render a draft only; verify other managers with the guest administrator.",
+                            L"networkd 不管理此以太网接口。仅可生成草稿；请由客体管理员核对其他网络管理服务。"));
                 else self->PersistentStatus.Text(save?
                     self->Text(L"Profile file saved for the next networkd reload. Live IPv4 was not changed. Effective settings have not been verified.",
                         L"配置文件已保存，供 networkd 下次重新加载。当前 IPv4 未更改，实际生效的设置尚未验证。"):
@@ -314,7 +337,10 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         self->Busy=false;
         if(self->TargetRevision==targetRevision&&self->PersistentIndex==index&&self->QueriedMac==target&&!error.empty())
         {
-            auto explanation=save?(dispatched?
+            auto explanation=prepare?
+                self->Text(L"No draft was verified. Inspect this interface again. No settings were written. ",
+                    L"未验证到草稿。请重新检查此接口。未写入设置。"):
+                save?(dispatched?
                 self->Text(L"Save not confirmed. Inspect the selected profile again before retrying. This action does not request a reload. ",
                     L"未确认保存成功。重试前请重新检查所选配置文件。此操作不会请求重新加载。"):
                 self->Text(L"Nothing was sent. Correct the settings, then inspect the selected profile again. ",
@@ -325,9 +351,9 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         }
         self->Buttons();
     }
-    static winrt::fire_and_forget StartPersistent(std::shared_ptr<GuestIPv4View> self,bool save)
+    static winrt::fire_and_forget StartPersistent(std::shared_ptr<GuestIPv4View> self,bool save,bool prepare=false)
     {
-        try{co_await RunPersistent(std::move(self),save);}catch(...){}
+        try{co_await RunPersistent(std::move(self),save,prepare);}catch(...){}
     }
     static winrt::Windows::Foundation::IAsyncAction Run(std::shared_ptr<GuestIPv4View> self,bool update)
     {
@@ -464,6 +490,11 @@ public:
         self->PersistentPanel.Children().Append(self->PersistentConsent);
         self->PersistentSave.Content(winrt::box_value(self->Text(L"Save for next reload",L"保存供下次重新加载")));
         self->PersistentPanel.Children().Append(self->PersistentSave);
+        self->PersistentPrepare.Content(winrt::box_value(self->Text(L"Render initial profile draft",L"生成初始配置草稿")));
+        self->PersistentPanel.Children().Append(self->PersistentPrepare);
+        self->PersistentCandidate.IsReadOnly(true);self->PersistentCandidate.AcceptsReturn(true);
+        self->PersistentCandidate.Header(winrt::box_value(self->Text(L"Candidate content (not installed)",L"候选内容（未安装）")));
+        self->PersistentPanel.Children().Append(self->PersistentCandidate);
         self->PersistentStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
         self->PersistentStatus.IsTextSelectionEnabled(true);self->PersistentPanel.Children().Append(self->PersistentStatus);
         self->PersistentObservation.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
@@ -475,11 +506,13 @@ public:
         self->Apply.Click([weak](auto const&,auto const&){if(auto view=weak.lock())Start(view,true);});
         self->PersistentInspect.Click([weak](auto const&,auto const&){if(auto view=weak.lock())StartPersistent(view,false);});
         self->PersistentSave.Click([weak](auto const&,auto const&){if(auto view=weak.lock())StartPersistent(view,true);});
+        self->PersistentPrepare.Click([weak](auto const&,auto const&){if(auto view=weak.lock())StartPersistent(view,false,true);});
         auto refresh=[weak](auto const&,auto const&){if(auto view=weak.lock())view->Buttons();};
         self->TargetMac.TextChanged([weak](auto const&,auto const&){if(auto view=weak.lock())view->InvalidateTarget();});
         self->Mode.SelectionChanged(refresh);self->Acknowledge.Checked(refresh);self->Acknowledge.Unchecked(refresh);
         self->PersistentConsent.Checked(refresh);self->PersistentConsent.Unchecked(refresh);
-        auto draftChanged=[weak](auto const&,auto const&){if(auto view=weak.lock()){view->PersistentConsent.IsChecked(false);view->Buttons();}};
+        auto draftChanged=[weak](auto const&,auto const&){if(auto view=weak.lock()){
+            view->PersistentCandidate.Text(L"");view->PersistentConsent.IsChecked(false);view->Buttons();}};
         self->PersistentMode.SelectionChanged(draftChanged);self->PersistentAddress.TextChanged(draftChanged);
         self->PersistentPrefix.TextChanged(draftChanged);self->PersistentGateway.TextChanged(draftChanged);self->PersistentDns.TextChanged(draftChanged);
         self->Panel.Unloaded([weak](auto const&,auto const&){if(auto view=weak.lock()){view->Closed=true;++view->Revision;}});

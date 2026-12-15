@@ -35,7 +35,7 @@ namespace NanaBox::GuestIPv4NextReloadUi
         auto revision = reply.value("Revision", std::string());
         if (!index || Index(reply) != index || reply.value("AdapterMac", std::string()) != mac ||
             reply.value("Backend", std::string()) != "SystemdNetworkd" || !ValidRevision(revision) ||
-            !flag("RuntimeChanged", false) || reply.contains("SetupReadiness") ||
+            !flag("RuntimeChanged", false) || reply.contains("SetupReadiness") || reply.contains("InitialPreparation") ||
             (saved ? (!flag("Saved", true) || !flag("EffectiveConfigurationVerified", false) ||
                       reply.value("Timing", std::string()) != "NextReload")
                    : (!flag("OwnedSelectedProfile", true) || !flag("SaveForNextReload", true))))
@@ -79,6 +79,23 @@ namespace NanaBox::GuestIPv4NextReloadUi
         if(reason=="ProfileDropInsPresent")return SetupBlocker::DropIns;
         if(reason=="EvidenceChanged")return SetupBlocker::EvidenceChanged;
         throw std::invalid_argument("Unknown networkd setup readiness reason.");
+    }
+
+    template<class Json>
+    std::string PreparationRevision(Json const& reply,std::string const& mac,unsigned index)
+    {
+        auto prep=reply.find("InitialPreparation");
+        if(prep==reply.end())return {};
+        if(ReadSetupBlocker(reply,mac,index)!=SetupBlocker::UnmanagedByNetworkd||
+            reply.at("SetupReadiness").at("CandidateProfile")!="Missing"||
+            reply.at("SetupReadiness").at("NetworkdState")!="unmanaged"||!prep->is_object()||prep->size()!=4||
+            !prep->contains("Available")||prep->at("Available")!=true||
+            !prep->contains("Type")||prep->at("Type")!="ether"||
+            !prep->contains("OtherManagerOwnershipVerified")||prep->at("OtherManagerOwnershipVerified")!=false)
+            throw std::invalid_argument("Initial profile evidence is not bound to the selected Ethernet link.");
+        auto revision=prep->value("Revision",std::string());
+        if(!ValidRevision(revision))throw std::invalid_argument("Invalid initial profile evidence revision.");
+        return revision;
     }
 
     enum class ObservationKind { Unverified, StaticMatches, StaticDiffers, DhcpAddressObserved };
@@ -202,5 +219,49 @@ namespace NanaBox::GuestIPv4NextReloadUi
             {"Mode",staticMode?"Static":"Dhcp"}};
         if (staticMode) AddStatic(settings,address,prefix,gateway,dns);
         return settings;
+    }
+
+    template<class Json>
+    Json PrepareSettings(std::string const& mac,unsigned index,std::string const& revision,bool staticMode,
+        std::string const& address,std::string const& prefix,std::string const& gateway,std::string const& dns)
+    {
+        auto request=SaveSettings<Json>(mac,index,revision,staticMode,address,prefix,gateway,dns);
+        request.erase("ExpectedRevision");
+        request["ExpectedPreparationRevision"]=revision;
+        request["Timing"]="InitialDraft";
+        return request;
+    }
+
+    template<class Json>
+    std::pair<std::string,std::string> RequirePreparedProfile(Json const& reply,Json const& request)
+    {
+        auto const& mac=request.at("AdapterMac").template get_ref<std::string const&>();
+        auto flag=[&](char const* key,bool expected) {
+            auto it=reply.find(key);
+            return it!=reply.end()&&it->is_boolean()&&*it==expected;
+        };
+        if(request.at("Timing")!="InitialDraft"||mac.size()!=12||
+            mac.find_first_not_of("0123456789abcdef")!=std::string::npos||!Index(request)||Index(reply)!=Index(request)||
+            reply.value("AdapterMac",std::string())!=mac||reply.value("Backend",std::string())!="SystemdNetworkd"||
+            reply.value("Type",std::string())!="ether"||!flag("Prepared",true)||!flag("Written",false)||
+            !flag("RuntimeChanged",false)||!flag("OtherManagerOwnershipVerified",false)||!flag("AdminInstallAuthorized",false)||
+            reply.contains("Revision")||reply.contains("Saved"))
+            throw std::invalid_argument("Initial profile response did not match the selected link or read-only operation.");
+        auto filename="05-hcsbox-ipv4-"+mac+".network";
+        std::string contents="# HCSBox Guest Tool managed IPv4; version=1; mac="+mac+"\n[Match]\nMACAddress=";
+        for(std::size_t i=0;i<mac.size();i+=2){if(i)contents+=':';contents+=mac.substr(i,2);}
+        contents+="\n\n[Network]\n";
+        if(request.at("Mode")=="Dhcp")contents+="DHCP=ipv4\n";
+        else
+        {
+            contents+="DHCP=no\nAddress="+request.at("Address").template get<std::string>()+"/"+request.at("PrefixLength").dump()+"\n";
+            auto gateway=request.at("Gateway").template get<std::string>();
+            if(!gateway.empty())contents+="Gateway="+gateway+"\n";
+            for(auto const& dns:request.at("DnsServers"))
+                contents+="DNS="+dns.template get<std::string>()+"\n";
+        }
+        if(reply.value("Filename",std::string())!=filename||reply.value("Contents",std::string())!=contents)
+            throw std::invalid_argument("Initial profile response did not match the canonical typed draft.");
+        return {std::move(filename),std::move(contents)};
     }
 }

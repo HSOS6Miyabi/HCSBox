@@ -51,7 +51,108 @@ int main(int argc, char** argv)
 """
 
 
+def pe_resources(image, machine, ids):
+    """Verify executable architecture and read the exact RCDATA leaves as bytes."""
+    def take(offset, size):
+        if offset < 0 or size < 0 or offset + size > len(image):
+            raise ValueError("truncated PE")
+        return image[offset:offset + size]
+
+    def read(fmt, offset):
+        return struct.unpack("<" + fmt, take(offset, struct.calcsize("<" + fmt)))
+
+    if take(0, 2) != b"MZ":
+        raise ValueError("missing DOS signature")
+    pe, = read("I", 60)
+    signature, actual, count, _, _, _, optional, characteristics = read("IHHIIIHH", pe)
+    opt = pe + 24
+    if (signature != 0x4550 or actual != machine or not 0 < count <= 96 or optional < 136
+            or not characteristics & 2 or characteristics & 0x2000 or read("H", opt)[0] != 0x20b
+            or (ids and read("I", opt + 108)[0] < 3)):
+        raise ValueError("unexpected setup executable architecture or PE header")
+    if not ids:
+        return {}
+    root, extent = read("II", opt + 128)
+    sections = [read("IIII", opt + optional + 40 * i + 8) for i in range(count)]
+
+    def mapped(rva, size):
+        locations = [raw + rva - start for _, start, length, raw in sections
+                     if start <= rva and rva - start + size <= length]
+        if len(locations) != 1:
+            raise ValueError("unmapped or ambiguous resource RVA")
+        return take(locations[0], size)
+
+    if not root or extent < 16:
+        raise ValueError("missing resources")
+    directory = mapped(root, extent)
+
+    def directory_entries(relative):
+        if relative % 4 or relative + 16 > extent:
+            raise ValueError("invalid resource directory")
+        named, numbered = struct.unpack_from("<HH", directory, relative + 12)
+        if relative + 16 + 8 * (named + numbered) > extent:
+            raise ValueError("truncated resource entries")
+        return [struct.unpack_from("<II", directory, relative + 16 + 8 * i)
+                for i in range(named + numbered)]
+
+    def child(relative, key):
+        links = [value for name, value in directory_entries(relative) if name == key]
+        if len(links) != 1 or not links[0] & 0x80000000:
+            raise ValueError("missing or ambiguous resource directory child")
+        return links[0] & 0x7fffffff
+
+    rcdata = child(0, 10)
+    result = {}
+    for resource_id in ids:
+        leaves = directory_entries(child(rcdata, resource_id))
+        if len(leaves) != 1 or leaves[0][0] > 0xffff:
+            raise ValueError("ambiguous resource language")
+        _, leaf = leaves[0]
+        if leaf % 4 or leaf + 16 > extent:
+            raise ValueError("invalid resource leaf")
+        rva, size, _, reserved = struct.unpack_from("<IIII", directory, leaf)
+        if not size or reserved:
+            raise ValueError("invalid resource payload")
+        result[resource_id] = mapped(rva, size)
+    return result
+
+
+def verify_setup_payload(image, machine, core, uninstall):
+    if pe_resources(image, machine, (101, 102)) != {101: core, 102: uninstall}:
+        raise ValueError("setup embeds a different core service or uninstall script")
+    pe_resources(core, machine, ())  # See core machine even if the expected build file was swapped.
+
+
+def verify_resource_reader():
+    image = bytearray(1024)
+    image[:2] = b"MZ"
+    struct.pack_into("<I", image, 60, 64)
+    struct.pack_into("<IHHIIIHH", image, 64, 0x4550, 0xaa64, 1, 0, 0, 0, 240, 2)
+    struct.pack_into("<H", image, 88, 0x20b)
+    struct.pack_into("<I", image, 88 + 108, 16)
+    struct.pack_into("<II", image, 88 + 128, 0x1000, 512)
+    struct.pack_into("<IIII", image, 88 + 240 + 8, 512, 0x1000, 512, 512)
+    for offset, entries in [(0, [(10, 0x80000020)]),
+                            (32, [(101, 0x80000048), (102, 0x80000060)]),
+                            (72, [(1033, 120)]), (96, [(1033, 136)])]:
+        struct.pack_into("<H", image, 512 + offset + 14, len(entries))
+        for i, entry in enumerate(entries):
+            struct.pack_into("<II", image, 512 + offset + 16 + 8 * i, *entry)
+    struct.pack_into("<IIII", image, 512 + 120, 0x1100, 4, 0, 0)
+    struct.pack_into("<IIII", image, 512 + 136, 0x1104, 6, 0, 0)
+    image[768:778] = b"corescript"
+    assert pe_resources(image, 0xaa64, (101, 102)) == {101: b"core", 102: b"script"}
+    for machine, candidate in [(0x8664, image), (0xaa64, image[:-1])]:
+        try:
+            pe_resources(candidate, machine, (101, 102))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("wrong architecture or truncated section accepted")
+
+
 def main():
+    verify_resource_reader()
     parser = argparse.ArgumentParser()
     parser.add_argument("--packages", type=pathlib.Path, help="Check packaged launchers and compatibility with existing guests")
     args = parser.parse_args()
@@ -139,6 +240,12 @@ def main():
             arm_setup = args.packages / "WindowsGuestSetup-arm64.zip"
             subprocess.run([binary, "--arm64", arm_setup, "file",
                             root / "GuestTool" / "arm64" / name], check=True)
+            for path, folder, machine in [(setup, root / "GuestTool", 0x8664),
+                                          (arm_setup, root / "GuestTool" / "arm64", 0xaa64)]:
+                with zipfile.ZipFile(path) as package:
+                    verify_setup_payload(package.read(name), machine,
+                                         (folder / "nanabox-guest-tool.exe").read_bytes(),
+                                         (root / "GuestTool" / "UninstallWindowsGuest.ps1").read_bytes())
             with zipfile.ZipFile(arm_setup) as package:
                 assert package.namelist() == [name] and package.getinfo(name).compress_type == zipfile.ZIP_STORED
             subprocess.run([binary, maintenance, "absent"], check=True)

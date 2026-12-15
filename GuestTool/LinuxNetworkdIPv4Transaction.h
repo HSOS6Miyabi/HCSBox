@@ -113,9 +113,9 @@ namespace NanaBox::LinuxNetworkdIPv4
 
     // fd must be an already-authenticated directory, not a path from RPC.
     // This function never opens a caller-provided filename.
-    inline std::optional<std::string> Read(int dir, Plan const& plan)
+    inline std::optional<std::string> Read(int dir, Plan const& plan, bool inactiveDraft=false)
     {
-        if (plan.Filename != ManagedFilename(plan.Mac)) throw std::invalid_argument("Invalid managed networkd basename");
+        if (plan.Filename != ManagedFilename(plan.Mac)+(inactiveDraft?".draft":"")) throw std::invalid_argument("Invalid managed networkd basename");
         Fd file(openat(dir, plan.Filename.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
         if (file.Value < 0)
         {
@@ -142,11 +142,12 @@ namespace NanaBox::LinuxNetworkdIPv4
         return contents;
     }
 
-    inline void Publish(int dir, Plan const& plan, std::string const& contents, bool replace)
+    inline void Publish(int dir, Plan const& plan, std::string const& contents, bool replace, bool inactiveDraft=false)
     {
         auto marker = Marker(plan.Mac);
-        if (plan.Filename != ManagedFilename(plan.Mac) || contents.compare(0, marker.size(), marker) != 0)
+        if (plan.Filename != ManagedFilename(plan.Mac)+(inactiveDraft?".draft":"") || contents.compare(0, marker.size(), marker) != 0)
             throw std::invalid_argument("Invalid managed networkd basename or ownership marker");
+        if(inactiveDraft&&replace)throw std::invalid_argument("Inactive drafts cannot replace existing files");
         static std::atomic<unsigned> sequence{};
         std::string temporary;
         int raw = -1;

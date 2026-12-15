@@ -79,6 +79,7 @@
 #include "GuestNetworkInventory.h"
 #ifndef _WIN32
 #include "LinuxNetworkdIPv4Protocol.h"
+#include "LinuxNetworkdIPv4DraftStage.h"
 #endif
 #ifdef _WIN32
 #include "GuestPackageWindows.h"
@@ -701,10 +702,9 @@ namespace
 #include "GuestIPv4Configuration.h"
 
 #ifndef _WIN32
-    Json GuestPersistentIPv4Dispatch(bool core,bool parentSocket,std::string const& action,Json const& settings)
+    Json RootNetworkdProfileOperation(std::string const& action,Json const& settings)
     {
         namespace Networkd=NanaBox::LinuxNetworkdIPv4;
-        Networkd::CheckAuthentication(core,parentSocket);
         if(geteuid()!=0) GuestFail("Persistent guest IPv4 requires the root-owned guest service");
         auto openDirectory=[](int parent,char const* name) {
             auto fd=openat(parent,name,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
@@ -724,7 +724,7 @@ namespace
         Networkd::Fd systemd(openProfileDirectory(etc.Value,"systemd"));
         if(systemd.Value>=0)Networkd::VerifyDirectory(systemd.Value);
         Networkd::Fd network(systemd.Value<0?-1:openProfileDirectory(systemd.Value,"network"));
-        return Networkd::Dispatch(core,parentSocket,action,settings,network.Value,
+        return Networkd::DispatchVerifiedLocalAuthority(action,settings,network.Value,
             [](unsigned index,std::string const& mac) {
                 auto adapter=GuestIPv4Adapter(mac);
                 auto observed=Networkd::Number(adapter.at("Index"),1,0x7fffffffu);
@@ -740,6 +740,35 @@ namespace
             },[](std::string const& value) {
                 Digest digest; digest.Update(std::vector<unsigned char>(value.begin(),value.end())); return digest.Finish();
             });
+    }
+#endif
+
+#ifndef _WIN32
+    Json GuestPersistentIPv4Dispatch(bool core,bool parentSocket,std::string const& action,Json const& settings)
+    {
+        NanaBox::LinuxNetworkdIPv4::CheckAuthentication(core,parentSocket);
+        return RootNetworkdProfileOperation(action,settings);
+    }
+
+    Json StageLocalNetworkdDraft()
+    {
+        namespace Networkd=NanaBox::LinuxNetworkdIPv4;
+        if(geteuid()!=0)GuestFail("Local networkd draft staging requires an existing root session");
+        auto openDirectory=[](int parent,char const* name) {
+            auto fd=openat(parent,name,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+            if(fd<0)Networkd::Sys("open protected local draft directory");
+            return fd;
+        };
+        Networkd::Fd root(openDirectory(AT_FDCWD,"/"));
+        Networkd::VerifyDirectory(root.Value);
+        Networkd::Fd var(openDirectory(root.Value,"var"));
+        Networkd::VerifyDirectory(var.Value);
+        Networkd::Fd lib(openDirectory(var.Value,"lib"));
+        Networkd::VerifyDirectory(lib.Value);
+        Networkd::Fd drafts(openDirectory(lib.Value,"nanabox-networkd-staging"));
+        return Networkd::StageInitialDraft(std::cin,drafts.Value,[](Json const& settings){
+            return RootNetworkdProfileOperation("PrepareInitialProfile",settings);
+        });
     }
 #endif
 
@@ -1458,6 +1487,14 @@ int main(int argc, char** argv)
         for (int i = 1; i < argc; ++i)
         {
             auto arg = fs::path(argv[i]).u8string();
+#ifndef _WIN32
+            if (arg == "--stage-networkd-ipv4-draft")
+            {
+                if(argc!=2)GuestFail("Use the draft staging command alone with typed JSON on stdin");
+                std::cout<<StageLocalNetworkdDraft().dump()<<'\n';
+                return 0;
+            }
+#endif
             if (arg == "--self-test") { SelfTest(); return 0; }
 #ifndef _WIN32
             if (arg == "--check-bind-support") { CheckBindSupport(); return 0; }

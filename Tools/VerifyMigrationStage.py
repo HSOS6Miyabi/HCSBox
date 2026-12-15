@@ -1,0 +1,155 @@
+"""Linux offline receipt check; no HCS, transport, mount or writer authority.
+
+Run on an isolated, quiescent staging directory, with the exact manifest
+SHA-256 delivered independently by the trusted source. This tool does not
+generate that manifest or confirm that its source was quiescent.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import uuid
+from contextlib import ExitStack
+
+LEAF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+SINGLE = {"Configuration", "Vmgs", "RuntimeState"}
+IDS = {"SessionId", "SourceRuntimeId", "TargetNamespaceId", "TargetKernelId"}
+LIMIT = 256
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate manifest key")
+        result[key] = value
+    return result
+
+
+def identity(state):
+    return (state.st_dev, state.st_ino, state.st_mode, state.st_nlink, state.st_size,
+            state.st_mtime_ns, state.st_ctime_ns)
+
+
+def opened(stack, path, flags, **kwargs):
+    fd = os.open(path, flags, **kwargs)
+    stack.callback(os.close, fd)
+    return fd
+
+
+def regular(stack, directory, name):
+    # O_PATH does not open a device or FIFO for I/O. Validate that exact
+    # object before obtaining a read descriptor through Linux procfs.
+    require(isinstance(name, str) and LEAF.fullmatch(name) and not name.endswith("."),
+            "invalid member filename")
+    pin = opened(stack, name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
+    state = os.fstat(pin)
+    require(stat.S_ISREG(state.st_mode) and state.st_nlink == 1, "member is not a singly linked regular file")
+    fd = opened(stack, f"/proc/self/fd/{pin}", os.O_RDONLY | os.O_NONBLOCK)
+    require(identity(os.fstat(fd)) == identity(state), "member changed during open")
+    return fd, state
+
+
+def verify(root, expected):
+    require(sys.platform == "linux" and hasattr(os, "O_PATH"), "Linux descriptor pinning required")
+    require(SHA256.fullmatch(expected), "invalid expected manifest digest")
+    parts = root.split("/")
+    require(parts[0] == "" and 2 <= len(parts) <= 65 and all(p not in ("", ".", "..") for p in parts[1:]),
+            "use a canonical absolute staging directory")
+    with ExitStack() as stack:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = opened(stack, "/", flags)
+        for part in parts[1:]:
+            directory = opened(stack, part, flags, dir_fd=directory)
+        directory_state = identity(os.fstat(directory))
+        manifest, mstate = regular(stack, directory, "stage.json")
+        require(0 < mstate.st_size <= 256 * 1024, "invalid manifest size")
+        with os.fdopen(os.dup(manifest), "rb") as source:
+            raw = source.read(256 * 1024 + 1)
+        require(hashlib.sha256(raw).hexdigest() == expected, "manifest digest mismatch")
+        data = json.loads(raw, object_pairs_hook=unique_object)
+        require(type(data) is dict and data.keys() == IDS | {"Version", "Members"} and
+                type(data["Version"]) is int and data["Version"] == 1, "invalid manifest schema")
+        for key in IDS:
+            value = uuid.UUID(data[key])
+            require(value.int and str(value) == data[key], "noncanonical identity")
+        members = data["Members"]
+        require(type(members) is list and 4 <= len(members) <= LIMIT, "invalid member count")
+        roles, chains = set(), {}
+        names, objects = {"stage.json"}, {(mstate.st_dev, mstate.st_ino)}
+        witnesses = [("stage.json", manifest, identity(mstate))]
+        for entry in members:
+            require(type(entry) is dict and "Role" in entry, "invalid member")
+            role = entry["Role"]
+            fields = {"Role", "File", "Size", "Sha256"}
+            if role == "Scsi":
+                require(entry.keys() == fields | {"ControllerId", "Lun", "Depth"}, "invalid SCSI member")
+                controller = uuid.UUID(entry["ControllerId"])
+                lun, depth = entry["Lun"], entry["Depth"]
+                require(controller.int and str(controller) == entry["ControllerId"] and
+                        type(lun) is int and 0 <= lun <= 255 and
+                        type(depth) is int and 0 <= depth < LIMIT, "invalid slot or chain depth")
+                chain = chains.setdefault((controller, lun), set())
+                require(depth not in chain, "duplicate chain member")
+                chain.add(depth)
+            else:
+                require(role in SINGLE and role not in roles and entry.keys() == fields, "invalid singleton member")
+                roles.add(role)
+            name, size, digest = entry["File"], entry["Size"], entry["Sha256"]
+            require(type(name) is str and name.lower() not in names, "duplicate filename")
+            require(type(size) is int and 0 < size <= 1 << 50 and
+                    type(digest) is str and SHA256.fullmatch(digest), "invalid file receipt")
+            names.add(name.lower())
+            fd, state = regular(stack, directory, name)
+            key = state.st_dev, state.st_ino
+            require(key not in objects and state.st_size == size, "aliased member or size mismatch")
+            objects.add(key)
+            witnesses.append((name, fd, identity(state)))
+            h = hashlib.sha256()
+            remaining = size
+            while remaining:
+                chunk = os.read(fd, min(remaining, 1024 * 1024))
+                require(chunk, "short member")
+                h.update(chunk)
+                remaining -= len(chunk)
+            require(not os.read(fd, 1) and h.hexdigest() == digest, "member digest mismatch")
+        require(roles == SINGLE and chains and all(v == set(range(len(v))) for v in chains.values()),
+                "required member or parent depth missing")
+        for name, fd, before in witnesses:
+            named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            require(identity(os.fstat(fd)) == before == identity(named), "member changed during verification")
+        require(identity(os.fstat(directory)) == directory_state, "staging directory changed")
+        # Reopen the canonical spelling at the end as well; a renamed or
+        # replaced ancestor must not yield a receipt for the old destination.
+        named_directory = opened(stack, "/", flags)
+        for part in parts[1:]:
+            named_directory = opened(stack, part, flags, dir_fd=named_directory)
+        require(identity(os.fstat(named_directory)) == directory_state, "staging path changed")
+        return dict({key: data[key] for key in sorted(IDS)}, OfflineBytesVerified=True,
+                    ManifestSha256=expected, Members=len(members), StorageConsistencyVerified=False,
+                    ForwardMigrationEligible=False, WriterAuthorized=False)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("stage")
+    cli.add_argument("expected_manifest_sha256")
+    arguments = cli.parse_args()
+    try:
+        print(json.dumps(verify(arguments.stage, arguments.expected_manifest_sha256), sort_keys=True))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        print("Offline staging verification failed; no writer or migration is authorized.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

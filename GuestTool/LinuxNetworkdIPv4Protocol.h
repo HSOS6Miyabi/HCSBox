@@ -239,10 +239,9 @@ namespace NanaBox::LinuxNetworkdIPv4
     // resolve(index,mac) must resolve OS interface identity. describe(index)
     // reads networkd's active matching file; it does not reload or mutate it.
     template<class Resolve,class Describe,class Fingerprint>
-    Json Dispatch(bool core,bool parentSocket,std::string const& action,Json const& settings,int dir,
+    Json DispatchVerifiedLocalAuthority(std::string const& action,Json const& settings,int dir,
         Resolve resolve,Describe describe,Fingerprint fingerprint)
     {
-        CheckAuthentication(core,parentSocket);
         bool const prepare=action=="PrepareInitialProfile";
         if(action=="Inspect") Keys(settings,{"AdapterMac","InterfaceIndex"});
         else if(action=="SaveForNextReload") Keys(settings,{"AdapterMac","InterfaceIndex","ExpectedRevision",
@@ -406,6 +405,13 @@ namespace NanaBox::LinuxNetworkdIPv4
         return {{"Backend","SystemdNetworkd"},{"AdapterMac",mac},{"InterfaceIndex",index},{"Saved",true},
             {"Timing","NextReload"},{"RuntimeChanged",false},{"EffectiveConfigurationVerified",false},
             {"Revision",version(evidence,next.Contents)}};
+    }
+    template<class Resolve,class Describe,class Fingerprint>
+    Json Dispatch(bool core,bool parentSocket,std::string const& action,Json const& settings,int dir,
+        Resolve resolve,Describe describe,Fingerprint fingerprint)
+    {
+        CheckAuthentication(core,parentSocket);
+        return DispatchVerifiedLocalAuthority(action,settings,dir,std::move(resolve),std::move(describe),std::move(fingerprint));
     }
 }
 #endif

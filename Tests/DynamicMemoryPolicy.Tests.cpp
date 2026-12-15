@@ -311,6 +311,21 @@ namespace
         Check(Target == 7680, "downward resize is limited to the 512 MiB per-sample step cap");
     }
 
+    void TestGuestDemandRequiresMatchingAssignmentReadbacks()
+    {
+        using NanaBox::DynamicMemoryDemandAssignmentIsCurrent;
+        Check(DynamicMemoryDemandAssignmentIsCurrent(640, 640),
+            "same settled assignment brackets the guest sample");
+        Check(!DynamicMemoryDemandAssignmentIsCurrent(640, 768),
+            "a sample taken during external growth is not safe to use");
+        Check(!DynamicMemoryDemandAssignmentIsCurrent(640, 512),
+            "a sample taken during external shrink is not safe to use");
+        Check(!DynamicMemoryDemandAssignmentIsCurrent(640, std::nullopt),
+            "pending or unavailable assignment does not authorize a resize");
+        Check(!DynamicMemoryDemandAssignmentIsCurrent(0, 0),
+            "matching but invalid zero readbacks do not authorize a resize");
+    }
+
     void TestInvalidOrStaleSamplesDoNotChangeAssignment()
     {
         Policy Settings;
@@ -343,6 +358,7 @@ int main()
     TestTwoMiBQuantizationAndOddAssignments();
     TestHotAddCoverageAndQuanta();
     TestDownwardHysteresisAndEpochReset();
+    TestGuestDemandRequiresMatchingAssignmentReadbacks();
     TestInvalidOrStaleSamplesDoNotChangeAssignment();
     std::cout << Cases << " dynamic-memory policy checks; " << Failures << " failed\n";
     return Failures ? 1 : 0;

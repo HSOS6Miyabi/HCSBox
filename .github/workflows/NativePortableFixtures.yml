@@ -22,6 +22,9 @@ on:
       - 'Tests/GuestSetupPlan.Tests.cpp'
       - 'Tests/GuestSetupMedia.Tests.py'
       - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
+      - 'Tests/DynamicMemoryPolicy.Tests.cpp'
+      - 'Tests/VerifyMigrationStage.Tests.py'
+      - 'Tools/VerifyMigrationStage.py'
   pull_request:
     paths:
       - '.github/workflows/NativePortableFixtures.yml'
@@ -43,6 +46,9 @@ on:
       - 'Tests/GuestSetupPlan.Tests.cpp'
       - 'Tests/GuestSetupMedia.Tests.py'
       - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
+      - 'Tests/DynamicMemoryPolicy.Tests.cpp'
+      - 'Tests/VerifyMigrationStage.Tests.py'
+      - 'Tools/VerifyMigrationStage.py'
   workflow_dispatch:
 
 permissions:
@@ -82,7 +88,9 @@ jobs:
             > "$work/include/Mile.Json.Implementation/json.hpp"
 
           fixtures=(
+            DynamicMemoryPolicy
             LinuxNetworkdIPv4Transaction
+            LinuxNetworkdIPv4DraftStage
             LinuxNetworkdIPv4Protocol
             GuestIPv4NextReloadUi
             HcsMigrationStorageGroup
@@ -103,6 +111,8 @@ jobs:
           "$work/HcnGnsNotificationRecovery" NanaBox/MirroredNetworking.cpp NanaBox/HcnGuestNetworkNotificationRelay.h
           python3 Tests/NativeAcceptancePreflight.Tests.py
           python3 -B Tests/NativeAcceptanceResult.Tests.py
+          python3 -B Tests/NativeAcceptanceReadiness.Tests.py
+          python3 -B Tests/VerifyMigrationStage.Tests.py
           python3 Tests/HcsProcessReconnectWiring.Tests.py
           python3 -B Tests/ExtractWinFspSdkTests.py
           python3 Tests/UefiScsiSettingsWiring.Tests.py --json-include "$work/include"

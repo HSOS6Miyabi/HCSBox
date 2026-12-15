@@ -57,6 +57,15 @@ namespace NanaBox
         return Sum == RawAssignment;
     }
 
+    // A guest RPC can take long enough for the HCS assignment to change.
+    // Only use demand when the same settled assignment brackets that RPC.
+    // This detects disagreement, not all intervening outside actions.
+    inline bool DynamicMemoryDemandAssignmentIsCurrent(std::uint64_t Before,
+        std::optional<std::uint64_t> After) noexcept
+    {
+        return Before != 0 && After && Before == *After;
+    }
+
     struct DynamicMemoryDemandHistory
     {
         std::string BootId;

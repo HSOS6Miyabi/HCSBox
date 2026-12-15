@@ -33,6 +33,7 @@ namespace NanaBox
         Json BasicIdentity;
         std::uint64_t UnitsPerMiB = 0;
         std::uint64_t CoverageMiB = 0;
+        std::uint64_t LastSettledAssignmentMiB = 0;
         bool HotAddCoverageVerified = false;
         bool ReclaimConfirmed = false;
         bool ReclaimCoverageInvalidated = false;
@@ -194,6 +195,20 @@ namespace NanaBox
             DemandHistory.LowDemandSamples = 0;
         }
 
+        void ClearAssignmentSample()
+        {
+            ClearGuestSample();
+            State.erase("AssignedMiB");
+        }
+
+        void InvalidateCoverage()
+        {
+            HotAddCoverageVerified = false;
+            ReclaimConfirmed = false;
+            ReclaimCoverageInvalidated = true;
+            UnreclaimedGuestTotalBytes = 0;
+        }
+
         void Adjust()
         {
             std::uint64_t SampleRevision;
@@ -225,6 +240,7 @@ namespace NanaBox
                                 // Stop adjusting this epoch, but leave other lifecycle actions available.
                                 ClearGuestSample();
                                 State["AssignedMiB"] = *Assigned;
+                                LastSettledAssignmentMiB = *Assigned;
                                 PendingTarget = 0;
                             }
                         }
@@ -234,9 +250,10 @@ namespace NanaBox
                     Halted = false;
                     ClearGuestSample();
                     if (GuestKind == GuestType::Linux && !ReclaimCoverageInvalidated && UnreclaimedGuestTotalBytes &&
-                        *Assigned < State.value("AssignedMiB", std::uint64_t{0}))
+                        *Assigned < LastSettledAssignmentMiB)
                         ReclaimConfirmed = true;
                     State["AssignedMiB"] = *Assigned;
+                    LastSettledAssignmentMiB = *Assigned;
                     // Only an exact readback of our own request extends the backed range.
                     if (*Assigned > CoverageMiB) UnreclaimedGuestTotalBytes = 0;
                     CoverageMiB = (std::max)(CoverageMiB, *Assigned);
@@ -249,11 +266,11 @@ namespace NanaBox
                 if (Revision != SampleRevision || Suspended || Halted) return;
                 if (!Assigned)
                 {
-                    ClearGuestSample();
+                    ClearAssignmentSample();
                     State["State"] = "WaitingForHcsAssignment";
                     return;
                 }
-                auto PreviousAssignment = State.value("AssignedMiB", std::uint64_t{0});
+                auto PreviousAssignment = LastSettledAssignmentMiB;
                 if (!CoverageMiB)
                 {
                     CoverageMiB = *Assigned;
@@ -262,17 +279,28 @@ namespace NanaBox
                 else if (PreviousAssignment && PreviousAssignment != *Assigned)
                 {
                     // An outside change does not prove a complete hot-add block.
-                    HotAddCoverageVerified = false;
-                    ReclaimConfirmed = false;
-                    ReclaimCoverageInvalidated = true;
+                    InvalidateCoverage();
                 }
                 if (PreviousAssignment != *Assigned)
                     ClearGuestSample();
                 State["AssignedMiB"] = *Assigned;
+                LastSettledAssignmentMiB = *Assigned;
             }
             auto Guest = QueryGuestMemoryTelemetry(RuntimeId, Stopping);
+            std::optional<std::uint64_t> Readback;
+            if (Guest && !Stopping) Readback = ReadAssignment();
             std::unique_lock Lock(Gate);
             if (Stopping || Revision != SampleRevision || Suspended) return;
+            if (Guest && !DynamicMemoryDemandAssignmentIsCurrent(*Assigned, Readback))
+            {
+                // A transient absent readback hides stale UI data but does
+                // not itself prove an outside resize. Keep the last settled
+                // identity for the next comparison.
+                ClearAssignmentSample();
+                if (Readback) InvalidateCoverage();
+                State["State"] = "WaitingForHcsAssignment";
+                return;
+            }
             auto Usable = Guest ? DynamicMemoryUsableGuestBytes(*Assigned, Guest->TotalBytes,
                 Guest->AvailableBytes, ReclaimConfirmed ? CoverageMiB : 0, UnreclaimedGuestTotalBytes) : std::nullopt;
             if (!Usable)
@@ -331,18 +359,26 @@ namespace NanaBox
                     auto CurrentRevision = Revision;
                     Wake.wait_for(Lock, Interval, [&] { return Stopping || CurrentRevision != Revision; });
                     if (Stopping) break;
+                    auto const AttemptRevision = Revision;
                     Lock.unlock();
                     try { Adjust(); }
                     catch (...)
                     {
                         auto Error = Mile::WinRT::ToHResultError();
                         std::lock_guard Update(Gate);
-                        DemandHistory.LowDemandSamples = 0;
-                        Failures = (std::min)(Failures + 1, 3u);
-                        RetryAfter = Clock::now() + std::chrono::seconds(Policy.AdjustmentIntervalSeconds) * (1u << Failures);
-                        if (PendingTarget && Clock::now() >= PendingDeadline) Halted = true;
-                        State["State"] = PendingTarget && Halted ? "ResizeUnconfirmed" : "HcsError";
-                        State["LastError"] = winrt::to_string(Error.message());
+                        // An outdated sampler must not overwrite a policy
+                        // change or publish a new backoff. Pending HCS
+                        // operations still need error reconciliation.
+                        if (!Stopping && (PendingTarget || AttemptRevision == Revision))
+                        {
+                            if (!PendingTarget) ClearAssignmentSample();
+                            else DemandHistory.LowDemandSamples = 0;
+                            Failures = (std::min)(Failures + 1, 3u);
+                            RetryAfter = Clock::now() + std::chrono::seconds(Policy.AdjustmentIntervalSeconds) * (1u << Failures);
+                            if (PendingTarget && Clock::now() >= PendingDeadline) Halted = true;
+                            State["State"] = PendingTarget && Halted ? "ResizeUnconfirmed" : "HcsError";
+                            State["LastError"] = winrt::to_string(Error.message());
+                        }
                     }
                     Lock.lock();
                 }

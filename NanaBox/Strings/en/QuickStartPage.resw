@@ -183,4 +183,10 @@
   <data name="WorkspaceConnectStopped" xml:space="preserve"><value>Start the virtual machine before connecting to its console.</value></data>
   <data name="WorkspaceActionPending" xml:space="preserve"><value>Operation in progress; refreshing virtual machine status…</value></data>
   <data name="WorkspaceActionFailed" xml:space="preserve"><value>Operation failed: </value></data>
+  <data name="WorkspaceUseManagedPower" xml:space="preserve"><value>Use the selected virtual machine’s Connect or Power button.</value></data>
+  <data name="WorkspaceManagedNotVisible" xml:space="preserve"><value>This file belongs to a registered virtual machine. Clear the filter or switch to Recent to find its card.</value></data>
+  <data name="WorkspaceRuntimePermission" xml:space="preserve"><value>Run HCSBox as administrator to refresh registered virtual machines.</value></data>
+  <data name="WorkspaceRuntimeTimeout" xml:space="preserve"><value>The runtime status query timed out. Refresh and try again.</value></data>
+  <data name="WorkspaceRuntimeServiceStopped" xml:space="preserve"><value>The runtime service is stopped.</value></data>
+  <data name="WorkspaceRuntimeWorkerUnavailable" xml:space="preserve"><value>The worker is not ready or could not be contacted.</value></data>
 </root>

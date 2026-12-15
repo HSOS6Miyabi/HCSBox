@@ -78,10 +78,10 @@ namespace NanaBox::LinuxNetworkdIPv4
         Require(drops.is_array()&&drops.empty(),"networkd profile drop-ins are present or unknown");
         return {{"Index",link.Index},{"Name",link.Name},{"Mac",link.Mac},{"File",expected}};
     }
-    inline void VerifyCanonicalProfile(Link const& link,std::string const& profile)
+    inline Intent VerifyCanonicalProfile(Link const& link,std::string const& profile)
     {
         Intent original{"SystemdNetworkd","Persistent",link.Mac,"Dhcp",{}, {},0,{}};
-        if(Build(original).Contents==profile)return;
+        if(Build(original).Contents==profile)return original;
         original.Mode="Static";
         auto address=profile.find("\nAddress=");
         Require(address!=std::string::npos,"Existing networkd profile is not the canonical HCSBox format");
@@ -106,6 +106,108 @@ namespace NanaBox::LinuxNetworkdIPv4
             else Require(false,"Existing networkd profile contains unowned settings");
         }
         Require(Build(original).Contents==profile,"Existing networkd profile is not the canonical HCSBox format");
+        return original;
+    }
+    inline std::string IPv4Bytes(Json const& row,char const* key,bool optional=false)
+    {
+        if(optional&&!row.contains(key))return {};
+        auto const& value=row.at(key);
+        Require(value.is_array()&&value.size()==4,"Malformed networkd IPv4 octets");
+        std::string result;
+        for(auto const& byte:value)
+        {
+            if(!result.empty())result+='.';
+            result+=std::to_string(Number(byte,0,255));
+        }
+        auto display=std::string(key)+"String";
+        Require(!row.contains(display)||row.at(display)==result,"Inconsistent networkd IPv4 rendering");
+        return result;
+    }
+    // Classifies only rows described by networkd on the previously verified
+    // link. Absence of a manager field is not proof of an empty kernel list.
+    inline Json ObserveIPv4(Intent const& profile,Json const& report,unsigned index)
+    {
+        Json output={{"PersistedMode",profile.Mode},{"Status","Unverified"},
+            {"AddressEvidence","Unavailable"},{"DefaultRouteEvidence","Unavailable"},{"DnsEvidence","Unavailable"},
+            {"DhcpAddressObserved",false},{"RuntimeChanged",false},{"NetworkdObservationOnly",true}};
+        bool const fixed=profile.Mode=="Static";
+        auto rows=[&](char const* name,auto inspect) {
+            if(!report.contains(name))return false;
+            auto const& array=report.at(name);
+            Require(array.is_array()&&array.size()<=512,"Malformed or excessive networkd observation");
+            for(auto const& row:array)
+            {
+                auto family=Number(row.at("Family"),0,255);
+                if(family==AF_INET6)continue;
+                Require(family==AF_INET,"Unexpected networkd address family");
+                inspect(row);
+            }
+            return true;
+        };
+        auto status=[](bool match){return match?"Matches":"Differs";};
+        try
+        {
+            unsigned addresses=0, matchingAddresses=0, activeDhcp=0, defaults=0, matchingDefaults=0;
+            Json dns=Json::array();
+            bool dnsQualified=true;
+            if(rows("Addresses",[&](Json const& row){
+                auto address=IPv4Bytes(row,"Address");
+                auto prefix=Number(row.at("PrefixLength"),0,32);
+                auto flags=Number(row.at("Flags"),0,0xffffffffu);
+                // Linux address flags: DADFAILED=0x08, DEPRECATED=0x20, TENTATIVE=0x40.
+                bool ready=row.at("ConfigState")=="configured"&&!(flags&0x68);
+                auto source=row.at("ConfigSource").get<std::string>();
+                ++addresses;
+                if(ready&&source=="static"&&address==profile.Address&&prefix==profile.Prefix)++matchingAddresses;
+                if(ready&&source=="DHCPv4")
+                {
+                    (void)Unicast(address);
+                    if(prefix)++activeDhcp;
+                }
+            }))
+            {
+                output["DhcpAddressObserved"]=activeDhcp!=0;
+                output["AddressEvidence"]=fixed?status(addresses==1&&matchingAddresses==1):
+                    (addresses==1&&activeDhcp==1?"DhcpAddressObserved":"DhcpAddressNotConfirmed");
+            }
+            if(fixed&&rows("Routes",[&](Json const& row){
+                if(Number(row.at("DestinationPrefixLength"),0,32)!=0||Number(row.at("Table"),0,0xffffffffu)!=254)return;
+                Require(IPv4Bytes(row,"Destination")=="0.0.0.0","Malformed IPv4 default route");
+                auto gateway=IPv4Bytes(row,"Gateway",true);
+                ++defaults;
+                if(!profile.Gateway.empty()&&gateway==profile.Gateway&&row.at("ConfigSource")=="static"&&
+                    row.at("ConfigState")=="configured"&&Number(row.at("Type"),0,255)==1&&
+                    !row.contains("Source")&&!row.contains("NextHopID"))++matchingDefaults;
+            }))
+                output["DefaultRouteEvidence"]=status(profile.Gateway.empty()?defaults==0:
+                    defaults==1&&matchingDefaults==1);
+            if(fixed&&rows("DNS",[&](Json const& row){
+                if(row.contains("InterfaceIndex"))Require(Number(row.at("InterfaceIndex"),1,0x7fffffffu)==index,
+                    "DNS observation refers to another link");
+                if(row.at("ConfigSource")!="static"||
+                    (row.contains("Port")&&Number(row.at("Port"),1,65535)!=53)||row.contains("ServerName"))dnsQualified=false;
+                dns.push_back(IPv4Bytes(row,"Address"));
+            }))
+                output["DnsEvidence"]=status(dnsQualified&&dns==profile.Dns);
+            if(fixed)
+            {
+                if(output.at("AddressEvidence")=="Differs"||output.at("DefaultRouteEvidence")=="Differs"||
+                    output.at("DnsEvidence")=="Differs")output["Status"]="Differs";
+                else if(output.at("AddressEvidence")=="Matches"&&output.at("DefaultRouteEvidence")=="Matches"&&
+                    output.at("DnsEvidence")=="Matches")output["Status"]="StaticMatchesNetworkdObservation";
+            }
+            else if(output.at("AddressEvidence")=="DhcpAddressObserved")
+                output["Status"]="DhcpAddressObserved";
+        }
+        catch(std::exception const&)
+        {
+            output["Status"]="Unavailable";
+            output["AddressEvidence"]="Unavailable";
+            output["DefaultRouteEvidence"]="Unavailable";
+            output["DnsEvidence"]="Unavailable";
+            output["DhcpAddressObserved"]=false;
+        }
+        return output;
     }
     inline void VerifyDirectory(int dir)
     {
@@ -130,17 +232,20 @@ namespace NanaBox::LinuxNetworkdIPv4
         else Require(false,"Unsupported persistent guest IPv4 action");
         auto mac=settings.at("AdapterMac").get<std::string>();
         auto index=Number(settings.at("InterfaceIndex"),1,0x7fffffffu);
-        auto identity=[&]() {
+        auto identity=[&](Json* observation=nullptr) {
             auto link=resolve(index,mac);
             Require(link.Index==index&&link.Mac==mac&&!link.Name.empty(),"Selected adapter changed");
-            return VerifyDescription(link,describe(index));
+            auto report=describe(index);
+            auto evidence=VerifyDescription(link,report);
+            if(observation)*observation=std::move(report);
+            return evidence;
         };
         auto version=[&](Json const& evidence,std::string const& contents) {
             return fingerprint(Json::array({evidence,contents}).dump());
         };
         auto canonical=[&](std::optional<std::string> const& contents) {
             Require(contents.has_value(),"The selected networkd profile does not exist; adoption and bootstrap are unavailable");
-            VerifyCanonicalProfile(Link{mac,{},index},*contents);
+            return VerifyCanonicalProfile(Link{mac,{},index},*contents);
         };
         VerifyDirectory(dir);
         if(action=="Inspect")
@@ -148,11 +253,12 @@ namespace NanaBox::LinuxNetworkdIPv4
             Plan file{mac,ManagedFilename(mac),{}};
             auto evidence=identity();
             auto contents=Read(dir,file);
-            canonical(contents);
-            Require(identity()==evidence&&Read(dir,file)==contents,"networkd identity or file changed during inspection");
+            auto desired=canonical(contents);
+            Json live;
+            Require(identity(&live)==evidence&&Read(dir,file)==contents,"networkd identity or file changed during inspection");
             return {{"Backend","SystemdNetworkd"},{"AdapterMac",mac},{"InterfaceIndex",index},
                 {"SaveForNextReload",true},{"OwnedSelectedProfile",true},{"Revision",version(evidence,*contents)},
-                {"RuntimeChanged",false}};
+                {"RuntimeChanged",false},{"ObservedIPv4",ObserveIPv4(desired,live,index)}};
         }
         auto expected=settings.at("ExpectedRevision").get<std::string>();
         Require(expected.size()==64&&expected.find_first_not_of("0123456789abcdef")==std::string::npos,

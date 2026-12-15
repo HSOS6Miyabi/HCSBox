@@ -1,10 +1,18 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include <array>
+#include <cstdint>
 #include <exception>
 
 namespace NanaBox::GuestToolSetup
 {
+    struct FileIdentity {std::uint32_t Volume,IndexHigh,IndexLow;};
+
+    constexpr bool SameFileIdentity(FileIdentity left,FileIdentity right) noexcept
+    {
+        return left.Volume==right.Volume&&left.IndexHigh==right.IndexHigh&&left.IndexLow==right.IndexLow;
+    }
+
     // Slot order: network then core, and binary then uninstaller. The caller
     // stages and backs up both files before entering, under its setup lock.
     template<class Stop, class Replace, class Restore, class Start, class RollbackFailure>

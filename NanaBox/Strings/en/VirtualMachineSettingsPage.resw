@@ -1436,4 +1436,18 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcnModifyUpdate.Content" xml:space="preserve"><value>Update</value></data>
   <data name="HcnModifyAdd.Content" xml:space="preserve"><value>Add</value></data>
   <data name="HcnModifyRemove.Content" xml:space="preserve"><value>Remove</value></data>
+  <data name="NativeDirectBootEnabled.Content" xml:space="preserve"><value>Boot a Linux kernel directly instead of UEFI</value></data>
+  <data name="NativeDirectBootNote.Text" xml:space="preserve"><value>Saved for the next cold start. Selecting Linux direct boot replaces any configured UEFI SCSI boot target. Disable Secure Boot and the UEFI serial console first.</value></data>
+  <data name="NativeDirectKernel.Header" xml:space="preserve"><value>Linux kernel file</value></data>
+  <data name="NativeDirectInitrd.Header" xml:space="preserve"><value>Initial RAM disk (optional)</value></data>
+  <data name="NativeDirectCommandLine.Header" xml:space="preserve"><value>Kernel arguments (optional)</value></data>
+  <data name="NativeDirectBrowseKernel.Content" xml:space="preserve"><value>Browse for kernel…</value></data>
+  <data name="NativeDirectBrowseInitrd.Content" xml:space="preserve"><value>Browse for initial RAM disk…</value></data>
+  <data name="NativeDirectBootGuest" xml:space="preserve"><value>Select Linux as the guest operating system.</value></data>
+  <data name="NativeDirectBootSecure" xml:space="preserve"><value>Disable Secure Boot before selecting Linux direct boot.</value></data>
+  <data name="NativeDirectBootConsole" xml:space="preserve"><value>Disable the UEFI serial console before selecting Linux direct boot.</value></data>
+  <data name="NativeDirectBootKernelPath" xml:space="preserve"><value>Select a Linux kernel on a local drive using an absolute path.</value></data>
+  <data name="NativeDirectBootInitrdPath" xml:space="preserve"><value>Select an initial RAM disk on a local drive using an absolute path, or leave it empty.</value></data>
+  <data name="NativeDirectBootArguments" xml:space="preserve"><value>Kernel arguments are too long or contain a line break or NUL.</value></data>
+  <data name="NativeDirectBootExpert" xml:space="preserve"><value>Remove the existing expert UEFI, FirmwareFile, or LinuxKernelDirect setting before selecting typed Linux direct boot.</value></data>
 </root>

@@ -6,6 +6,11 @@
 using NanaBox::GuestToolSetup::UpgradeOwnedPair;
 int main()
 {
+    using NanaBox::GuestToolSetup::SameFileIdentity;
+    static_assert(SameFileIdentity({1,2,3},{1,2,3}));
+    static_assert(!SameFileIdentity({1,2,3},{2,2,3}));
+    static_assert(!SameFileIdentity({1,2,3},{1,2,4}));
+    static_assert(!SameFileIdentity({1,2,3},{1,3,3}));
     for(unsigned scenario=0;scenario<5;++scenario)
     {
         std::array<bool,2> running{false,true};

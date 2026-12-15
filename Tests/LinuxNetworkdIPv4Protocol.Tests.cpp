@@ -44,6 +44,19 @@ int main()
     Publish(dir.Value,fixture,fixture.Contents,false); // Fixture only, not allowed by the wire.
     auto first=dispatch("Inspect",request);
     check(first.at("OwnedSelectedProfile")==true,"managed selected IPv4 profile inspected");
+    check(first.at("ObservedIPv4").at("Status")=="Unverified"&&first.at("ObservedIPv4").at("DhcpAddressObserved")==false,
+        "missing networkd address evidence never verifies a DHCP lease or runtime apply");
+    auto addr=Json{{"Family",2},{"Address",Json::array({192,168,8,2})},{"AddressString","192.168.8.2"},
+        {"PrefixLength",24},{"Flags",0},{"ConfigState","configured"},{"ConfigSource","DHCPv4"}};
+    auto bare=report;
+    report["Addresses"]=Json::array({addr});
+    auto dhcp=dispatch("Inspect",request);
+    check(dhcp.at("ObservedIPv4").at("Status")=="DhcpAddressObserved"&&dhcp.at("Revision")==first.at("Revision"),
+        "authenticated inspection witnesses DHCPv4 address without changing persistent revision");
+    report["Addresses"][0]["Flags"]=64;
+    check(dispatch("Inspect",request).at("ObservedIPv4").at("Status")=="Unverified",
+        "tentative DHCP address is not proof of an active address");
+    report=bare;
     auto save=request;
     save.update(Json{{"Backend","SystemdNetworkd"},{"Persistence","Persistent"},{"Timing","NextReload"},
         {"Mode","Static"},{"Address","192.168.8.2"},{"PrefixLength",24},{"Gateway","192.168.8.1"},
@@ -82,6 +95,33 @@ int main()
           Read(dir.Value,fixture)->find("Address=192.168.8.2/24")!=std::string::npos,
           "authorized typed save changes exact file only and reports no active configuration proof");
     check(Denied([&]{dispatch("SaveForNextReload",save);}),"stale revision rejected even if same desired content");
+    auto staticInspect=[&]{return dispatch("Inspect",request).at("ObservedIPv4");};
+    auto before=Read(dir.Value,fixture);
+    addr["ConfigSource"]="static";
+    report["Addresses"]=Json::array({addr});
+    report["Routes"]=Json::array({{{"Family",2},{"Destination",Json::array({0,0,0,0})},
+        {"DestinationPrefixLength",0},{"Table",254},{"Gateway",Json::array({192,168,8,1})},
+        {"ConfigSource","static"},{"ConfigState","configured"},{"Type",1}}});
+    report["DNS"]=Json::array({{{"Family",2},{"Address",Json::array({1,1,1,1})},{"ConfigSource","static"}}});
+    auto exact=staticInspect();
+    check(exact.at("Status")=="StaticMatchesNetworkdObservation"&&exact.at("RuntimeChanged")==false&&
+        Read(dir.Value,fixture)==before,"exact post-reload static address, default route and DNS match using read-only inspection");
+    auto exactReport=report;
+    report["Routes"][0]["Gateway"]=Json::array({192,168,8,253});
+    auto wrong=staticInspect();
+    check(wrong.at("Status")=="Differs"&&wrong.at("DefaultRouteEvidence")=="Differs","changed gateway never verifies matches");
+    report=exactReport;report.erase("DNS");
+    check(staticInspect().at("Status")=="Unverified","missing DNS is not proof of no DNS");
+    report=exactReport;report["DNS"][0]["InterfaceIndex"]=8;
+    check(staticInspect().at("Status")=="Unavailable","cross-adapter DNS evidence is rejected");
+    report=exactReport;report["Addresses"][0]["AddressString"]="192.168.8.3";
+    check(staticInspect().at("Status")=="Unavailable","misreported address string is not trusted");
+    report=exactReport;report["Addresses"].push_back({{"Family",10}});
+    check(staticInspect().at("Status")=="StaticMatchesNetworkdObservation","IPv6 remains outside IPv4 comparison");
+    report=exactReport;report["Addresses"].push_back(addr);
+    check(staticInspect().at("AddressEvidence")=="Differs","extra active IPv4 address prevents exact match");
+    report=exactReport;report["DNS"][0]["ConfigSource"]="runtime";
+    check(staticInspect().at("DnsEvidence")=="Differs","runtime DNS overrides do not verify saved static state");
     std::cout<<"Linux networkd next-reload protocol: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

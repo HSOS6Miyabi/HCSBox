@@ -6,6 +6,20 @@ namespace NanaBox::SettingsText
 {
     struct Entry { std::wstring_view Key; wchar_t const* English; wchar_t const* Chinese; };
     inline constexpr Entry Strings[] = {
+        {L"NativeDirectBootEnabled.Content", L"Boot a Linux kernel directly instead of UEFI", L"直接引导 Linux 内核，不使用 UEFI"},
+        {L"NativeDirectBootNote.Text", L"Saved for the next cold start. Selecting Linux direct boot replaces any configured UEFI SCSI boot target. Disable Secure Boot and the UEFI serial console first.", L"保存后在下一次冷启动时生效。选择直接引导将替换已配置的 UEFI SCSI 引导目标。请先关闭安全启动和 UEFI 串口控制台。"},
+        {L"NativeDirectKernel.Header", L"Linux kernel file", L"Linux 内核文件"},
+        {L"NativeDirectInitrd.Header", L"Initial RAM disk (optional)", L"初始内存盘（可选）"},
+        {L"NativeDirectCommandLine.Header", L"Kernel arguments (optional)", L"内核参数（可选）"},
+        {L"NativeDirectBrowseKernel.Content", L"Browse for kernel…", L"浏览内核文件…"},
+        {L"NativeDirectBrowseInitrd.Content", L"Browse for initial RAM disk…", L"浏览初始内存盘…"},
+        {L"NativeDirectBootGuest", L"Select Linux as the guest operating system.", L"请将客体操作系统设为 Linux。"},
+        {L"NativeDirectBootSecure", L"Disable Secure Boot before selecting Linux direct boot.", L"请先关闭安全启动，再选择 Linux 直接引导。"},
+        {L"NativeDirectBootConsole", L"Disable the UEFI serial console before selecting Linux direct boot.", L"请先关闭 UEFI 串口控制台，再选择 Linux 直接引导。"},
+        {L"NativeDirectBootKernelPath", L"Select a Linux kernel on a local drive using an absolute path.", L"请在本地磁盘上选择 Linux 内核，使用绝对路径。"},
+        {L"NativeDirectBootInitrdPath", L"Select an initial RAM disk on a local drive using an absolute path, or leave it empty.", L"请在本地磁盘上选择初始内存盘，使用绝对路径，或留空。"},
+        {L"NativeDirectBootArguments", L"Kernel arguments are too long or contain a line break or NUL.", L"内核参数太长或包含换行符或 NUL。"},
+        {L"NativeDirectBootExpert", L"Remove the existing expert UEFI, FirmwareFile, or LinuxKernelDirect setting before selecting typed Linux direct boot.", L"请先移除高级设置中的 UEFI、FirmwareFile 或 LinuxKernelDirect，再选择此直接引导选项。"},
         {L"HcnModifyAdd.Content", L"Add", L"\u6dfb\u52a0"},
         {L"HcnModifyDns.Content", L"Network: DNS", L"\u7f51\u7edc\uff1aDNS"},
         {L"HcnModifyExtension.Content", L"Network: Extension", L"\u7f51\u7edc\uff1a\u6269\u5c55"},
@@ -1324,6 +1338,13 @@ namespace NanaBox::SettingsText
     };
     struct Binding { wchar_t const* Element; wchar_t const* Property; wchar_t const* Key; };
     inline constexpr Binding Bindings[] = {
+        {L"NativeDirectBootEnabled", L"Content", L"NativeDirectBootEnabled.Content"},
+        {L"NativeDirectBootNote", L"Text", L"NativeDirectBootNote.Text"},
+        {L"NativeDirectKernel", L"Header", L"NativeDirectKernel.Header"},
+        {L"NativeDirectInitrd", L"Header", L"NativeDirectInitrd.Header"},
+        {L"NativeDirectCommandLine", L"Header", L"NativeDirectCommandLine.Header"},
+        {L"NativeDirectBrowseKernel", L"Content", L"NativeDirectBrowseKernel.Content"},
+        {L"NativeDirectBrowseInitrd", L"Content", L"NativeDirectBrowseInitrd.Content"},
         {L"VmmsNicBandwidthAction", L"Content", L"VmmsNicBandwidth.Content"},
         {L"VmmsNicMirroringAction", L"Content", L"VmmsNicMirroring.Content"},
         {L"VmmsNicTeamingAction", L"Content", L"VmmsNicTeaming.Content"},

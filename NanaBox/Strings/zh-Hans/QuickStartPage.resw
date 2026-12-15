@@ -183,4 +183,10 @@
   <data name="WorkspaceConnectStopped" xml:space="preserve"><value>请先启动虚拟机，再连接控制台。</value></data>
   <data name="WorkspaceActionPending" xml:space="preserve"><value>操作正在进行，正在刷新虚拟机状态…</value></data>
   <data name="WorkspaceActionFailed" xml:space="preserve"><value>操作失败：</value></data>
+  <data name="WorkspaceUseManagedPower" xml:space="preserve"><value>请使用所选虚拟机的连接或电源按钮。</value></data>
+  <data name="WorkspaceManagedNotVisible" xml:space="preserve"><value>此文件属于已注册虚拟机。请清除筛选或切换到最近使用以找到对应卡片。</value></data>
+  <data name="WorkspaceRuntimePermission" xml:space="preserve"><value>请以管理员身份运行 HCSBox，再刷新已注册虚拟机。</value></data>
+  <data name="WorkspaceRuntimeTimeout" xml:space="preserve"><value>运行时状态查询超时，请刷新后重试。</value></data>
+  <data name="WorkspaceRuntimeServiceStopped" xml:space="preserve"><value>运行时服务已停止。</value></data>
+  <data name="WorkspaceRuntimeWorkerUnavailable" xml:space="preserve"><value>工作进程尚未就绪或无法连接。</value></data>
 </root>

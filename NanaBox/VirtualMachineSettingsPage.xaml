@@ -2118,6 +2118,25 @@
         </ScrollViewer>
         <ScrollViewer Grid.Row="1" x:Name="SectionFirmware" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <StackPanel Padding="24,12,24,20" Spacing="8" MaxWidth="920" HorizontalAlignment="Stretch">
+            <StackPanel x:Name="NativeDirectBootEditorSection" Spacing="6" Visibility="Collapsed">
+              <CheckBox x:Name="NativeDirectBootEnabled" x:Uid="/VirtualMachineSettingsPage/NativeDirectBootEnabled"
+                        Content="Boot a Linux kernel directly instead of UEFI" AutomationProperties.AutomationId="NativeDirectBootEnabled"
+                        ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+              <StackPanel x:Name="NativeDirectBootFields" Spacing="6" Visibility="Collapsed">
+                <TextBlock x:Name="NativeDirectBootNote" x:Uid="/VirtualMachineSettingsPage/NativeDirectBootNote" TextWrapping="Wrap"
+                           Text="Saved for the next cold start. Selecting Linux direct boot replaces any configured UEFI SCSI boot target. Disable Secure Boot and the UEFI serial console first." />
+                <TextBox x:Name="NativeDirectKernel" x:Uid="/VirtualMachineSettingsPage/NativeDirectKernel"
+                         Header="Linux kernel file" AutomationProperties.AutomationId="NativeDirectKernel" />
+                <Button x:Name="NativeDirectBrowseKernel" x:Uid="/VirtualMachineSettingsPage/NativeDirectBrowseKernel"
+                        Content="Browse for kernel…" AutomationProperties.AutomationId="NativeDirectBrowseKernel" />
+                <TextBox x:Name="NativeDirectInitrd" x:Uid="/VirtualMachineSettingsPage/NativeDirectInitrd"
+                         Header="Initial RAM disk (optional)" AutomationProperties.AutomationId="NativeDirectInitrd" />
+                <Button x:Name="NativeDirectBrowseInitrd" x:Uid="/VirtualMachineSettingsPage/NativeDirectBrowseInitrd"
+                        Content="Browse for initial RAM disk…" AutomationProperties.AutomationId="NativeDirectBrowseInitrd" />
+                <TextBox x:Name="NativeDirectCommandLine" x:Uid="/VirtualMachineSettingsPage/NativeDirectCommandLine"
+                         Header="Kernel arguments (optional)" AutomationProperties.AutomationId="NativeDirectCommandLine" />
+              </StackPanel>
+            </StackPanel>
             <StackPanel x:Name="ChipsetInformationSection" Spacing="4">
               <TextBlock x:Name="SettingsLabel237"
                 x:Uid="/VirtualMachineSettingsPage/ChipsetInformationTitle"

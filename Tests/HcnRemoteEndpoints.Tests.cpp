@@ -229,7 +229,7 @@ int main()
     Json current = {{"ID", "11111111-2222-3333-4444-555555555555"}, {"Flags", 1u}, {"Name", "remote-endpoint"}};
     Json expected = current;
     Json request = {{"ResourceType", "Policy"}, {"RequestType", "Add"}, {"Settings", {{"Policies", Json::array()}}}};
-    auto policy = [](char const* type, Json options = Json::object()) -> Json {
+    auto policy = [](char const* type, Json options) -> Json {
         return {{"ResourceType", "Policy"}, {"RequestType", "Add"}, {"Settings", {{"Policies",
             Json::array({{{"Type", type}, {"Settings", std::move(options)}}})}}}};
     };
@@ -240,8 +240,8 @@ int main()
         Check(rejected != accepted && nativeCalls == (accepted ? 1u : 0u), description);
     };
     checkPolicy("Endpoint", request, 17763, false, "empty policy list never reaches native apply");
-    checkPolicy("Network", policy("NetAdapterName"), 19041, false, "physical uplink binding requires recovery");
-    checkPolicy("Endpoint", policy("AutomaticDNS"), 19041, false, "network-only policy cannot target endpoint");
+    checkPolicy("Network", policy("NetAdapterName", Json::object()), 19041, false, "physical uplink binding requires recovery");
+    checkPolicy("Endpoint", policy("AutomaticDNS", Json::object()), 19041, false, "network-only policy cannot target endpoint");
     checkPolicy("Network", policy("EncapOverhead", {{"Overhead", 12}}), 19041, false, "endpoint-only policy cannot target network");
     checkPolicy("Endpoint", policy("EncapOverhead", 12), 17763, false, "policy settings must be an object");
     checkPolicy("Endpoint", policy("EncapOverhead", {{"Overhead", -1}}), 17763, false, "negative overhead rejected");

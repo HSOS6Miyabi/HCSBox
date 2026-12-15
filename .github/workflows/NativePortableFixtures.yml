@@ -1,0 +1,78 @@
+name: Native portable fixtures
+
+on:
+  push:
+    paths:
+      - '.github/workflows/NativePortableFixtures.yml'
+      - 'GuestTool/**'
+      - 'NanaBox/**'
+      - 'Tests/LinuxNetworkdIPv4*.Tests.cpp'
+      - 'Tests/GuestIPv4NextReloadUi.Tests.cpp'
+      - 'Tests/HcsMigrationStorageGroup.Tests.cpp'
+      - 'Tests/NativeDirectBootEditor.Tests.cpp'
+      - 'Tests/GuestIPv4ObservationUi.Tests.cpp'
+      - 'Tests/SerialPipePair.Tests.cpp'
+  pull_request:
+    paths:
+      - '.github/workflows/NativePortableFixtures.yml'
+      - 'GuestTool/**'
+      - 'NanaBox/**'
+      - 'Tests/LinuxNetworkdIPv4*.Tests.cpp'
+      - 'Tests/GuestIPv4NextReloadUi.Tests.cpp'
+      - 'Tests/HcsMigrationStorageGroup.Tests.cpp'
+      - 'Tests/NativeDirectBootEditor.Tests.cpp'
+      - 'Tests/GuestIPv4ObservationUi.Tests.cpp'
+      - 'Tests/SerialPipePair.Tests.cpp'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  portable-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and run portable native fixtures
+        shell: bash
+        run: |
+          work="$(mktemp -d "${RUNNER_TEMP}/native-portable.XXXXXX")"
+          mkdir -p "$work/include/nlohmann" "$work/include/Mile.Json.Implementation"
+
+          # The guest and UI fixtures use standalone nlohmann; the migration
+          # fixture uses the application's pinned Mile.Json NuGet headers.
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 90 \
+            https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp \
+            --output "$work/include/nlohmann/json.hpp"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 90 \
+            https://api.nuget.org/v3-flatcontainer/mile.json/1.0.1057/mile.json.1.0.1057.nupkg \
+            --output "$work/mile.json.nupkg"
+          (
+            cd "$work"
+            sha256sum --check <<'CHECKSUMS'
+          aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63  include/nlohmann/json.hpp
+          65102331b4dd23ac11ad47921fc535f93ee670013b06634e10662e14c3035d44  mile.json.nupkg
+          CHECKSUMS
+          )
+          unzip -p "$work/mile.json.nupkg" Source/Native/Mile.Json.h > "$work/include/Mile.Json.h"
+          unzip -p "$work/mile.json.nupkg" Source/Native/Mile.Json.Implementation/json.hpp \
+            > "$work/include/Mile.Json.Implementation/json.hpp"
+
+          fixtures=(
+            LinuxNetworkdIPv4Transaction
+            LinuxNetworkdIPv4Protocol
+            GuestIPv4NextReloadUi
+            HcsMigrationStorageGroup
+            NativeDirectBootEditor
+            GuestIPv4ObservationUi
+            SerialPipePair
+          )
+          for fixture in "${fixtures[@]}"; do
+            echo "Building and running $fixture"
+            g++ -std=c++20 -Wall -Wextra -Wshadow -Werror -isystem "$work/include" \
+              "Tests/$fixture.Tests.cpp" -o "$work/$fixture"
+            "$work/$fixture"
+          done

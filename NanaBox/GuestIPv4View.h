@@ -73,7 +73,7 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
     ComboBoxItem StaticItem,DhcpItem;
     CheckBox Acknowledge;
     StackPanel PersistentPanel;
-    TextBlock PersistentStatus;
+    TextBlock PersistentStatus,PersistentObservation;
     Button PersistentInspect,PersistentSave;
     ComboBox PersistentMode;
     TextBox PersistentAddress,PersistentPrefix,PersistentGateway,PersistentDns;
@@ -106,6 +106,7 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
     void ClearPersistentInspection()
     {
         InspectedRevision.clear();
+        PersistentObservation.Text(L"");
         PersistentConsent.IsChecked(false);
     }
     void ClearPersistentTarget()
@@ -182,6 +183,37 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         }
         Buttons();
     }
+    winrt::hstring ObservationText(GuestIPv4NextReloadUi::Observation const& observed) const
+    {
+        using GuestIPv4NextReloadUi::ObservationKind;
+        switch(observed.Kind)
+        {
+        case ObservationKind::StaticMatches:
+            return Text(L"On this link, the observed address/prefix, default route and DNS state match the saved static profile. Connectivity was not tested.",
+                L"networkd 在此接口观察到的静态地址、默认路由和 DNS 与已保存配置一致。未测试连通性。");
+        case ObservationKind::StaticDiffers:
+        {
+            std::wstring labels;
+            auto add=[&](bool differs,wchar_t const* en,wchar_t const* zh)
+            {
+                if(!differs)return;
+                if(!labels.empty())labels+=Chinese?L"、":L", ";
+                labels+=Text(en,zh).c_str();
+            };
+            add(observed.AddressDiffers,L"address/prefix",L"地址／前缀");
+            add(observed.RouteDiffers,L"default route",L"默认路由");
+            add(observed.DnsDiffers,L"DNS",L"DNS");
+            return winrt::hstring(std::wstring(Text(L"Observed IPv4 differs from the saved profile: ",
+                L"观察到的 IPv4 与已保存配置不同："))+labels);
+        }
+        case ObservationKind::DhcpAddressObserved:
+            return Text(L"networkd observed a DHCPv4 address on this link. Lease health, routing and DNS are not verified.",
+                L"networkd 在此接口观察到 DHCPv4 地址。未验证租约状态、路由或 DNS。");
+        default:
+            return Text(L"This inspection could not verify live IPv4 against the saved profile.",
+                L"此次检查未能验证当前 IPv4 是否与已保存配置一致。");
+        }
+    }
     static winrt::Windows::Foundation::IAsyncAction RunPersistent(std::shared_ptr<GuestIPv4View> self,bool save)
     {
         using namespace NanaBox::GuestIPv4NextReloadUi;
@@ -226,11 +258,16 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
             dispatched=true;
             auto result=execute(save?"SaveForNextReload":"InspectPersistent",settings);
             auto returned=RequireReceipt(result,target,index,save);
+            auto observed=save?Observation{}:ReadObservation(result);
             co_await ui;
             if(self->Closed||self->Revision!=revision)co_return;
             if(self->TargetRevision==targetRevision&&self->PersistentIndex==index&&self->QueriedMac==target&&CanonicalMac(self->Target())==target)
             {
-                if(!save)self->InspectedRevision=std::move(returned);
+                if(!save)
+                {
+                    self->InspectedRevision=std::move(returned);
+                    self->PersistentObservation.Text(self->ObservationText(observed));
+                }
                 self->PersistentStatus.Text(save?
                     self->Text(L"Profile file saved for the next networkd reload. Live IPv4 was not changed. Effective settings have not been verified.",
                         L"配置文件已保存，供 networkd 下次重新加载。当前 IPv4 未更改，实际生效的设置尚未验证。"):
@@ -398,6 +435,9 @@ public:
         self->PersistentPanel.Children().Append(self->PersistentSave);
         self->PersistentStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
         self->PersistentStatus.IsTextSelectionEnabled(true);self->PersistentPanel.Children().Append(self->PersistentStatus);
+        self->PersistentObservation.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        self->PersistentObservation.IsTextSelectionEnabled(true);
+        self->PersistentPanel.Children().Append(self->PersistentObservation);
         self->Panel.Children().Append(self->PersistentPanel);
         std::weak_ptr<GuestIPv4View> weak=self;
         self->Query.Click([weak](auto const&,auto const&){if(auto view=weak.lock())Start(view,false);});

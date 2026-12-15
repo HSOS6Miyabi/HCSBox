@@ -60,3 +60,31 @@ restoration, and mock manager/identity/authorization failures. The actual
 Linux Guest Tool was built; no live manager reload, eligible-networkd guest
 protocol test or GUI interaction was performed. The isolated tests do not
 prove a live guest will select or apply any profile.
+
+## Observe after independently authorized reload or reboot
+
+Run the same typed `InspectPersistent` request again, bound to the current
+running owner instance as usual. Its additive `ObservedIPv4` result compares
+the selected link's read-only systemd-networkd Describe output with the
+currently saved canonical profile. `StaticMatchesNetworkdObservation` means
+one configured non-tentative static IPv4 address/prefix, the expected
+main-table default route and exactly the expected ordered IPv4 DNS list were
+observed. Component evidence identifies mismatches. Missing lists are
+unverified, not evidence of absence; malformed, cross-link, or unsupported
+data produces `Unavailable`. `DhcpAddressObserved` is positive evidence of
+one configured, non-tentative DHCPv4-derived address, not proof that a DHCP
+server is reachable, that the lease remains healthy, or that DNS/routing works.
+
+The observation covers the selected networkd link only. It does not look up
+other interfaces, prove kernel policy-route selection, probe a gateway, or
+make a DNS query. `RuntimeChanged=false` remains explicit. It is a protocol
+result, not a new host UI or CLI feature. The existing save response continues
+to say effective state is unverified immediately after saving.
+
+[networkctl documentation](https://www.freedesktop.org/software/systemd/man/latest/networkctl.html)
+says link reconfiguration does not load changed files, and a normal reload
+can reconfigure all links whose configuration files changed. The newer
+`reload --no-reconfigure` still reloads the manager's configuration globally;
+neither is used here. [networkd's Describe implementation](https://github.com/systemd/systemd/blob/main/src/network/networkd-json.c)
+defines the address, route and DNS observations. This path was verified with
+mock manager data; no live adapter was configured or inspected for this change.

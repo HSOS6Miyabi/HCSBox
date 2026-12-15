@@ -2,6 +2,7 @@
 #pragma once
 
 #include "SerialConsoleBroker.h"
+#include "SerialPipePair.h"
 #include <ShlObj.h>
 #include <winrt/base.h>
 #include <string_view>
@@ -149,35 +150,78 @@ namespace NanaBox
         display("HCSBox Serial - Ctrl+] to detach\r\nAPI: ");
         display(winrt::to_string(apiPath));
         display("\r\n");
-        auto connect = [](winrt::handle& target, std::wstring const& path, DWORD access)
-        {
-            for (int i = 0; ; ++i)
-            {
-                HANDLE h = CreateFileW(path.c_str(), access, 0, nullptr, OPEN_EXISTING,
-                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
-                if (h != INVALID_HANDLE_VALUE)
-                {
-                    target.attach(h);
-                    return DWORD{ ERROR_SUCCESS };
-                }
-                DWORD error = GetLastError();
-                if (i == 49 || (error != ERROR_PIPE_BUSY && error != ERROR_FILE_NOT_FOUND))
-                    return error;
-                Sleep(100);
-            }
-        };
         winrt::handle pipe, status;
-        constexpr DWORD readAccess = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-        constexpr DWORD writeAccess = FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES;
-        DWORD error = connect(pipe, apiPath, readAccess | writeAccess);
-        if (!error) error = connect(status, apiPath + L".status", readAccess);
-        if (error)
+        auto statusPath = apiPath + L".status";
+        auto open = [&](bool isStatus, winrt::handle& handle) -> std::uint32_t
         {
+            constexpr DWORD readAccess = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+            constexpr DWORD writeAccess = FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES;
+            HANDLE next = CreateFileW((isStatus ? statusPath : apiPath).c_str(),
+                readAccess | (isStatus ? 0 : writeAccess), 0, nullptr, OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+            if (next == INVALID_HANDLE_VALUE) return GetLastError();
+            handle.attach(next);
+            return ERROR_SUCCESS;
+        };
+        auto owner = [](winrt::handle const& handle, std::uint32_t& process) -> std::uint32_t
+        {
+            ULONG id = 0;
+            if (!GetNamedPipeServerProcessId(handle.get(), &id)) return GetLastError();
+            process = static_cast<std::uint32_t>(id);
+            return ERROR_SUCCESS;
+        };
+        const auto deadline = GetTickCount64() + 5000;
+        DWORD last = ERROR_SUCCESS;
+        for (;;)
+        {
+            auto acquired = SerialPipePair::AttachOnce(pipe, status, open, owner);
+            if (acquired.Connected()) break;
+            if (acquired.DifferentOwners)
+            {
+                display("The relay changed while opening. Reopen this terminal from HCSBox.\r\n");
+                return ERROR_REVISION_MISMATCH;
+            }
+            DWORD error = acquired.Error;
             if (error == ERROR_ACCESS_DENIED)
+            {
                 display("Access denied by the NanaBox serial broker. Use an authorized local account; "
                     "for a managed VM, ask its administrator to authorize desktop serial access.\r\n");
-            else display("Cannot connect to the NanaBox serial broker.\r\n");
-            return error;
+                return error;
+            }
+            if (error != ERROR_PIPE_BUSY && error != ERROR_FILE_NOT_FOUND &&
+                error != ERROR_BROKEN_PIPE && error != ERROR_PIPE_NOT_CONNECTED && error != ERROR_NO_DATA)
+            {
+                display("Cannot open the NanaBox serial relay. Reopen this terminal from HCSBox.\r\n");
+                return error;
+            }
+            auto now = GetTickCount64();
+            auto wait = SerialPipePair::WaitMilliseconds(now, deadline, 100);
+            if (!wait)
+            {
+                display(error == ERROR_PIPE_BUSY ?
+                    "Serial relay slots are busy. Close an unused serial terminal and reopen this one.\r\n" :
+                    "Serial relay unavailable. Check that the VM is running, then reopen this terminal.\r\n");
+                return error;
+            }
+            if (error != last)
+                display(error == ERROR_PIPE_BUSY ?
+                    "Serial relay slots are busy. Waiting briefly; Ctrl+] cancels.\r\n" :
+                    "Waiting briefly for the serial relay; Ctrl+] cancels.\r\n");
+            last = error;
+            const auto nextAttempt = now + wait;
+            while (auto remaining = SerialPipePair::WaitMilliseconds(GetTickCount64(), nextAttempt, 100))
+            {
+                auto ready = WaitForSingleObject(in, remaining);
+                if (ready == WAIT_TIMEOUT) break;
+                if (ready == WAIT_FAILED) return GetLastError();
+                INPUT_RECORD records[32];
+                DWORD count = 0;
+                if (!ReadConsoleInputW(in, records, 32, &count)) return GetLastError();
+                for (DWORD i = 0; i < count; ++i)
+                    if (records[i].EventType == KEY_EVENT && records[i].Event.KeyEvent.bKeyDown &&
+                        records[i].Event.KeyEvent.uChar.UnicodeChar == 0x1d) return 0;
+                // All other input before attachment is discarded.
+            }
         }
 
         struct Transfer
@@ -308,6 +352,7 @@ namespace NanaBox
                 for (WORD n = 0; n < key.wRepeatCount; ++n) queued.append(utf8, length);
             }
         }
-        return 0;
+        display("\r\n[Serial] Relay disconnected. Reopen the terminal from HCSBox; unsent input was discarded.\r\n");
+        return ERROR_BROKEN_PIPE;
     }
 }

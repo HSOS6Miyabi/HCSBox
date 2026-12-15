@@ -9,6 +9,7 @@
 #include "NanaBoxResources.h"
 #include "MainWindow.h"
 #include "SettingsText.h"
+#include "NativeDirectBootEditor.h"
 #include "WorkspaceHistory.h"
 #include "ScsiTopology.h"
 #include "PhysicalDiskPreflight.h"
@@ -1943,6 +1944,31 @@ namespace winrt::NanaBox::implementation
             this->DetailsHcnResultTextBox(), this->DetailsDiskResultTextBox(),
             this->DetailsGuestToolsResult(), this->DetailsVmmsResultTextBox() })
             Details.Visibility(winrt::Visibility::Collapsed);
+        ::BindVisibility(this->NativeDirectBootEnabled(), this->NativeDirectBootFields());
+        auto browseDirectBoot = [Weak = this->get_weak()](bool initrd)
+        {
+            auto Page = Weak.get();
+            if (!Page || Page->m_MainWindow || Page->m_HostOnly || Page->m_Configuration.WcowUtilityVm.Configured)
+                return;
+            try
+            {
+                const COMDLG_FILTERSPEC filter{L"All files", L"*.*"};
+                LPWSTR raw = nullptr;
+                auto title = ::GetSettingsString(initrd ? L"NativeDirectBrowseInitrd.Content" : L"NativeDirectBrowseKernel.Content");
+                auto status = ::ShowFileDialog(Page->m_WindowHandle, FALSE, 1, &filter, title.c_str(),
+                    nullptr, nullptr, &raw);
+                auto freePath = Mile::ScopeExitTaskHandler([raw]() { ::CoTaskMemFree(raw); });
+                if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+                winrt::check_hresult(status);
+                if (!raw || !*raw) return;
+                auto target = initrd ? Page->NativeDirectInitrd() : Page->NativeDirectKernel();
+                // Do not turn host kernel/initrd paths into cwd-relative disk paths.
+                target.Text(winrt::hstring(raw));
+            }
+            catch (...) { ::ShowSettingsError(Page->m_WindowHandle); }
+        };
+        this->NativeDirectBrowseKernel().Click([browseDirectBoot](auto const&, auto const&) { browseDirectBoot(false); });
+        this->NativeDirectBrowseInitrd().Click([browseDirectBoot](auto const&, auto const&) { browseDirectBoot(true); });
         ::BindVisibility(this->MirroredNetworkingCheckBox(), this->MirroredOptionsPanel());
         ::BindVisibility(this->NetworkExpertCheckBox(), this->NetworkExpertCheckBoxPanel());
         ::BindVisibility(this->HcnExpertCheckBox(), this->HcnExpertCheckBoxPanel());
@@ -2578,6 +2604,14 @@ namespace winrt::NanaBox::implementation
     {
         this->m_PopulatingControls = true;
         auto ResetPopulating = Mile::ScopeExitTaskHandler([this]() { this->m_PopulatingControls = false; });
+        bool const canEditDirectBoot = !this->m_MainWindow && !this->m_HostOnly && !this->m_Configuration.WcowUtilityVm.Configured;
+        this->NativeDirectBootEditorSection().Visibility(canEditDirectBoot ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+        auto const& directBoot = this->m_Configuration.LinuxKernelDirect;
+        this->NativeDirectBootEnabled().IsChecked(directBoot.has_value());
+        this->NativeDirectKernel().Text(directBoot ? winrt::to_hstring(directBoot->KernelFilePath) : winrt::hstring{});
+        this->NativeDirectInitrd().Text(directBoot ? winrt::to_hstring(directBoot->InitRdPath) : winrt::hstring{});
+        this->NativeDirectCommandLine().Text(directBoot ? winrt::to_hstring(directBoot->KernelCmdLine) : winrt::hstring{});
+
         if (!this->m_HostNatDhcp)
         {
             this->m_HostNatDhcp = std::make_shared<::NanaBox::HostNatDhcpView>(this->m_HostOperations->Manage);
@@ -3455,6 +3489,47 @@ namespace winrt::NanaBox::implementation
                     ::InvalidSetting(::GetSettingsString(L"HcsSchemaMinor.Header"));
                 auto Additional = this->m_SystemEditor->Read();
                 Result.AdditionalHcsSettings = Additional.empty() ? std::string() : Additional.dump();
+                if (!this->m_HostOnly && !Result.WcowUtilityVm.Configured)
+                {
+                    if (!this->NativeDirectBootEnabled().IsChecked().Value())
+                        Result.LinuxKernelDirect.reset();
+                    else
+                    {
+                        using ::NanaBox::NativeDirectBootEditor::Issue;
+                        auto kernel = winrt::to_string(this->NativeDirectKernel().Text());
+                        auto initrd = winrt::to_string(this->NativeDirectInitrd().Text());
+                        auto arguments = winrt::to_string(this->NativeDirectCommandLine().Text());
+                        auto const issue = ::NanaBox::NativeDirectBootEditor::Validate(
+                            Result.GuestType == ::NanaBox::GuestType::Linux, Result.SecureBoot,
+                            Result.ComPorts.UefiConsole != ::NanaBox::UefiConsoleMode::Disabled,
+                            kernel, initrd, arguments);
+                        auto fail = [](LPCWSTR key) { throw winrt::hresult_invalid_argument(::GetSettingsString(key)); };
+                        switch (issue)
+                        {
+                        case Issue::Guest: fail(L"NativeDirectBootGuest"); break;
+                        case Issue::SecureBoot: fail(L"NativeDirectBootSecure"); break;
+                        case Issue::UefiConsole: fail(L"NativeDirectBootConsole"); break;
+                        case Issue::KernelPath: fail(L"NativeDirectBootKernelPath"); break;
+                        case Issue::InitrdPath: fail(L"NativeDirectBootInitrdPath"); break;
+                        case Issue::CommandLine: fail(L"NativeDirectBootArguments"); break;
+                        case Issue::None: break;
+                        }
+                        for (auto const& item : Additional.items())
+                        {
+                            if (::_stricmp(item.key().c_str(), "Chipset") != 0 || !item.value().is_object()) continue;
+                            for (auto const& field : item.value().items())
+                                if (::_stricmp(field.key().c_str(), "Uefi") == 0 ||
+                                    ::_stricmp(field.key().c_str(), "LinuxKernelDirect") == 0 ||
+                                    ::_stricmp(field.key().c_str(), "FirmwareFile") == 0)
+                                    fail(L"NativeDirectBootExpert");
+                        }
+                        Result.LinuxKernelDirect = ::NanaBox::VirtualMachineConfiguration::LinuxKernelDirectOptions{
+                            std::move(kernel), std::move(initrd), std::move(arguments)};
+                        Result.UefiScsiBoot.reset();
+                        Result.Version = (std::max)(9u, Result.Version);
+                    }
+                }
+
             }
         }
 

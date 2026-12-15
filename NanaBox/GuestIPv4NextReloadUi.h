@@ -43,6 +43,50 @@ namespace NanaBox::GuestIPv4NextReloadUi
         return revision;
     }
 
+    enum class ObservationKind { Unverified, StaticMatches, StaticDiffers, DhcpAddressObserved };
+    struct Observation
+    {
+        ObservationKind Kind = ObservationKind::Unverified;
+        bool AddressDiffers = false, RouteDiffers = false, DnsDiffers = false;
+    };
+
+    // Interpret optional read-only evidence only after RequireReceipt has
+    // authenticated the outer MAC/index and owner revision. Unexpected
+    // fields or inconsistent claims may never produce positive labels.
+    template<class Json>
+    Observation ReadObservation(Json const& inspect)
+    {
+        auto value = inspect.find("ObservedIPv4");
+        if (value == inspect.end() || !value->is_object() || value->size() != 8) return {};
+        auto field = [&](char const* key) -> std::string_view
+        {
+            auto i = value->find(key);
+            return i == value->end() || !i->is_string() ? std::string_view() :
+                std::string_view(i->template get_ref<std::string const&>());
+        };
+        auto flag = [&](char const* key, bool expected)
+        {
+            auto i = value->find(key);
+            return i != value->end() && i->is_boolean() && *i == expected;
+        };
+        if (!flag("NetworkdObservationOnly",true) || !flag("RuntimeChanged",false)) return {};
+        auto mode=field("PersistedMode"), status=field("Status");
+        auto address=field("AddressEvidence"), route=field("DefaultRouteEvidence"), dns=field("DnsEvidence");
+        if (mode=="Static")
+        {
+            auto component=[](std::string_view v) { return v=="Matches"||v=="Differs"||v=="Unavailable"; };
+            if (!component(address)||!component(route)||!component(dns)||
+                (!flag("DhcpAddressObserved",true)&&!flag("DhcpAddressObserved",false))) return {};
+            if (status=="StaticMatchesNetworkdObservation"&&address=="Matches"&&route=="Matches"&&dns=="Matches"&&
+                flag("DhcpAddressObserved",false)) return {ObservationKind::StaticMatches};
+            if (status=="Differs"&&(address=="Differs"||route=="Differs"||dns=="Differs"))
+                return {ObservationKind::StaticDiffers,address=="Differs",route=="Differs",dns=="Differs"};
+        }
+        else if (mode=="Dhcp"&&status=="DhcpAddressObserved"&&address=="DhcpAddressObserved"&&route=="Unavailable"&&
+            dns=="Unavailable"&&flag("DhcpAddressObserved",true)) return {ObservationKind::DhcpAddressObserved};
+        return {};
+    }
+
     inline std::uint32_t Unicast(std::string_view text)
     {
         std::uint32_t result = 0;

@@ -7,9 +7,9 @@ using Json = nlohmann::json;
 
 namespace
 {
-    char const first[] = "12abcdef-1234-4abc-8def-0123456789ab";
-    char const second[] = "23abcdef-1234-4abc-8def-0123456789ab";
-    char const missing[] = "34abcdef-1234-4abc-8def-0123456789ab";
+    char const FirstCheckpointId[] = "12abcdef-1234-4abc-8def-0123456789ab";
+    char const SecondCheckpointId[] = "23abcdef-1234-4abc-8def-0123456789ab";
+    char const MissingCheckpointId[] = "34abcdef-1234-4abc-8def-0123456789ab";
     unsigned checks = 0, failures = 0;
     void Check(bool pass, char const* message)
     {
@@ -30,7 +30,7 @@ int main()
         {"Id", "{12ABCDEF-1234-4ABC-8DEF-0123456789AB}"}, {"Name", "启动前 · Before upgrade"}};
     auto typed = NanaBox::ParseNativeCheckpointRequest(request);
     Check(typed.Action == NanaBox::NativeCheckpointAction::Rename, "typed operation kind");
-    Check(typed.Id == first && typed.ExpectedRevision == 9, "GUID canonicalization and exact revision");
+    Check(typed.Id == FirstCheckpointId && typed.ExpectedRevision == 9, "GUID canonicalization and exact revision");
     Check(typed.Name == request.at("Name").get<std::string>(), "Unicode label intact");
     auto copy = request;
     copy.erase("ExpectedRevision");
@@ -60,11 +60,11 @@ int main()
     copy = request; copy["IncludeDescendants"] = true;
     Check(Rejected(copy), "no descendant cascade");
 
-    Json catalog = {{"Revision",9}, {"CurrentParentId", second},
+    Json catalog = {{"Revision",9}, {"CurrentParentId", SecondCheckpointId},
         {"ActiveDisks", Json::array({"live.vhdx"})}, {"Checkpoints", Json::array({
         Json{{"Id","{12ABCDEF-1234-4ABC-8DEF-0123456789AB}"},{"ParentId",""},{"Name","first"},
             {"Mode","Production"},{"Disks",Json::array({"first.vhdx"})}},
-        Json{{"Id",second},{"ParentId",first},{"Name","second"},{"Mode","Standard"},
+        Json{{"Id",SecondCheckpointId},{"ParentId",FirstCheckpointId},{"Name","second"},{"Mode","Standard"},
             {"StateCapture",{{"Memory","second.vmrs"}}}}
         })}};
     auto unchanged = catalog;
@@ -72,11 +72,11 @@ int main()
     Check(catalog.at("Checkpoints").at(0).at("Name") == typed.Name, "label readback");
     unchanged["Checkpoints"][0]["Name"] = typed.Name;
     Check(catalog == unchanged, "parent, branch, disk, memory, identity and revision unchanged in edit");
-    Check(!NanaBox::RenameNativeCheckpointLabel(catalog, missing, typed.Name) && catalog == unchanged,
+    Check(!NanaBox::RenameNativeCheckpointLabel(catalog, MissingCheckpointId, typed.Name) && catalog == unchanged,
         "absent checkpoint does not alter catalog");
     try
     {
-        (void)NanaBox::RenameNativeCheckpointLabel(catalog, first, "");
+        (void)NanaBox::RenameNativeCheckpointLabel(catalog, FirstCheckpointId, "");
         Check(false, "backend rejects blank name independently");
     }
     catch (std::invalid_argument const&) { Check(catalog == unchanged, "refused edit leaves catalog intact"); }

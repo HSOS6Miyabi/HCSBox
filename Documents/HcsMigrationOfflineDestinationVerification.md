@@ -43,3 +43,25 @@ after hashing and omits all source names from the output. Transfer the
 manifest digest over a trusted channel distinct from the staged files.
 This step does not make an active source quiescent, prove the layout is
 complete, or fence any writer.
+
+## Copy into a new private local stage
+
+A non-root operator can materialize the same manifest into a fresh sibling of
+the offline export. The common parent must be caller-owned and mode `0700`.
+Use trusted local Linux storage and an explicit logical-byte ceiling:
+
+```sh
+python3 -B Tools/CopyMigrationStage.py /absolute/private/export new-staging-leaf \
+  EXPECTED_LAYOUT_SHA256 EXPECTED_MANIFEST_SHA256 \
+  --max-logical-bytes 1073741824 < trusted-stage.json
+```
+
+Pin both digests independently. The manifest input is the generator's exact
+stdout, including its newline. The command refuses existing destinations,
+streams and verifies each pinned source member, and publishes `stage.json`
+last without overwriting anything. A completed stage is read-only to its
+ordinary operator by default. An interrupted attempt is not resumable: inspect
+and discard only the newly created disposable directory, never a previously
+existing path. Require a successful command and run the independent verifier
+again with the original manifest digest. These are local bytes, not a remote
+transfer, storage lease, disk cut or authorization to run the VM.

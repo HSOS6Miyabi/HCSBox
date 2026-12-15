@@ -10,7 +10,7 @@ import json
 import os
 import sys
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 
 sys.dont_write_bytecode = True
 from VerifyMigrationStage import (
@@ -43,7 +43,7 @@ def check_leaf(value):
             "invalid mapped leaf name")
 
 
-def generate(root, expected):
+def generate(root, expected, *, max_bytes=None, begin=None, copy_member=None, expected_members=None):
     require(sys.platform == "linux" and hasattr(os, "O_PATH"), "Linux descriptor pinning required")
     require(SHA256.fullmatch(expected), "invalid expected layout digest")
     with ExitStack() as stack:
@@ -94,16 +94,35 @@ def generate(root, expected):
             planned.append((row, fd, state))
         require(roles == SINGLE and chains and all(v == set(range(len(v))) for v in chains.values()),
                 "required role or parent depth missing")
+        total = sum(state.st_size for _, _, state in planned)
+        require(max_bytes is None or total <= max_bytes, "source exceeds logical byte limit")
+        if expected_members is not None:
+            require(len(expected_members) == len(planned), "manifest member mapping mismatch")
+            for row, _, state in planned:
+                fields = {key: value for key, value in row.items() if key != "SourceFile"}
+                entry = expected_members.get(row["File"], {})
+                require(type(entry.get("Size")) is int and entry["Size"] == state.st_size and
+                        isinstance(entry.get("Sha256"), str) and SHA256.fullmatch(entry["Sha256"]) and
+                        {k: v for k, v in entry.items() if k not in ("Size", "Sha256")} == fields,
+                        "manifest mapping or size mismatch")
+        if begin is not None:
+            begin(total)
         output = []
         for row, fd, state in planned:
             residual = state.st_size
             digest = hashlib.sha256()
-            while residual:
-                chunk = os.read(fd, min(1024 * 1024, residual))
-                require(chunk, "short source member")
-                digest.update(chunk)
-                residual -= len(chunk)
-            require(not os.read(fd, 1), "source member grew")
+            with (copy_member(row["File"]) if copy_member is not None else nullcontext()) as target:
+                while residual:
+                    chunk = os.read(fd, min(1024 * 1024, residual))
+                    require(chunk, "short source member")
+                    digest.update(chunk)
+                    if target is not None:
+                        require(target.write(chunk) == len(chunk), "short destination write")
+                    residual -= len(chunk)
+                require(not os.read(fd, 1), "source member grew")
+                if expected_members is not None:
+                    require(digest.hexdigest() == expected_members[row["File"]]["Sha256"],
+                            "source member digest mismatch")
             item = {k: v for k, v in row.items() if k != "SourceFile"}
             output.append(dict(item, Size=state.st_size, Sha256=digest.hexdigest()))
         for name, fd, state in [(LAYOUT, layout, layout_state)] + [

@@ -4,11 +4,20 @@
 // available when the guest does not trust launchers from removable media.
 inline constexpr char LinuxGuestDesktopEntry[] = R"desktop([Desktop Entry]
 Type=Application
-Name=Install HCSBox Guest Tool
-Name[zh_CN]=安装 HCSBox 客体工具
+Name=Install HCSBox Guest Tool (Terminal)
+Name[zh_CN]=安装 HCSBox 客体工具（终端）
 Comment=Install or update Guest Tool from the mounted HCSBox installer
 Terminal=true
 Exec=/bin/sh -c "case \\"\\$1\\" in /*) exec /bin/sh \\"\\$(dirname -- \\"\\$1\\")/launch-install.sh\\" ;; *) echo 'Open the launcher from the mounted installer, or run sudo sh install.sh there.' >&2; exit 1 ;; esac" hcsbox-guest-tool %k
+)desktop";
+
+inline constexpr char LinuxGuestGraphicalDesktopEntry[] = R"desktop([Desktop Entry]
+Type=Application
+Name=Install HCSBox Guest Tool (Graphical)
+Name[zh_CN]=安装 HCSBox 客体工具（图形界面）
+Comment=Install or update Guest Tool from the mounted HCSBox installer
+Terminal=false
+Exec=/bin/sh -c "case \\"\\$1\\" in /*) exec /bin/sh \\"\\$(dirname -- \\"\\$1\\")/launch-install.sh\\" --gui ;; *) echo 'Open the launcher from the mounted installer, or run sudo sh install.sh there.' >&2; exit 1 ;; esac" hcsbox-guest-tool %k
 )desktop";
 
 inline constexpr char LinuxGuestDesktopLauncher[] = R"shell(#!/bin/sh
@@ -52,6 +61,39 @@ if [ "$mode" = install ]; then
 fi
 VERIFY
 )
+if [ "${1-}" = --gui ]; then
+    title='HCSBox Guest Tool'
+    if ! command -v zenity >/dev/null 2>&1; then
+        echo 'Graphical setup needs Zenity. Use Install HCSBox Guest Tool (Terminal).' >&2
+        exit 1
+    fi
+    if ! /bin/sh -c "$verify_and_install" hcsbox-verified-install "$media" check; then
+        zenity --error --title="$title" --text='Setup needs the original read-only installer at a protected mount path.' || :
+        exit 1
+    fi
+    if [ "$(id -u)" = 0 ]; then
+        set -- /bin/sh
+    elif command -v pkexec >/dev/null 2>&1; then
+        # Never attempt an invisible terminal authentication prompt.
+        set -- pkexec --disable-internal-agent /bin/sh
+    else
+        zenity --error --title="$title" --text='No graphical administrator prompt is available. Use the terminal launcher on the DVD.' || :
+        exit 1
+    fi
+    # Cancellation, dialog failures and a missing display never equal consent.
+    if ! zenity --question --title="$title" --default-cancel --ok-label='Install or update' \
+        --text='Install or update HCSBox Guest Tool in this guest?'; then
+        exit 0
+    fi
+    status=0
+    "$@" -c "$verify_and_install" hcsbox-verified-install "$media" install </dev/null || status=$?
+    if [ "$status" -eq 0 ]; then
+        zenity --info --title="$title" --text='HCSBox Guest Tool setup completed.' || :
+    else
+        zenity --error --title="$title" --text="Setup did not complete (exit $status). No alternate authorization was attempted. Use the terminal launcher for details." || :
+    fi
+    exit "$status"
+fi
 status=0
 if /bin/sh -c "$verify_and_install" hcsbox-verified-install "$media" check; then
     elevation=direct

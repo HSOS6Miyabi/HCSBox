@@ -145,6 +145,7 @@ try {
     else
     {
         addText(L"Install-Guest-Tool.desktop", LinuxGuestDesktopEntry);
+        addText(L"Install-Guest-Tool-Graphical.desktop", LinuxGuestGraphicalDesktopEntry);
         addText(L"launch-install.sh", LinuxGuestDesktopLauncher);
         addText(L"install.sh", R"sh(#!/bin/sh
 set -eu
@@ -218,7 +219,7 @@ else
 fi
 )sh");
         addText(L"README.txt", winrt::to_string(
-            L"Linux: Open Install HCSBox Guest Tool if your desktop allows it, and confirm the installation.\n"
+            L"Linux: Open Install HCSBox Guest Tool (Graphical) on desktops with Zenity and a graphical administrator prompt. Otherwise open Install HCSBox Guest Tool (Terminal).\n"
             L"Linux：如果桌面允许，请打开“安装 HCSBox 客体工具”并确认安装。\n"
             L"For headless or restricted desktops, open a terminal in the mounted DVD directory and run sudo sh install.sh. Upgrades require Python 3 and retain existing service options.\n"
             L"Linux：在已挂载的光盘目录中打开终端，运行 sudo sh install.sh。升级需要 Python 3，并保留现有服务选项。\n"));

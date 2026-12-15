@@ -26,6 +26,8 @@ on:
       - 'Tests/VerifyMigrationStage.Tests.py'
       - 'Tools/VerifyMigrationStage.py'
       - 'Tools/GenerateMigrationStageManifest.py'
+      - 'Tools/CopyMigrationStage.py'
+      - 'Tests/CopyMigrationStage.Tests.py'
       - 'Tests/GenerateMigrationStageManifest.Tests.py'
       - 'Tests/NativeIntegrationEvidence*.py'
       - 'Tests/LinuxGuestDesktopLauncher.Tests.py'
@@ -76,6 +78,8 @@ on:
       - 'Tests/VerifyMigrationStage.Tests.py'
       - 'Tools/VerifyMigrationStage.py'
       - 'Tools/GenerateMigrationStageManifest.py'
+      - 'Tools/CopyMigrationStage.py'
+      - 'Tests/CopyMigrationStage.Tests.py'
       - 'Tests/GenerateMigrationStageManifest.Tests.py'
       - 'Tests/NativeIntegrationEvidence*.py'
       - 'Tests/LinuxGuestDesktopLauncher.Tests.py'
@@ -170,6 +174,7 @@ jobs:
           python3 -B Tests/NativeAcceptanceReadiness.Tests.py
           python3 -B Tests/VerifyMigrationStage.Tests.py
           python3 -B Tests/GenerateMigrationStageManifest.Tests.py
+          python3 -B Tests/CopyMigrationStage.Tests.py
           python3 -B Tests/NativeIntegrationEvidence.Tests.py
           python3 -B Tests/LinuxGuestDesktopLauncher.Tests.py
           python3 -B Tests/VerifyPortableCiPackage.Tests.py

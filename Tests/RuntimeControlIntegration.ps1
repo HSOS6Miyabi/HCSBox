@@ -2,7 +2,8 @@
 #Requires -RunAsAdministrator
 param(
     [Parameter(Mandatory)][string]$Executable,
-    [string]$OutputDirectory = $env:TEMP
+    [string]$OutputDirectory = $env:TEMP,
+    [switch]$IncludeEmptyDvd
 )
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
@@ -11,6 +12,7 @@ New-Item -ItemType Directory -Path $root -Force | Out-Null
 $config = Join-Path $root 'worker.7b'
 $checks = [Collections.Generic.List[string]]::new()
 $worker = $null
+$emptyDvdController = $null
 
 if (-not ('NanaBoxRuntimeWireProbe' -as [type])) {
     Add-Type @'
@@ -121,6 +123,16 @@ function Assert-Running([string]$Label) {
     if ($null -eq $state.NetworkAdapters -or @($state.NetworkAdapters).Count -ne 0) {
         throw "Zero-NIC runtime status did not report an empty NetworkAdapters array: $Label"
     }
+    if ($IncludeEmptyDvd) {
+        $slots = @($state.ScsiInventory.Slots)
+        if ($state.ScsiInventory.Version -ne 1 -or $state.ScsiInventory.Evidence -ne 'RuntimeAcknowledged' -or
+            $slots.Count -ne 1 -or $slots[0].ControllerId -ne $emptyDvdController -or $slots[0].Location -ne 7 -or
+            $slots[0].Kind -ne 'Dvd' -or $slots[0].Origin -ne 'Configured' -or $slots[0].OpticalMedia -ne 'Empty' -or
+            $slots[0].PSObject.Properties['Path']) {
+            throw "Unexpected empty DVD slot inventory: $Label"
+        }
+        $checks.Add($Label + 'EmptyDvd')
+    }
     $checks.Add($Label)
     return $state
 }
@@ -156,6 +168,10 @@ try {
         Gpu=@{AssignmentMode='Disabled'};NetworkAdapters=@();ScsiDevices=@();
         ScsiControllers=@(0..3 | ForEach-Object { @{Id=[guid]::NewGuid().ToString();Name="Controller $_"} })
     }}
+    if ($IncludeEmptyDvd) {
+        $emptyDvdController = $configuration.NanaBox.ScsiControllers[0].Id
+        $configuration.NanaBox.ScsiDevices = @(@{Type='VirtualImage'; ControllerId=$emptyDvdController; Location=7})
+    }
     [IO.File]::WriteAllText($config, ($configuration | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($true))
     $worker = Start-TestChild @('--runtime-worker', $config) 'worker'
     @{ProcessId=$worker.Process.Id;SessionId=$worker.Process.SessionId;ConfigurationPath=$config;Executable=$Executable} |
@@ -214,7 +230,7 @@ try {
     if (-not $worker.Process.WaitForExit(30000)) { throw 'Runtime worker did not exit.' }
     if ($worker.Process.ExitCode -ne 0) { throw "Worker failed: $($worker.Process.ExitCode)" }
     $checks.Add('PoweredOffAndExited')
-    @{Success=$true;Checks=$checks;Disks=0;NetworkAdapters=0;GpuEnabled=$false;EmptyControllers=4} |
+    @{Success=$true;Checks=$checks;Disks=0;NetworkAdapters=0;GpuEnabled=$false;EmptyControllers=$(if ($IncludeEmptyDvd) { 3 } else { 4 });EmptyDvd=[bool]$IncludeEmptyDvd} |
         ConvertTo-Json | Tee-Object -FilePath (Join-Path $root 'result.json')
 } catch {
     @{Success=$false;Checks=$checks;Error=$_.Exception.Message} | ConvertTo-Json |

@@ -223,3 +223,26 @@ and startup policies. Removal is queued; refresh until the registration disappea
 No service name, JSON action or private configuration path needs to be typed.
 The native administrative `Discover` action returns the same verified cross-service
 inventory used by this page.
+
+## Native SCSI and optical inventory
+
+The authenticated worker `Status` response includes `ScsiInventory` version 1.
+Each row identifies a slot by `ControllerId` and `Location` (LUN), not a list
+index. `Kind` names the virtual disk, DVD or physical disk; `OpticalMedia` is
+`Empty`, `Mounted`, or `NotApplicable`. A DVD with no ISO remains an empty
+drive at its address, not a deleted slot. Temporary guest-tool ISO attachment
+is labeled `Origin: GuestTools`; ejecting that temporary media removes its
+temporary slot. Backing paths and physical device identifiers are not exported.
+
+`RuntimeAcknowledged` means this is the VM owner's effective inventory after
+native HCS operations, not an independent hardware query or guest enumeration.
+`ConfiguredOnly` means there is no running VM and the rows are the retained
+configuration. `TransitionUnverified` requires refreshing after the transition
+before relying on slot state. The ordinary VM slot inventory is `NotApplicable`
+to Windows container utility VMs. Older workers omit this object.
+
+Use `Reload` for supported live updates (such as mounting an ISO in an existing
+DVD slot) and query `Status` again. If HCS rejects an update, the owner retains
+the prior effective slot. Controller changes, removing configured devices and
+moving attached disks need a stopped VM. This status does not grant authority
+to modify devices and does not prove guest visibility or native firmware boot.

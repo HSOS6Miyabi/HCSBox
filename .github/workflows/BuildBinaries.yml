@@ -32,6 +32,13 @@ jobs:
       run: |
         python Tests/GuestSetupMedia.Tests.py
         python -B Tests/TestLinuxGuestMaintenance.py -v
+    - name: Test isolated console and guest recovery policies
+      run: |
+        set -euo pipefail
+        for fixture in ClassicResolutionProbe.Tests GuestCheckpointThawReceiptTests GuestFilesystemBootstrapStopTests; do
+          g++ -std=c++20 -Wall -Wextra -Werror -I NanaBox "Tests/${fixture}.cpp" -o "$RUNNER_TEMP/${fixture}"
+          "$RUNNER_TEMP/${fixture}"
+        done
 
   production-helper-tests:
     runs-on: windows-latest
@@ -51,6 +58,15 @@ jobs:
       run: |
         msbuild NanaBox\NanaBox.vcxproj /t:Restore /p:Configuration=Release /p:Platform=x64
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Test Windows console and guest rollback helpers
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
+      shell: pwsh
+      timeout-minutes: 3
+      run: |
+        & .\Tests\ClassicResolutionProbe.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ClassicResolutionProbe')
+        & .\Tests\InstallWindowsGuestMaintenance.Tests.ps1
+        & .\Tests\WindowsGuestBuildScratch.Tests.ps1
+        & .\Tests\GuestWindowsIPv4Rollback.Tests.ps1
     - name: Test native dynamic memory policy and configuration
       if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
       shell: pwsh
@@ -200,6 +216,7 @@ jobs:
       run: |
         & .\Tests\NativeCheckpointStateCapability.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'NativeCheckpointStateCapability')
         & .\Tests\NativeCheckpointRecoveryPolicy.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'NativeCheckpointRecoveryPolicy')
+        & .\Tests\NativeCheckpointRename.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'NativeCheckpointRename')
         & .\Tests\GuestSetupPlan.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GuestSetupPlan')
         & .\Tests\RuntimeLifecycleSynthetic.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'RuntimeLifecycleSynthetic')
 
@@ -471,6 +488,15 @@ jobs:
         Copy-Item Output\Binaries\Release\x64\NanaBox.DesktopHost.exe $test
         Copy-Item Output\Binaries\Release\x64\NanaBox.pri (Join-Path $test 'resources.pri')
         Copy-Item Output\Binaries\Release\x64\Mile.Xaml.Styles.SunValley.xbf $test
+    - name: Test caller-owned configuration validation and typed Linux boot
+      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}
+      shell: pwsh
+      timeout-minutes: 3
+      run: |
+        $exe = Join-Path $env:RUNNER_TEMP 'NanaBox-Test\NanaBox.exe'
+        & .\Tests\ConfigurationCheckCaller.Tests.ps1 -Executable $exe
+        & .\Tests\LinuxKernelDirectConfiguration.Tests.ps1 -Executable $exe
+        & .\Tests\UefiScsiBootConfiguration.Tests.ps1 -Executable $exe
     - name: Test configuration and HCS GPU requests
       if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}
       shell: pwsh

@@ -80,36 +80,214 @@ constexpr std::string_view WINDOWS_GUEST_IPV4=R"NANABOX(
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 $ErrorActionPreference='Stop'
 $r=[Console]::In.ReadToEnd() | ConvertFrom-Json
-$adapters=@(Get-NetAdapter -IncludeHidden | Where-Object { (([string]$_.MacAddress)-replace '[:-]','').ToLowerInvariant() -eq $r.AdapterMac })
-if($adapters.Count -ne 1){throw 'Expected exactly one adapter matching the MAC address'}
-$adapter=$adapters[0]
-if(([string]$adapter.InterfaceGuid).Trim('{}') -ne ([string]$r.AdapterName).Trim('{}')){throw 'Adapter identity changed; query again'}
-$i=[string]$adapter.ifIndex
-function Native([string[]]$Arguments){
-  & "$env:SystemRoot\System32\netsh.exe" @Arguments | Out-Null
-  if($LASTEXITCODE -ne 0){throw 'IPv4 configuration failed; query current state before retrying (changes may be partial)'}
+function Resolve-IPv4Adapter {
+  $adapters=@(Get-NetAdapter -IncludeHidden | Where-Object { (([string]$_.MacAddress)-replace '[:-]','').ToLowerInvariant() -eq $r.AdapterMac })
+  if($adapters.Count -ne 1){throw 'Expected exactly one adapter matching the MAC address'}
+  $candidate=$adapters[0]
+  if(([guid]$candidate.InterfaceGuid) -ne ([guid]$r.AdapterName)){throw 'Adapter identity changed; query again'}
+  return $candidate
 }
-if($r.Action -eq 'Update'){
-  $s=$r.Settings
-  if($s.Mode -eq 'Dhcp'){
-    Native -Arguments @('interface','ipv4','set','address',"name=$i",'source=dhcp','store=persistent')
-    Native -Arguments @('interface','ipv4','set','dnsservers',"name=$i",'source=dhcp')
+function Read-IPv4Items([string]$Command,[hashtable]$Arguments) {
+  try {
+    & $Command @Arguments -ErrorAction Stop
+  } catch {
+    # NetTCPIP filters report no matching rows as a CIM query not-found.
+    # Other query failures must not be mistaken for an empty configuration.
+    if($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*' -or
+       $_.CategoryInfo.Category -ne [Management.Automation.ErrorCategory]::ObjectNotFound){throw}
+  }
+}
+function Canonical-IPv4([string]$Text) {
+  $ip=$null
+  if($Text -notmatch '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$' -or
+     ![Net.IPAddress]::TryParse($Text,[ref]$ip) -or $ip.ToString() -cne $Text -or
+     $Text -eq '0.0.0.0' -or $ip.GetAddressBytes()[0] -ge 224 -or
+     $ip.GetAddressBytes()[0] -eq 0 -or $ip.GetAddressBytes()[0] -eq 127) {
+    throw 'Cannot safely represent existing IPv4 configuration'
+  }
+  return $Text
+}
+function Read-IPv4Profile {
+  $adapter=Resolve-IPv4Adapter
+  $index=[uint32]$adapter.ifIndex
+  if(!$index){throw 'Selected adapter has no interface index'}
+  $mode=@()
+  foreach($store in @('PersistentStore','ActiveStore')){
+    $interface=@(Get-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -PolicyStore $store -ErrorAction Stop)
+    if($interface.Count -ne 1 -or [string]$interface[0].Dhcp -cnotin @('Enabled','Disabled')){throw 'DHCP mode is not verified'}
+    $mode+=[string]$interface[0].Dhcp
+  }
+  if($mode[0] -cne $mode[1]){throw 'Persistent and active DHCP mode disagree'}
+  $addresses=@(Read-IPv4Items 'Get-NetIPAddress' @{InterfaceIndex=$index;AddressFamily='IPv4';PolicyStore='PersistentStore'})
+  $active=@(Read-IPv4Items 'Get-NetIPAddress' @{InterfaceIndex=$index;AddressFamily='IPv4';PolicyStore='ActiveStore'})
+  $routes=@(Read-IPv4Items 'Get-NetRoute' @{InterfaceIndex=$index;AddressFamily='IPv4';DestinationPrefix='0.0.0.0/0';PolicyStore='PersistentStore'})
+  $activeRoutes=@(Read-IPv4Items 'Get-NetRoute' @{InterfaceIndex=$index;AddressFamily='IPv4';DestinationPrefix='0.0.0.0/0';PolicyStore='ActiveStore'})
+  # Only the exact selected interface key. NameServer empty means automatic;
+  # effective DHCP-supplied values can legitimately change after a reload.
+  $key='HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\'+([guid]$adapter.InterfaceGuid).ToString('B')
+  $registry=Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+  $nameServer=[string]$registry.NameServer
+  $dns=@()
+  if($nameServer.Trim()){
+    foreach($entry in ($nameServer.Trim() -split '[,\s]+')){$dns+=Canonical-IPv4 $entry}
+    if($dns.Count -gt 16 -or @($dns | Select-Object -Unique).Count -ne $dns.Count){throw 'DNS configuration is not safely restorable'}
+    $current=@(Get-DnsClientServerAddress -InterfaceIndex $index -AddressFamily IPv4 -ErrorAction Stop)
+    if($current.Count -ne 1 -or ($dns -join ',') -cne (@($current[0].ServerAddresses) -join ',')){
+      throw 'Configured DNS does not match effective DNS; policy or another manager may control it'
+    }
+  }
+  $profile=[ordered]@{Mode='Dhcp';Address='';PrefixLength=0;Mask='';Gateway='';GatewayMetric=$null;DnsServers=$dns}
+  if($mode[0] -eq 'Enabled'){
+    if($addresses.Count -or $routes.Count -or
+       @($active | Where-Object { [string]$_.PrefixOrigin -eq 'Manual' }).Count -or
+       @($activeRoutes | Where-Object { [string]$_.Protocol -ne 'Dhcp' }).Count){
+      throw 'DHCP is combined with manual addresses or non-DHCP default routes; no changes applied'
+    }
   }else{
-    $gateway=if($s.Gateway){[string]$s.Gateway}else{'none'}
-    Native -Arguments @('interface','ipv4','set','address',"name=$i",'source=static',"address=$($s.Address)","mask=$($s.Mask)","gateway=$gateway",'store=persistent')
-    $dns=@($s.DnsServers)
-    if($dns.Count -eq 0){Native -Arguments @('interface','ipv4','set','dnsservers',"name=$i",'source=dhcp')}
-    else{
-      Native -Arguments @('interface','ipv4','set','dnsservers',"name=$i",'source=static',"address=$($dns[0])",'validate=no')
-      for($n=1;$n -lt $dns.Count;$n++){Native -Arguments @('interface','ipv4','add','dnsservers',"name=$i","address=$($dns[$n])","index=$($n+1)",'validate=no')}
+    if($addresses.Count -ne 1 -or $active.Count -ne 1 -or
+       [string]$addresses[0].PrefixOrigin -ne 'Manual' -or [string]$active[0].PrefixOrigin -ne 'Manual' -or
+       [string]$addresses[0].SuffixOrigin -ne 'Manual' -or [string]$active[0].SuffixOrigin -ne 'Manual' -or
+       [string]$active[0].AddressState -ne 'Preferred' -or
+       $addresses[0].SkipAsSource -ne $false -or $active[0].SkipAsSource -ne $false -or
+       [int]$addresses[0].PrefixLength -lt 1 -or [int]$addresses[0].PrefixLength -gt 32 -or
+       [string]$addresses[0].IPAddress -cne [string]$active[0].IPAddress -or
+       [int]$addresses[0].PrefixLength -ne [int]$active[0].PrefixLength -or
+       $routes.Count -gt 1 -or $activeRoutes.Count -ne $routes.Count){
+      throw 'Only one matching ordinary persistent and active static address and at most one default route can be restored'
+    }
+    $profile.Mode='Static'
+    $profile.Address=Canonical-IPv4 ([string]$addresses[0].IPAddress)
+    $profile.PrefixLength=[int]$addresses[0].PrefixLength
+    $mask=@()
+    $bytes=[Net.IPAddress]::Parse($profile.Address).GetAddressBytes()
+    $allZero=$true; $allOne=$true
+    for($part=0;$part -lt 4;$part++){
+      $count=[Math]::Max(0,[Math]::Min(8,$profile.PrefixLength-($part*8)))
+      $octet=[int](256-[Math]::Pow(2,8-$count))
+      $mask+=$octet
+      $hostMask=255-$octet
+      $hostBits=$bytes[$part] -band $hostMask
+      $allZero=$allZero -and ($hostBits -eq 0)
+      $allOne=$allOne -and ($hostBits -eq $hostMask)
+    }
+    if($profile.PrefixLength -lt 31 -and ($allZero -or $allOne)){throw 'Static address is not restorable as ordinary unicast'}
+    $profile.Mask=$mask -join '.'
+    if($routes.Count){
+      if([string]$routes[0].NextHop -cne [string]$activeRoutes[0].NextHop -or
+         [uint16]$routes[0].RouteMetric -ne [uint16]$activeRoutes[0].RouteMetric -or
+         [string]$routes[0].Protocol -ne 'NetMgmt' -or [string]$activeRoutes[0].Protocol -ne 'NetMgmt' -or
+         [string]$routes[0].Publish -ne 'No' -or [string]$activeRoutes[0].Publish -ne 'No'){
+        throw 'Default route has unsupported provenance or inconsistent values'
+      }
+      $profile.Gateway=Canonical-IPv4 ([string]$routes[0].NextHop)
+      if($profile.PrefixLength -eq 32 -or $profile.Gateway -eq $profile.Address){
+        throw 'Default gateway is not restorable on the selected prefix'
+      }
+      $gatewayBytes=[Net.IPAddress]::Parse($profile.Gateway).GetAddressBytes()
+      $allZero=$true; $allOne=$true
+      for($part=0;$part -lt 4;$part++){
+        if(($bytes[$part] -band $mask[$part]) -ne ($gatewayBytes[$part] -band $mask[$part])){
+          throw 'Off-link default gateway is not restorable'
+        }
+        $hostMask=255-$mask[$part]
+        $hostBits=$gatewayBytes[$part] -band $hostMask
+        $allZero=$allZero -and ($hostBits -eq 0)
+        $allOne=$allOne -and ($hostBits -eq $hostMask)
+      }
+      if($profile.PrefixLength -lt 31 -and ($allZero -or $allOne)){throw 'Default gateway is not ordinary unicast'}
+      $profile.GatewayMetric=[uint16]$routes[0].RouteMetric
+    }
+  }
+  return $profile
+}
+function Native-IPv4([string[]]$Arguments){
+  $target=Resolve-IPv4Adapter
+  $index=[uint32]$target.ifIndex
+  if(!$index){throw 'Selected adapter has no interface index'}
+  $argumentsForAdapter=@('interface','ipv4',$Arguments[0],$Arguments[1],"name=$index")
+  if($Arguments.Count -gt 2){$argumentsForAdapter+=$Arguments[2..($Arguments.Count-1)]}
+  & "$env:SystemRoot\System32\netsh.exe" @argumentsForAdapter | Out-Null
+  if($LASTEXITCODE -ne 0){throw 'The selected adapter rejected an IPv4 configuration stage'}
+}
+function Write-IPv4Profile($profile){
+  if($profile.Mode -eq 'Dhcp'){
+    Native-IPv4 @('set','address','source=dhcp','store=persistent')
+  }else{
+    $gateway=if($profile.Gateway){[string]$profile.Gateway}else{'none'}
+    $args4=@('set','address','source=static',"address=$($profile.Address)","mask=$($profile.Mask)","gateway=$gateway",'store=persistent')
+    if($null -ne $profile.GatewayMetric){$args4+="gwmetric=$($profile.GatewayMetric)"}
+    Native-IPv4 $args4
+  }
+  $dns=@($profile.DnsServers)
+  if(!$dns.Count){Native-IPv4 @('set','dnsservers','source=dhcp')}
+  else{
+    Native-IPv4 @('set','dnsservers','source=static',"address=$($dns[0])",'validate=no')
+    for($n=1;$n -lt $dns.Count;$n++){
+      Native-IPv4 @('add','dnsservers',"address=$($dns[$n])","index=$($n+1)",'validate=no')
     }
   }
 }
-$interface=Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4
-$addresses=@(Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 | ForEach-Object { @{Address=$_.IPAddress;PrefixLength=$_.PrefixLength;Origin=[string]$_.PrefixOrigin} })
-$routes=@(Get-NetRoute -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { @{Gateway=$_.NextHop;Metric=$_.RouteMetric} })
-$dns=@((Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4).ServerAddresses)
-@{Mode=$(if([string]$interface.Dhcp -eq 'Enabled'){'Dhcp'}else{'Static'});Addresses=$addresses;DefaultRoutes=$routes;DnsServers=$dns;Persistent=$true} | ConvertTo-Json -Depth 8 -Compress
+function Confirm-IPv4Profile($expected){
+  for($attempt=0;$attempt -lt 6;$attempt++){
+    try {
+      $actual=Read-IPv4Profile
+      if($actual.Mode -ceq $expected.Mode -and $actual.Address -ceq $expected.Address -and
+         $actual.PrefixLength -eq $expected.PrefixLength -and $actual.Gateway -ceq $expected.Gateway -and
+         ($null -eq $expected.GatewayMetric -or $actual.GatewayMetric -eq $expected.GatewayMetric) -and
+         (@($actual.DnsServers) -join ',') -ceq (@($expected.DnsServers) -join ',')){return}
+    }catch{
+      if($attempt -eq 5){throw}
+    }
+    if($attempt -lt 5){Start-Sleep -Milliseconds 300}
+  }
+  throw 'Persistent or effective IPv4 readback disagrees'
+}
+function Invoke-IPv4Transaction($wanted){
+  $before=Read-IPv4Profile
+  try{
+    Write-IPv4Profile $wanted
+    Confirm-IPv4Profile $wanted
+    return Get-IPv4Result
+  }catch{
+    $reason=$_.Exception.Message
+    try{
+      Write-IPv4Profile $before
+      Confirm-IPv4Profile $before
+    }catch{
+      throw "IPv4 update failed; selected-adapter rollback could not be verified. Inspect before retrying. Initial error: $reason"
+    }
+    throw "IPv4 update failed and the selected adapter's previous configuration was verified after rollback. Initial error: $reason"
+  }
+}
+function Get-IPv4Result {
+  $adapter=Resolve-IPv4Adapter
+  $interface=Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4
+  $addresses=@(Read-IPv4Items 'Get-NetIPAddress' @{InterfaceIndex=$adapter.ifIndex;AddressFamily='IPv4'} | ForEach-Object { @{Address=$_.IPAddress;PrefixLength=$_.PrefixLength;Origin=[string]$_.PrefixOrigin} })
+  $routes=@(Read-IPv4Items 'Get-NetRoute' @{InterfaceIndex=$adapter.ifIndex;AddressFamily='IPv4';DestinationPrefix='0.0.0.0/0'} | ForEach-Object { @{Gateway=$_.NextHop;Metric=$_.RouteMetric} })
+  $dns=@((Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4).ServerAddresses)
+  return @{Mode=$(if([string]$interface.Dhcp -eq 'Enabled'){'Dhcp'}else{'Static'});Addresses=$addresses;DefaultRoutes=$routes;DnsServers=$dns;Persistent=$true}
+}
+if($r.Action -eq 'Update'){
+  $s=$r.Settings
+  $wanted=[ordered]@{Mode=[string]$s.Mode;Address=[string]$s.Address;PrefixLength=[int]$s.PrefixLength;
+    Mask=[string]$s.Mask;Gateway=[string]$s.Gateway;GatewayMetric=$null;DnsServers=@($s.DnsServers | Where-Object { $_ })}
+  # Keep this adapter's concurrent Guest Tool transactions from interleaving.
+  $guid=([guid]$r.AdapterName).ToString('D')
+  $mutex=[Threading.Mutex]::new($false, 'Global\NanaBox.GuestIPv4.'+$guid)
+  $held=$false
+  try{
+    try{$held=$mutex.WaitOne(5000)}catch [Threading.AbandonedMutexException]{
+      $held=$true
+      throw 'A previous IPv4 update did not close cleanly; inspect the adapter before retrying'
+    }
+    if(!$held){throw 'Another IPv4 update is in progress for this adapter'}
+    $result=Invoke-IPv4Transaction $wanted
+  }finally{
+    if($held){$mutex.ReleaseMutex()}
+    $mutex.Dispose()
+  }
+}else{$result=Get-IPv4Result}
+$result | ConvertTo-Json -Depth 8 -Compress
 )NANABOX";
 #endif
 

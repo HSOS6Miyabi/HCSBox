@@ -2,6 +2,8 @@
 
 基线：`e6af99166534c5c334c8904e83a09fa32a5faf96`，分支 `codex/complete-vm-management`。本文描述尚未发布的补丁。[维护交接](MaintainerHandoff.zh-CN.md)中的历史验收仍只对应原构建。
 
+下一批功能及完成条件见[原生功能完成清单](NativeCompletionPlan.zh-CN.md)。
+
 本轮只针对原生 HCS、HCN 与 Guest Tool。Hyper-V 管理器及 VMMS 兼容性不在范围内，不以 `New-VM` 或 VMMS 的结果评判原生 HCS 后端。原仓库已有的 VMMS 路径保留不变。
 
 ## 用户直接看得到的变化

@@ -31,6 +31,38 @@ class ChildLifecycle
 {
     Dependencies& State;DependencyPersistence& Disk;ChildEffects& Effects;
     void Save(){Disk.Save(State);}
+    void Publish(Dependencies next)
+    {
+        Disk.Save(next);
+        State=std::move(next);
+    }
+    void Complete(std::string const& child,std::string const& nonce,bool absent,bool released,std::string const& receipt)
+    {
+        auto next=State;next.Complete(child,nonce,absent,released,receipt);
+        // If the atomic publication fails, do not replace a possibly committed
+        // Released record with Uncertain whose original receipt has been cleared.
+        Publish(std::move(next));
+    }
+    void RequireAbsent()
+    {
+        Effects.CheckParent();
+        if(!Effects.Observe().is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        Effects.CheckParent();
+    }
+    void FinishRelease(std::string const& child,std::string const& nonce,std::string const& receipt)
+    {
+        try{RequireAbsent();}
+        catch(...){State.MarkUncertain(child,nonce);Save();throw;}
+        auto next=State;
+        if(next.BeginCleanup(child,nonce))Publish(std::move(next));
+        try
+        {
+            Effects.CheckParent();Effects.Release(receipt);
+            RequireAbsent();
+        }
+        catch(...){State.MarkUncertain(child,nonce);Save();throw;}
+        Complete(child,nonce,true,true,"");
+    }
 public:
     ChildLifecycle(Dependencies& state,DependencyPersistence& disk,ChildEffects& effects)
         :State(state),Disk(disk),Effects(effects){}
@@ -39,46 +71,52 @@ public:
     {
         Effects.CheckParent();auto nonce=State.Attach(parent,child,epoch,resources);
         State.BindMountReceipt(child,nonce,receipt);Save();
-        try
+        auto mounted=[&]()
         {
-            auto mounted=Effects.Mount(receipt);Effects.CheckParent();
-            State.Complete(child,nonce,true,false,receipt);Save();
-            nonce=State.Begin(child,epoch,parent,"Create");Save();
-            auto result=Effects.Create(mounted);Effects.CheckParent();
-            State.Complete(child,nonce,false,false,receipt);Save();return result;
-        }
+            try{auto value=Effects.Mount(receipt);Effects.CheckParent();return value;}
+            catch(...){State.MarkUncertain(child,nonce);Save();throw;}
+        }();
+        Complete(child,nonce,true,false,receipt);
+        nonce=State.Begin(child,epoch,parent,"Create");Save();
+        Json result;
+        try{result=Effects.Create(mounted);Effects.CheckParent();}
         catch(...){State.MarkUncertain(child,nonce);Save();throw;}
+        Complete(child,nonce,false,false,receipt);return result;
     }
     Json Control(ParentIdentity const& parent,std::string const& child,std::string const& epoch,std::string const& action)
     {
         if(action!="Start"&&action!="Stop"&&action!="Terminate")throw winrt::hresult_invalid_argument();
         Effects.CheckParent();auto receipt=State.Child(child).at("MountReceiptId").get<std::string>();
         auto nonce=State.Begin(child,epoch,parent,action=="Terminate"?"Stop":action);Save();
-        try
-        {
-            auto result=Effects.Control(action);Effects.CheckParent();bool absent=action!="Start";
-            if(absent&&!Effects.Observe().is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
-            if(absent){Effects.Release(receipt);Effects.CheckParent();}
-            State.Complete(child,nonce,absent,absent,absent?"":receipt);Save();return result;
-        }
+        Json result;
+        try{result=Effects.Control(action);Effects.CheckParent();}
         catch(...){State.MarkUncertain(child,nonce);Save();throw;}
+        if(action!="Start")FinishRelease(child,nonce,receipt);
+        else Complete(child,nonce,false,false,receipt);
+        return result;
     }
     void Delete(ParentIdentity const& parent,std::string const& child,std::string const& epoch)
     {
         Effects.CheckParent();auto receipt=State.Child(child).at("MountReceiptId").get<std::string>();
         auto nonce=State.Begin(child,epoch,parent,"Delete");Save();
-        try
-        {
-            if(!Effects.Observe().is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
-            Effects.Release(receipt);Effects.CheckParent();
-            State.Complete(child,nonce,true,true,"");Save();
-        }
-        catch(...){State.MarkUncertain(child,nonce);Save();throw;}
+        FinishRelease(child,nonce,receipt);
+    }
+    void RecoverRelease(ParentIdentity const& parent,std::string const& child,std::string const& epoch,
+        std::string const& nonce)
+    {
+        Effects.CheckParent();
+        auto receipt=State.Child(child).at("MountReceiptId").get<std::string>();
+        auto next=State;if(next.ResumeRelease(child,epoch,parent,nonce))Publish(std::move(next));
+        // Resume only the exact retained provider cleanup. Native Stop/Create
+        // is never reissued, and each provider still fences unknown results.
+        FinishRelease(child,nonce,receipt);
     }
     Json Recover(std::string const& child,std::string const& expectedIntent)
     {
-        Effects.CheckParent();auto observed=Effects.Observe();
-        State.RecoverObserved(child,expectedIntent,observed.is_null());Save();return observed;
+        Effects.CheckParent();auto observed=Effects.Observe();Effects.CheckParent();
+        auto next=State;
+        if(next.RecoverObserved(child,expectedIntent,observed.is_null()))Publish(std::move(next));
+        return observed;
     }
 };
 

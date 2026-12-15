@@ -1272,6 +1272,22 @@ nlohmann::json NanaBox::FromVirtualMachineConfiguration(
     if(Value.GuestServices.Configured)Result["HcsGuestServices"]=NanaBox::FromHcsGuestServicesOptions(Value.GuestServices);
     if (Value.HcsUseHostTimeZone.has_value()) Result["HcsUseHostTimeZone"] = *Value.HcsUseHostTimeZone;
     if (Value.HcsBattery) Result["HcsBattery"] = true;
+    if (Value.UefiScsiBoot)
+    {
+        auto const& boot = *Value.UefiScsiBoot;
+        auto& json = Result["UefiScsiBoot"];
+        json["ControllerId"] = boot.ControllerId;
+        json["Location"] = boot.Location;
+        if (boot.StopOnBootFailure.has_value()) json["StopOnBootFailure"] = *boot.StopOnBootFailure;
+    }
+    if (Value.LinuxKernelDirect)
+    {
+        auto const& boot = *Value.LinuxKernelDirect;
+        auto& json = Result["LinuxKernelDirect"];
+        json["KernelFilePath"] = boot.KernelFilePath;
+        if (!boot.InitRdPath.empty()) json["InitRdPath"] = boot.InitRdPath;
+        if (!boot.KernelCmdLine.empty()) json["KernelCmdLine"] = boot.KernelCmdLine;
+    }
     if (Value.VirtualPMem.Configured) Result["VirtualPMem"] = NanaBox::FromVirtualPMemConfiguration(Value.VirtualPMem);
     if (Value.VirtualPci.Configured) Result["VirtualPci"] = NanaBox::FromVirtualPciConfiguration(Value.VirtualPci);
     if (Value.GuestFilesystemAccess.Enabled || !Value.GuestFilesystemAccess.ReadOnly ||
@@ -1580,6 +1596,35 @@ NanaBox::VirtualMachineConfiguration NanaBox::ToVirtualMachineConfiguration(
     {
         if (!TimeZone->is_boolean()) throw std::invalid_argument("HcsUseHostTimeZone must be a Boolean");
         Result.HcsUseHostTimeZone = TimeZone->get<bool>();
+    }
+    if (auto boot = Value.find("UefiScsiBoot"); boot != Value.end())
+    {
+        if (Result.Version < 9 || !boot->is_object() || !boot->contains("ControllerId") || !boot->contains("Location"))
+            throw std::invalid_argument("UefiScsiBoot requires configuration version 9, ControllerId and Location");
+        auto& selected = Result.UefiScsiBoot.emplace();
+        for (auto const& item : boot->items())
+        {
+            auto const& value = item.value();
+            if (item.key() == "ControllerId" && value.is_string()) selected.ControllerId = value.get<std::string>();
+            else if (item.key() == "Location" && value.is_number_integer() && value == 0) selected.Location = 0;
+            else if (item.key() == "StopOnBootFailure" && value.is_boolean()) selected.StopOnBootFailure = value.get<bool>();
+            else throw std::invalid_argument("Invalid UefiScsiBoot field; only LUN 0 is supported");
+        }
+    }
+    if (auto boot = Value.find("LinuxKernelDirect"); boot != Value.end())
+    {
+        if (Result.Version < 9 || !boot->is_object() || !boot->contains("KernelFilePath"))
+            throw std::invalid_argument("LinuxKernelDirect requires configuration version 9 and KernelFilePath");
+        auto& selected = Result.LinuxKernelDirect.emplace();
+        for (auto const& item : boot->items())
+        {
+            if (!item.value().is_string())
+                throw std::invalid_argument("LinuxKernelDirect fields must be strings");
+            if (item.key() == "KernelFilePath") selected.KernelFilePath = item.value().get<std::string>();
+            else if (item.key() == "InitRdPath") selected.InitRdPath = item.value().get<std::string>();
+            else if (item.key() == "KernelCmdLine") selected.KernelCmdLine = item.value().get<std::string>();
+            else throw std::invalid_argument("Unknown LinuxKernelDirect setting");
+        }
     }
     if (auto Battery = Value.find("HcsBattery"); Battery != Value.end())
     {

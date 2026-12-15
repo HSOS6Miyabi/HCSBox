@@ -2,6 +2,7 @@
 #pragma once
 #ifdef _WIN32
 #include "GuestCheckpointVssRequester.h"
+#include "GuestCheckpointThawReceipt.h"
 #include <bcrypt.h>
 #include <array>
 #include <algorithm>
@@ -18,6 +19,7 @@ namespace NanaBox::GuestCheckpoint
         std::mutex Gate;
         std::unique_ptr<Vss::Requester> Requester;
         std::string Epoch,Nonce,Token;
+        ThawReceipt Receipt;
         static bool Hex(std::string const& value,size_t size)
         {return value.size()==size&&std::all_of(value.begin(),value.end(),[](char c){return(c>='0'&&c<='9')||(c>='a'&&c<='f');});}
         static void Validate(std::string const& epoch,std::string const& nonce)
@@ -48,6 +50,7 @@ namespace NanaBox::GuestCheckpoint
         nlohmann::json Query()
         {
             std::lock_guard lock(Gate);
+            Receipt.Prune();
             return {{"Supported",Enabled&&Vss::Requester::Installed()},{"Enabled",Enabled},{"Kind","WindowsVssFreeze"},
                 {"ApplicationConsistent",true},{"LeaseMilliseconds",Vss::FreezeBudget},{"Active",static_cast<bool>(Requester)},
                 {"RecoveryPending",static_cast<bool>(Requester)},{"RecoveryConfirmed",!Requester}};
@@ -58,6 +61,7 @@ namespace NanaBox::GuestCheckpoint
             if(!Enabled||!Vss::Requester::Installed())throw std::runtime_error("The installed guest VSS provider is not enabled");
             if(Requester)throw std::runtime_error("The previous guest VSS operation still owns its lease or recovery");
             auto token=RandomToken();auto requester=std::make_unique<Vss::Requester>();
+            Receipt.Clear();
             Epoch=epoch;Nonce=nonce;Token=std::move(token);Requester=std::move(requester);
             // Retain the requester on every failure. Its independent provider
             // deadline releases VSS writes, while cleanup cannot be falsely
@@ -68,7 +72,13 @@ namespace NanaBox::GuestCheckpoint
         {std::lock_guard lock(Gate);Match(token,epoch,nonce);return Requester->Status();}
         nlohmann::json Thaw(std::string const& token,std::string const& epoch,std::string const& nonce)
         {
-            std::lock_guard lock(Gate);Match(token,epoch,nonce);auto result=Requester->Thaw(token,epoch,nonce);
+            std::lock_guard lock(Gate);
+            if(auto expired=Receipt.Replay(token,epoch,nonce,static_cast<bool>(Requester)))
+                return {{"Thawed",true},{"Expired",*expired}};
+            Match(token,epoch,nonce);
+            auto result=Requester->Thaw(token,epoch,nonce);
+            if(result.at("Thawed").get<bool>())
+                Receipt.Remember(std::move(Token),std::move(Epoch),std::move(Nonce),result.at("Expired").get<bool>());
             Requester.reset();Epoch.clear();Nonce.clear();Token.clear();return result;
         }
     };

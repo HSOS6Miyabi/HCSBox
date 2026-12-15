@@ -46,13 +46,37 @@ class ConfigurationSchemaTests(unittest.TestCase):
     def assert_invalid(self, instance):
         self.assertTrue(list(self.validator.iter_errors(instance)))
 
-    def test_base_versions_one_through_eight_are_supported(self):
-        for version in range(1, 9):
+    def test_base_versions_one_through_nine_are_supported(self):
+        for version in range(1, 10):
             with self.subTest(version=version):
                 self.assert_valid(vm_config(version))
 
     def test_future_version_is_rejected(self):
-        self.assert_invalid(vm_config(9))
+        self.assert_invalid(vm_config(10))
+
+    def test_typed_linux_kernel_direct_requires_v9_linux_and_no_secure_boot(self):
+        direct = {"KernelFilePath": r"C:\vm\vmlinux", "InitRdPath": r"C:\vm\initrd", "KernelCmdLine": "console=ttyS0"}
+        self.assert_valid(vm_config(9, LinuxKernelDirect=direct, SecureBoot=False))
+        self.assert_invalid(vm_config(8, LinuxKernelDirect=direct, SecureBoot=False))
+        self.assert_invalid(vm_config(9, LinuxKernelDirect=direct, SecureBoot=True))
+        self.assert_invalid(vm_config(9, LinuxKernelDirect=direct, SecureBoot=False, GuestType="Windows"))
+        self.assert_invalid(vm_config(9, LinuxKernelDirect=direct, SecureBoot=False, ComPorts={"UefiConsole": "ComPort1"}))
+        self.assert_invalid(vm_config(9, LinuxKernelDirect={}, SecureBoot=False))
+        self.assert_invalid(vm_config(9, LinuxKernelDirect={"KernelFilePath": "vmlinux"}, SecureBoot=False))
+
+    def test_typed_uefi_boot_selects_v9_guid_and_lun_zero_only(self):
+        controller = "f9aece7c-4c3c-4049-9fb1-1e43be9e7c75"
+        boot = {"ControllerId": controller, "Location": 0, "StopOnBootFailure": False}
+        scsi = {"ScsiControllers": [{"Id": controller}], "ScsiDevices": [
+            {"Type": "VirtualDisk", "Path": "boot.vhdx", "ControllerId": controller, "Location": 0}
+        ]}
+        self.assert_valid(vm_config(9, UefiScsiBoot=boot, **scsi))
+        self.assert_invalid(vm_config(8, UefiScsiBoot=boot, **scsi))
+        self.assert_invalid(vm_config(9, UefiScsiBoot={**boot, "Location": 1}, **scsi))
+        self.assert_invalid(vm_config(9, UefiScsiBoot={**boot, "ControllerId": "friendly name"}, **scsi))
+        self.assert_invalid(vm_config(9, UefiScsiBoot={**boot, "StopOnBootFailure": 0}, **scsi))
+        self.assert_invalid(vm_config(9, UefiScsiBoot=boot))
+        self.assert_invalid(vm_config(9, UefiScsiBoot=boot, LinuxKernelDirect={"KernelFilePath": "C:/vmlinux"}, SecureBoot=False, **scsi))
 
     def test_hcs_guest_timezone_and_battery_require_version_five(self):
         # Explicit false is still a configured timezone choice, while battery
@@ -102,7 +126,7 @@ class ConfigurationSchemaTests(unittest.TestCase):
             },
         }
         self.assert_invalid(vm_config(7, VirtualPci=virtual_pci))
-        self.assert_invalid(vm_config(9, VirtualPci=virtual_pci))
+        self.assert_invalid(vm_config(10, VirtualPci=virtual_pci))
 
         self.assert_valid(vm_config(8, HcsIdentity=None, VirtualPci=virtual_pci))
         self.assert_valid(vm_config(8, HcsIdentity={

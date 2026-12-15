@@ -517,7 +517,7 @@ inline Json Execute(Json const& input)
         try
         {
             if(!api.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
-            if(configuration.IsHosted())HostedSystems::DeleteNative(store,configuration,item,api);
+            if(configuration.IsHosted())HostedSystems::DeleteNative(store,configuration,item,api,true);
             ContainerOptions::ReleaseAbsentMappings(item);
             HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
             References(store,layers,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));

@@ -94,9 +94,12 @@ Use the following controls for explicit checks, recovery or manual setup:
 * **Mount installer DVD only** attaches a temporary DVD on a free SCSI slot.
   For a clean Windows x64 guest, open HCSBoxGuestToolSetup.exe on the DVD,
   approve UAC and confirm the initial core and network service installation.
-  This path does not require or install PowerShell 7. For an existing
-  installation, or a DVD without the launcher, use PowerShell 7 x64 in its
-  default location and run install.cmd. The PowerShell CLI remains available.
+  This path does not require or install PowerShell 7. An update-capable launcher can
+  update a recognized, default core-and-network installation without changing
+  its service settings. It refuses older, customized or incomplete setups.
+  For those installs, optional components, or a DVD without the launcher, use
+  PowerShell 7 x64 in its default location and run install.cmd. The PowerShell
+  CLI remains available.
   The ARM64 launcher is in the arm64 folder of the extracted companion ZIP,
   not the x64 DVD root. Native Windows ARM64 VSOCK maintenance is not added.
   On Linux, open **Install HCSBox Guest Tool** from the mounted DVD if your

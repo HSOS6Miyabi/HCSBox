@@ -153,8 +153,11 @@ namespace NanaBox
         // constructors have no evidence and cannot enroll an old VM.
         winrt::hstring SuccessfulCreateDocument() const;
 
-        void Modify(
-            winrt::hstring const& Configuration);
+        // Optional callbacks surround the actual native submission and its
+        // terminal success, after local document/storage admission.
+        void Modify(winrt::hstring const& Configuration,
+            std::function<void()> const& BeforeSubmit = {},
+            std::function<void()> const& OnSuccess = {});
 
         Mile::WinRT::Event<winrt::delegate<winrt::hstring>> SystemExited;
         Mile::WinRT::Event<winrt::delegate<>> SystemCrashInitiated;

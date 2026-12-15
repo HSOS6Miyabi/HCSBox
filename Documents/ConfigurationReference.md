@@ -165,7 +165,7 @@ Available values: "VirtualMachine"
 
 ### Version
 
-The version of the virtual machine configuration. Versions 1 through 8 are supported.
+The version of the virtual machine configuration. Versions 1 through 9 are supported.
 Saving a configuration with multiple/custom SCSI controllers or nonsequential
 device locations uses version 2. Older NanaBox builds that only understand
 version 1 reject it instead of silently assigning devices to different addresses.
@@ -181,6 +181,35 @@ field; the next save writes version 4.
 Version 5 preserves explicit checkpoint policies and typed HCS options. Version 6
 adds scoped HCS kernel identity. Version 7 preserves disconnected network
 devices. Version 8 adds typed PMem, VirtualPCI and VirtioSerial devices.
+Version 9 adds typed native HCS Linux Direct Boot; older binaries reject v9
+rather than silently trying the UEFI boot path.
+
+### LinuxKernelDirect
+
+In a v9 Linux VM, set `SecureBoot` to `false` and leave
+`ComPorts.UefiConsole` disabled. Add these fields under `NanaBox`:
+
+```json
+{
+  "LinuxKernelDirect": {
+    "KernelFilePath": "C:/VMs/Example/vmlinux",
+    "InitRdPath": "C:/VMs/Example/initrd",
+    "KernelCmdLine": "console=ttyS0"
+  }
+}
+```
+
+Use JSON-escaped backslashes (or forward slashes). Kernel is required; initrd
+and kernel command line are optional. The kernel and initrd must be readable
+by the installed host's HCS runtime for an actual launch. Do not put secrets on
+the command line. Existing expert direct-boot configurations still work, but
+remove expert UEFI, firmware and direct-boot entries before selecting the typed
+mode. The field selects the native HCS 2.2 chipset boot path, not VMMS and not a
+live VM modification. Shut down and cold-start after editing it.
+A standard Windows user can run `NanaBox.exe --check-config <input.7b> <new-report.json>` to validate its own local file without UAC. Both files must stay on a local fixed volume, beneath ordinary paths, with writes restricted to the caller, Administrators or SYSTEM. This does not grant access to runtime controls or verify that the host can boot the configuration.
+
+`--check-config` reports the typed boot selection without opening the kernel
+or proving that the host can boot it.
 Feature-bearing configurations are promoted on save; older readers must reject
 unsupported versions rather than silently discard settings.
 

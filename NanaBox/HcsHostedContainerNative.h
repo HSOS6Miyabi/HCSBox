@@ -61,20 +61,53 @@ template<class Native> Json ControlNative(HcsLayers::Store& store,HcsContainers:
     NativeChildEffects<Native> effects(store,config,item,unused,lease,storage,native,false,[&](){return ReadParentCreation(store,lease.Get());},{},action!="Start");ChildLifecycle flow(dependencies,disk,effects);
     return flow.Control(parent,item.at("Id"),item.at("Epoch"),action);
 }
+inline ParentIdentity RequireHostedDependencyBinding(HcsContainers::HcsContainerConfiguration const& config,
+    Json const& item,Json const& dependency)
+{
+    if (!config.IsHosted() || !config.Hosting || dependency.at("ChildId") != item.at("Id") ||
+        dependency.at("ChildEpoch") != item.at("Epoch"))
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    auto parent=ParentIdentity::ReadProtected(dependency.at("Parent"));
+    if (parent.ManagedId != config.Hosting->ManagedId || parent.OwnerSid != item.at("OwnerSid").get<std::string>() ||
+        parent.NamespaceId != config.NamespaceId)
+        throw winrt::hresult_access_denied(L"The retained dependency belongs to another hosted parent or owner.");
+    RuntimeControlDetail::RequireInstance(config.Hosting->Instance,parent.Instance);
+    return parent;
+}
+
 template<class Native> void DeleteNative(HcsLayers::Store& store,HcsContainers::HcsContainerConfiguration const& config,
-    Json const& item,Native& native)
+    Json const& item,Native& native,bool recoverCleanup=false)
 {
     auto dependencies=Dependencies::Read(store);
     bool hasDependency=false;for(auto const& child:dependencies.Snapshot().at("Children"))
         hasDependency=hasDependency||child.at("ChildId")==item.at("Id");
     if(!hasDependency){if(!native.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));return;}
-    if(dependencies.Child(item.at("Id")).at("Phase")=="Released")return;
-    auto parent=ResolveParent(config);if(parent.OwnerSid!=item.at("OwnerSid").get<std::string>())throw winrt::hresult_access_denied();
+    auto const dependency=dependencies.Child(item.at("Id"));
+    // A registration can have a new epoch that never reached Attach. Its old
+    // released row is not cleanup authority for the fresh incarnation.
+    if (dependency.at("ChildEpoch") != item.at("Epoch"))
+    {
+        if(dependency.at("Phase")!="Released"||item.at("RuntimeId")!=""||!native.Observe(item,false).is_null())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        return;
+    }
+    auto expected=RequireHostedDependencyBinding(config,item,dependency);
+    if (dependency.at("Phase")=="Released")
+    {
+        if(!native.Observe(item,item.at("RuntimeId")!="").is_null())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        return; // Parent may already have exited after durable cleanup.
+    }
+    auto parent=ResolveParent(config);if(!parent.Same(expected))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     ParentLease lease(parent,[&](){return ResolveParent(config);});
     WcowGuestStorage::Provider storage(store,lease,[&](){return ReadParentCreation(store,lease.Get());});
     StoreDependencyPersistence disk(store);Json unused=Json::object();
     NativeChildEffects<Native> effects(store,config,item,unused,lease,storage,native,false,[&](){return ReadParentCreation(store,lease.Get());});ChildLifecycle flow(dependencies,disk,effects);
-    flow.Delete(parent,item.at("Id"),item.at("Epoch"));
+    if (recoverCleanup && dependency.at("Action") == "Delete" &&
+        CanResumeHostedRelease("Delete",dependency.at("Phase").get<std::string>()))
+        flow.RecoverRelease(parent,item.at("Id"),item.at("Epoch"),dependency.at("IntentId"));
+    else
+        flow.Delete(parent,item.at("Id"),item.at("Epoch"));
 }
 template<class Native> Json RecoverNative(HcsLayers::Store& store,HcsContainers::HcsContainerConfiguration const& config,
     Json const& item,Native& native)
@@ -97,13 +130,30 @@ template<class Native> Json RecoverNative(HcsLayers::Store& store,HcsContainers:
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         return nullptr; // fresh epoch never replaced the released dependency
     }
-    auto parent=ResolveParent(config);ParentLease lease(parent,[&](){return ResolveParent(config);});
+    auto expected=RequireHostedDependencyBinding(config,item,child);
+    if (child.at("Phase")=="Released")
+    {
+        if(!native.Observe(item,item.at("RuntimeId")!="").is_null())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        return nullptr; // Reconcile outer metadata, not released providers.
+    }
+    auto parent=ResolveParent(config);if(!parent.Same(expected))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    ParentLease lease(parent,[&](){return ResolveParent(config);});
     WcowGuestStorage::Provider storage(store,lease,[&](){return ReadParentCreation(store,lease.Get());});
     StoreDependencyPersistence disk(store);Json unused=Json::object();
     std::string original;for(auto entry=item.at("Journal").rbegin();entry!=item.at("Journal").rend();++entry)
         if(entry->at("Action")!="Recover"){original=entry->at("Action");break;}
     bool stoppedIntent=original=="Stop"||original=="Terminate";
     NativeChildEffects<Native> effects(store,config,item,unused,lease,storage,native,false,[&](){return ReadParentCreation(store,lease.Get());},{},stoppedIntent);ChildLifecycle flow(dependencies,disk,effects);
+    if (stoppedIntent && CanResumeHostedRelease(child.at("Action").get<std::string>(),child.at("Phase").get<std::string>()))
+    {
+        lease.Check();
+        if (effects.Observe().is_null())
+        {
+            flow.RecoverRelease(parent,item.at("Id"),item.at("Epoch"),child.at("IntentId"));
+            return nullptr;
+        }
+    }
     auto observed=flow.Recover(item.at("Id"),child.at("IntentId"));
     if(dependencies.Child(item.at("Id")).at("Phase")=="Uncertain")
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_IO_PENDING),L"An unacknowledged create can still complete late; absence alone cannot release its resources.");

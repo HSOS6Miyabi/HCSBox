@@ -192,6 +192,32 @@ int main()
     Check(hcn.InspectCalls == 1 && found.at("EndpointClassification").at("Location") == "Remote",
         "inspect is the recovery path after applied-but-unverified create");
 
+    using NanaBox::HcnNetworkOwnership::DescribeTransparentInspection;
+    Json transparent = {{"Type", "Transparent"}, {"Policies", Json::array({
+        {{"Type", "NetAdapterName"}, {"Settings", {{"NetworkAdapterName", "Test Ethernet"}}}},
+        {{"Type", "InterfaceConstraint"}, {"Settings", Json::object()}}})}};
+    auto observed = DescribeTransparentInspection(transparent, true);
+    Check(observed.at("Mode") == "Transparent" && observed.at("UplinkEvidence") == "PolicyHintsOnly" &&
+        observed.at("ReportedAdapterNames") == Json::array({"Test Ethernet"}) &&
+        observed.at("InterfaceConstraintCount") == 1, "inspect reports native uplink hints");
+    Check(observed.at("Managed") == true && observed.at("UplinkIdentityVerified") == false &&
+        observed.at("ExternalDhcpVerified") == false && observed.at("GuidedCreationAvailable") == false,
+        "managed ownership and policy hints are not physical uplink or external DHCP proof");
+    auto repeated = transparent;
+    repeated["Policies"].push_back(transparent.at("Policies").at(0));
+    Check(DescribeTransparentInspection(repeated, false).at("UplinkEvidence") == "MultiplePolicyEntries",
+        "multiple adapter policies remain ambiguous");
+    auto malformed = transparent;
+    malformed["Policies"][0]["Settings"]["NetworkAdapterName"] = 42;
+    auto badEvidence = DescribeTransparentInspection(malformed, false);
+    Check(badEvidence.at("UplinkEvidence") == "Unavailable" && badEvidence.at("ReportedAdapterNames").empty(),
+        "malformed policy never becomes an adapter hint");
+    Check(DescribeTransparentInspection(Json{{"Type", "Transparent"}}, false).at("UplinkEvidence") == "NotReported",
+        "omitted native policy list is not reported rather than false proof of absent physical binding");
+    Check(DescribeTransparentInspection(Json::object(), false).at("Mode") == "NAT" &&
+        DescribeTransparentInspection(Json{{"Type", "Private"}}, false).at("UplinkEvidence") == "NotTransparent",
+        "documented NAT omission and explicit non-transparent modes stay distinct");
+
     FakeHcn mismatched;
     mismatched.ForceLocalReadback = true;
     auto mismatch = mismatched.Create(Json{{"Type", "HostComputeEndpoint"}, {"Flags", 0u}}, "Remote");
@@ -203,6 +229,30 @@ int main()
     Json current = {{"ID", "11111111-2222-3333-4444-555555555555"}, {"Flags", 1u}, {"Name", "remote-endpoint"}};
     Json expected = current;
     Json request = {{"ResourceType", "Policy"}, {"RequestType", "Add"}, {"Settings", {{"Policies", Json::array()}}}};
+    auto policy = [](char const* type, Json options = Json::object()) -> Json {
+        return {{"ResourceType", "Policy"}, {"RequestType", "Add"}, {"Settings", {{"Policies",
+            Json::array({{{"Type", type}, {"Settings", std::move(options)}}})}}}};
+    };
+    auto checkPolicy = [&](char const* kind, Json const& input, unsigned long build, bool accepted, char const* description) {
+        unsigned nativeCalls = 0;
+        bool rejected = Throws([&] { (void)Execute(kind, input, build, expected,
+            [&] { return current; }, [&](Json const&) { ++nativeCalls; }); });
+        Check(rejected != accepted && nativeCalls == (accepted ? 1u : 0u), description);
+    };
+    checkPolicy("Endpoint", request, 17763, false, "empty policy list never reaches native apply");
+    checkPolicy("Network", policy("NetAdapterName"), 19041, false, "physical uplink binding requires recovery");
+    checkPolicy("Endpoint", policy("AutomaticDNS"), 19041, false, "network-only policy cannot target endpoint");
+    checkPolicy("Network", policy("EncapOverhead", {{"Overhead", 12}}), 19041, false, "endpoint-only policy cannot target network");
+    checkPolicy("Endpoint", policy("EncapOverhead", 12), 17763, false, "policy settings must be an object");
+    checkPolicy("Endpoint", policy("EncapOverhead", {{"Overhead", -1}}), 17763, false, "negative overhead rejected");
+    checkPolicy("Endpoint", policy("VLAN", {{"IsolationId", 123}}), 17763, false, "newer VLAN rejected on 17763");
+    checkPolicy("Endpoint", policy("VLAN", {{"IsolationId", 123}}), 19041, true, "valid VLAN reaches native apply");
+    checkPolicy("Endpoint", policy("VLAN", {{"IsolationId", 4095}}), 19041, false, "reserved VLAN rejected");
+    auto duplicatePolicy = policy("EncapOverhead", {{"Overhead", 12}});
+    auto& entries = duplicatePolicy["Settings"]["Policies"];
+    auto duplicate = entries[0]; entries.push_back(duplicate);
+    checkPolicy("Endpoint", duplicatePolicy, 17763, false, "duplicate policies never reach native apply");
+    request = policy("EncapOverhead", {{"Overhead", 12}});
     unsigned queryCalls = 0, applyCalls = 0;
     auto applied = Execute("Endpoint", request, 17763, expected,
         [&] { ++queryCalls; return current; }, [&](Json const& payload) { ++applyCalls; Check(payload.at("RequestType") == "Add", "Policy apply request preserved"); });
@@ -233,6 +283,40 @@ int main()
     auto ownerBefore = ownerRecord;
     (void)Execute("Endpoint", request, 17763, expected, [&] { return current; }, [&](Json const&) { ++applyCalls; });
     Check(ownerRecord == ownerBefore, "modification does not erase or rewrite endpoint ownership provenance");
+
+    {
+        auto valid = request;
+        valid["Settings"]["Policies"] = Json::array({{{"Type", "EncapOverhead"}, {"Settings", {{"Overhead", 12}}}}});
+        unsigned effect = 0;
+        Check(Throws([&] { (void)Execute("Endpoint", valid, 17763, current, [&] { return current; },
+            [&](Json const&) { ++effect; }, "01111111-2222-3333-4444-555555555555"); }) && effect == 0,
+            "wrong selected GUID is rejected before native mutation despite exact CAS baseline");
+        auto original = current;
+        original["HostComputeNetwork"] = "21111111-2222-3333-4444-555555555555";
+        for (auto const& key : {"ID", "HostComputeNetwork", "Flags", "Name"})
+        {
+            auto changed = original;
+            if (std::string_view(key) == "Flags") changed[key] = 0u;
+            else changed[key] = "41111111-2222-3333-4444-555555555555";
+            effect = 0;
+            unsigned queries = 0;
+            auto result = Execute("Endpoint", valid, 17763, original,
+                [&] { return ++queries == 1 ? original : changed; }, [&](Json const&) { ++effect; },
+                original.at("ID").get<std::string>());
+            Check(effect == 1 && result.at("Applied") == true && result.at("ReadbackSucceeded") == false &&
+                result.contains("ReadbackError") && !result.contains("Properties"),
+                "identity mismatch never becomes authoritative after a completed apply");
+        }
+        auto network = current;
+        network.erase("Flags");
+        auto updated = network;
+        updated["Type"] = "NAT";
+        auto dnsRequest = Json{{"ResourceType", "DNS"}, {"RequestType", "Update"}, {"Settings", Json::object()}};
+        unsigned queries = 0;
+        auto good = Execute("Network", dnsRequest, 17763, network,
+            [&] { return ++queries == 1 ? network : updated; }, [](Json const&) {}, network.at("ID").get<std::string>());
+        Check(good.at("ReadbackSucceeded") == true, "omitted default NAT mode and explicit NAT have equal identity");
+    }
 
     std::cout << "HcnRemoteEndpoints: " << Checks << " checks, " << Failures << " failures\n";
     return Failures ? 1 : 0;

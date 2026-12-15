@@ -49,7 +49,6 @@ struct GuestPackageBinding
         if(ssh)platform=action=="InstallSshArm"?"linux-arm64":"linux-amd64";
         auto current=Resolve();
         auto runtime=winrt::guid(winrt::to_hstring(current.at("RuntimeId").get<std::string>()));
-        bool existing = false;
         if (quick || action == "Query")
         {
             Json info;
@@ -65,7 +64,6 @@ struct GuestPackageBinding
             }
             auto plan = PlanGuestSetup(platform, refused ? nullptr : &info);
             platform = plan.Platform;
-            existing = plan.Installed;
             if (current != Resolve()) throw winrt::hresult_error(E_CHANGED_STATE);
             if (plan.Action == GuestSetupAction::Upgrade) Expected = current;
             if (!quick)
@@ -129,9 +127,9 @@ struct GuestPackageBinding
             media(mount);
             if (platform == "windows-x64")
             {
-                if (launcher && !existing)
-                    return message("DVD mounted. For a new installation, open HCSBoxGuestToolSetup.exe in the guest and approve the Windows prompt. For an existing installation, use install.cmd instead.",
-                        L"安装光盘已挂载。首次安装请在客体中双击 HCSBoxGuestToolSetup.exe 并确认 Windows 提示。已有安装请改用 install.cmd。");
+                if (launcher)
+                    return message("DVD mounted. Open HCSBoxGuestToolSetup.exe in the guest for a new install. An update-capable launcher can also update an eligible default installation. If the launcher declines, use install.cmd with PowerShell 7 x64.",
+                        L"安装光盘已挂载。首次安装请在客体中打开 HCSBoxGuestToolSetup.exe。支持更新的新版安装器也能更新符合条件的默认安装；若安装器拒绝，请使用 install.cmd（需 PowerShell 7 x64）。");
                 return message("DVD mounted. Run install.cmd in the guest to install or preserve existing settings. PowerShell 7 x64 is required.",
                     L"安装光盘已挂载。请在客体中运行 install.cmd 安装或保留现有设置，需要 PowerShell 7 x64。");
             }

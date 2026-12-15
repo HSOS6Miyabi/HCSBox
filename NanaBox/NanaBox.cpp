@@ -595,6 +595,87 @@ int WINAPI wWinMain(
             if (Count != 4) return ERROR_INVALID_PARAMETER;
             return NanaBox::RunRuntimeService(Arguments[2], Arguments[3]);
         }
+        if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--authorized-shutdown"))
+        {
+            if (Count != 3) return ERROR_INVALID_PARAMETER;
+            bool const Chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+            auto Text = [Chinese](wchar_t const* en, wchar_t const* zh) { return Chinese ? zh : en; };
+            auto title = Text(L"HCSBox · Managed guest shutdown", L"HCSBox · 受管客体正常关机");
+            bool submitting = false;
+            try
+            {
+                auto exact = NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(Arguments[2]);
+                std::wstring confirmation(Text(L"Request a normal guest shutdown for this registered VM?\n",
+                    L"要请求以下已注册虚拟机正常关机吗？\n"));
+                confirmation += winrt::to_hstring(exact.at("VmId").get<std::string>()).c_str();
+                if (::MessageBoxW(nullptr, confirmation.c_str(), title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+                    return ERROR_CANCELLED;
+                submitting = true;
+                NanaBox::GuestFilesystemInventoryRpc::SubmitManagedShutdown(exact);
+                ::MessageBoxW(nullptr, Text(L"Shutdown was requested. The guest may still be shutting down.",
+                    L"已请求关机，客体可能仍在关机。"), title, MB_OK | MB_ICONINFORMATION);
+                return ERROR_SUCCESS;
+            }
+            catch (...)
+            {
+                auto error = Mile::WinRT::ToHResultError();
+                auto hint = submitting ?
+                    Text(L"Shutdown was not confirmed. Check the guest before any retry.\n\n",
+                        L"关机请求结果未确认。重试前请先检查客体。\n\n") :
+                    Text(L"No accessible running guest was found for this registration. Check its state and your shutdown grant.\n\n",
+                        L"找不到可访问的运行中客体。请检查客体状态及关机授权。\n\n");
+                auto summary = std::wstring(hint) + error.message().c_str();
+                ::MessageBoxW(nullptr, summary.c_str(), title, MB_OK | MB_ICONWARNING);
+                return static_cast<int>(error.code());
+            }
+        }
+        if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--authorized-guests"))
+        {
+            // Read-only desktop entry that never falls through to the elevated
+            // manager. The service authenticates the current interactive user.
+            if (Count != 2) return ERROR_INVALID_PARAMETER;
+            bool const Chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+            auto Text = [Chinese](wchar_t const* en, wchar_t const* zh) { return Chinese ? zh : en; };
+            auto const Title = Text(L"HCSBox · Authorized running guests", L"HCSBox · 已获授权的运行中客体");
+            try
+            {
+                auto const Inventory = NanaBox::GuestFilesystemInventoryRpc::RequestAll(L"NanaBox.Runtime", 5000);
+                auto const& Items = Inventory.at("Items");
+                if (!Inventory.at("Success").get<bool>() || !Items.is_array())
+                    throw winrt::hresult_error(E_UNEXPECTED);
+                std::wstring Summary(Text(
+                    L"Only running guests with file access approved for this Windows user are listed. This view cannot control virtual machines.",
+                    L"这里只显示已批准当前 Windows 用户访问文件的运行中客体。此视图不能控制虚拟机。"));
+                if (Items.empty())
+                    Summary += Text(L"\n\nNo matching guests are available.", L"\n\n没有符合条件的客体。");
+                std::size_t shown = 0;
+                for (auto const& Item : Items)
+                {
+                    if (shown++ == 12)
+                    {
+                        Summary += Text(L"\n… More approved guests are available.", L"\n… 还有其他已授权客体。");
+                        break;
+                    }
+                    Summary += L"\n\n";
+                    Summary += winrt::to_hstring(Item.at("Alias").get<std::string>()).c_str();
+                    Summary += Item.at("ReadOnly").get<bool>() ? Text(L" (read only)", L"（只读）") :
+                        Text(L" (read and write)", L"（读写）");
+                }
+                ::MessageBoxW(nullptr, Summary.c_str(), Title, MB_OK | MB_ICONINFORMATION);
+                return ERROR_SUCCESS;
+            }
+            catch (...)
+            {
+                auto const Error = Mile::WinRT::ToHResultError();
+                std::wstring Summary(Text(
+                    L"Could not read the authorized guest list. Use a standard-user window and check that the HCSBox runtime service is installed, current and running.",
+                    L"无法读取已授权客体列表。请从非提权窗口打开，并确认 HCSBox 运行时服务已安装、已更新且正在运行。"));
+                Summary += L"\n\n";
+                Summary += Error.message().c_str();
+                ::MessageBoxW(nullptr, Summary.c_str(), Title, MB_OK | MB_ICONWARNING);
+                return static_cast<int>(Error.code());
+            }
+        }
         if (Count > 1 && (0 == ::_wcsicmp(Arguments[1], L"--guest-files-discover") ||
             0 == ::_wcsicmp(Arguments[1], L"--guest-files-list")))
         {

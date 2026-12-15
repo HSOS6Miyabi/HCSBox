@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "GuestFilesystemHosted.h"
+#include "GuestFilesystemBootstrapStopPolicy.h"
 #include <rpc.h>
 #pragma comment(lib,"advapi32.lib")
 
@@ -82,10 +83,25 @@ namespace NanaBox::GuestFilesystemHosted
         WinFsp::Launcher::RequireDecoderContext();
         auto name=WinFsp::GuestProfiles::HostedClassName(profile,WinFsp::HostedProfileRole::Bootstrap),id=Guid(instance);
         (void)WinFsp::GuestProfiles::HostedExecutable(profile,WinFsp::HostedProfileRole::Bootstrap);
-        if(!BootstrapExists(module,name,id))return ERROR_SUCCESS;
+        using Clock=std::chrono::steady_clock;
+        const auto deadline=Clock::now()+std::chrono::milliseconds(timeout);
         Handle token;if(!::OpenProcessToken(::GetCurrentProcess(),TOKEN_QUERY,&token.Value))throw Failure("Cannot identify unmount caller",::GetLastError());
         Arguments args;args.Instance=id;args.Profile=Guid(profile);args.User=Sid(token.Value);
-        auto stop=OwnerEvent(args,L"Stop",false);
+        Handle stop;
+        const auto stopState=WaitForBootstrapStopEvent(Clock::now,deadline,[&]
+        {
+            if(!BootstrapExists(module,name,id))return StopEventState::Retired;
+            try {stop=OwnerEvent(args,L"Stop",false);}
+            catch(Failure const& failure)
+            {
+                if(failure.Code==ERROR_FILE_NOT_FOUND)return StopEventState::Starting;
+                throw;
+            }
+            return StopEventState::Ready;
+        },[](auto delay){::Sleep(static_cast<DWORD>(delay.count()));});
+        if(stopState==StopEventState::Retired)return ERROR_SUCCESS;
+        if(stopState==StopEventState::Starting)return ERROR_IO_PENDING;
+
         Handle busy,completed;
         try {busy=OwnerEvent(args,L"Busy",false);completed=OwnerEvent(args,L"Completed",false);}
         catch(Failure const& failure)
@@ -96,10 +112,13 @@ namespace NanaBox::GuestFilesystemHosted
         }
         // Consume an earlier auto-reset refusal, without gaining state-event
         // modification rights. The SYSTEM host owns all result notifications.
-        (void)::WaitForSingleObject(busy.Value,0);
+        if(::WaitForSingleObject(busy.Value,0)==WAIT_FAILED)
+            throw Failure("Cannot inspect previous filesystem refusal",::GetLastError());
         if(!::SetEvent(stop.Value))throw Failure("Cannot request filesystem unmount",::GetLastError());
         HANDLE events[]{completed.Value,busy.Value};
-        auto wait=::WaitForMultipleObjects(2,events,FALSE,timeout);
+        const auto remaining=std::chrono::ceil<std::chrono::milliseconds>(deadline-Clock::now());
+        auto wait=::WaitForMultipleObjects(2,events,FALSE,
+            remaining.count()>0?static_cast<DWORD>(remaining.count()):0);
         if(wait==WAIT_OBJECT_0)return ERROR_SUCCESS;
         if(wait==WAIT_OBJECT_0+1)return ERROR_BUSY;
         if(wait==WAIT_TIMEOUT)return ERROR_TIMEOUT;

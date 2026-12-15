@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include <nlohmann/json.hpp>
+#include "GuestCheckpointThawReceipt.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -50,6 +51,7 @@ namespace NanaBox::GuestCheckpoint
             ~Session(){if(Control>=0)::close(Control);if(Reply>=0)::close(Reply);}
         };
         std::unique_ptr<Session> Active;
+        ThawReceipt Receipt;
         std::vector<pid_t> Retired;
         bool RecoveryUnconfirmed=false;
         static std::string Decode(std::string const& value)
@@ -198,6 +200,7 @@ namespace NanaBox::GuestCheckpoint
             return Windows.Query();
 #else
             std::lock_guard lock(Gate);ReapLocked();
+            Receipt.Prune();
             return {{"Supported",Enabled&&::geteuid()==0&&!RecoveryUnconfirmed},{"Enabled",Enabled},{"Kind","LinuxFilesystemFreeze"},
                 {"ApplicationConsistent",false},{"LeaseMilliseconds",15000},{"Active",static_cast<bool>(Active)},
                 {"RecoveryPending",!Retired.empty()},{"RecoveryConfirmed",!RecoveryUnconfirmed&&Retired.empty()&&!Active}};
@@ -218,6 +221,7 @@ namespace NanaBox::GuestCheckpoint
                 !((epoch[i]>='0'&&epoch[i]<='9')||(epoch[i]>='a'&&epoch[i]<='f')))
                 throw std::runtime_error("Invalid checkpoint runtime epoch");
             if(RecoveryUnconfirmed||Active||!Retired.empty())throw std::runtime_error("A guest freeze or thaw helper is active or recovery is unconfirmed");
+            Receipt.Clear();
             auto session=std::make_unique<Session>();std::array<unsigned char,32> random{};
             NanaBox::GuestLinux::Random::Fill(random.data(),random.size());
             constexpr char hex[]="0123456789abcdef";for(auto value:random){session->Token+=hex[value>>4];session->Token+=hex[value&15];}
@@ -265,13 +269,20 @@ namespace NanaBox::GuestCheckpoint
             return Windows.Thaw(token,epoch,nonce);
 #else
             std::lock_guard lock(Gate);ReapLocked();
+            if(Receipt.Replay(token,epoch,nonce,Active||RecoveryUnconfirmed).has_value())return {{"Thawed",true}};
             if(!Active||token.size()!=64||token!=Active->Token||epoch!=Active->Epoch||nonce!=Active->Nonce)
                 throw std::runtime_error("The guest freeze lease, runtime epoch or operation nonce is unknown");
             // EOF is cancellation, with no SIGPIPE/write race against a helper
             // whose lease already expired. Await its explicit thaw acknowledgement.
             if(Active->Control>=0){::close(Active->Control);Active->Control=-1;}
-            if(!Active->ThawAcknowledged&&ReadReply(Active->Reply,10000)!='T')throw std::runtime_error("Guest thaw has not been confirmed; the helper remains responsible for recovery");
-            Retired.push_back(Active->Child);Active.reset();ReapLocked();return {{"Thawed",true}};
+            if(!Active->ThawAcknowledged)
+            {
+                if(ReadReply(Active->Reply,10000)!='T')throw std::runtime_error("Guest thaw has not been confirmed; the helper remains responsible for recovery");
+                Active->ThawAcknowledged=true;
+            }
+            Retired.push_back(Active->Child);
+            if(!RecoveryUnconfirmed)Receipt.Remember(std::move(Active->Token),std::move(Active->Epoch),std::move(Active->Nonce),false);
+            Active.reset();ReapLocked();return {{"Thawed",true}};
 #endif
         }
     };

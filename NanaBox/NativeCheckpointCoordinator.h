@@ -13,6 +13,8 @@ namespace NanaBox
     // must provide the corresponding evidence before requesting either live
     // capture consistency level; a missing guest capability is never success.
     enum class NativeCheckpointConsistency { Offline, SavedExecutionState, GuestQuiesced };
+    using NativeCheckpointDiskPivot = std::function<void(ScsiDeviceConfiguration const&,
+        std::function<void()> const& BeforeSubmit, std::function<void()> const& OnSuccess)>;
     struct NativeCheckpointResult
     {
         std::string Id;
@@ -29,6 +31,10 @@ namespace NanaBox
     public:
         explicit NativeCheckpointCoordinator(std::wstring const& ConfigurationFile);
         nlohmann::json List() const;
+        // A live caller must be the serialized owner and pass its exact
+        // persisted configuration. Otherwise prove stopped ownership.
+        CheckpointCatalogSnapshot Rename(std::string const& Id, std::string const& Name,
+            std::uint64_t ExpectedRevision, std::optional<std::string> const& LiveConfiguration = {});
         NativeCheckpointResult CaptureStopped(std::string const& Name,
             CheckpointPolicy const& Policy,NativeCheckpointConsistency Consistency,
             std::optional<std::uint64_t> ExpectedRevision = {},
@@ -41,10 +47,16 @@ namespace NanaBox
             CheckpointPolicy const& Policy, std::string const& ExpectedConfigurationContent,
             std::string const& RuntimeEpoch, std::uint64_t RuntimeGeneration,
             std::function<void()> const& BeginCut,
-            std::function<void(ScsiDeviceConfiguration const&)> const& Pivot,
+            NativeCheckpointDiskPivot const& Pivot,
             std::function<void()> const& ConfirmCut,
             std::function<void()> const& FinishCut,
             std::optional<std::uint64_t> ExpectedRevision = {});
+        // Complete an already committed online cut without repeating a pivot.
+        // The live owner supplies its exact generation and authenticated thaw.
+        nlohmann::json FinishRunningProductionThaw(std::string const& OperationId,
+            std::string const& RuntimeEpoch, std::uint64_t RuntimeGeneration,
+            std::uint64_t ExpectedRevision, std::string const& CurrentContent,
+            std::function<void()> const& ConfirmThaw);
         NativeCheckpointResult RestoreStopped(std::string const& Id,std::optional<std::uint64_t> ExpectedRevision = {});
         NativeCheckpointResult RecoverStopped(std::optional<std::uint64_t> ExpectedRevision = {},
             std::optional<std::string> ExpectedCaptureConfigurationContent = {});

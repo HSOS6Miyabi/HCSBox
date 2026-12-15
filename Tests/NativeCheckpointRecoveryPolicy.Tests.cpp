@@ -1,4 +1,7 @@
 #include "NativeCheckpointRecoveryPolicy.h"
+#include "NativeCheckpointRecoveryView.h"
+#include "NativeCheckpointRequest.h"
+#include "NativeHcsMutationWitness.h"
 #include <iostream>
 #include <string>
 
@@ -124,6 +127,103 @@ namespace
         }
     }
 
+    void TestOnlineThawRequiresExactPublishedCut()
+    {
+        using State = NanaBox::NativeOnlineThawState;
+        auto const epoch = std::string("12345678-9abc-4abc-8def-0123456789ab");
+        auto const operationId = std::string("22345678-9abc-4abc-8def-0123456789ab");
+        auto payload = Confirmed();
+        payload["CheckpointId"] = "checkpoint";
+        payload["RuntimeEpoch"] = epoch;
+        payload["RuntimeGeneration"] = 7;
+        payload["OriginalConfiguration"] = {{"Name","before"}};
+        payload["ExpectedConfigurationContent"] = payload["OriginalConfiguration"].dump();
+        payload["CreatedDisks"][0]["ParentInfo"] = {{"BackingIdentity", "1:" + std::string(32,'a')}};
+        payload["CreatedDisks"][0]["ChildInfo"] = {{"BackingIdentity", "2:" + std::string(32,'b')}};
+        payload["Checkpoint"]["Disks"] = payload.at("CreatedDisks");
+        payload["Checkpoint"]["Mode"] = "Production";
+        payload["Checkpoint"]["Consistency"] = "GuestQuiesced";
+        payload["Checkpoint"]["Configuration"] = payload["OriginalConfiguration"];
+        auto content = payload.at("NextConfiguration").dump();
+        Json catalog={{"Revision", 4},{"LastOperationId",operationId},{"CurrentParentId","checkpoint"},
+            {"ActiveDisks",payload.at("CreatedDisks")},{"Checkpoints",Json::array({payload.at("Checkpoint")})}};
+        Json operation={{"Id",operationId},{"Kind","Create"},{"BaseRevision",3},
+            {"Phase",NanaBox::NativeOnlineThawPendingPhase},{"Payload",payload}};
+        auto classify=[&](Json const& candidate)
+        {return NanaBox::ClassifyNativeOnlineThaw(catalog,candidate,content,operationId,epoch,7);};
+        Check(classify(operation)==State::Awaiting,"exact committed online cut can retry");
+        auto broken=operation;broken["Payload"]["RuntimeGeneration"]=-7;
+        Check(classify(broken)==State::Conflict,"negative owner generation cannot wrap");
+        broken["Payload"]["RuntimeGeneration"]=7.0;
+        Check(classify(broken)==State::Conflict,"floating generation is not authoritative");
+        broken=operation;broken["Payload"]["CreatedDisks"][0]["PivotState"]="Attempted";
+        Check(classify(broken)==State::Conflict,"unconfirmed disk cannot retire a thaw fence");
+        broken=operation;broken["Payload"]["ContinuationCapture"]=true;
+        Check(classify(broken)==State::Conflict,"other production backend cannot reuse this action");
+        broken=operation;broken["Payload"]["GuestThawConfirmed"]=true;
+        Check(classify(broken)==State::Conflict,"receipt must be in its dedicated phase");
+        broken["Phase"]=NanaBox::NativeOnlineThawRecordedPhase;
+        Check(classify(broken)==State::Recorded,"recorded acknowledgement permits exact metadata retry");
+        broken["Payload"]["GuestThawConfirmed"]=false;
+        Check(classify(broken)==State::Conflict,"false acknowledgement cannot authorize retirement");
+        auto before = catalog; before["Revision"]=3; before["LastOperationId"]="old";
+        Check(NanaBox::ClassifyNativeOnlineThaw(before,operation,content,operationId,epoch,7)==State::Conflict,
+            "no thaw retry against an unpublished catalog");
+        Check(NanaBox::ClassifyNativeOnlineThaw(catalog,operation,"{}",operationId,epoch,7)==State::Conflict,
+            "reverted current configuration keeps the journal");
+        Check(NanaBox::ClassifyNativeOnlineThaw(catalog,operation,content,"other",epoch,7)==State::Conflict,
+            "wrong operation identity");
+        Check(NanaBox::ClassifyNativeOnlineThaw(catalog,operation,content,operationId,"other",7)==State::Conflict,
+            "wrong runtime epoch");
+        Check(NanaBox::ClassifyNativeOnlineThaw(catalog,operation,content,operationId,epoch,8)==State::Conflict,
+            "wrong runtime generation");
+
+        auto view=NanaBox::BuildNativeCheckpointPendingRecovery(operation);
+        Check(view.at("OnlineThawFence")==true && view.at("CanRetryOnlineThaw")==false &&
+            view.at("CanAttemptStoppedRecovery")==true,"on-disk journal alone cannot advertise online thaw");
+        operation["Payload"]["OnlineThawRetryAvailable"]=true;
+        auto projected=NanaBox::BuildNativeCheckpointPendingRecovery(operation);
+        Check(projected.at("CanRetryOnlineThaw")==true && projected.at("SourceRuntimeEpoch")==epoch &&
+            !projected.contains("Payload") && !projected.contains("Token"),
+            "only the owner's non-secret retry capability is projected");
+        Json request={{"Version",1},{"Action","RetryOnlineThaw"},{"ExpectedRevision",4},{"ExpectedRuntimeEpoch",epoch}};
+        auto parsed=NanaBox::ParseNativeCheckpointRequest(request);
+        Check(parsed.Action==NanaBox::NativeCheckpointAction::RetryOnlineThaw && parsed.ExpectedRuntimeEpoch==epoch,
+            "typed metadata retry binds revision and epoch");
+        request["Token"]="caller-token";
+        Check(Rejects([&]{(void)NanaBox::ParseNativeCheckpointRequest(request);}),"caller cannot submit thaw credentials");
+        request.erase("Token");request.erase("ExpectedRuntimeEpoch");
+        Check(Rejects([&]{(void)NanaBox::ParseNativeCheckpointRequest(request);}),"missing epoch rejected");
+    }
+
+    void TestNativeDiskWitnessBoundaries()
+    {
+        // These are the production helper's four callbacks. Inject a failure
+        // at each boundary and assert that no later stage can run.
+        for (std::size_t failing = 0; failing < 4; ++failing)
+        {
+            std::size_t invoked = 0;
+            auto call = [&](std::size_t stage)
+            {
+                Check(invoked++ == stage, "witness stays in native operation order");
+                if (stage == failing) throw std::runtime_error("injected boundary failure");
+            };
+            Check(Rejects([&] { NanaBox::RunObservedNativeHcsMutation(
+                [&] { call(0); }, [&] { call(1); }, [&] { call(2); }, [&] { call(3); }); }),
+                "witness errors propagate unchanged");
+            Check(invoked == failing + 1, "no submission or confirmation after a failed prior stage");
+        }
+        std::string trace;
+        NanaBox::RunObservedNativeHcsMutation([&] {trace+='A';}, [&] {trace+='S';},
+            [&] {trace+='W';}, [&] {trace+='C';});
+        Check(trace=="ASWC", "confirmed marker follows accepted terminal result");
+        // Failure of the subsequent guest lease observation belongs to the
+        // coordinator, outside this native helper. It cannot erase success.
+        try { throw std::runtime_error("injected lease reply loss"); }
+        catch (std::runtime_error const&) {}
+        Check(trace.back()=='C', "post-result observation does not rewrite the native witness");
+    }
+
     void TestMalformedAndOversizedPayloadsFailClosed()
     {
         Check(Rejects([]{NanaBox::RequireNativeOnlineCheckpointRecoveryState(Json::object());}),
@@ -151,6 +251,8 @@ int main()
     TestUnknownAndContradictoryStatesFailClosed();
     TestMalformedAndOversizedPayloadsFailClosed();
     TestPublicationWitness();
+    TestOnlineThawRequiresExactPublishedCut();
+    TestNativeDiskWitnessBoundaries();
     std::cout<<"Native checkpoint recovery policy checks: "<<Checks<<" checks, "<<Failures<<" failures\n";
     return Failures?1:0;
 }

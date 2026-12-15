@@ -2,6 +2,7 @@
 #include "NativeCheckpointCoordinator.h"
 #include "RuntimeErrorDetail.h"
 #include "NativeCheckpointRecoveryPolicy.h"
+#include "NativeCheckpointRequest.h"
 #include "NativeCheckpointStateCapability.h"
 #include "NativeCheckpointFreshState.h"
 #include "NativeCheckpointConsolidation.h"
@@ -268,7 +269,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureSto
 NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureRunningProduction(
     std::string const& name,CheckpointPolicy const& policy,std::string const& expected,
     std::string const& runtimeEpoch,std::uint64_t generation,std::function<void()> const& beginCut,
-    std::function<void(ScsiDeviceConfiguration const&)> const& pivot,std::function<void()> const& confirmCut,
+    NativeCheckpointDiskPivot const& pivot,std::function<void()> const& confirmCut,
     std::function<void()> const& finishCut,std::optional<std::uint64_t> revision)
 {
     (void)SerializeCheckpointPolicy(policy);
@@ -322,11 +323,29 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureRun
         confirmCut();auto parent=Absolute(disk.at("Parent").get<std::string>()),child=Absolute(disk.at("Child").get<std::string>());
         BindOnlineCheckpointDiskChild(parent,child,ParseDisk(disk.at("ParentInfo")),ParseDisk(disk.at("ChildInfo")));
         disk["ParentInfo"]=DiskInfo(QueryCheckpointDisk(parent));
-        // The durable Attempted marker deliberately precedes HCS. A crash in
-        // this interval is ambiguous and recovery must not guess a backing path.
-        disk["PivotState"]="Attempted";operation=Store.AdvanceOperation(operation,"PivotingOnlineDisk",payload);
-        confirmCut();pivot(next.ScsiDevices[disk.at("DeviceIndex").get<std::size_t>()]);
-        disk["PivotState"]="Confirmed";operation=Store.AdvanceOperation(operation,"OnlineDiskPivoted",payload);
+        // HCS wiring calls these after local request admission and on observed
+        // terminal success. A failed local precondition must not pretend that
+        // this disk was submitted; a failed post-pivot lease probe must not
+        // discard a terminal native result.
+        confirmCut();
+        bool attempted=false, confirmed=false;
+        pivot(next.ScsiDevices[disk.at("DeviceIndex").get<std::size_t>()],
+            [&]
+            {
+                if (attempted || confirmed) throw winrt::hresult_illegal_method_call();
+                disk["PivotState"]="Attempted";
+                operation=Store.AdvanceOperation(operation,"PivotingOnlineDisk",payload);
+                attempted=true;
+            },
+            [&]
+            {
+                if (!attempted || confirmed) throw winrt::hresult_illegal_method_call();
+                disk["PivotState"]="Confirmed";
+                operation=Store.AdvanceOperation(operation,"OnlineDiskPivoted",payload);
+                confirmed=true;
+            });
+        if (!confirmed)
+            throw winrt::hresult_error(E_UNEXPECTED,L"The native disk pivot returned without its durable result.");
         confirmCut();
     }
     confirmCut();finishCut();payload["CutConfirmed"]=true;
@@ -339,10 +358,78 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::CaptureRun
     CheckpointArtifactStore::Guard publication;
     CheckpointMaintenance::RequireConfigurationAllowed(frozen,CheckpointArtifactWorkingDirectory());
     PublishConfiguration(ConfigurationPath,expected,next);
-    operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
+    // Config and catalog can commit before guest thaw (release permits
+    // writes), but keep the original operation and its artifact intents until
+    // the exact owner receives a thaw acknowledgement.
+    operation=Store.AdvanceOperation(operation,NativeOnlineThawPendingPhase,payload);
     auto updated=catalog.Value;updated["Checkpoints"].push_back(record);updated["CurrentParentId"]=id;updated["ActiveDisks"]=disks;
-    auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated));
+    auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated),true);
     return {id,published.Value,std::move(next)};
+}
+
+nlohmann::json NanaBox::NativeCheckpointCoordinator::FinishRunningProductionThaw(
+    std::string const& operationId, std::string const& epoch, std::uint64_t generation,
+    std::uint64_t revision, std::string const& content, std::function<void()> const& confirmThaw)
+{
+    auto catalog = Store.Read();
+    auto operation = Store.ReadOperation();
+    auto conflict = []()
+    {
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+            L"The online checkpoint publication or runtime changed. Its recovery files were retained.");
+    };
+    if (!operation.Exists || catalog.Value.at("Revision") != revision ||
+        ::ReadAllTextFromUtf8TextFile(ConfigurationPath) != content) conflict();
+    auto stage = ClassifyNativeOnlineThaw(catalog.Value, operation.Value, content, operationId, epoch, generation);
+    if (stage == NativeOnlineThawState::Conflict) conflict();
+    // Do not hold the artifact or catalog lock across the guest round-trip.
+    // No request ever supplies or reconstitutes a guest capability from disk.
+    if (stage == NativeOnlineThawState::Awaiting)
+    {
+        if (!confirmThaw) throw winrt::hresult_invalid_argument();
+        confirmThaw();
+    }
+
+    CheckpointArtifactStore::Guard publication;
+    auto liveCatalog = Store.Read();
+    auto liveOperation = Store.ReadOperation();
+    if (::ReadAllTextFromUtf8TextFile(ConfigurationPath) != content ||
+        liveCatalog.Content != catalog.Content || liveOperation.Content != operation.Content) conflict();
+    if (stage == NativeOnlineThawState::Awaiting)
+    {
+        auto payload = operation.Value.at("Payload");
+        payload["GuestThawConfirmed"] = true;
+        operation = Store.AdvanceOperation(operation, NativeOnlineThawRecordedPhase, std::move(payload));
+    }
+    Store.CompleteOperation(operation);
+    if (!CompleteCheckpointArtifactPublication(ConfigurationPath, operation))
+        liveCatalog.Value["ArtifactMaintenancePending"] = true;
+    return std::move(liveCatalog.Value);
+}
+
+NanaBox::CheckpointCatalogSnapshot NanaBox::NativeCheckpointCoordinator::Rename(
+    std::string const& id, std::string const& name, std::uint64_t revision,
+    std::optional<std::string> const& liveConfiguration)
+{
+    auto content = ::ReadAllTextFromUtf8TextFile(ConfigurationPath);
+    std::optional<Ownership> stopped;
+    if (!liveConfiguration)
+        stopped.emplace(DeserializeConfiguration(content));
+    else if (*liveConfiguration != content)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+            L"The active VM configuration changed; refresh before renaming a checkpoint.");
+
+    auto catalog = Store.Read();
+    if (catalog.Value.at("Revision").get<std::uint64_t>() != revision ||
+        ::ReadAllTextFromUtf8TextFile(ConfigurationPath) != content)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+            L"The VM configuration or checkpoint catalog changed; refresh before renaming.");
+    auto next = catalog.Value;
+    if (!RenameNativeCheckpointLabel(next, id, name))
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), L"The checkpoint no longer exists.");
+    // Commit compares the exact catalog and excludes a concurrent journal
+    // under the same lock. No disk or runtime configuration is written.
+    return Store.Commit(catalog, std::move(next));
 }
 
 NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreStopped(std::string const& requested,std::optional<std::uint64_t> revision)

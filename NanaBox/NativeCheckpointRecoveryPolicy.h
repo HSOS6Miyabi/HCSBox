@@ -97,4 +97,45 @@ namespace NanaBox
                 throw std::invalid_argument("An online disk pivot requires authoritative reconciliation");
         }
     }
+
+    inline constexpr char NativeOnlineThawPendingPhase[] = "OnlineAwaitingGuestThaw";
+    inline constexpr char NativeOnlineThawRecordedPhase[] = "OnlineGuestThawRecorded";
+    enum class NativeOnlineThawState { Conflict, Awaiting, Recorded };
+
+    // A receipt can retire only its already-published cut, for the exact
+    // runtime generation and configuration. No RPC capability is serialized.
+    inline NativeOnlineThawState ClassifyNativeOnlineThaw(
+        nlohmann::json const& catalog, nlohmann::json const& operation,
+        std::string const& content, std::string const& operationId,
+        std::string const& runtimeEpoch, std::uint64_t generation)
+    {
+        using State = NativeOnlineThawState;
+        try
+        {
+            if (operationId.empty() || runtimeEpoch.empty() || !generation ||
+                operation.at("Id") != operationId || operation.at("Kind") != "Create")
+                return State::Conflict;
+            auto const& phase = operation.at("Phase");
+            if (phase != NativeOnlineThawPendingPhase && phase != NativeOnlineThawRecordedPhase)
+                return State::Conflict;
+            auto const& payload = operation.at("Payload");
+            auto const& ownerGeneration = payload.at("RuntimeGeneration");
+            if (payload.at("OnlineCapture") != true || payload.value("ContinuationCapture", false) ||
+                payload.at("CutConfirmed") != true || payload.at("RuntimeEpoch") != runtimeEpoch ||
+                !ownerGeneration.is_number_integer() ||
+                (!ownerGeneration.is_number_unsigned() && ownerGeneration.get<std::int64_t>() < 0) ||
+                ownerGeneration.get<std::uint64_t>() != generation)
+                return State::Conflict;
+            RequireNativeOnlineCheckpointRecoveryState(payload);
+            if (NativeCheckpointPublicationState(catalog, operation, content) != NativePublicationState::Committed ||
+                payload.at("Checkpoint").at("Disks") != payload.at("CreatedDisks") ||
+                payload.at("Checkpoint").at("Mode") != "Production" ||
+                payload.at("Checkpoint").at("Consistency") != "GuestQuiesced")
+                return State::Conflict;
+            if (phase == NativeOnlineThawRecordedPhase)
+                return payload.at("GuestThawConfirmed") == true ? State::Recorded : State::Conflict;
+            return !payload.contains("GuestThawConfirmed") ? State::Awaiting : State::Conflict;
+        }
+        catch (std::exception const&) { return State::Conflict; }
+    }
 }

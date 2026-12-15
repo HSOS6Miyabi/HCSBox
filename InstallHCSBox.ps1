@@ -42,7 +42,7 @@ if (Get-CimInstance Win32_Service | Where-Object {$_.PathName -and $_.PathName.I
 Add-Type -AssemblyName Microsoft.VisualBasic
 $shell=New-Object -ComObject WScript.Shell
 foreach($folder in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('CommonPrograms'))) {
-  foreach($name in @('HCSBox.lnk','DSM - HCSBox.lnk')) {
+  foreach($name in @('HCSBox.lnk','DSM - HCSBox.lnk','HCSBox - Authorized Guests.lnk')) {
     $link=Join-Path $folder $name
     if((Test-Path -LiteralPath $link) -and $shell.CreateShortcut($link).TargetPath -ieq (Join-Path $app 'NanaBox.exe')) {[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($link,'OnlyErrorDialogs','SendToRecycleBin')}
   }
@@ -59,6 +59,9 @@ foreach($folder in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetF
     $link=$shell.CreateShortcut((Join-Path $folder 'HCSBox.lnk'))
     $link.TargetPath=$exe; $link.Arguments=''; $link.WorkingDirectory=$destination; $link.IconLocation=$exe+',0'; $link.Description='HCSBox virtual machine manager'; $link.Save()
 }
+$link=$shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'HCSBox - Authorized Guests.lnk'))
+$link.TargetPath=$exe; $link.Arguments='--authorized-guests'; $link.WorkingDirectory=$destination
+$link.IconLocation=$exe+',0'; $link.Description='View approved running HCSBox guests without elevation'; $link.Save()
 $key='HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HCSBox'
 New-Item -Path $key -Force | Out-Null
 $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

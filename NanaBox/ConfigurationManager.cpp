@@ -13,6 +13,7 @@
 #include "Utils.h"
 #include "KeyboardText.h"
 #include "ScsiTopology.h"
+#include "UefiScsiBoot.h"
 #include "PhysicalDiskPreflight.h"
 #include "NetworkPortSettings.h"
 #include "DisconnectedNetworkStore.h"
@@ -414,6 +415,22 @@ nlohmann::json NanaBox::MakePlan9GuestManifest(VirtualMachineConfiguration const
 
 namespace
 {
+std::string ResolveUefiScsiBootPath(NanaBox::VirtualMachineConfiguration const& config)
+{
+    auto const& boot = config.UefiScsiBoot;
+    if (!boot) return {};
+    std::vector<std::string_view> controllers;
+    std::vector<NanaBox::UefiScsiBoot::Slot> slots;
+    for (auto const& controller : config.ScsiControllers) controllers.push_back(controller.Id);
+    for (auto const& device : config.ScsiDevices)
+    {
+        bool hasBacking = !device.Path.empty() && device.Path.find(char(0)) == std::string::npos;
+        slots.push_back({device.ControllerId, device.Location, hasBacking &&
+            (device.Type == NanaBox::ScsiDeviceType::VirtualDisk || device.Type == NanaBox::ScsiDeviceType::VirtualImage)});
+    }
+    return NanaBox::UefiScsiBoot::Resolve(boot->ControllerId, boot->Location, controllers, slots);
+}
+
 void ValidateClipboardConfiguration(NanaBox::VirtualMachineConfiguration const& Configuration)
 {
     if (!NanaBox::ValidClipboardKeyboardLayout(Configuration.Keyboard.ClipboardKeyboardLayout))
@@ -437,7 +454,33 @@ std::string NanaBox::MakeHcsConfiguration(
     NanaBox::ValidatePlan9Shares(Configuration);
     ValidateClipboardConfiguration(Configuration);
     nlohmann::json Additional;
-    bool LinuxDirect=false;
+    auto const& TypedBoot = Configuration.LinuxKernelDirect;
+    auto const& UefiScsi = Configuration.UefiScsiBoot;
+    if (TypedBoot && UefiScsi) throw std::invalid_argument("Choose UEFI SCSI boot or LinuxKernelDirect, not both");
+    auto uefiScsiPath = ResolveUefiScsiBootPath(Configuration);
+    bool LinuxDirect = TypedBoot.has_value();
+    if (TypedBoot)
+    {
+        // Do not resolve relative, UNC, DOS-device or alternate-stream paths
+        // against the service account/cwd. No files are opened by validation.
+        auto localAbsolute = [](std::string const& value)
+        {
+            if (value.size() <= 3 || value.size() > 32767 ||
+                value.find(char(0)) != std::string::npos ||
+                value.find(':', 2) != std::string::npos ||
+                value.find_first_of("*?") != std::string::npos) return false;
+            char letter = value[0];
+            return ((letter >= 'A' && letter <= 'Z') || (letter >= 'a' && letter <= 'z')) &&
+                value[1] == ':' && (value[2] == '\\' || value[2] == '/');
+        };
+        if (!localAbsolute(TypedBoot->KernelFilePath) ||
+            (!TypedBoot->InitRdPath.empty() && !localAbsolute(TypedBoot->InitRdPath)))
+            throw std::invalid_argument("LinuxKernelDirect kernel and initrd require absolute local drive paths");
+        if (TypedBoot->KernelCmdLine.size() > 32767 || TypedBoot->KernelCmdLine.find(char(0)) != std::string::npos)
+            throw std::invalid_argument("LinuxKernelDirect KernelCmdLine is too long or contains NUL");
+        if (Configuration.ComPorts.UefiConsole != NanaBox::UefiConsoleMode::Disabled)
+            throw std::invalid_argument("LinuxKernelDirect is incompatible with UEFI serial console selection");
+    }
     if(!Configuration.AdditionalHcsSettings.empty())
     {
         if(Configuration.AdditionalHcsSettings.size()>1024*1024)throw std::invalid_argument("Additional HCS settings exceed 1 MiB");
@@ -448,6 +491,10 @@ std::string NanaBox::MakeHcsConfiguration(
             bool UefiSpecified=false;
             for(auto const& boot:item.value().items())
             {
+                if ((TypedBoot || UefiScsi) && (::_stricmp(boot.key().c_str(), "Uefi") == 0 ||
+                    ::_stricmp(boot.key().c_str(), "LinuxKernelDirect") == 0 ||
+                    ::_stricmp(boot.key().c_str(), "FirmwareFile") == 0))
+                    throw std::invalid_argument("Remove the expert boot settings when using a typed boot mode");
                 if(::_stricmp(boot.key().c_str(),"Uefi")==0)UefiSpecified=true;
                 if(::_stricmp(boot.key().c_str(),"LinuxKernelDirect")==0)
                 {
@@ -460,9 +507,9 @@ std::string NanaBox::MakeHcsConfiguration(
             }
             if(LinuxDirect&&UefiSpecified)throw std::invalid_argument("Choose UEFI or LinuxKernelDirect, not both");
         }
-        if(LinuxDirect&&(Configuration.GuestType!=NanaBox::GuestType::Linux||Configuration.SecureBoot))
-            throw std::invalid_argument("LinuxKernelDirect requires a Linux guest with UEFI secure boot disabled");
     }
+    if (LinuxDirect && (Configuration.GuestType != NanaBox::GuestType::Linux || Configuration.SecureBoot))
+        throw std::invalid_argument("LinuxKernelDirect requires a Linux guest with UEFI secure boot disabled");
     NanaBox::ValidateVirtioSerialPorts(Configuration.VirtioSerialPorts);
     NanaBox::RejectVirtualPciExpertSettings(Configuration.AdditionalHcsSettings);
     (void)NanaBox::ValidateVirtualPci(Configuration.VirtualPci);
@@ -470,6 +517,8 @@ std::string NanaBox::MakeHcsConfiguration(
     if (!Configuration.VirtioSerialPorts.empty()) Minor = (std::max)(Minor, 2u);
     Minor=(std::max)(Minor,NanaBox::RequiredHcsOptionsSchemaMinor(Configuration));
     if(LinuxDirect)Minor=(std::max)(Minor,2u);
+    if (UefiScsi) Minor = (std::max)(Minor,
+        NanaBox::UefiScsiBoot::RequiredSchemaMinor(UefiScsi->StopOnBootFailure, Configuration.SecureBoot));
     for (auto const& Share : Configuration.Plan9Shares)
         if (!Share.AllowedFiles.empty()) Minor = (std::max)(Minor, 2u);
     if (Configuration.GuestType == NanaBox::GuestType::Windows && Configuration.Gpu.EnableHostDriverStore)
@@ -511,7 +560,15 @@ std::string NanaBox::MakeHcsConfiguration(
         }
         // UEFI and LinuxKernelDirect select alternative boot paths. Do not
         // synthesize a UEFI object for an explicitly selected direct kernel.
+        if (UefiScsi) NanaBox::UefiScsiBoot::Apply(Uefi, uefiScsiPath, UefiScsi->StopOnBootFailure);
         if(!LinuxDirect)Chipset["Uefi"] = Uefi;
+        if (TypedBoot)
+        {
+            auto& boot = Chipset["LinuxKernelDirect"];
+            boot["KernelFilePath"] = TypedBoot->KernelFilePath;
+            if (!TypedBoot->InitRdPath.empty()) boot["InitRdPath"] = TypedBoot->InitRdPath;
+            if (!TypedBoot->KernelCmdLine.empty()) boot["KernelCmdLine"] = TypedBoot->KernelCmdLine;
+        }
 
         if (!Configuration.ChipsetInformation.BaseBoardSerialNumber.empty())
         {
@@ -1341,7 +1398,8 @@ void NanaBox::ComputeSystemAddScsiDevice(
 
 void NanaBox::ComputeSystemUpdateScsiDevice(
     winrt::com_ptr<NanaBox::ComputeSystem> const& Instance,
-    NanaBox::ScsiDeviceConfiguration const& Configuration)
+    NanaBox::ScsiDeviceConfiguration const& Configuration,
+    std::function<void()> const& BeforeSubmit, std::function<void()> const& OnSuccess)
 {
     nlohmann::json Result;
 
@@ -1349,7 +1407,7 @@ void NanaBox::ComputeSystemUpdateScsiDevice(
     Result["RequestType"] = "Update";
     Result["Settings"] = NanaBox::MakeHcsScsiDeviceConfiguration(Configuration);
 
-    Instance->Modify(winrt::to_hstring(Result.dump()));
+    Instance->Modify(winrt::to_hstring(Result.dump()), BeforeSubmit, OnSuccess);
 }
 
 nlohmann::json NanaBox::MakeHcsGpuModification(
@@ -1712,7 +1770,7 @@ NanaBox::VirtualMachineConfiguration NanaBox::DeserializeConfiguration(
     NanaBox::VirtualMachineConfiguration Result =
         NanaBox::ToVirtualMachineConfiguration(RootJson);
 
-    if (Result.Version < 1 || Result.Version > 8)
+    if (Result.Version < 1 || Result.Version > 9)
     {
         throw std::exception("Invalid Version");
     }
@@ -1752,11 +1810,14 @@ NanaBox::VirtualMachineConfiguration NanaBox::DeserializeConfiguration(
         NanaBox::ValidateNetworkPortSettings(Adapter.PortSettings);
         Result.Version = (std::max)(Result.Version, 3u);
     }
+    // A boot selection must reference an explicit attachment, not an
+    // automatically assigned LUN that can change as other entries are edited.
+    if (Result.UefiScsiBoot) (void)ResolveUefiScsiBootPath(Result);
     NanaBox::NormalizeScsiTopology(Result);
     Result.Version = (std::max)(Result.Version, NanaBox::RequiredScsiConfigurationVersion(Result));
     NanaBox::ValidatePlan9Shares(Result);
     ValidateClipboardConfiguration(Result);
-    if (!Result.AdditionalHcsSettings.empty())
+    if (!Result.AdditionalHcsSettings.empty() || Result.LinuxKernelDirect || Result.UefiScsiBoot)
         (void)NanaBox::MakeHcsConfiguration(Result);
 
     return Result;
@@ -1768,6 +1829,11 @@ std::string NanaBox::SerializeConfiguration(
     nlohmann::json Result;
 
     auto Normalized = Configuration;
+    if (Normalized.LinuxKernelDirect || Normalized.UefiScsiBoot)
+    {
+        Normalized.Version = (std::max)(Normalized.Version, 9u);
+        (void)NanaBox::MakeHcsConfiguration(Normalized);
+    }
     Normalized.HcsIdentity.Validate();
     if (Normalized.HcsIdentity.HasKernelId()) Normalized.Version = (std::max)(Normalized.Version, 6u);
     NanaBox::ValidateVirtioSerialPorts(Normalized.VirtioSerialPorts);

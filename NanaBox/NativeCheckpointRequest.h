@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "CheckpointPolicy.h"
+#include "CheckpointTree.h"
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -11,7 +12,7 @@
 
 namespace NanaBox
 {
-    enum class NativeCheckpointAction { List, Create, Restore, DeleteCurrentLeaf, DeleteGraph, Recover,InspectPendingProductionSave,ReconcilePendingProductionSave,InspectProcessorRequirements };
+    enum class NativeCheckpointAction { List, Create, Rename, Restore, DeleteCurrentLeaf, DeleteGraph, Recover,InspectPendingProductionSave,ReconcilePendingProductionSave,RetryOnlineThaw,InspectProcessorRequirements };
     struct NativeCheckpointRequest
     {
         NativeCheckpointAction Action=NativeCheckpointAction::List;
@@ -36,8 +37,37 @@ namespace NanaBox
             if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))throw std::invalid_argument("Invalid native checkpoint GUID");
             if(c!='0')nonzero=true;
         }
-        if(!nonzero)throw std::invalid_argument("A nonzero native checkpoint GUID is required");return value;
+        if(!nonzero)throw std::invalid_argument("A nonzero native checkpoint GUID is required");
+        return value;
     }
+    // A display label is metadata, not a path or command. Keep control
+    // characters out of logs, tree labels and confirmation dialogs.
+    inline bool IsNativeCheckpointRenameLabel(std::string const& name) noexcept
+    {
+        return !name.empty() && name.size() <= 4096 &&
+            std::any_of(name.begin(), name.end(), [](unsigned char c) { return c != ' '; }) &&
+            std::none_of(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+    }
+
+    // The catalog store owns revision comparison and publication. This
+    // operation selects by immutable ID, and changes no topology or path.
+    inline bool RenameNativeCheckpointLabel(nlohmann::json& catalog,
+        std::string const& requestedId, std::string const& label)
+    {
+        if (!IsNativeCheckpointRenameLabel(label))
+            throw std::invalid_argument("Specify a nonblank checkpoint name without control characters");
+        auto id = CanonicalNativeCheckpointId(requestedId);
+        auto& entries = catalog.at("Checkpoints");
+        if (!entries.is_array()) throw std::invalid_argument("Malformed checkpoint catalog");
+        for (auto& item : entries)
+            if (NormalizeCheckpointTreeId(item.at("Id").get<std::string>()) == id)
+            {
+                item["Name"] = label;
+                return true;
+            }
+        return false;
+    }
+
     // There are no caller-selected executables, runtime roots, storage paths,
     // guest capability claims or quiescing flags in this control request.
     inline NativeCheckpointRequest ParseNativeCheckpointRequest(nlohmann::json const& value)
@@ -75,6 +105,16 @@ namespace NanaBox
                 if(!result.Policy.Enabled)throw std::invalid_argument("Checkpoints are disabled");
                 if(!result.Policy.Location.empty())throw std::invalid_argument("A control request cannot select a checkpoint storage location");
             }
+            else if (action == "Rename")
+            {
+                result.Action = NativeCheckpointAction::Rename;
+                allowed.emplace("Id");
+                allowed.emplace("Name");
+                result.Id = CanonicalNativeCheckpointId(value.at("Id").get<std::string>());
+                result.Name = value.at("Name").get<std::string>();
+                if (!IsNativeCheckpointRenameLabel(result.Name))
+                    throw std::invalid_argument("Specify a nonblank checkpoint name without control characters");
+            }
             else if(action=="Restore"||action=="DeleteCurrentLeaf")
             {
                 result.Action=action=="Restore"?NativeCheckpointAction::Restore:NativeCheckpointAction::DeleteCurrentLeaf;
@@ -92,6 +132,12 @@ namespace NanaBox
                 result.Action=action=="InspectPendingProductionSave"?NativeCheckpointAction::InspectPendingProductionSave:NativeCheckpointAction::ReconcilePendingProductionSave;
                 allowed.emplace("ExpectedRuntimeEpoch");
                 result.ExpectedRuntimeEpoch=CanonicalNativeCheckpointId(value.at("ExpectedRuntimeEpoch").get<std::string>());
+            }
+            else if (action == "RetryOnlineThaw")
+            {
+                result.Action = NativeCheckpointAction::RetryOnlineThaw;
+                allowed.emplace("ExpectedRuntimeEpoch");
+                result.ExpectedRuntimeEpoch = CanonicalNativeCheckpointId(value.at("ExpectedRuntimeEpoch").get<std::string>());
             }
             else if(action=="Recover")result.Action=NativeCheckpointAction::Recover;
             else if(action=="ProcessorRequirements")

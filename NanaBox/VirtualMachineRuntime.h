@@ -40,6 +40,8 @@ namespace NanaBox
 
         void Start(ExitCallback Exited, std::function<void(char const*)> Progress = {},RuntimeStartReason Reason = RuntimeStartReason::Normal);
         nlohmann::json ExecuteGuestToolMediaRequest(nlohmann::json const& request);
+        std::optional<ScsiDeviceConfiguration> const& TemporaryGuestToolMedia() const noexcept
+        { return m_GuestToolMedia; }
         void MountGuestToolMedia(std::filesystem::path const& iso);
         void EjectGuestToolMedia();
         void SetPaused(bool Paused);
@@ -48,7 +50,7 @@ namespace NanaBox
             std::function<void()> BeforeTerminate = {},std::function<void()> TerminateAccepted = {});
         nlohmann::json SaveConfigurationAndReload(std::string const& ExpectedConfigurationContent, nlohmann::json const& DesiredConfiguration);
         void ReloadConfiguration(std::string const* ExpectedConfigurationContent = nullptr);
-        void RequestShutdown();
+        void RequestShutdown(std::function<void()> const& VerifyAdmission = {});
         void ForcePowerOff();
         void SetNetworkAdapterConnected(size_t Index, bool Connected);
         nlohmann::json ListNativeCheckpoints() const;
@@ -144,6 +146,10 @@ namespace NanaBox
         std::unique_ptr<VirtualPciLive::Manager> m_VirtualPciLive;
         std::shared_ptr<HcsWerReports::OwnerReport> m_WerReport;
         std::shared_ptr<NativeProductionSavedState> m_PendingProductionState;
+        struct OnlineCheckpointThaw;
+        std::shared_ptr<OnlineCheckpointThaw> m_OnlineCheckpointThaw;
+        nlohmann::json RetryOnlineCheckpointThaw(std::string const& ExpectedEpoch,
+            std::uint64_t ExpectedRevision);
         bool m_HcsTemplateTransition = false;
         bool m_HcsMigrationTransition = false;
         nlohmann::json m_Plan9Builtins = nlohmann::json::array();

@@ -25,5 +25,8 @@ namespace NanaBox
     nlohmann::json ReadRuntimeGuestFilesystemInventory(std::wstring const& Root,
         std::wstring const& Name,HANDLE CallerToken,std::uint32_t Offset,
         std::function<void()> const& CheckCancellation = {});
+    nlohmann::json RequestDelegatedNormalShutdown(std::wstring const& Root,
+        std::wstring const& Name, HANDLE CallerToken, nlohmann::json const& Input, bool Inspect,
+        std::function<void()> const& CheckCancellation);
     bool RuntimeServiceSelfTest();
 }

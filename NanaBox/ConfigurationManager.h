@@ -103,7 +103,9 @@ namespace NanaBox
 
     void ComputeSystemUpdateScsiDevice(
         winrt::com_ptr<ComputeSystem> const& Instance,
-        ScsiDeviceConfiguration const& Configuration);
+        ScsiDeviceConfiguration const& Configuration,
+        std::function<void()> const& BeforeSubmit = {},
+        std::function<void()> const& OnSuccess = {});
 
     nlohmann::json MakeHcsGpuModification(GpuConfiguration const& Configuration);
 

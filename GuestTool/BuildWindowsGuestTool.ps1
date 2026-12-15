@@ -6,6 +6,30 @@
     [switch]$IncludeCheckpointProvider
 )
 $ErrorActionPreference = 'Stop'
+
+# A completed Windows native tool can briefly keep our own working directory
+# open. Never let that obscure the real compiler or manifest error.
+function Remove-OwnedGuestBuildScratch([string]$Path) {
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+        try {
+            $entry = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+            if (!$entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Write-Warning "Did not remove unexpected Guest Tool scratch entry: $Path"
+                return
+            }
+            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+            return
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            return
+        } catch {
+            if ($attempt -eq 6) {
+                Write-Warning "Could not remove the Guest Tool scratch directory; retained $Path. $($_.Exception.Message)"
+                return
+            }
+            Start-Sleep -Milliseconds (100 * $attempt)
+        }
+    }
+}
 if ($RunTests -and $Architecture -ne 'x64') { throw 'Cross-compiled ARM64 binaries must be tested on ARM64 Windows.' }
 $vswhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -37,9 +61,12 @@ if (-not (Test-Path -LiteralPath $vc)) { throw "MSVC target compiler is missing:
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('NanaBoxBuild-' + [guid]::NewGuid().ToString('N'))
+$nativeLocation = [IO.Directory]::GetCurrentDirectory()
 New-Item -ItemType Directory -Path $temporary | Out-Null
-Push-Location $temporary
+$pushedLocation = $false
 try {
+    Push-Location -LiteralPath $temporary
+    $pushedLocation = $true
     foreach ($item in @(@('GuestTool.cpp','nanabox-guest-tool.exe'),@('WddmGuest.cpp','nanabox-gpu.exe'))) {
         $source = Join-Path $PSScriptRoot $item[0]
         $target = Join-Path $OutputDirectory $item[1]
@@ -75,7 +102,17 @@ try {
     if (!$level -or $level.level -cne 'requireAdministrator' -or $level.uiAccess -cne 'false') {
         throw 'The Guest Tool installer must request administrator consent without UIAccess.'
     }
-} finally { Pop-Location; Remove-Item -LiteralPath $temporary -Recurse -Force }
+} finally {
+    try {
+        if ($pushedLocation) { Pop-Location }
+        # A native subprocess can leave the PowerShell process's OS cwd in
+        # the old directory even after the PowerShell location is restored.
+        [IO.Directory]::SetCurrentDirectory($nativeLocation)
+    } catch {
+        Write-Warning "Could not restore the original Guest Tool build location: $($_.Exception.Message)"
+    }
+    Remove-OwnedGuestBuildScratch $temporary
+}
 if ($IncludeCheckpointProvider) {
     & (Join-Path $PSScriptRoot 'BuildWindowsGuestCheckpointVss.ps1') -Architecture $Architecture -OutputDirectory $OutputDirectory
 }

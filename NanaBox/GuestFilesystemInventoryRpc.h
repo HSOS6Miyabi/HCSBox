@@ -8,8 +8,8 @@
 
 namespace NanaBox::GuestFilesystemInventoryRpc
 {
-    // Hosted in the existing SYSTEM runtime service. Discovery grants neither
-    // a filesystem lease nor a command channel to a VM.
+    // Hosted by the SYSTEM runtime. The inventory procedure is read only;
+    // ManagedShutdown has independent grants and accepts only graceful shutdown.
     class Server
     {
         struct State;
@@ -19,6 +19,8 @@ namespace NanaBox::GuestFilesystemInventoryRpc
         ~Server();
         Server(Server const&)=delete;Server& operator=(Server const&)=delete;
     };
+    nlohmann::json InspectManagedShutdown(std::wstring const& VmId);
+    void SubmitManagedShutdown(nlohmann::json const& ExactTarget);
     nlohmann::json RequestPage(std::wstring const& ServiceName,std::uint32_t Offset);
     nlohmann::json RequestAll(std::wstring const& ServiceName);
     nlohmann::json RequestAll(std::wstring const& ServiceName,std::uint32_t BudgetMilliseconds);

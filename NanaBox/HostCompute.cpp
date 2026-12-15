@@ -9,6 +9,7 @@
  */
 
 #include "HostCompute.h"
+#include "NativeHcsMutationWitness.h"
 #include "WcowParentMutationGuard.h"
 #include "HcsLayerVmStorageScope.h"
 #include "HostNatDhcpSettings.h"
@@ -329,20 +330,18 @@ winrt::hstring NanaBox::ComputeSystem::SuccessfulCreateDocument() const
     return this->m_SuccessfulCreateDocument;
 }
 
-void NanaBox::ComputeSystem::Modify(
-    winrt::hstring const& Configuration)
+void NanaBox::ComputeSystem::Modify(winrt::hstring const& Configuration,
+    std::function<void()> const& BeforeSubmit, std::function<void()> const& OnSuccess)
 {
     WcowParentPublication::GenericMutation parentMutation(this->m_ComputeSystem.get());
     HcsLayers::VmStorageScope vmStorage;
     vmStorage.Document(nlohmann::json::parse(winrt::to_string(Configuration)), HcsLayers::VmStorageScope::WorkingDirectory());
-    winrt::check_hresult(::HcsModifyComputeSystem(
-        this->m_ComputeSystem.get(),
-        this->m_Operation.get(),
-        Configuration.c_str(),
-        nullptr));
-
-    ::WaitForOperationResult(
-        this->m_Operation);
+    RunObservedNativeHcsMutation(
+        [&] { if (BeforeSubmit) BeforeSubmit(); },
+        [&] { winrt::check_hresult(::HcsModifyComputeSystem(this->m_ComputeSystem.get(),
+            this->m_Operation.get(), Configuration.c_str(), nullptr)); },
+        [&] { ::WaitForOperationResult(this->m_Operation); },
+        [&] { if (OnSuccess) OnSuccess(); });
 }
 
 void CALLBACK NanaBox::ComputeSystem::ComputeSystemCallback(
@@ -3550,8 +3549,12 @@ namespace
                 Result["EndpointCapability"] = NanaBox::HcnEndpointKinds::Capability(HcnHostBuild(), EndpointApiExportsPresent(Api));
             }
             if (Kind == "Network")
+            {
                 Result["AdoptionCandidate"] = !HasResourceRecord(Id) &&
                     NanaBox::HcnNetworkOwnership::LegacyCandidate(IdText, Result.at("Properties"));
+                Result["TransparentInspection"] = NanaBox::HcnNetworkOwnership::DescribeTransparentInspection(
+                    Result.at("Properties"), Managed);
+            }
             if (Kind == "Network" || Kind == "Endpoint")
                 Result["ModificationResources"] = NanaBox::HcnResourceModification::Capabilities(Kind, HcnHostBuild());
             if (Kind == "Route")
@@ -3653,11 +3656,15 @@ namespace
                     Arguments.at("ExpectedProperties"), [&]()
                     {
                         auto Properties = Api.Properties(Id);
+                        if (Kind == "Network" && !OwnedNetwork(Id, NanaBox::HcnNetworkOwnership::NormalizeNetworkQuery(Properties)))
+                            throw winrt::hresult_error(E_ACCESSDENIED, L"The queried network no longer matches its ownership record.");
+                        if (Kind == "Endpoint" && !RegisteredResource(Kind, Id))
+                            throw winrt::hresult_error(E_ACCESSDENIED, L"The endpoint ownership record is no longer valid.");
                         if (Kind == "Endpoint" && NanaBox::HcnEndpointKinds::Classify(Properties) == NanaBox::HcnEndpointKinds::Location::Unknown)
                             throw winrt::hresult_error(E_UNEXPECTED, L"Endpoint flags are malformed; inspect the resource again.");
                         return Properties;
                     },
-                    [&](HcnJson const& Payload) { Api.Apply(Id, Payload); });
+                    [&](HcnJson const& Payload) { Api.Apply(Id, Payload); }, IdText);
                 Result["Id"] = IdText; Result["Kind"] = Kind; Result["Managed"] = true;
                 return Result;
             }

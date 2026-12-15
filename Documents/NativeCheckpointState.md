@@ -1,5 +1,12 @@
 # Native checkpoint guest and runtime state
 
+The native checkpoint manager can rename a selected restore point by its
+immutable ID and the listed catalog revision. Rename updates only its label.
+The current runtime owner handles the running case; other requests require
+stopped ownership. It does not rewrite VM configuration, checkpoint branches
+or backing files. Refresh after a revision conflict or finish a pending
+checkpoint operation before retrying.
+
 See the [version and contract ledger](NativeCheckpointStateVersions.md) for the
 specific SDKs reviewed and the unresolved independent live-state export.
 

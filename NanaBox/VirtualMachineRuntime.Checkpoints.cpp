@@ -11,6 +11,7 @@
 #include "CheckpointArtifactNative.h"
 #include "NativeCheckpointProcessorRequirements.h"
 #include "NativeCheckpointStateCapability.h"
+#include "NativeCheckpointRecoveryPolicy.h"
 #include "NativeProductionSavedState.h"
 #include <Mile.Helpers.h>
 #include <bcrypt.h>
@@ -120,6 +121,51 @@ namespace
     };
 }
 
+struct NanaBox::VirtualMachineRuntime::OnlineCheckpointThaw
+{
+    std::string OperationId, Epoch, Content;
+    std::uint64_t Generation, Revision;
+    std::unique_ptr<CheckpointGuestLease> Lease;
+    bool Acknowledged = false;
+};
+
+nlohmann::json NanaBox::VirtualMachineRuntime::RetryOnlineCheckpointThaw(
+    std::string const& expectedEpoch, std::uint64_t expectedRevision)
+{
+    auto pending = this->m_OnlineCheckpointThaw;
+    auto ownerMatches = [&]()
+    {
+        return pending && this->m_VirtualMachine && this->m_VirtualMachineRunning &&
+            !this->m_VirtualMachinePaused && !this->m_PowerTransitionPending &&
+            this->m_VirtualMachineGuid == pending->Epoch &&
+            this->m_VirtualMachineGeneration == pending->Generation &&
+            this->m_PersistedConfigurationContent == pending->Content;
+    };
+    if (!ownerMatches())
+        throw winrt::hresult_error(E_PENDING,
+            L"The original running owner cannot confirm guest thaw. Preserve the journal and use stopped recovery only after releasing the VM.");
+    if (CanonicalNativeCheckpointId(pending->Epoch) != expectedEpoch || pending->Revision != expectedRevision)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+            L"The online checkpoint or runtime changed; refresh before retrying guest thaw.");
+    auto catalog = NativeCheckpointCoordinator(this->m_ConfigurationFilePath).FinishRunningProductionThaw(
+        pending->OperationId, pending->Epoch, pending->Generation, pending->Revision, pending->Content,
+        [&]()
+        {
+            if (!ownerMatches()) throw winrt::hresult_error(E_CHANGED_STATE);
+            if (!pending->Acknowledged)
+            {
+                auto const& lease = *pending->Lease;
+                ThawGuestCheckpoint(winrt::guid(pending->Epoch), lease.OriginalEpoch(), lease.Nonce(), lease.Token());
+                pending->Lease->AcceptThaw({{"Thawed", true}});
+                pending->Acknowledged = true;
+                pending->Lease.reset();
+            }
+            if (!ownerMatches()) throw winrt::hresult_error(E_CHANGED_STATE);
+        });
+    this->m_OnlineCheckpointThaw.reset();
+    return catalog;
+}
+
 nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
 {
     auto catalog=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).List();
@@ -132,6 +178,25 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ListNativeCheckpoints() const
             {"Phase","AwaitingOriginalGuestThaw"},{"BaseRevision",catalog.at("Revision")},
             {"Payload",{{"ContinuationCapture",true},{"NativeSavePending",true},
                 {"SourceRuntimeEpoch",m_PendingProductionState->SourceEpoch()}}}};
+    }
+    if (auto& operation = catalog.at("PendingOperation"); operation.is_object())
+    {
+        // This bit is a bounded management projection, not durable authority.
+        auto const& pending = this->m_OnlineCheckpointThaw;
+        auto const& phase = operation.at("Phase");
+        auto& payload = operation.at("Payload");
+        if (phase == NativeOnlineThawPendingPhase || phase == NativeOnlineThawRecordedPhase)
+            payload["OnlineThawRetryAvailable"] = pending &&
+            this->m_VirtualMachine && this->m_VirtualMachineRunning &&
+            !this->m_VirtualMachinePaused && !this->m_PowerTransitionPending &&
+            this->m_VirtualMachineGuid == pending->Epoch &&
+            this->m_VirtualMachineGeneration == pending->Generation &&
+            pending->Revision == catalog.at("Revision").get<std::uint64_t>() &&
+            operation.at("Id") == pending->OperationId &&
+            this->m_PersistedConfigurationContent == pending->Content &&
+            ClassifyNativeOnlineThaw(catalog, operation,
+                ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath), pending->OperationId,
+                pending->Epoch, pending->Generation) != NativeOnlineThawState::Conflict;
     }
     auto configurationContent=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
     auto configuration=DeserializeConfiguration(configurationContent);
@@ -273,18 +338,39 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
         {
             online=coordinator.CaptureRunningProduction(name,policy,this->m_PersistedConfigurationContent,
                 this->m_VirtualMachineGuid,generation,freezeGuest,
-                [&](ScsiDeviceConfiguration const& disk)
+                [&](ScsiDeviceConfiguration const& disk, std::function<void()> const& beforeSubmit,
+                    std::function<void()> const& onSuccess)
                 {
-                    verifyOwner();unsafeOnlinePivot=true;
-                    ComputeSystemUpdateScsiDevice(this->m_VirtualMachine,disk);
-                    verifyOwner();
+                    ComputeSystemUpdateScsiDevice(this->m_VirtualMachine,disk,
+                        [&]
+                        {
+                            deadlineGuard->RequireSafe();
+                            lease->RequireCutBudget();
+                            beforeSubmit();
+                            unsafeOnlinePivot=true;
+                            // The protected write may consume the remaining
+                            // lease. Refuse submission if its local deadline
+                            // is now exhausted; retain Attempted conservatively.
+                            deadlineGuard->RequireSafe();
+                            lease->RequireCutBudget();
+                        },onSuccess);
                 },verifyOwner,[&]{deadlineGuard->FinishCut();},revision);
             // Publication is durable before any guest is allowed to thaw.
             auto content=std::string("\xEF\xBB\xBF")+SerializeConfiguration(online.Configuration);
             if(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath)!=content)
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
             this->m_Configuration=online.Configuration;this->m_PersistedConfigurationContent=std::move(content);
-            unsafeOnlinePivot=false;thaw();
+            this->m_OnlineCheckpointThaw = std::make_shared<OnlineCheckpointThaw>(OnlineCheckpointThaw{
+                online.Catalog.at("LastOperationId").get<std::string>(), this->m_VirtualMachineGuid,
+                this->m_PersistedConfigurationContent, generation,
+                online.Catalog.at("Revision").get<std::uint64_t>(), std::move(lease)});
+            // The live context retains the original capability for a bounded
+            // exact replay or metadata retry. Do not unwind it in finallyThaw.
+            unsafeOnlinePivot = false;
+            thawRequired = false;
+            online.Catalog = RetryOnlineCheckpointThaw(
+                CanonicalNativeCheckpointId(this->m_VirtualMachineGuid),
+                this->m_OnlineCheckpointThaw->Revision);
         }
         catch(...)
         {
@@ -466,6 +552,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if(request.Action==NativeCheckpointAction::ReconcilePendingProductionSave)
         return ReconcilePendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision,std::move(exited));
+    if (request.Action == NativeCheckpointAction::RetryOnlineThaw)
+        return summary({{"Success", true}, {"GuestThawConfirmed", true},
+            {"Catalog", RetryOnlineCheckpointThaw(request.ExpectedRuntimeEpoch, request.ExpectedRevision)}});
     if(m_PowerTransitionPending||(m_PendingProductionState&&m_PendingProductionState->Recovery))
         throw winrt::hresult_error(E_PENDING,L"Only listing and the original pending-save Inspect/Reconcile actions are available during this recovery fence.");
     if(request.Action==NativeCheckpointAction::Create)
@@ -482,11 +571,22 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
         return InspectNativeCheckpointProcessorRequirements(this->m_ConfigurationFilePath,request.Id,request.ExpectedRevision,request.SavedMemory);
     if(request.Action==NativeCheckpointAction::Restore)
         return summary(this->RestoreNativeCheckpoint(request.Id,request.ExpectedRevision));
+    if (request.Action == NativeCheckpointAction::Rename)
+    {
+        std::optional<std::string> live;
+        if (this->m_VirtualMachineRunning && this->m_VirtualMachine)
+            live = this->m_PersistedConfigurationContent;
+        auto changed = NativeCheckpointCoordinator(this->m_ConfigurationFilePath)
+            .Rename(request.Id, request.Name, request.ExpectedRevision, live);
+        return summary({{"Success", true}, {"Id", request.Id}, {"Name", request.Name},
+            {"Catalog", std::move(changed.Value)}});
+    }
     if(this->m_VirtualMachineRunning||this->m_PowerTransitionPending||this->m_VirtualMachine)
         throw winrt::hresult_illegal_method_call(L"Shut down and release the runtime before maintaining checkpoints.");
     if(request.Action==NativeCheckpointAction::Recover)
     {
         auto result=NativeCheckpointCoordinator(this->m_ConfigurationFilePath).RecoverStopped(request.ExpectedRevision);
+        this->m_OnlineCheckpointThaw.reset();
         this->m_Configuration=std::move(result.Configuration);
         this->m_PersistedConfigurationContent=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
         return summary({{"Success",true},{"Catalog",std::move(result.Catalog)},{"Started",false}});

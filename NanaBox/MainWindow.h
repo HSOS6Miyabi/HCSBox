@@ -18,6 +18,8 @@
 #include "HcsProcessOwnerQueue.h"
 
 #include "MainWindowControl.h"
+#include "ClassicResolutionProbe.h"
+#include <optional>
 #include "SerialTerminal.h"
 #include "VirtualMachineCapture.h"
 #include <atomic>
@@ -185,15 +187,10 @@ namespace NanaBox
         void StartStoppedVirtualMachine();
         ATL::CWindow m_DisplayViewport;
         DisplayMode m_ClassicDisplayMode = DisplayMode::Manual;
-        // Confirmation is scoped to this connection, never persisted as a
-        // guest capability. Each request needs a matching size event.
-        enum class ClassicResolutionState { Unknown, Pending, Confirmed, Unavailable };
-        ClassicResolutionState m_ClassicResolutionState = ClassicResolutionState::Unknown;
-        CSize m_ClassicResolutionTarget;
-        UINT64 m_ClassicResolutionDeadline = 0;
-        UINT64 m_ClassicResolutionNextAttempt = 0;
-        bool m_ClassicResolutionRequestAllowed = false;
+        ClassicResolutionProbe m_ClassicResolutionProbe;
+        std::optional<bool> m_ClassicResolutionRetrySavePending;
         void SyncClassicResolution();
+        void RememberClassicResolutionRetry(bool Previous);
         LRESULT OnDisplayModeChanged(UINT, WPARAM, LPARAM, BOOL&);
         unsigned m_DisplayZoom = 100;
         bool m_ManualDisplayZoom = false;

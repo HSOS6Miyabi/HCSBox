@@ -1,0 +1,39 @@
+// Compile anywhere: g++ -std=c++17 -Wall -Wextra -Werror Tests/HcsHostedRecoveryPolicy.Tests.cpp
+#include "../NanaBox/HcsHostedRecoveryPolicy.h"
+#include <iostream>
+
+using namespace NanaBox::HostedSystems;
+
+int main()
+{
+    using R = RecoveryObservation;
+    unsigned checks = 0, failures = 0;
+    auto check = [&](bool pass, char const* why)
+    { ++checks; if (!pass) { ++failures; std::cerr << "FAIL: " << why << '\n'; } };
+    check(ClassifyHostedRecovery("Stop","Released",true)==R::AlreadyReleased,"durable stop release recovered");
+    check(ClassifyHostedRecovery("Delete","Released",true)==R::AlreadyReleased,"durable delete release recovered");
+    check(ClassifyHostedRecovery("Stop","Released",false)==R::Conflict,"live child contradicts release");
+    check(ClassifyHostedRecovery("Create","Released",true)==R::Conflict,"create cannot have released resources");
+    check(ClassifyHostedRecovery("Create","Pending",true)==R::Uncertain,"unacknowledged create can complete late");
+    check(ClassifyHostedRecovery("Create","Uncertain",true)==R::Uncertain,"unknown create remains fenced");
+    check(ClassifyHostedRecovery("Create","Uncertain",false)==R::Live,"exact live child is fresh evidence");
+    check(ClassifyHostedRecovery("Create","Live",true)==R::Absent,"acknowledged create can be observed exited");
+    check(ClassifyHostedRecovery("Start","Live",false)==R::Live,"outer catalog retry after acknowledged start");
+    check(ClassifyHostedRecovery("Delete","Absent",true)==R::Absent,"absence is not cleanup evidence");
+    check(ClassifyHostedRecovery("Stop","Absent",false)==R::Conflict,"previously absent incarnation cannot reappear silently");
+    check(ClassifyHostedRecovery("Attach","Uncertain",true)==R::Absent,"non-create absence is only observation");
+    check(ClassifyHostedRecovery("Other","Live",true)==R::Conflict,"unknown operation fails closed");
+    check(ClassifyHostedRecovery("Stop","Other",true)==R::Conflict,"unknown phase fails closed");
+    check(CanResumeHostedRelease("Stop","Pending"),"resume exact pending stop cleanup");
+    check(CanResumeHostedRelease("Delete","Uncertain"),"resume exact uncertain delete cleanup");
+    check(CanResumeHostedRelease("Stop","Cleaning"),"resume exact known provider cleanup");
+    check(ClassifyHostedRecovery("Stop","Cleaning",false)==R::Conflict,"provider work does not permit live child adoption");
+    check(ClassifyHostedRecovery("Delete","Cleaning",true)==R::CleanupPending,"absence cannot retire partial cleanup");
+    check(ClassifyHostedRecovery("Delete","Pending",false)==R::Conflict,"Delete cannot reconcile a live child as safe");
+    check(!CanResumeHostedRelease("Start","Pending"),"start is not authorized to release");
+    check(!CanResumeHostedRelease("Create","Uncertain"),"create is not authorized to release");
+    check(!CanResumeHostedRelease("Stop","Released"),"completed receipt is read back, not replayed");
+    check(!CanResumeHostedRelease("Stop","Absent"),"settled absence is not an in-flight cleanup transaction");
+    std::cout << "Hosted dependency recovery: " << checks << " checks, " << failures << " failures\n";
+    return failures ? 1 : 0;
+}

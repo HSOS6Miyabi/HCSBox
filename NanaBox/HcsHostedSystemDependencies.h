@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsHostedSystemModel.h"
+#include "HcsHostedRecoveryPolicy.h"
 #include "HcsLayerStore.h"
 
 namespace NanaBox::HostedSystems
@@ -24,12 +25,16 @@ class Dependencies
             (void)ParentIdentity::ReadProtected(item.at("Parent"));
             auto action=item.at("Action").get<std::string>(),phase=item.at("Phase").get<std::string>();
             if(action!="Attach"&&action!="Create"&&action!="Start"&&action!="Stop"&&action!="Delete")throw winrt::hresult_invalid_argument();
-            if(phase!="Pending"&&phase!="Uncertain"&&phase!="Live"&&phase!="Absent"&&phase!="Released")throw winrt::hresult_invalid_argument();
+            if(phase!="Pending"&&phase!="Uncertain"&&phase!="Live"&&phase!="Absent"&&phase!="Cleaning"&&phase!="Released")throw winrt::hresult_invalid_argument();
             if(!item.at("Resources").is_array()||item.at("Resources").empty()||item.at("Resources").size()>256)
                 throw winrt::hresult_invalid_argument();
             std::set<std::string> resources;
             for(auto const& id:item.at("Resources"))if(!resources.emplace(Id(id)).second)throw winrt::hresult_invalid_argument();
             if(item.at("MountReceiptId")!="")(void)Id(item.at("MountReceiptId"));
+            if (phase == "Released" && (!IsHostedReleaseAction(action) || item.at("MountReceiptId") != ""))
+                throw winrt::hresult_invalid_argument(L"Invalid hosted child release receipt.");
+            if (phase == "Cleaning" && (!IsHostedReleaseAction(action) || item.at("MountReceiptId") == ""))
+                throw winrt::hresult_invalid_argument(L"Invalid hosted child cleanup intent.");
         }
     }
     Json& Find(std::string const& child)
@@ -89,10 +94,33 @@ public:
         auto& item=Find(child);
         if(item.at("ChildEpoch")!=epoch||!ParentIdentity::ReadProtected(item.at("Parent")).Same(parent))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-        if(item.at("Phase")=="Pending"||item.at("Phase")=="Uncertain"||item.at("Phase")=="Released")
+        if(item.at("Phase")=="Pending"||item.at("Phase")=="Uncertain"||item.at("Phase")=="Cleaning"||item.at("Phase")=="Released")
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
         auto nonce=HcsNamespaceIdentity::NewKernelId();Advance();
         item["IntentId"]=nonce;item["Action"]=action;item["Phase"]="Pending";return nonce;
+    }
+    bool ResumeRelease(std::string const& child, std::string const& epoch,
+        ParentIdentity const& parent, std::string const& nonce)
+    {
+        auto& item=Find(child);
+        if (item.at("ChildEpoch") != epoch || item.at("IntentId") != nonce ||
+            !ParentIdentity::ReadProtected(item.at("Parent")).Same(parent))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        if (!CanResumeHostedRelease(item.at("Action").get<std::string>(), item.at("Phase").get<std::string>()))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+        (void)Id(item.at("MountReceiptId"));
+        if(item.at("Phase")=="Cleaning")return false;
+        Advance();item["Phase"]="Pending";return true;
+    }
+    bool BeginCleanup(std::string const& child,std::string const& nonce)
+    {
+        auto& item=Find(child);
+        if(item.at("IntentId")!=nonce||!IsHostedReleaseAction(item.at("Action").get<std::string>()))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        (void)Id(item.at("MountReceiptId"));
+        if(item.at("Phase")=="Cleaning")return false;
+        if(item.at("Phase")!="Pending")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+        Advance();item["Phase"]="Cleaning";return true;
     }
     void BindMountReceipt(std::string const& child,std::string const& nonce,std::string const& receipt)
     {
@@ -107,28 +135,42 @@ public:
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
     }
     void MarkUncertain(std::string const& child,std::string const& nonce)
-    {auto& item=Find(child);if(item.at("IntentId")!=nonce)throw winrt::hresult_access_denied();Advance();item["Phase"]="Uncertain";}
+    {
+        auto& item=Find(child);if(item.at("IntentId")!=nonce)throw winrt::hresult_access_denied();
+        // A possible provider mutation never falls back to the pre-cleanup
+        // phase, even if a checked native result has not arrived.
+        if(item.at("Phase")=="Cleaning")return;
+        Advance();item["Phase"]="Uncertain";
+    }
     void Complete(std::string const& child,std::string const& nonce,bool exactChildAbsent,
         bool guestMountsReleased,std::string const& mountReceipt)
     {
         auto& item=Find(child);
-        if(item.at("IntentId")!=nonce||item.at("Phase")!="Pending")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        if(item.at("IntentId")!=nonce||
+            (item.at("Phase")!="Pending"&&!(guestMountsReleased&&item.at("Phase")=="Cleaning")))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         if(guestMountsReleased&&(!exactChildAbsent||(item.at("Action")!="Delete"&&item.at("Action")!="Stop")))throw winrt::hresult_access_denied();
         if(!guestMountsReleased)(void)Id(mountReceipt);
         Advance();item["MountReceiptId"]=guestMountsReleased?"":mountReceipt;
         item["Phase"]=guestMountsReleased?"Released":exactChildAbsent?"Absent":"Live";
     }
-    // Recovery is observation-only: preserve intent nonce, resources and mount
-    // references. Even observed absence cannot prove guest mounts released.
-    void RecoverObserved(std::string const& child,std::string const& expectedIntent,bool exactChildAbsent)
+    // Observation preserves the original nonce and mount receipt. A settled
+    // dependency can outlive a failed write of the outer container catalog.
+    bool RecoverObserved(std::string const& child,std::string const& expectedIntent,bool exactChildAbsent)
     {
         auto& item=Find(child);
-        if(item.at("IntentId")!=expectedIntent||(item.at("Phase")!="Pending"&&item.at("Phase")!="Uncertain"))
+        if(item.at("IntentId")!=expectedIntent)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-        Advance();
-        // Closing/timing out the HCS operation is not a terminal create
-        // acknowledgement. One absent inventory cannot rule out late create.
-        item["Phase"]=exactChildAbsent&&item.at("Action")=="Create"?"Uncertain":exactChildAbsent?"Absent":"Live";
+        auto const phase=item.at("Phase").get<std::string>();
+        auto result=ClassifyHostedRecovery(item.at("Action").get<std::string>(),phase,exactChildAbsent);
+        if(result==RecoveryObservation::Conflict)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                L"The exact child observation contradicts its protected dependency receipt.");
+        if(result==RecoveryObservation::AlreadyReleased||result==RecoveryObservation::CleanupPending)return false;
+        auto const next=result==RecoveryObservation::Uncertain?"Uncertain":
+            result==RecoveryObservation::Absent?"Absent":"Live";
+        if(phase==next)return false;
+        Advance();item["Phase"]=next;return true;
     }
 };
 }

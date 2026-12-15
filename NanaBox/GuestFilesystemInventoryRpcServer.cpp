@@ -1,4 +1,5 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+#include "NativeCheckpointRequest.h"
 #include "GuestFilesystemInventoryRpcShared.h"
 #include "RuntimeService.h"
 #include <sddl.h>
@@ -144,4 +145,60 @@ extern "C" error_status_t NbgfiServer_EnumerateGuests(PRPC_ASYNC_STATE Async,han
     catch(...){Code=RPC_S_CALL_FAILED;}
     if(Code!=RPC_S_OK&&Page)*Page={};
     (void)::RpcAsyncCompleteCall(Async,&Code);return RPC_S_OK;
+}
+
+extern "C" error_status_t NbgfiServer_ManagedShutdown(PRPC_ASYNC_STATE Async, handle_t Binding,
+    NBGFI_SHUTDOWN* Input, NBGFI_SHUTDOWN_REPLY* Reply)
+{
+    using namespace NanaBox::GuestFilesystemInventoryRpc;
+    RPC_STATUS code = RPC_S_OK;
+    if (Reply) *Reply = {};
+    try
+    {
+        if (!Input || !Reply || Input->Inspect > 1 || ::IsEqualGUID(Input->ManagedId, GUID{}))
+            throw winrt::hresult_invalid_argument();
+        bool inspect = Input->Inspect != 0;
+        bool runtimeAbsent = ::IsEqualGUID(Input->RuntimeId, GUID{});
+        if (inspect ? (!runtimeAbsent || Input->Generation || Input->GrantRevision || Input->Sequence) :
+            (runtimeAbsent || !Input->Generation || !Input->GrantRevision))
+            throw winrt::hresult_invalid_argument();
+        std::shared_ptr<Target> handler;
+        { std::lock_guard lock(Gate); handler = Active; }
+        if (!handler) winrt::throw_hresult(HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+        auto token = CallerToken(Binding);
+        auto guid = [](GUID const& value)
+        {
+            wchar_t text[39]{};
+            if (!::StringFromGUID2(value, text, ARRAYSIZE(text))) throw winrt::hresult_invalid_argument();
+            return NanaBox::CanonicalNativeCheckpointId(winrt::to_string(text));
+        };
+        nlohmann::json request{{"Version", 1}, {"VmId", guid(Input->ManagedId)}, {"Verb", "Stop"},
+            {"RuntimeId", inspect ? std::string() : guid(Input->RuntimeId)}, {"Generation", Input->Generation},
+            {"GrantRevision", Input->GrantRevision}, {"ExpectedSequence", Input->Sequence}};
+        auto result = NanaBox::RequestDelegatedNormalShutdown(handler->Root, handler->Name, token.get(), request, inspect,
+            [Async]()
+            {
+                auto cancel = ::RpcServerTestCancel(RpcAsyncGetCallHandle(Async));
+                if (cancel == RPC_S_OK) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_CANCELLED));
+                if (cancel != RPC_S_CALL_IN_PROGRESS) CheckRpc(cancel);
+            });
+        Reply->Target.Inspect = Input->Inspect;
+        Reply->Target.ManagedId = winrt::guid(result.at("VmId").get<std::string>());
+        Reply->Target.RuntimeId = winrt::guid(result.at("RuntimeId").get<std::string>());
+        Reply->Target.Generation = result.at("Generation").get<std::uint64_t>();
+        Reply->Target.GrantRevision = result.at("GrantRevision").get<std::uint64_t>();
+        Reply->Target.Sequence = result.at("ExpectedSequence").get<std::uint64_t>();
+        Reply->ServiceProcessId = ::GetCurrentProcessId();
+        Reply->ServiceCreationTime = CreationTime(::GetCurrentProcess());
+    }
+    catch (winrt::hresult_error const& error)
+    {
+        auto value = static_cast<HRESULT>(error.code());
+        code = HRESULT_FACILITY(value) == FACILITY_WIN32 ? HRESULT_CODE(value) : RPC_S_CALL_FAILED;
+    }
+    catch (std::bad_alloc const&) { code = RPC_S_OUT_OF_MEMORY; }
+    catch (...) { code = RPC_S_CALL_FAILED; }
+    if (code != RPC_S_OK && Reply) *Reply = {};
+    (void)::RpcAsyncCompleteCall(Async, &code);
+    return RPC_S_OK;
 }

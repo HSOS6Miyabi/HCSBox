@@ -133,3 +133,82 @@ nlohmann::json NanaBox::GuestFilesystemInventoryRpc::RequestPage(std::wstring co
     }
     catch(winrt::hresult_error const& Error){throw winrt::hresult_error(Error.code(),Stage);}
 }
+
+namespace
+{
+    __declspec(noinline) RPC_STATUS StartManagedShutdown(PRPC_ASYNC_STATE state, RPC_BINDING_HANDLE binding,
+        NBGFI_SHUTDOWN* target, NBGFI_SHUTDOWN_REPLY* reply) noexcept
+    {
+        RPC_STATUS code;
+        RpcTryExcept { code = NbgfiClient_ManagedShutdown(state, binding, target, reply); }
+        RpcExcept(RpcExceptionFilter(RpcExceptionCode())) { code = RpcExceptionCode(); }
+        RpcEndExcept
+        return code;
+    }
+
+    NBGFI_SHUTDOWN CallManagedShutdown(NBGFI_SHUTDOWN const& target)
+    {
+        std::wstring serviceName = L"NanaBox.Runtime";
+        auto address = Endpoint(serviceName);
+        ServiceHandle manager{::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
+        winrt::check_bool(manager.Value != nullptr);
+        ServiceHandle service{::OpenServiceW(manager.Value, serviceName.c_str(), SERVICE_QUERY_STATUS)};
+        winrt::check_bool(service.Value != nullptr);
+        auto before = Status(service.Value);
+        BindingHandle binding; RPC_WSTR text = nullptr;
+        CheckRpc(::RpcStringBindingComposeW(nullptr, reinterpret_cast<RPC_WSTR>(const_cast<wchar_t*>(L"ncalrpc")), nullptr,
+            reinterpret_cast<RPC_WSTR>(address.data()), nullptr, &text));
+        auto code = ::RpcBindingFromStringBindingW(text, &binding.Value);
+        ::RpcStringFreeW(&text);
+        CheckRpc(code);
+        BYTE systemSid[SECURITY_MAX_SID_SIZE]{}; DWORD sidSize = sizeof(systemSid);
+        winrt::check_bool(::CreateWellKnownSid(WinLocalSystemSid, nullptr, systemSid, &sidSize));
+        RPC_SECURITY_QOS_V3_W security{};
+        security.Version = RPC_C_SECURITY_QOS_VERSION_3;
+        security.Capabilities = RPC_C_QOS_CAPABILITIES_MUTUAL_AUTH | RPC_C_QOS_CAPABILITIES_LOCAL_MA_HINT;
+        security.IdentityTracking = RPC_C_QOS_IDENTITY_STATIC;
+        security.ImpersonationType = RPC_C_IMP_LEVEL_IDENTIFY;
+        security.Sid = systemSid;
+        CheckRpc(::RpcBindingSetAuthInfoExW(binding.Value, nullptr, RPC_C_AUTHN_LEVEL_PKT_PRIVACY,
+            RPC_C_AUTHN_WINNT, nullptr, RPC_C_AUTHZ_NONE, reinterpret_cast<RPC_SECURITY_QOS*>(&security)));
+        using Call = NanaBox::GuestFilesystemAsyncRpc::Call<NBGFI_SHUTDOWN, NBGFI_SHUTDOWN_REPLY>;
+        std::unique_ptr<Call> call;
+        CheckRpc(Call::Create(binding.Value, systemSid, call));
+        call->Input = target;
+        CheckRpc(Call::Finish(call, StartManagedShutdown(&call->State, call->Binding, &call->Input, &call->Output), 7000));
+        auto const& reply = call->Output;
+        auto const& exact = reply.Target;
+        if (reply.ServiceProcessId != before.dwProcessId || !reply.ServiceCreationTime ||
+            Status(service.Value).dwProcessId != before.dwProcessId || exact.Inspect != target.Inspect ||
+            !::IsEqualGUID(exact.ManagedId, target.ManagedId) || ::IsEqualGUID(exact.RuntimeId, GUID{}) ||
+            !exact.Generation || !exact.GrantRevision)
+            throw winrt::hresult_access_denied();
+        if (!target.Inspect && (!::IsEqualGUID(exact.RuntimeId, target.RuntimeId) ||
+            exact.Generation != target.Generation || exact.GrantRevision != target.GrantRevision ||
+            exact.Sequence != target.Sequence))
+            throw winrt::hresult_access_denied();
+        return exact;
+    }
+}
+
+nlohmann::json NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(std::wstring const& VmId)
+{
+    NBGFI_SHUTDOWN target{};
+    target.ManagedId = winrt::guid(VmId);
+    target.Inspect = 1;
+    auto exact = CallManagedShutdown(target);
+    return {{"Version", 1}, {"Verb", "Stop"}, {"VmId", GuidText(exact.ManagedId)},
+        {"RuntimeId", GuidText(exact.RuntimeId)}, {"Generation", exact.Generation},
+        {"GrantRevision", exact.GrantRevision}, {"ExpectedSequence", exact.Sequence}};
+}
+
+void NanaBox::GuestFilesystemInventoryRpc::SubmitManagedShutdown(nlohmann::json const& ExactTarget)
+{
+    NBGFI_SHUTDOWN target{};
+    target.ManagedId = winrt::guid(ExactTarget.at("VmId").get<std::string>());
+    target.RuntimeId = winrt::guid(ExactTarget.at("RuntimeId").get<std::string>());
+    target.Generation = ExactTarget.at("Generation").get<std::uint64_t>();
+    target.GrantRevision = ExactTarget.at("GrantRevision").get<std::uint64_t>();
+    target.Sequence = ExactTarget.at("ExpectedSequence").get<std::uint64_t>();
+    (void)CallManagedShutdown(target);
+}

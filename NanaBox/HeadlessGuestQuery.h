@@ -47,6 +47,7 @@ inline std::vector<BYTE> TokenSid(HANDLE token)
 }
 class Paths
 {
+    enum class Authority { Runtime, LocalConfigurationValidation };
     std::vector<BYTE> Sid;
     std::vector<winrt::handle> Parents;
     bool Trusted(PSID value, bool systemOnly = false) const
@@ -56,13 +57,22 @@ class Paths
                 (!systemOnly && ::EqualSid(value, const_cast<BYTE *>(Sid.data()))));
     }
 
-  public:
-    Paths()
+    explicit Paths(Authority authority)
     {
-        HostCpuGroups::RequireAdministrator();
+        if (authority == Authority::Runtime)
+            HostCpuGroups::RequireAdministrator();
         winrt::handle token;
         winrt::check_bool(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, token.put()));
         Sid = TokenSid(token.get());
+    }
+
+  public:
+    Paths() : Paths(Authority::Runtime) {}
+    static Paths ForLocalConfigurationValidation()
+    {
+        // The validator parses a caller-owned input and creates a new local
+        // report. It never opens HCS or a runtime endpoint.
+        return Paths(Authority::LocalConfigurationValidation);
     }
     PSID CurrentSid() const
     {

@@ -18,6 +18,55 @@ namespace NanaBox::HcnNetworkOwnership
         return Properties;
     }
     // OS-free seam: never infer provenance from a display name.
+    // Inspection evidence only. A policy name is not a MAC/GUID-bound uplink,
+    // and HCN network properties do not witness a real DHCP lease exchange.
+    inline Json DescribeTransparentInspection(Json const& input, bool managed)
+    {
+        Json result = {{"Mode", "Unknown"}, {"Managed", managed}, {"GuidedCreationAvailable", false},
+            {"UplinkIdentityVerified", false}, {"ExternalDhcpVerified", false},
+            {"UplinkEvidence", "Unavailable"}, {"ReportedAdapterNames", Json::array()},
+            {"InterfaceConstraintCount", 0}, {"Reason", "Independent physical uplink identity and host-network recovery are required."}};
+        if (!input.is_object()) return result;
+        auto properties = NormalizeNetworkQuery(input);
+        auto const& type = properties.at("Type");
+        if (!type.is_string() || type.get_ref<std::string const&>().empty()) return result;
+        result["Mode"] = type;
+        if (type != "Transparent")
+        {
+            result["UplinkEvidence"] = "NotTransparent";
+            return result;
+        }
+        if (!properties.contains("Policies"))
+        {
+            result["UplinkEvidence"] = "NotReported";
+            return result;
+        }
+        auto const& policies = properties.at("Policies");
+        if (!policies.is_array() || policies.size() > 256) return result;
+        Json names = Json::array();
+        unsigned constraints = 0;
+        for (auto const& policy : policies)
+        {
+            if (!policy.is_object() || !policy.contains("Type") || !policy.at("Type").is_string()) return result;
+            auto const& kind = policy.at("Type");
+            if (kind != "NetAdapterName" && kind != "InterfaceConstraint") continue;
+            if (!policy.contains("Settings") || !policy.at("Settings").is_object()) return result;
+            if (kind == "InterfaceConstraint") { ++constraints; continue; }
+            auto const& settings = policy.at("Settings");
+            if (!settings.contains("NetworkAdapterName") || !settings.at("NetworkAdapterName").is_string()) return result;
+            auto const& name = settings.at("NetworkAdapterName").get_ref<std::string const&>();
+            if (name.empty() || name.size() > 256 ||
+                std::any_of(name.begin(), name.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }))
+                return result;
+            names.push_back(name);
+        }
+        result["UplinkEvidence"] = names.empty() && !constraints ? "NotReported" :
+            (names.size() > 1 || constraints > 1 ? "MultiplePolicyEntries" : "PolicyHintsOnly");
+        result["ReportedAdapterNames"] = std::move(names);
+        result["InterfaceConstraintCount"] = constraints;
+        return result;
+    }
+
     inline std::string GuidKey(std::string Text)
     {
         if (Text.size() == 38 && Text.front() == '{' && Text.back() == '}')

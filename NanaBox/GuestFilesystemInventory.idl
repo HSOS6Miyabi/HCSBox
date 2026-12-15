@@ -28,5 +28,21 @@ interface NanaBoxGuestInventoryRpc
         [range(0,1)] unsigned long Complete;
         NBGFI_ENTRY Entries[8];
     } NBGFI_PAGE;
+    typedef struct NBGFI_SHUTDOWN
+    {
+        [range(0,1)] unsigned long Inspect;
+        GUID ManagedId;
+        GUID RuntimeId;
+        unsigned hyper Generation;
+        unsigned hyper GrantRevision;
+        unsigned hyper Sequence;
+    } NBGFI_SHUTDOWN;
+    typedef struct NBGFI_SHUTDOWN_REPLY
+    {
+        NBGFI_SHUTDOWN Target;
+        unsigned long ServiceProcessId;
+        unsigned hyper ServiceCreationTime;
+    } NBGFI_SHUTDOWN_REPLY;
     error_status_t EnumerateGuests([in] handle_t Binding,[in] unsigned long Offset,[out] NBGFI_PAGE* Page);
+    error_status_t ManagedShutdown([in] handle_t Binding,[in] NBGFI_SHUTDOWN* Target,[out] NBGFI_SHUTDOWN_REPLY* Reply);
 }

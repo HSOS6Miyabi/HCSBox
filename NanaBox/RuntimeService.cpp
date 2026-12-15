@@ -1,6 +1,7 @@
 ﻿#include "pch.h"
 #include "RuntimeBuildIdentity.h"
 #include "RuntimeService.h"
+#include "ManagedPowerDelegation.h"
 #include "RuntimeErrorDetail.h"
 #include "HcsHostedSystemDependencies.h"
 #include "HcsHostedSystemMutationGate.h"
@@ -164,7 +165,8 @@ namespace
                 throw winrt::hresult_access_denied(L"Runtime service data belongs to another instance.");
             return Guard;
         }
-        Json Edit(std::function<void(Json&)> const& Change, bool CreateIfMissing = true, DWORD Timeout = 30000) const
+        Json Edit(std::function<void(Json&)> const& Change, bool CreateIfMissing = true, DWORD Timeout = 30000,
+            std::function<void()> const& AfterCommit = {}) const
         {
             auto DirectoryGuard = Check();
             Descriptor Security; auto Attributes = Security.Attributes();
@@ -193,6 +195,7 @@ namespace
                 ::WriteAllTextToUtf8TextFile(File.wstring(), Serialized, Exists ? &Expected : nullptr);
                 Protect(File);
             }
+            if (AfterCommit) AfterCommit();
             return Data;
         }
         void Patch(std::string const& Id, std::function<void(Json&)> const& Change) const
@@ -1464,11 +1467,10 @@ nlohmann::json NanaBox::ReadRuntimeGuestFilesystemState(std::wstring const& Root
     return Result;
 }
 
-nlohmann::json NanaBox::ReadRuntimeGuestFilesystemInventory(std::wstring const& Root,
-    std::wstring const& Name,HANDLE CallerToken,std::uint32_t Offset,
-    std::function<void()> const& CheckCancellation)
+namespace
 {
-    if(!::IsUserAnAdmin())throw winrt::hresult_access_denied();
+std::string RuntimeInteractiveUserSid(HANDLE CallerToken)
+{
     TOKEN_TYPE Type{};TOKEN_ELEVATION Elevation{};DWORD Bytes=0,Session=0,AppContainer=0;
     winrt::check_bool(::GetTokenInformation(CallerToken,TokenType,&Type,sizeof(Type),&Bytes));
     winrt::check_bool(::GetTokenInformation(CallerToken,TokenElevation,&Elevation,sizeof(Elevation),&Bytes));
@@ -1485,7 +1487,121 @@ nlohmann::json NanaBox::ReadRuntimeGuestFilesystemInventory(std::wstring const& 
     winrt::check_bool(::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(User.data())->User.Sid,&SidText));
     auto FreeSid=Mile::ScopeExitTaskHandler([&](){::LocalFree(SidText);});
     auto Sid=winrt::to_string(SidText);
-    if(!IsGuestFilesystemAccountSid(Sid))throw winrt::hresult_access_denied();
+    if(!NanaBox::IsGuestFilesystemAccountSid(Sid))throw winrt::hresult_access_denied();
+    return Sid;
+}
+}
+
+nlohmann::json NanaBox::RequestDelegatedNormalShutdown(std::wstring const& Root,
+    std::wstring const& Name, HANDLE CallerToken, Json const& Input, bool Inspect,
+    std::function<void()> const& CheckCancellation)
+{
+    using namespace NanaBox::ManagedPowerDelegation;
+    if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
+    auto sid = RuntimeInteractiveUserSid(CallerToken);
+    auto id = CanonicalNativeCheckpointId(Input.at("VmId").get<std::string>());
+    Catalog store(Root, Name);
+    auto service = OpenService(store, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS);
+    auto running = [&]()
+    {
+        SERVICE_STATUS_PROCESS state{}; DWORD bytes = 0;
+        winrt::check_bool(::QueryServiceStatusEx(service.get(), SC_STATUS_PROCESS_INFO,
+            reinterpret_cast<BYTE*>(&state), sizeof(state), &bytes));
+        if (state.dwCurrentState != SERVICE_RUNNING || state.dwProcessId != ::GetCurrentProcessId())
+            throw winrt::hresult_access_denied();
+    };
+    auto now = []()
+    {
+        auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (seconds <= 0) throw winrt::hresult_access_denied();
+        return static_cast<std::uint64_t>(seconds);
+    };
+    running();
+    // The authenticated worker checks hosted dependencies under its own
+    // parent guard. Never retain a cross-process dependency-store lock here.
+    Worker worker;
+    winrt::handle snapshotGuard, hostGuard, imageGuard;
+    RuntimeControlOwner owner{};
+    std::uint64_t expires = 0;
+    Json committedInput, admittedEntry, observed, instance;
+    std::wstring snapshotPath;
+    store.Edit([&](Json& data)
+    {
+        if (CheckCancellation) CheckCancellation();
+        running();
+        Json* entry = nullptr;
+        for (auto& row : data.at("Machines")) if (row.at("Id") == id)
+        {
+            if (entry) throw winrt::hresult_access_denied();
+            entry = &row;
+        }
+        if (!entry || entry->contains("RuntimeRole") || entry->contains("ForcedStopTarget") ||
+            entry->value("PendingAction", std::string()) != "") throw winrt::hresult_access_denied();
+        auto policy = Policy(*entry);
+        auto time = now();
+        for (auto const& grant : policy.at("Grants"))
+            if (grant.at("Sid") == sid && grant.at("Stop").get<bool>() &&
+                Number(grant.at("IssuedUnix")) <= time && time < Number(grant.at("ExpiresUnix"))) expires = Number(grant.at("ExpiresUnix"));
+        if (!expires) throw winrt::hresult_access_denied();
+        auto expectedSnapshot = store.Root / (std::wstring(winrt::to_hstring(id)) + L".7b");
+        if (::_wcsicmp(expectedSnapshot.c_str(), winrt::to_hstring(entry->at("SnapshotPath").get<std::string>()).c_str()))
+            throw winrt::hresult_access_denied();
+        snapshotPath = expectedSnapshot.wstring();
+        snapshotGuard = RequireProtectedStorage(expectedSnapshot);
+        auto config = DeserializeConfiguration(RuntimeStorage::ReadProtectedText(expectedSnapshot, 16 * 1024 * 1024));
+        if (!Adopt(store, *entry, worker, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE) || !Alive(worker))
+            throw winrt::hresult_access_denied();
+        auto image = Fs::path(winrt::to_hstring(worker.Profile.at("ImagePath").get<std::string>()).c_str());
+        hostGuard = RequireProtectedStorage(image.parent_path());
+        imageGuard = RequireProtectedStorage(image);
+        owner = {::GetProcessId(worker.Process.get()), RuntimeControlDetail::CreationTime(worker.Process.get())};
+        if (entry->at("ProcessId") != owner.ProcessId || entry->at("CreationTime") != owner.ProcessCreationTime)
+            throw winrt::hresult_access_denied();
+        auto status = Control(worker, "Status", 1000);
+        RequireRuntimeHcsIdentity(config, status);
+        instance = RuntimeInstanceFromStatus(status);
+        auto runtime = CanonicalNativeCheckpointId(instance.at("RuntimeId").get<std::string>());
+        auto sequence = entry->value("RequestSequence", std::uint64_t{0});
+        observed = {{"VmId", id}, {"Sequence", sequence}, {"Verified", true}, {"State", status.at("State")},
+            {"RuntimeId", runtime}, {"Generation", instance.at("Generation")}};
+        committedInput = Inspect ? Json{{"Version", 1}, {"VmId", id}, {"Verb", "Stop"},
+            {"GrantRevision", policy.at("Revision")}, {"ExpectedSequence", sequence},
+            {"RuntimeId", runtime}, {"Generation", instance.at("Generation")}} : Input;
+        if (!Permits(committedInput, *entry, observed, sid, now())) throw winrt::hresult_access_denied();
+        if (!Inspect)
+        {
+            if (CheckCancellation) CheckCancellation();
+            admittedEntry = *entry;
+            (*entry)["RequestSequence"] = sequence + 1;
+        }
+    }, false, 1000, [&]()
+    {
+        if (Inspect) return;
+        // The sequence is durable before an owner sees the request. Keep the
+        // catalog lock while checking expiry again and sending the fixed verb.
+        // Timeouts don't roll back admission or authorize automatic retries.
+        if (CheckCancellation) CheckCancellation();
+        running();
+        if (!Alive(worker) || !Permits(committedInput, admittedEntry, observed, sid, now()))
+            throw winrt::hresult_access_denied();
+        auto reply = RequestRuntimeControlFromOwner(snapshotPath,
+            {{"Version", 1}, {"Command", "DelegatedShutdown"}, {"ExpectedInstance", instance},
+                {"Request", {{"SubmitBeforeTick", ::GetTickCount64() + 4000}, {"ExpiresUnix", expires},
+                    {"ServiceProcessId", ::GetCurrentProcessId()},
+                    {"ServiceCreationTime", RuntimeControlDetail::CreationTime(::GetCurrentProcess())}}}}, owner, 4500);
+        if (!reply.at("Success").get<bool>()) NanaBox::RuntimeErrors::ThrowResponse(reply);
+        if (!reply.at("Submitted").get<bool>()) throw winrt::hresult_error(E_UNEXPECTED);
+    });
+    return committedInput;
+}
+
+nlohmann::json NanaBox::ReadRuntimeGuestFilesystemInventory(std::wstring const& Root,
+    std::wstring const& Name,HANDLE CallerToken,std::uint32_t Offset,
+    std::function<void()> const& CheckCancellation)
+{
+    if(!::IsUserAnAdmin())throw winrt::hresult_access_denied();
+    auto Sid = RuntimeInteractiveUserSid(CallerToken);
 
     auto Deadline=::GetTickCount64()+5000;
     auto Check=[&]()
@@ -1693,6 +1809,57 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         winrt::check_bool(::DeleteService(Service.get())); return {{"Success", true}};
     }
     Store.Check();
+    if (Action == "ManagedPowerGrantRead" || Action == "ManagedPowerGrantSet" || Action == "ManagedPowerGrantRevoke")
+    {
+        using namespace NanaBox::ManagedPowerDelegation;
+        bool const read = Action == "ManagedPowerGrantRead";
+        bool const set = Action == "ManagedPowerGrantSet";
+        auto fields = Request;
+        fields.erase("Root"); fields.erase("ServiceName");
+        if (read) Fields(fields, {"Action", "Id"});
+        else if (set) Fields(fields, {"Action", "Id", "SubjectSid", "ExpectedRevision", "ExpiresUnix", "AllowStart", "AllowStop"});
+        else Fields(fields, {"Action", "Id", "SubjectSid", "ExpectedRevision"});
+        auto id = CanonicalNativeCheckpointId(Request.at("Id").get<std::string>());
+        std::string sid;
+        std::uint64_t expected = 0, expiry = 0;
+        bool start = false, stop = false;
+        if (!read)
+        {
+            sid = Request.at("SubjectSid").get<std::string>();
+            if (!IsGuestFilesystemAccountSid(sid)) throw winrt::hresult_invalid_argument();
+            expected = Number(Request.at("ExpectedRevision"));
+        }
+        if (set)
+        {
+            (void)ResolveGuestFilesystemUserSid(sid);
+            expiry = Number(Request.at("ExpiresUnix"));
+            start = Request.at("AllowStart").get<bool>();
+            stop = Request.at("AllowStop").get<bool>();
+            if (!start && !stop) throw winrt::hresult_invalid_argument(L"Use ManagedPowerGrantRevoke to remove a grant.");
+        }
+        auto service = OpenService(Store, SERVICE_QUERY_CONFIG);
+        Json result;
+        Store.Edit([&](Json& data)
+        {
+            Json* profile = nullptr;
+            for (auto& entry : data.at("Machines"))
+            {
+                if (entry.at("Id") != id) continue;
+                if (profile) throw winrt::hresult_access_denied();
+                profile = &entry;
+            }
+            if (!profile || profile->contains("RuntimeRole"))
+                throw winrt::hresult_invalid_argument(L"Select a registered managed virtual machine.");
+            result = Policy(*profile);
+            if (read) return;
+            auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            if (now <= 0) throw winrt::hresult_access_denied();
+            result = Change(*profile, sid, expected, static_cast<std::uint64_t>(now), expiry, start, stop);
+            (*profile)["ManagedPowerDelegation"] = result;
+        }, false);
+        return {{"Version", 1}, {"Success", true}, {"Id", id}, {"Policy", std::move(result)}};
+    }
     if(Action=="HcsHostedParentResolve")
     {
         for(auto const& [key,value]:Request.items())if(key!="Action"&&key!="Selection"&&key!="Root"&&key!="ServiceName")

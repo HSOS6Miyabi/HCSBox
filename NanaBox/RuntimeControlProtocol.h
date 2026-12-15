@@ -177,7 +177,8 @@ namespace NanaBox::RuntimeControlDetail
         bool Pci = Command == "VirtualPci";
         bool GuestMedia = Command == "GuestToolMedia";
         bool GuestIPv4 = Command == "GuestNetworkIPv4";
-        if (!Network && !Checkpoint && !Process && !Clone && !Migration && !Crash && !Wer && !Pci && !GuestIPv4 && !GuestMedia && Command != "Status" && Command != "Pause" && Command != "Resume" &&
+        bool DelegatedShutdown = Command == "DelegatedShutdown";
+        if (!Network && !Checkpoint && !Process && !Clone && !Migration && !Crash && !Wer && !Pci && !GuestIPv4 && !GuestMedia && !DelegatedShutdown && Command != "Status" && Command != "Pause" && Command != "Resume" &&
             Command != "Shutdown" && Command != "Restart" && Command != "ForcePowerOff" &&
             Command != "ForceRestart" && Command != "Save" && Command != "Reload" && Command != "SaveConfigurationAndReload")
             throw winrt::hresult_invalid_argument(L"Unknown runtime operation.");
@@ -185,7 +186,7 @@ namespace NanaBox::RuntimeControlDetail
             if (It.key() != "Version" && It.key() != "Command" && It.key() != "ExpectedInstance" &&
                 !((Command == "Reload" || Command == "SaveConfigurationAndReload") && It.key() == "ExpectedConfigurationContent") &&
                 !(Command == "SaveConfigurationAndReload" && It.key() == "DesiredConfiguration") &&
-                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process||Clone||Migration||Crash||Wer||Pci||GuestIPv4||GuestMedia) && It.key() == "Request"))
+                !(Network && (It.key() == "Index" || It.key() == "Connected" || It.key() == "ExpectedEndpointId")) && !((Checkpoint||Process||Clone||Migration||Crash||Wer||Pci||GuestIPv4||GuestMedia||DelegatedShutdown) && It.key() == "Request"))
                 throw winrt::hresult_invalid_argument(L"Unexpected runtime control argument.");
         if (Request.contains("ExpectedInstance")) ValidateInstance(Request.at("ExpectedInstance"));
         if (Request.contains("ExpectedConfigurationContent") &&
@@ -195,6 +196,19 @@ namespace NanaBox::RuntimeControlDetail
             (!Request.contains("ExpectedInstance") || !Request.contains("ExpectedConfigurationContent") ||
              !Request.at("ExpectedConfigurationContent").is_string() || !Request.at("DesiredConfiguration").is_object()))
             throw winrt::hresult_invalid_argument(L"Saving live settings requires the selected instance, exact previous bytes and a configuration object.");
+        if (DelegatedShutdown)
+        {
+            auto const& limits = Request.at("Request");
+            if (!Request.contains("ExpectedInstance") || !limits.is_object() || limits.size() != 4 ||
+                !limits.at("SubmitBeforeTick").is_number_unsigned() ||
+                !limits.at("ExpiresUnix").is_number_unsigned() ||
+                !limits.at("ServiceProcessId").is_number_unsigned() ||
+                !limits.at("ServiceCreationTime").is_number_unsigned() ||
+                !limits.at("ServiceProcessId").get<std::uint64_t>() ||
+                limits.at("ServiceProcessId").get<std::uint64_t>() > MAXDWORD ||
+                !limits.at("ServiceCreationTime").get<std::uint64_t>())
+                throw winrt::hresult_invalid_argument();
+        }
         if(Pci)
         {
             if(!Request.contains("ExpectedInstance"))throw winrt::hresult_invalid_argument(L"Virtual PCI requires the exact runtime owner instance.");

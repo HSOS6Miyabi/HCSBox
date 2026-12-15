@@ -1,10 +1,12 @@
 ﻿#include "pch.h"
+#include <chrono>
 #include "RuntimeBuildIdentity.h"
 #include "RuntimeControl.h"
 #include "RuntimeErrorDetail.h"
 #include "RuntimeControlProtocol.h"
 #include "VirtualMachineRuntime.h"
 #include "SerialConsoleBroker.h"
+#include "NativeScsiInventory.h"
 #include "Utils.h"
 #include "NetworkPortSettings.h"
 #include "MirroredNetworking.h"
@@ -26,6 +28,32 @@ namespace
         auto Response = NanaBox::RuntimeErrors::CurrentResponse();
         Response["Version"] = 1;
         return Response;
+    }
+
+    // Public labels only: the startup progress callback must never pass
+    // configuration paths, credentials or other request data as stage text.
+    template<class Start>
+    void WithNativeStartupDiagnostics(Start&& start)
+    {
+        std::string stage = "Preparing native startup";
+        try
+        {
+            start([&](char const* value)
+            {
+                auto label = NanaBox::RuntimeErrors::Label(Json(value));
+                if (!label.empty()) stage = std::move(label);
+                std::fprintf(stderr, "Runtime startup: %s\n", stage.c_str());
+                std::fflush(stderr);
+            });
+        }
+        catch (...) { NanaBox::RuntimeErrors::Rethrow("Start", stage.c_str()); }
+    }
+
+    std::string NativeWorkerFailureMessage(Json const& response)
+    {
+        auto message = response.value("Message", std::string("Runtime operation failed."));
+        auto stage = NanaBox::RuntimeErrors::Label(response.value("Stage", Json{}));
+        return stage.empty() ? message : "Startup stage: " + stage + "\n" + message;
     }
 
     struct ExitNotification
@@ -179,9 +207,11 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
         };
         auto Start = [&]()
         {
-            Runtime.Start([Notification](UINT_PTR Generation)
-            { Notification->Generation.store(Generation); ::SetEvent(Notification->Event.get()); },
-            [](char const* Stage) { std::fprintf(stderr, "Runtime startup: %s\n", Stage); std::fflush(stderr); });
+            WithNativeStartupDiagnostics([&](auto const& report)
+            {
+                Runtime.Start([Notification](UINT_PTR Generation)
+                    { Notification->Generation.store(Generation); ::SetEvent(Notification->Event.get()); }, report);
+            });
             SyncSerial();
             if (Ready) winrt::check_bool(::SetEvent(Ready.get()));
         };
@@ -223,6 +253,26 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 throw winrt::hresult_error(E_PENDING,L"Review or discard the retained crash report before ending this runtime owner.");
             if(Runtime.HasVirtualPciTransition()&&Command!="VirtualPci"&&Command!="Status"&&Command!="ForcePowerOff"&&Command!="HcsWerReport")
                 throw winrt::hresult_error(E_PENDING,L"The Virtual PCI outcome must be settled before another runtime mutation.");
+            if (Command == "DelegatedShutdown")
+            {
+                auto const& limits = Request.at("Request");
+                winrt::handle submittingService(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                    FALSE, limits.at("ServiceProcessId").get<DWORD>()));
+                if (!submittingService || CreationTime(submittingService.get()) !=
+                    limits.at("ServiceCreationTime").get<std::uint64_t>())
+                    throw winrt::hresult_access_denied();
+                auto verify = [&]()
+                {
+                    auto time = std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+                    if (::WaitForSingleObject(submittingService.get(), 0) != WAIT_TIMEOUT || time <= 0 || static_cast<std::uint64_t>(time) >= limits.at("ExpiresUnix").get<std::uint64_t>() ||
+                        ::GetTickCount64() >= limits.at("SubmitBeforeTick").get<ULONGLONG>() || Restarting ||
+                        !Runtime.IsRunning() || Runtime.IsPowerTransitionPending())
+                        throw winrt::hresult_error(E_PENDING);
+                };
+                Runtime.RequestShutdown(verify);
+                return Json{{"Instance", Identity}, {"Submitted", true}};
+            }
             if(Command=="VirtualPci")
             {
                 if(Restarting)throw winrt::hresult_error(E_PENDING);
@@ -306,6 +356,37 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             auto Controllers = Json::array();
             for (auto const& Controller : Runtime.Configuration().ScsiControllers)
                 Controllers.push_back({{"Id", Controller.Id}, {"Name", Controller.Name}});
+            // The owner updates its effective SCSI configuration only after
+            // native create/modify succeeds. This does not query guest media
+            // or claim independent live hardware telemetry.
+            namespace ScsiInventory = NanaBox::NativeScsiInventory;
+            auto scsiEvidence = ScsiInventory::SelectEvidence(
+                Runtime.Configuration().WcowUtilityVm.Configured, Runtime.IsRunning(),
+                Restarting || Runtime.IsPowerTransitionPending() || Runtime.HasHcsTemplateTransition() ||
+                Runtime.HasHcsMigrationTransition() || Runtime.HasVirtualPciTransition());
+            auto scsiSlots = Json::array();
+            auto appendScsiSlot = [&](ScsiDeviceConfiguration const& device, ScsiInventory::Origin origin)
+            {
+                auto kind = ScsiInventory::Kind::Unknown;
+                switch (device.Type)
+                {
+                case ScsiDeviceType::VirtualDisk: kind = ScsiInventory::Kind::VirtualDisk; break;
+                case ScsiDeviceType::VirtualImage: kind = ScsiInventory::Kind::Dvd; break;
+                case ScsiDeviceType::PhysicalDevice: kind = ScsiInventory::Kind::PhysicalDisk; break;
+                default: break;
+                }
+                scsiSlots.push_back({{"ControllerId", device.ControllerId}, {"Location", device.Location},
+                    {"Kind", ScsiInventory::KindName(kind)}, {"Origin", ScsiInventory::OriginName(origin)},
+                    {"OpticalMedia", ScsiInventory::OpticalMedia(kind, !device.Path.empty())}});
+            };
+            if (scsiEvidence != ScsiInventory::Evidence::NotApplicable)
+            {
+                for (auto const& device : Runtime.Configuration().ScsiDevices)
+                    appendScsiSlot(device, ScsiInventory::Origin::Configured);
+                auto const& guestTools = Runtime.TemporaryGuestToolMedia();
+                if (guestTools && Runtime.IsRunning() && ScsiInventory::HasTransientInventory(scsiEvidence))
+                    appendScsiSlot(*guestTools, ScsiInventory::Origin::GuestTools);
+            }
             auto Adapters = Json::array();
             for (auto const& Adapter : Runtime.Configuration().NetworkAdapters)
                 Adapters.push_back({{"Index", Adapters.size()}, {"EndpointId", Adapter.EndpointId},
@@ -332,7 +413,10 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 {"HcsTemplateTransition", Runtime.HasHcsTemplateTransition()},
                 {"HcsMigrationTransition", Runtime.HasHcsMigrationTransition()},
                 {"RetainedCrashReport", Runtime.HasRetainedWerReport()},
-                {"ScsiControllers", Controllers}, {"NetworkAdapters", Adapters}, {"RestartPending", Restarting}};
+                {"ScsiControllers", Controllers},
+                {"ScsiInventory", {{"Version", 1}, {"Evidence", ScsiInventory::EvidenceName(scsiEvidence)},
+                    {"Slots", std::move(scsiSlots)}}},
+                {"NetworkAdapters", Adapters}, {"RestartPending", Restarting}};
         };
         unsigned Retries = 0;
         for (;;)
@@ -363,7 +447,18 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
     catch (...)
     {
         auto Error = Mile::WinRT::ToHResultError();
-        std::fprintf(stderr, "Runtime worker failed: 0x%08X %s\n", static_cast<unsigned>(Error.code()), winrt::to_string(Error.message()).c_str());
+        // Preserve the marker and HRESULT consumed by the service supervisor.
+        // Format safely inside this noexcept worker entry; allocation failure
+        // must not replace the actual native failure's process exit code.
+        try
+        {
+            auto detail = NativeWorkerFailureMessage(NanaBox::RuntimeErrors::CurrentResponse());
+            std::fprintf(stderr, "Runtime worker failed: 0x%08X %s\n", static_cast<unsigned>(Error.code()), detail.c_str());
+        }
+        catch (...)
+        {
+            std::fprintf(stderr, "Runtime worker failed: 0x%08X Runtime startup failed.\n", static_cast<unsigned>(Error.code()));
+        }
         return static_cast<int>(Error.code());
     }
 }
@@ -372,6 +467,28 @@ bool NanaBox::RuntimeControlSelfTest()
 {
     try
     {
+        // Exercise the same startup wrapper and one-line supervisor marker
+        // payload as the worker, without calling the native HCS APIs.
+        try
+        {
+            WithNativeStartupDiagnostics([](auto const& progress)
+            {
+                progress("Validating native storage devices");
+                progress("Invalid/Label");
+                throw winrt::hresult_error(E_ACCESSDENIED, L"mock admission failure");
+            });
+            return false;
+        }
+        catch (...)
+        {
+            auto response = RuntimeErrors::CurrentResponse();
+            if (response.value("Operation", std::string()) != "Start" ||
+                response.value("HResult", 0u) != static_cast<std::uint32_t>(E_ACCESSDENIED) ||
+                NativeWorkerFailureMessage(response) !=
+                    "Startup stage: Validating native storage devices\nmock admission failure")
+                return false;
+        }
+        if (NativeWorkerFailureMessage(Json{{"Message", "legacy"}}) != "legacy") return false;
         if (RuntimeControlPipe(L"C:\\VmTests\\Guest.7b") != RuntimeControlPipe(L"c:\\vmtests\\guest.7b") ||
             RuntimeControlPipe(L"C:\\VmTests\\Guest.7b") == RuntimeControlPipe(L"C:\\VmTests\\Other.7b")) return false;
         for (auto Request : {Json{{"Version", 2}, {"Command", "Status"}},

@@ -172,11 +172,19 @@ void DependencyJournalChecks(){
     Check(Throws([&]{journal.RequireParentQuiescent(ParentId);}),"uncertain Create absence cannot release parent dependency");
 }
 struct FakePersistence final:DependencyPersistence {
-    bool LockHeld=false;unsigned Saves=0;std::vector<std::string> Events;Dependencies Saved;
-    void Save(Dependencies const& state)override{LockHeld=true;Events.push_back("Save");Saved=state;++Saves;LockHeld=false;}
+    bool LockHeld=false,FailReleaseWrite=false,FailAfterReleaseWrite=false;
+    unsigned Saves=0;std::vector<std::string> Events;Dependencies Saved;
+    void Save(Dependencies const& state)override
+    {
+        LockHeld=true;Events.push_back("Save");++Saves;
+        auto released=!state.Snapshot().at("Children").empty()&&state.Child(ChildId).at("Phase")=="Released";
+        if(released&&FailReleaseWrite){LockHeld=false;throw std::runtime_error("injected release publication failure");}
+        Saved=state;LockHeld=false;
+        if(released&&FailAfterReleaseWrite)throw std::runtime_error("injected lost release publication reply");
+    }
 };
 struct FakeEffects final:ChildEffects {
-    std::function<void()> BeforeRelease;
+    std::function<void()> BeforeRelease,AfterRelease;
     FakePersistence& Disk;ParentIdentity P;bool Exists=false,FailCreate=false;unsigned LockViolations=0,Creates=0,Controls=0,Mounts=0,Releases=0;
     explicit FakeEffects(FakePersistence& disk,ParentIdentity parent=Parent()):Disk(disk),P(std::move(parent)){}
     void Event(std::string const& name){if(Disk.LockHeld)++LockViolations;Disk.Events.push_back(name);}
@@ -185,7 +193,7 @@ struct FakeEffects final:ChildEffects {
     Json Create(MountedStorage const& mounted)override{Event("Create");++Creates;Exists=true;Check(mounted.MountReceiptId==ReceiptId,"create receives mounted storage receipt");if(FailCreate)throw std::runtime_error("injected ambiguous create");return {{"Created",true}};}
     Json Observe()override{Event("Observe");return Exists?Json{{"ChildId",ChildId}}:Json(nullptr);}
     Json Control(std::string const& action)override{Event("Control:"+action);++Controls;if(action=="Start")Exists=true;else Exists=false;return {{"Action",action}};}
-    void Release(std::string const& receipt)override{if(BeforeRelease)BeforeRelease();Event("Release");++Releases;Check(receipt==ReceiptId&&!Exists,"release follows exact child absence and uses saved receipt");}
+    void Release(std::string const& receipt)override{if(BeforeRelease)BeforeRelease();Event("Release");++Releases;Check(receipt==ReceiptId&&!Exists,"release follows exact child absence and uses saved receipt");if(AfterRelease)AfterRelease();}
 };
 std::size_t IndexOf(std::vector<std::string> const& values,std::string const& item){auto it=std::find(values.begin(),values.end(),item);return it==values.end()?values.size():static_cast<std::size_t>(it-values.begin());}
 std::size_t LastIndexOf(std::vector<std::string> const& values,std::string const& item){auto it=std::find(values.rbegin(),values.rend(),item);return it==values.rend()?values.size():values.size()-1-static_cast<std::size_t>(it-values.rbegin());}
@@ -223,6 +231,58 @@ void LifecycleChecks(){
     Check(interruptedEffects.Creates==createCount&&interruptedEffects.Controls==controlCount,"recovery is observation only and never resubmits child create");
     Check(interrupted.Child(ChildId).at("Phase")=="Live"&&interrupted.Child(ChildId).at("MountReceiptId")==ReceiptId,"observed child keeps receipt and becomes live without replay");
     Check(interruptedEffects.LockViolations==0,"recovery observation also occurs outside the simulated store lock");
+
+    // Outer process failure after provider cleanup and before dependency
+    // publication must not erase the receipt or repeat native Stop/Create.
+    Dependencies prior;FakePersistence priorDisk;FakeEffects priorEffects(priorDisk,p);
+    ChildLifecycle priorLife(prior,priorDisk,priorEffects);
+    priorLife.Create(p,ChildId,ChildEpoch,{LayerId},ReceiptId);
+    priorDisk.FailReleaseWrite=true;
+    Check(Throws([&]{priorLife.Control(p,ChildId,ChildEpoch,"Stop");}),"injected dependency publication failure surfaces");
+    auto pending=priorDisk.Saved.Child(ChildId);auto pendingNonce=pending.at("IntentId").get<std::string>();
+    Check(pending.at("Phase")=="Cleaning"&&pending.at("Action")=="Stop"&&pending.at("MountReceiptId")==ReceiptId,
+        "failed release publication retains exact nonce and original mount receipt");
+    auto restarted=priorDisk.Saved;priorDisk.FailReleaseWrite=false;
+    ChildLifecycle resume(restarted,priorDisk,priorEffects);
+    Check(Throws([&]{resume.RecoverRelease(p,ChildId,ChildEpoch,"0a020000-0000-0000-0000-000000000098");}),
+        "cleanup resume rejects stale nonce");
+    auto wrong=p;wrong.OwnerSid="S-1-5-21-1-2-3-4";
+    Check(Throws([&]{resume.RecoverRelease(wrong,ChildId,ChildEpoch,pendingNonce);}),"cleanup resume rejects different parent owner");
+    auto changed=p;changed.Instance["Generation"]=99;
+    Check(Throws([&]{resume.RecoverRelease(changed,ChildId,ChildEpoch,pendingNonce);}),"cleanup resume rejects replacement parent");
+    resume.RecoverRelease(p,ChildId,ChildEpoch,pendingNonce);
+    Check(priorEffects.Controls==1&&priorEffects.Creates==1&&priorEffects.Releases==2&&
+        restarted.Child(ChildId).at("IntentId")==pendingNonce&&restarted.Child(ChildId).at("Phase")=="Released",
+        "exact cleanup retry does not repeat native stop or generate a fresh nonce");
+    auto revision=restarted.Snapshot().at("Revision");
+    (void)resume.Recover(ChildId,pendingNonce);
+    Check(restarted.Snapshot().at("Revision")==revision&&priorEffects.Releases==2,
+        "durable release readback is idempotent");
+    priorEffects.Exists=true;
+    Check(Throws([&]{(void)resume.Recover(ChildId,pendingNonce);}),"exact live observation contradicts released receipt");
+
+    Dependencies ack;FakePersistence ackDisk;FakeEffects ackEffects(ackDisk,p);
+    ChildLifecycle ackLife(ack,ackDisk,ackEffects);
+    ackLife.Create(p,ChildId,ChildEpoch,{LayerId},ReceiptId);
+    ackEffects.Exists=false;ackDisk.FailAfterReleaseWrite=true;
+    Check(Throws([&]{ackLife.Delete(p,ChildId,ChildEpoch);}),"lost commit acknowledgement is reported");
+    Check(ackDisk.Saved.Child(ChildId).at("Phase")=="Released"&&
+        ackDisk.Saved.Child(ChildId).at("MountReceiptId")==""&&ackEffects.Releases==1,
+        "a possibly committed release is never overwritten by uncertainty");
+    auto acknowledged=ackDisk.Saved;
+    ChildLifecycle ackRetry(acknowledged,ackDisk,ackEffects);
+    (void)ackRetry.Recover(ChildId,acknowledged.Child(ChildId).at("IntentId"));
+    Check(ackEffects.Releases==1&&ackEffects.Controls==0,"lost acknowledgement only reads back already released child");
+
+    Dependencies conflict;FakePersistence conflictDisk;FakeEffects conflictEffects(conflictDisk,p);
+    ChildLifecycle conflictLife(conflict,conflictDisk,conflictEffects);
+    conflictLife.Create(p,ChildId,ChildEpoch,{LayerId},ReceiptId);conflictEffects.Exists=false;
+    conflictEffects.AfterRelease=[&](){conflictEffects.Exists=true;};
+    Check(Throws([&]{conflictLife.Delete(p,ChildId,ChildEpoch);}),"new live child after cleanup fails readback");
+    Check(conflict.Child(ChildId).at("Phase")=="Cleaning"&&
+        conflict.Child(ChildId).at("MountReceiptId")==ReceiptId,"contradictory absence keeps dependency fenced");
+    Check(Throws([&]{(void)conflictLife.Recover(ChildId,conflict.Child(ChildId).at("IntentId"));}),
+        "later live readback cannot downgrade a partially cleaned child to Live");
 }
 }
 int main(){ConfigurationAndDocumentChecks();ScopeChecks();DependencyJournalChecks();LifecycleChecks();

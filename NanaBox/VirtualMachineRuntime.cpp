@@ -171,6 +171,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
 
     // Read-only native catalogue/schema admission precedes host resource changes.
     NanaBox::RejectVirtualPciExpertSettings(this->m_Configuration.AdditionalHcsSettings);
+    Report("Checking Virtual PCI admission");
     std::optional<NanaBox::VirtualPciPreparedDevices> PreparedPci;
     this->m_VirtualPciAdmissionLedger = {{"Operation", "NativeReadOnlyAdmission"}, {"Disposition", "Pending"}, {"HostDeviceMutated", false}};
     try
@@ -191,6 +192,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     }
 
     // Read-only memory-image admission precedes checkpoint, ACL and network changes.
+    Report("Checking persistent memory backing");
     auto PMemWorkingDirectory = NanaBox::CheckpointArtifactWorkingDirectory();
     std::vector<std::pair<std::string, bool>> PMemExistingBacking;
     for (auto const& device : this->m_Configuration.ScsiDevices)
@@ -260,6 +262,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         this->m_Configuration=std::move(captured.Configuration);
     }
     NanaBox::NormalizeNetworkAdapterIds(this->m_Configuration.NetworkAdapters);
+    Report("Inspecting checkpoint storage references");
     if (this->m_Configuration.GuestStateFile.empty()) this->m_Configuration.GuestStateFile = kernelId + ".vmgs";
     if (this->m_Configuration.RuntimeStateFile.empty()) this->m_Configuration.RuntimeStateFile = kernelId + ".vmrs";
     CheckpointArtifactRegistry artifactRegistry;auto artifactWorkingDirectory=CheckpointArtifactWorkingDirectory();
@@ -281,14 +284,17 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         {artifactRegistry.ReleaseStoppedReferences(this->m_CheckpointArtifactRuntimeLease);this->m_CheckpointArtifactRuntimeLease.clear();}catch(...){}
     });
 
+    Report("Validating native storage devices");
     for (NanaBox::ScsiDeviceConfiguration& ScsiDevice
         : this->m_Configuration.ScsiDevices)
     {
         NanaBox::ValidateScsiDeviceConfiguration(HcsVmId, ScsiDevice);
     }
+    Report("Granting persistent memory access");
     PreparedPMem.Grant([&](std::wstring const& path)
     { winrt::check_hresult(::HcsGrantVmAccess(HcsVmId.c_str(), path.c_str())); });
 
+    Report("Preparing guest and runtime state files");
     {
         std::wstring GuestStateFile = ::GetAbsolutePath(Mile::ToWideString(
             CP_UTF8, this->m_Configuration.GuestStateFile));
@@ -453,7 +459,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         NanaBox::ValidateVirtualSmbHostDirectory(Share);
     if(Devices.contains("VirtualSmb"))for(auto const& share:Devices.at("VirtualSmb").at("Shares"))
         artifactRegistry.RegisterDirectoryExposure(winrt::to_hstring(share.at("Path").get<std::string>()).c_str());
-    Report("Creating compute system");
+    Report("Revalidating native device admission");
     artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,ExistingCheckpointConfigurationReferences(this->m_Configuration,artifactWorkingDirectory));
     PreparedPMem.Verify();
     try { PreparedPci->Verify(this->m_Configuration.VirtualPci); }
@@ -467,6 +473,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         this->m_VirtualPciAdmissionLedger["Disposition"] = "RejectedBeforeCreate";
         this->m_VirtualPciAdmissionLedger["Error"] = error.what(); throw;
     }
+    Report("Creating compute system");
     this->m_VirtualMachine = winrt::make_self<NanaBox::ComputeSystem>(
         HcsVmId, winrt::to_hstring(HcsConfiguration),this->m_Configuration.HcsIdentity.NamespaceId);
 
@@ -501,6 +508,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     for (auto const& adapter : this->m_Configuration.NetworkAdapters)
         if (adapter.Connected || adapter.RetainDisconnectedDevice) this->m_NetworkDeviceIds.insert(adapter.EndpointId);
 
+    Report("Reading native runtime identity");
     nlohmann::json Properties = nlohmann::json::parse(
         winrt::to_string(this->m_VirtualMachine->GetProperties()));
     this->m_VirtualMachineGuid = Properties["RuntimeId"];
@@ -554,6 +562,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         RestoredPath = ::GetAbsolutePath(winrt::to_hstring(this->m_Configuration.SaveStateFile).c_str());
         this->m_Configuration.SaveStateFile.clear();
     }
+    Report("Publishing runtime configuration");
     auto UpdatedContent = NanaBox::SerializeConfiguration(this->m_Configuration);
     {
         CheckpointArtifactStore::Guard publication;
@@ -1023,7 +1032,7 @@ void NanaBox::VirtualMachineRuntime::SaveAndStop(std::function<void()> BeforeSav
     }
 }
 
-void NanaBox::VirtualMachineRuntime::RequestShutdown()
+void NanaBox::VirtualMachineRuntime::RequestShutdown(std::function<void()> const& VerifyAdmission)
 {
     DynamicMemoryTransition MemoryTransition(*this, false);
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
@@ -1032,6 +1041,7 @@ void NanaBox::VirtualMachineRuntime::RequestShutdown()
         throw winrt::hresult_error(E_FAIL, L"The virtual machine is not running.");
     if (this->m_PowerTransitionPending)
         throw winrt::hresult_error(E_PENDING, L"The virtual machine is changing power state.");
+    if (VerifyAdmission) VerifyAdmission();
     bool WasPaused = this->m_VirtualMachinePaused;
     if (WasPaused) this->SetPaused(false);
     bool GuestShutdownSubmitted = false;
@@ -1070,6 +1080,7 @@ void NanaBox::VirtualMachineRuntime::RequestShutdown()
             GUID Operation{};winrt::check_hresult(::CoCreateGuid(&Operation));
             auto Nonce = CanonicalNativeCheckpointId(winrt::to_string(::FromGuid(Operation)));
             // Lost acknowledgement cannot prove that shutdown did not start.
+            if (VerifyAdmission) VerifyAdmission();
             GuestShutdownSubmitted = true;
             this->m_PowerTransitionPending = true;
     this->m_Presence.Publish(this->m_ConfigurationFilePath, this->m_Configuration.Name, this->m_VirtualMachineGuid, "Stopping");
@@ -1087,6 +1098,7 @@ void NanaBox::VirtualMachineRuntime::RequestShutdown()
         }
         else
         {
+            if (VerifyAdmission) VerifyAdmission();
             try { this->m_VirtualMachine->Shutdown([this]() noexcept { m_PowerTransitionPending = true; }); }
             catch (winrt::hresult_error const& NativeError)
             {

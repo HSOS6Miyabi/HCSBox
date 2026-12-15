@@ -43,6 +43,7 @@ namespace NanaBox
     template<typename Configuration>
     bool SameRunningHcsCreationOptions(Configuration const& active,Configuration const& desired)
     {
+        if (active.LinuxKernelDirect != desired.LinuxKernelDirect || active.UefiScsiBoot != desired.UefiScsiBoot) return false;
         if (active.HcsUseHostTimeZone != desired.HcsUseHostTimeZone ||
             active.HcsBattery != desired.HcsBattery) return false;
         if (active.VirtualPMem.Configured != desired.VirtualPMem.Configured ||

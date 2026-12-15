@@ -15,6 +15,9 @@ param(
     [switch]$PreserveServiceArguments
 )
 $ErrorActionPreference = 'Stop'
+if ($PreserveServiceArguments -and ($EnableGuestFilesystem -or $EnableCheckpointQuiesce)) {
+    throw 'Core maintenance cannot modify independent guest providers.'
+}
 if ($CheckpointVssExecutable -and -not $EnableCheckpointQuiesce) {
     throw 'A checkpoint VSS executable requires -EnableCheckpointQuiesce.'
 }
@@ -129,6 +132,91 @@ function Initialize-ProtectedDirectory([string]$Path,[switch]$UserExecute) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
+# Upgrade only an already owned portable registration. Leave SCM settings,
+# recovery policy, scheduled tasks, ACLs, and independent providers alone.
+function Invoke-PreservedServiceUpgrade([string]$Binary, [string]$Uninstaller, [string]$NativeTarget, [string]$RemoveTarget) {
+    $work = Join-Path (Split-Path -Parent $NativeTarget) ('.upgrade-' + [Guid]::NewGuid().ToString('N'))
+    $services = @('NanaBoxGuestNetwork','NanaBoxGuestTool')
+    $initial = @{}
+    foreach ($name in $services) {
+        $state = (Get-Service -Name $name).Status.ToString()
+        if ($state -notin @('Running','Stopped')) { throw "Wait for $name to settle before upgrading." }
+        $initial[$name] = $state
+    }
+    $targets = @(
+        @{ Target=$NativeTarget; Source=$Binary; Stage=(Join-Path $work 'new.exe'); Backup=(Join-Path $work 'previous.exe'); Changed=$false }
+        @{ Target=$RemoveTarget; Source=$Uninstaller; Stage=(Join-Path $work 'new.ps1'); Backup=(Join-Path $work 'previous.ps1'); Changed=$false }
+    )
+    $recoveryFailed = $false
+    $stopping = $false
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+        foreach ($entry in $targets) {
+            $entry.Existed = Test-Path -LiteralPath $entry.Target -PathType Leaf
+            [IO.File]::Copy($entry.Source,$entry.Stage)
+        }
+        $stopping = $true
+        foreach ($name in $services) {
+            if ($initial[$name] -eq 'Running') {
+                Stop-Service -Name $name
+                (Get-Service -Name $name).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+            }
+        }
+        foreach ($entry in $targets) {
+            if ($entry.Existed) { [IO.File]::Replace($entry.Stage,$entry.Target,$entry.Backup) }
+            else { [IO.File]::Move($entry.Stage,$entry.Target) }
+            $entry.Changed = $true
+        }
+        foreach ($name in $services) {
+            if ($initial[$name] -eq 'Running') {
+                Start-Service -Name $name
+                (Get-Service -Name $name).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+            }
+        }
+    } catch {
+        $upgradeError = $_
+        if ($stopping) {
+            try {
+                if (($targets.Changed -contains $true) -or
+                    (@($targets | Where-Object { Test-Path -LiteralPath $_.Backup -PathType Leaf }).Count -gt 0)) {
+                    foreach ($name in $services) {
+                        if ((Get-Service -Name $name).Status.ToString() -ne 'Stopped') {
+                            Stop-Service -Name $name
+                            (Get-Service -Name $name).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+                        }
+                    }
+                    foreach ($entry in $targets) {
+                        # A failed Replace may already have made a backup.
+                        if (Test-Path -LiteralPath $entry.Backup -PathType Leaf) {
+                            [IO.File]::Move($entry.Backup,$entry.Target,$true)
+                        } elseif ($entry.Changed -and !$entry.Existed) {
+                            [IO.File]::Delete($entry.Target)
+                        }
+                    }
+                }
+                foreach ($name in $services) {
+                    if ($initial[$name] -eq 'Running' -and (Get-Service -Name $name).Status.ToString() -ne 'Running') {
+                        Start-Service -Name $name
+                        (Get-Service -Name $name).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+                    }
+                }
+            } catch {
+                $recoveryFailed = $true
+                throw "Guest Tool upgrade failed: $upgradeError. Rollback failed: $_. Repair files retained at $work."
+            }
+        }
+        throw $upgradeError
+    } finally {
+        if (!$recoveryFailed) {
+            foreach ($entry in $targets) {
+                [IO.File]::Delete($entry.Stage)
+                [IO.File]::Delete($entry.Backup)
+            }
+            [IO.Directory]::Delete($work)
+        }
+    }
+}
+
 $taskName = 'NanaBox Guest Network Service'
 $nativeDir = Join-Path $env:ProgramFiles 'NanaBox GuestTool'
 $nativeTarget = Join-Path $nativeDir 'nanabox-guest-tool.exe'
@@ -143,7 +231,17 @@ if ($PreserveServiceArguments) {
             throw 'Cannot preserve a missing or unrelated service registration.'
         }
     }
-    $EnableUnicodeInput = $core.PathName -match '(?:^|\s)--allow-unicode-input(?:\s|$)'
+    $incomingUninstall = Join-Path $PSScriptRoot 'UninstallWindowsGuest.ps1'
+    $installedUninstall = Join-Path $nativeDir 'UninstallWindowsGuest.ps1'
+    $pin = Open-ProtectedCheckpointInstaller $nativeTarget
+    $pin.Dispose()
+    if ((Test-Path -LiteralPath $installedUninstall) -or (Get-Item -LiteralPath $installedUninstall -Force -ErrorAction SilentlyContinue)) {
+        $pin = Open-ProtectedCheckpointInstaller $installedUninstall
+        $pin.Dispose()
+    }
+    Invoke-PreservedServiceUpgrade $NativeExecutable $incomingUninstall $nativeTarget $installedUninstall
+    Write-Host 'NanaBox Guest Tool upgraded; existing service settings retained.'
+    return
 }
 Initialize-ProtectedDirectory $nativeDir -UserExecute:$EnableUnicodeInput
 $uninstaller = Join-Path $PSScriptRoot 'UninstallWindowsGuest.ps1'
@@ -154,8 +252,6 @@ if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
         [IO.File]::Copy($uninstaller,$temporary)
         [IO.File]::Move($temporary,$removeTarget,$true)
     } finally { [IO.File]::Delete($temporary) }
-} elseif ($PreserveServiceArguments) {
-    throw 'Maintenance requires the package uninstaller.'
 }
 $nativeArgs = '--service'
 if ($EnableFileExchange) {

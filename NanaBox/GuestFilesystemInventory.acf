@@ -1,4 +1,5 @@
 interface NanaBoxGuestInventoryRpc
 {
     [async] EnumerateGuests();
+    [async] ManagedShutdown();
 }

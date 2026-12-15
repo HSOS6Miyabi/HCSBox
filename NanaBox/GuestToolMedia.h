@@ -125,8 +125,8 @@ try {
 )ps");
         std::wstring instructions;
         if (nativeLauncher)
-            instructions = L"Windows x64: For a new installation, open HCSBoxGuestToolSetup.exe and approve the prompt.\n"
-                L"Windows x64：首次安装请双击 HCSBoxGuestToolSetup.exe 并确认系统提示。\n\n";
+            instructions = L"Windows x64: Open HCSBoxGuestToolSetup.exe for a new installation. An update-capable launcher can update an eligible default installation; use the manual path if it declines.\n"
+                L"Windows x64：首次安装请双击 HCSBoxGuestToolSetup.exe。新版安装器可更新符合条件的默认安装；若安装器拒绝，请使用下方手动方式。\n\n";
         instructions += L"Manual setup or update: Install PowerShell 7 x64 in its default location, then run install.cmd.\n"
             L"手动安装或更新：请先将 PowerShell 7 x64 安装到默认位置，再运行 install.cmd。\n";
         addText(L"README.txt", winrt::to_string(std::wstring_view(instructions)));

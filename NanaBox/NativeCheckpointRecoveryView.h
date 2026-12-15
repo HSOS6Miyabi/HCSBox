@@ -126,7 +126,24 @@ namespace NanaBox
         else if(confirmed&&(!cut||!complete))
         {result["RequiresAuthoritativeEvidence"]=true;result["Reason"]="PartialOrUnconfirmedMultiDiskCut";}
         else if(cut&&complete)
-        {result["Status"]="ConfirmedCutAwaitingPublication";result["Reason"]="StoppedRecoveryMayValidateAndPublishConfirmedCut";result["CanAttemptStoppedRecovery"]=true;}
+        {
+            auto const phase = text(operation, "Phase", 128);
+            if (phase == NativeOnlineThawPendingPhase || phase == NativeOnlineThawRecordedPhase)
+            {
+                result["OnlineThawFence"] = true;
+                result["SourceRuntimeEpoch"] = text(payload, "RuntimeEpoch", 38);
+                result["CanRetryOnlineThaw"] = flag(payload, "OnlineThawRetryAvailable");
+                result["Status"] = phase == NativeOnlineThawRecordedPhase ?
+                    "OnlineGuestThawRecorded" : "OnlineThawAwaitingAcknowledgement";
+                result["Reason"] = "ExactLiveOwnerOrStoppedRecoveryRequired";
+            }
+            else
+            {
+                result["Status"]="ConfirmedCutAwaitingPublication";
+                result["Reason"]="StoppedRecoveryMayValidateAndPublishConfirmedCut";
+            }
+            result["CanAttemptStoppedRecovery"] = true;
+        }
         else if(!confirmed&&!cut&&valid&&!payload.contains("NextConfiguration"))
         {result["Status"]="NoPivotRecorded";result["Reason"]="StoppedRecoveryMayRetirePreparationWithoutCreatingCheckpoint";result["CanAttemptStoppedRecovery"]=true;}
         else

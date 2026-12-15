@@ -52,6 +52,22 @@ Recover requires the current revision, management epoch, latest operation nonce 
 
 HCS systems are ephemeral after stopping. Another Create first proves the old scoped identity absent and assigns a fresh kernel ID and epoch. Delete does not invent an HCS delete API: it verifies absence, releases only the registration's references and retains a Deleted tombstone. It does not delete the layer data or scratch disks. If a container exits independently, Status reports that recovery is needed; Recover can reconcile a Created/Running/Stopped registration using its latest operation nonce. Automatic cold restart is excluded.
 
+## Hosted dependency recovery
+
+Assume the parent can disappear as soon as the protected child dependency is
+durably `Released`, even if the outer container catalog write failed. An
+explicit recovery checks the retained child ID, child epoch and selected
+parent/owner identity and obtains fresh scoped native absence. A prior durable
+release then reconciles the outer catalog without reopening the old parent,
+releasing its providers again or trusting another incarnation.
+
+Interrupted Stop/Delete cleanup can continue only for the same protected
+operation, receipt and exact running parent. A durable `Cleaning` marker
+precedes provider effects and cannot be rewritten as a live child after
+contradictory readback. Each provider still refuses an ambiguous native result. Child absence is verified before and after cleanup;
+no recovery submits another native create/start/stop. Absent observation alone
+does not clear an unacknowledged Create or release its resource references.
+
 ## Container processes
 
 For a long-lived in-process management host, `HcsContainerProcessBind` takes `Version`, `Action`, `Id`, `ExpectedEpoch` and returns a `ControlSessionId`, HCS `RuntimeId` and catalog revision. `HcsContainerProcess` additionally requires `ExpectedRevision`, `ExpectedControlSession` and a typed `Request` from the existing [guest process contract](HcsGuestProcesses.md). The nested `ExpectedRuntimeId` must equal this container's HCS runtime. Bind and each command verify the running owned container first. Stream reads, writes, EOF, signals, resize, termination and release reuse `OwnedProcessManager`; they never launch on the host or target another VM.

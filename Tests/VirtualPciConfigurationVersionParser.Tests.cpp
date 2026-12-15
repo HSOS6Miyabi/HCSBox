@@ -92,10 +92,10 @@ namespace
             (void)NanaBox::ToVirtualMachineConfiguration(missingIdentity);
         });
 
-        auto future = MinimalConfiguration(9);
+        auto future = MinimalConfiguration(10);
         future["HcsIdentity"] = nullptr;
         future["VirtualPci"] = ConfiguredPci();
-        CheckRejected("unsupported v9 VirtualPci configuration is rejected", [&] {
+        CheckRejected("unsupported v10 VirtualPci configuration is rejected", [&] {
             (void)NanaBox::ToVirtualMachineConfiguration(future);
         });
     }

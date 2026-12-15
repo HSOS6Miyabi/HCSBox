@@ -353,6 +353,21 @@ namespace NanaBox
         std::vector<std::string> Policies;
         std::uint32_t HcsSchemaMinor = 1;
         std::string AdditionalHcsSettings;
+        // Creation-only native HCS Linux Direct Boot. Absent keeps old behavior.
+        struct LinuxKernelDirectOptions
+        {
+            std::string KernelFilePath, InitRdPath, KernelCmdLine;
+            bool operator==(LinuxKernelDirectOptions const&) const = default;
+        };
+        std::optional<LinuxKernelDirectOptions> LinuxKernelDirect;
+        struct UefiScsiBootOptions
+        {
+            std::string ControllerId;
+            std::uint32_t Location = 0;
+            std::optional<bool> StopOnBootFailure;
+            bool operator==(UefiScsiBootOptions const&) const = default;
+        };
+        std::optional<UefiScsiBootOptions> UefiScsiBoot;
         std::vector<Plan9ShareConfiguration> Plan9Shares;
         std::vector<VirtualSmbShareConfiguration> VirtualSmbShares;
         GuestFilesystemAccessConfiguration GuestFilesystemAccess;

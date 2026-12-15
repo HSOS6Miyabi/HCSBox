@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcnNetworkOwnership.h"
+#include "HcnEndpointKinds.h"
 #include <stdexcept>
 #include <initializer_list>
 #include <string_view>
@@ -196,6 +197,57 @@ namespace NanaBox::HcnResourceModification
         return result;
     }
     // Pure request seam. OS build comes from a trusted host observation, never caller JSON.
+    inline void ValidatePolicies(Json const& settings, bool network, unsigned long build)
+    {
+        Keys(settings, {"Policies"});
+        auto const& policies = settings.at("Policies");
+        Require(policies.is_array() && !policies.empty() && policies.size() <= 256,
+            "Select between 1 and 256 HCN policies.");
+        for (size_t i = 0; i < policies.size(); ++i)
+        {
+            auto const& policy = policies.at(i);
+            Keys(policy, {"Type", "Settings"});
+            auto const& type = policy.at("Type").get_ref<std::string const&>();
+            if (network)
+            {
+                Require(type != "NetAdapterName" && type != "InterfaceConstraint",
+                    "Physical uplink policy changes require independent uplink identity and host-network recovery.");
+                Require(type == "SourceMacAddress" || type == "VSwitchExtension" || type == "ProviderAddress" ||
+                    type == "DrMacAddress" || type == "AutomaticDNS" || type == "RemoteSubnetRoute" ||
+                    type == "VxlanPort" || type == "HostRoute" || type == "SetPolicy" || type == "L4Proxy" ||
+                    type == "LayerConstraint" || type == "NetworkACL",
+                    "Unsupported HCN network policy type.");
+            }
+            else
+            {
+                bool const newer = type == "Encryption" || type == "VLAN" || type == "InterfaceParameters" ||
+                    type == "L4WFPPROXY";
+                Require(type != "InterfaceConstraint", "Interface constraints require independently verified adapter provenance.");
+                Require(type != "Iov" && type != "TierAcl",
+                    "This policy requires a newer HCN schema capability that the runtime cannot verify.");
+                Require(newer || type == "PortMapping" || type == "ACL" || type == "QOS" || type == "L2Driver" ||
+                    type == "OutBoundNAT" || type == "SDNRoute" || type == "L4Proxy" || type == "ProviderAddress" ||
+                    type == "PortName" || type == "EncapOverhead", "Unsupported HCN endpoint policy type.");
+                // Microsoft's published build table jumps from 2.0 to 2.6.
+                // 19041 is the conservative verified floor for 2.1/2.4/2.5.
+                Require(!newer || build >= 19041, "This endpoint policy requires Windows build 19041 or newer.");
+            }
+            auto const& options = policy.at("Settings");
+            Require(options.is_object(), "HCN policy Settings must be an object.");
+            if (type == "VLAN" || type == "EncapOverhead")
+            {
+                auto key = type == "VLAN" ? "IsolationId" : "Overhead";
+                Keys(options, {key});
+                auto const& value = options.at(key);
+                auto maximum = type == "VLAN" ? 4094ull : 65535ull;
+                Require(value.is_number_integer() && value.get<unsigned long long>() <= maximum,
+                    "HCN policy integer is out of range.");
+            }
+            for (size_t prior = 0; prior < i; ++prior)
+                Require(policy != policies.at(prior), "Duplicate HCN policy.");
+        }
+    }
+
     inline Json Build(std::string const& kind, Json const& request, unsigned long build,
         Json const& current, Json const& expected)
     {
@@ -208,7 +260,7 @@ namespace NanaBox::HcnResourceModification
         Require(operation == "Add" || operation == "Remove" || operation == "Update", "Unsupported modification verb.");
         Require((kind == "Network" && (resource == "Policy" || resource == "DNS" || resource == "Extension" || resource == "Subnet" || resource == "IPSubnet")) || (kind == "Endpoint" && (resource == "Policy" || resource == "Port")), "Unsupported resource modification.");
         if (resource == "Policy")
-        { Keys(settings, {"Policies"}); Require(settings.at("Policies").is_array(), "Policies must be an array."); }
+            ValidatePolicies(settings, kind == "Network", build);
         else if (resource == "DNS")
         {
             Require(operation == "Update", "DNS supports Update only in this editor.");
@@ -237,15 +289,64 @@ namespace NanaBox::HcnResourceModification
         }
         return {{"ResourceType", resource}, {"RequestType", operation}, {"Settings", settings}};
     }
+    inline std::string ResourceGuid(Json const& properties)
+    {
+        Require(properties.is_object(), "HCN returned non-object properties.");
+        auto id = HcnNetworkOwnership::GuidKey(properties.at("ID").get<std::string>());
+        Require(!id.empty(), "HCN returned an invalid resource identity.");
+        return id;
+    }
+    inline void VerifyReadbackIdentity(std::string const& kind, Json const& before, Json const& after)
+    {
+        Require(ResourceGuid(before) == ResourceGuid(after),
+            "HCN returned a different resource after successful modification; inspect before retrying.");
+        auto same = [&](char const* key) {
+            return before.contains(key) == after.contains(key) &&
+                (!before.contains(key) || before.at(key) == after.at(key));
+        };
+        Require(same("Name"), "HCN resource name changed during modification; inspect before retrying.");
+        if (kind == "Network")
+        {
+            Require(HcnNetworkOwnership::NormalizeNetworkQuery(before).at("Type") ==
+                HcnNetworkOwnership::NormalizeNetworkQuery(after).at("Type"),
+                "HCN network mode changed during modification; inspect before retrying.");
+        }
+        else
+        {
+            auto original = HcnEndpointKinds::Classify(before);
+            Require(original != HcnEndpointKinds::Location::Unknown && original == HcnEndpointKinds::Classify(after),
+                "HCN endpoint location changed or could not be verified; inspect before retrying.");
+            auto network = [](Json const& props) {
+                if (!props.contains("HostComputeNetwork")) return std::string{};
+                auto guid = HcnNetworkOwnership::GuidKey(props.at("HostComputeNetwork").get<std::string>());
+                Require(!guid.empty(), "HCN endpoint network identity is malformed; inspect before retrying.");
+                return guid;
+            };
+            Require(network(before) == network(after),
+                "HCN endpoint network changed during modification; inspect before retrying.");
+        }
+    }
+
     // Injectable effects let offline tests verify CAS, apply-once and readback failure.
     template<class Query, class Apply>
     Json Execute(std::string const& kind, Json const& request, unsigned long build,
-        Json const& expected, Query query, Apply apply)
+        Json const& expected, Query query, Apply apply, std::string const& selectedId = {})
     {
-        auto before=query(); auto payload=Build(kind, request, build, before, expected);
+        auto before=query();
+        if (!selectedId.empty())
+            Require(ResourceGuid(before) == HcnNetworkOwnership::GuidKey(selectedId),
+                "HCN did not return the selected resource; inspect before modifying.");
+        VerifyReadbackIdentity(kind, before, before);
+        auto payload=Build(kind, request, build, before, expected);
         apply(payload);
         Json result={{"Applied", true}, {"ReadbackSucceeded", false}};
-        try { result["Properties"]=query(); result["ReadbackSucceeded"]=true; }
+        try
+        {
+            auto after = query();
+            VerifyReadbackIdentity(kind, before, after);
+            result["Properties"] = std::move(after);
+            result["ReadbackSucceeded"] = true;
+        }
         catch(std::exception const& error) { result["ReadbackError"]=error.what(); }
         catch(...) { result["ReadbackError"]="Property query failed after successful modification; inspect before retrying."; }
         return result;

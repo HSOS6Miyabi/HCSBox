@@ -23,6 +23,8 @@ namespace NanaBox
     nlohmann::json FreezeGuestCheckpoint(winrt::guid const& RuntimeId, std::string const& Epoch, std::string const& Nonce,
         std::string const& Kind = "LinuxFilesystemFreeze");
     nlohmann::json CheckGuestCheckpointLease(winrt::guid const& RuntimeId, std::string const& Epoch, std::string const& Nonce, std::string const& Token);
+    nlohmann::json ObserveGuestCheckpointThaw(winrt::guid const& RuntimeId,const std::string& Epoch,
+        const std::string& Nonce);
     void ThawGuestCheckpoint(winrt::guid const& RuntimeId, std::string const& Epoch, std::string const& Nonce, std::string const& Token);
     std::string RunGuestToolsAction(winrt::guid const& RuntimeId, std::string const& Action,
         std::wstring const& LocalPath, std::string const& GuestName, bool Overwrite,

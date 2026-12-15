@@ -859,6 +859,7 @@ namespace
             if(Files)Files->Reap();
 #ifndef _WIN32
             Shutdown.Reap();
+            Checkpoint.ReapRetired();
 #endif
         }
         void AfterReply()
@@ -1076,6 +1077,17 @@ namespace
                     {
                         Fields(settings,{"RuntimeEpoch","OperationNonce"});
                         result=Checkpoint.Freeze(settings.at("RuntimeEpoch").get<std::string>(),settings.at("OperationNonce").get<std::string>());
+                    }
+                    else if(action=="ObserveThaw")
+                    {
+                        Fields(settings,{"RuntimeEpoch","OperationNonce"});
+                        auto epoch=settings.at("RuntimeEpoch").get<std::string>();
+                        auto nonce=settings.at("OperationNonce").get<std::string>();
+                        if(!NanaBox::GuestCheckpoint::ValidThawWitnessEpoch(epoch)||
+                            !NanaBox::GuestCheckpoint::ValidThawWitnessNonce(nonce))
+                            GuestFail("Invalid guest thaw witness identity");
+                        result={{"Observed",Checkpoint.ObserveThaw(epoch,nonce)},
+                            {"RuntimeEpoch",epoch},{"OperationNonce",nonce}};
                     }
                     else if(action=="Thaw"||action=="Status")
                     {
@@ -1390,6 +1402,20 @@ namespace
                 .value("Success", true), "Invalid request was accepted");
         };
         Require(call("Heartbeat", "Query").at("NativeGuestTool") == true, "Heartbeat failed");
+        Json const witness={{"RuntimeEpoch","8f7a6b5c-4d3e-4210-9abc-def012345678"},
+            {"OperationNonce",std::string(64,'a')}};
+        auto absent=call("Checkpoint","ObserveThaw",witness);
+        Require(absent.size()==3&&absent.at("Observed")==false&&absent.at("RuntimeEpoch")==witness.at("RuntimeEpoch")&&
+            absent.at("OperationNonce")==witness.at("OperationNonce"),"Guest thaw observation invented evidence");
+        for(auto epoch:{"00000000-0000-0000-0000-000000000000","8F7A6B5C-4D3E-4210-9ABC-DEF012345678","short"})
+        {
+            auto malformed=witness;malformed["RuntimeEpoch"]=epoch;
+            bad("Checkpoint","ObserveThaw",std::move(malformed));
+        }
+        auto malformedNonce=witness;malformedNonce["OperationNonce"]=std::string(64,'X');
+        bad("Checkpoint","ObserveThaw",std::move(malformedNonce));
+        auto unexpectedToken=witness;unexpectedToken["Token"]=std::string(64,'b');
+        bad("Checkpoint","ObserveThaw",std::move(unexpectedToken));
         Require(call("GuestInformation", "Query").at("Capabilities").at("FileExchange") == true, "Capabilities failed");
         Require(call("TimeSync", "Query").at("ClockSetEnabled") == false, "Clock capability failed");
         bad("TimeSync", "Update", {{"UnixMilliseconds", 1700000000000ull}});

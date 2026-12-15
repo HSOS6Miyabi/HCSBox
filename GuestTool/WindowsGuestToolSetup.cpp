@@ -5,6 +5,7 @@
 #include <objbase.h>
 #include <vector>
 #include "WindowsGuestToolOwnedUpdate.h"
+#include "WindowsGuestToolSetupResult.h"
 #include <shlobj.h>
 #include <taskschd.h>
 #include <wrl/client.h>
@@ -81,6 +82,22 @@ namespace
         return stopped && deleted;
     }
 
+    NanaBox::GuestToolSetup::ServiceState ReadServiceState(SC_HANDLE manager,bool network)
+    {
+        using State=NanaBox::GuestToolSetup::ServiceState;
+        if(!manager)return State::Unavailable;
+        ScHandle service;
+        service.value=OpenServiceW(manager,network?networkName:toolName,SERVICE_QUERY_STATUS);
+        SERVICE_STATUS_PROCESS state{};
+        DWORD needed{};
+        if(!service.value||!QueryServiceStatusEx(service.value,SC_STATUS_PROCESS_INFO,
+            reinterpret_cast<BYTE*>(&state),static_cast<DWORD>(sizeof(state)),&needed))
+            return State::Unavailable;
+        if(state.dwCurrentState==SERVICE_RUNNING&&state.dwProcessId!=0)return State::Running;
+        if(state.dwCurrentState==SERVICE_STOPPED)return State::Stopped;
+        return State::Transitioning;
+    }
+
     bool Install(HINSTANCE module)
     {
         using namespace NanaBox::GuestToolOwnedUpdate;
@@ -146,8 +163,22 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR commandLine, int)
             L"Use the administrator CLI for legacy or customized installations and optional features.",
             title, MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) return ERROR_CANCELLED;
         const auto updated=Install(module);
-        MessageBoxW(nullptr, updated?L"The HCSBox Guest Tool was updated; existing settings and service states were preserved."
-            :L"The HCSBox Guest Tool services are installed and running.", title, MB_OK | MB_ICONINFORMATION);
+        // The transaction has committed. A status-read failure is not an
+        // install failure and must not trigger rollback or encourage a retry.
+        try
+        {
+            ScHandle manager;
+            manager.value=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
+            const auto result=NanaBox::GuestToolSetup::ReadCompletion(updated,
+                [&](bool network){return ReadServiceState(manager.value,network);});
+            MessageBoxW(nullptr,result.Text.c_str(),title,
+                MB_OK|(result.Warning?MB_ICONWARNING:MB_ICONINFORMATION));
+        }
+        catch (...)
+        {
+            MessageBoxW(nullptr,L"Setup completed, but service status could not be verified. Check Services before retrying setup.",
+                title,MB_OK|MB_ICONWARNING);
+        }
         return 0;
     }
     catch (Failure const& error)

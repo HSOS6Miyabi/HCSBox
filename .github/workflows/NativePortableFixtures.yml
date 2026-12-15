@@ -33,6 +33,16 @@ on:
       - 'Tests/ConfigurationStorageSummary.Tests.cpp'
       - 'Tests/VmGenerationLabProbe.*'
       - 'Tests/HcsLayerReferenceTransaction.Tests.py'
+      - 'Tests/HcnPortReservationOutcome.Tests.cpp'
+      - 'Tests/WindowsGuestToolSetupResultTests.cpp'
+      - 'Tests/NativeRoadmapCoverage*.py'
+      - 'Tests/WorkspaceUnavailableStatus.Tests.py'
+      - 'Tests/HcsLayerFilterEvidence.Tests.py'
+      - 'Tests/NativeProductionThawWitness.*'
+      - 'Tests/GuestCheckpointProtocolTests.py'
+      - 'Tests/HcsCcgExactAddReadback.Tests.cpp'
+      - 'Documents/GuestCheckpointProtocol.schema.json'
+      - 'Tests/GuestCheckpointThawReceiptTests.cpp'
       - 'Tests/Diagnostics/WindowsD3D12/**'
   pull_request:
     paths:
@@ -66,6 +76,16 @@ on:
       - 'Tests/ConfigurationStorageSummary.Tests.cpp'
       - 'Tests/VmGenerationLabProbe.*'
       - 'Tests/HcsLayerReferenceTransaction.Tests.py'
+      - 'Tests/HcnPortReservationOutcome.Tests.cpp'
+      - 'Tests/WindowsGuestToolSetupResultTests.cpp'
+      - 'Tests/NativeRoadmapCoverage*.py'
+      - 'Tests/WorkspaceUnavailableStatus.Tests.py'
+      - 'Tests/HcsLayerFilterEvidence.Tests.py'
+      - 'Tests/NativeProductionThawWitness.*'
+      - 'Tests/GuestCheckpointProtocolTests.py'
+      - 'Tests/HcsCcgExactAddReadback.Tests.cpp'
+      - 'Documents/GuestCheckpointProtocol.schema.json'
+      - 'Tests/GuestCheckpointThawReceiptTests.cpp'
       - 'Tests/Diagnostics/WindowsD3D12/**'
   workflow_dispatch:
 
@@ -108,6 +128,8 @@ jobs:
           fixtures=(
             DynamicMemoryPolicy
             ConfigurationStorageSummary
+            NativeProductionThawWitness
+            HcsCcgExactAddReadback
             LinuxNetworkdIPv4Transaction
             LinuxNetworkdIPv4DraftStage
             LinuxNetworkdIPv4Promote
@@ -139,6 +161,20 @@ jobs:
           python3 -B Tests/VerifyPortableCiPackage.Tests.py
           python3 -B Tests/VmGenerationLabProbe.Tests.py
           python3 -B Tests/HcsLayerReferenceTransaction.Tests.py --json-include "$work/include"
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror \
+            Tests/HcnPortReservationOutcome.Tests.cpp -o "$work/HcnPortReservationOutcome"
+          "$work/HcnPortReservationOutcome" NanaBox/MirroredNetworking.cpp
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror \
+            Tests/WindowsGuestToolSetupResultTests.cpp -o "$work/WindowsGuestToolSetupResult"
+          "$work/WindowsGuestToolSetupResult"
+          python3 -B Tests/NativeRoadmapCoverage.Tests.py
+          python3 -B Tests/WorkspaceUnavailableStatus.Tests.py
+          python3 -B Tests/HcsLayerFilterEvidence.Tests.py --json-include "$work/include"
+          python3 -B Tests/NativeProductionThawWitness.Tests.py
+          python3 -B Tests/GuestCheckpointProtocolTests.py
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror \
+            Tests/GuestCheckpointThawReceiptTests.cpp -o "$work/GuestCheckpointThawReceipt"
+          "$work/GuestCheckpointThawReceipt"
           g++ -std=c++20 -Wall -Wextra -Wshadow -Werror \
             Tests/Diagnostics/WindowsD3D12/ProbeModel.Tests.cpp -o "$work/WindowsD3D12ProbeModel"
           "$work/WindowsD3D12ProbeModel"

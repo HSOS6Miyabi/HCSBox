@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include <Mile.Json.h>
+#include "NativeProductionThawWitness.h"
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -52,16 +53,20 @@ namespace NanaBox
                 !disk.at("Child").is_string()||disk.at("Child").get<std::string>().empty())
                 throw std::invalid_argument("The protected continuation disk journal is malformed");
         bool thawRecorded=HasNativeProductionThawReceipt(operation);
+        bool liveWitness=ReadNativeProductionThawWitness(operation).has_value();
         return {{"Version",1},{"Success",true},{"CatalogRevision",revision},
             {"SourceRuntimeEpoch",expectedEpoch},{"OperationId",operation.at("Id")},
             {"JournalPhase",operation.at("Phase")},{"RecoveryContextAvailable",false},
-            {"State",thawRecorded?"ThawRecordedJournalPending":"OriginalHostContextUnavailable"},
+            {"State",thawRecorded?"ThawRecordedJournalPending":liveWitness?"LiveGuestThawWitnessUnconfirmed":"OriginalHostContextUnavailable"},
             {"NativeSaveOutcome",thawRecorded?"Succeeded":"Unknown"},
             {"Terminal",thawRecorded},{"FenceRequired",true},{"GuestThawConfirmed",thawRecorded},
             {"StoppedJournalReconcileAvailable",thawRecorded},
+            {"LiveGuestThawWitnessAvailable",liveWitness},
             {"AutomaticReconcileImplemented",false},{"CleanupAuthorized",false},
             {"RetainRamAndAllDiskReferences",true},{"JournalCreatedDiskCount",disks.size()},
-            {"Reason",thawRecorded?"CommittedCatalogAndGuestThawRecorded":"OriginalNativeOperationAndGuestThawCapabilityUnavailable"},
-            {"RequiredAction",thawRecorded?"ReconcileAfterNativeOwnerExit":"PreserveOriginalExecutionAndProtectedJournalForExplicitRecovery"}};
+            {"Reason",thawRecorded?"CommittedCatalogAndGuestThawRecorded":
+                liveWitness?"ExactContinuedGuestWitnessNotYetObserved":"OriginalNativeOperationAndGuestThawCapabilityUnavailable"},
+            {"RequiredAction",thawRecorded?"ReconcileAfterNativeOwnerExit":
+                liveWitness?"ObserveThawIfExactContinuedOwnerStillRunning":"PreserveOriginalExecutionAndProtectedJournalForExplicitRecovery"}};
     }
 }

@@ -20,7 +20,8 @@ namespace NanaBox
     class CheckpointCatalogStore
     {
     public:
-        explicit CheckpointCatalogStore(std::wstring const& ConfigurationPath);
+        enum class OpenMode { Create, Existing };
+        explicit CheckpointCatalogStore(std::wstring const& ConfigurationPath, OpenMode Mode = OpenMode::Create);
         CheckpointCatalogSnapshot Read() const;
         CheckpointCatalogSnapshot Commit(CheckpointCatalogSnapshot const& Expected,
             nlohmann::json Next) const;

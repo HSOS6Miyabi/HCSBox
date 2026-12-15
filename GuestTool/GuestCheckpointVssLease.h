@@ -70,6 +70,11 @@ namespace NanaBox::GuestCheckpoint
         }
         nlohmann::json Status(std::string const& token,std::string const& epoch,std::string const& nonce)
         {std::lock_guard lock(Gate);Match(token,epoch,nonce);return Requester->Status();}
+        bool ObserveThaw(std::string const& epoch,std::string const& nonce)
+        {
+            Validate(epoch,nonce);std::lock_guard lock(Gate);
+            return Receipt.Observed(epoch,nonce,static_cast<bool>(Requester));
+        }
         nlohmann::json Thaw(std::string const& token,std::string const& epoch,std::string const& nonce)
         {
             std::lock_guard lock(Gate);

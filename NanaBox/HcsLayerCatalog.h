@@ -36,6 +36,19 @@ class Catalog
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW));
         Value["Revision"] = revision + 1;
     }
+    static void ValidateFilterEvidence(Json const& layer)
+    {
+        auto const& op = layer.at("Operation");
+        if (op != "AttachStorageFilter" && op != "DetachStorageFilter") return;
+        auto const& phase = layer.at("Phase");
+        auto const& refs = layer.at("References");
+        bool const pending = phase == "Pending" || phase == "Uncertain";
+        if (layer.at("Kind") != "Writable" || !refs.is_array() ||
+            (pending && refs.size() != 1) ||
+            (!pending && (phase != "Ready" ||
+                ((op == "AttachStorageFilter") != !refs.empty()))))
+            throw winrt::hresult_invalid_argument(L"Storage filter evidence does not identify its exact owner.");
+    }
 public:
     explicit Catalog(Json value = {{"Version", 1}, {"Revision", 0}, {"Layers", Json::array()}})
         : Value(std::move(value)) { Validate(Value); }
@@ -63,6 +76,7 @@ public:
                 throw winrt::hresult_invalid_argument();
             if (!layer.at("OperationId").get<std::string>().empty()) (void)Id(layer.at("OperationId"));
             (void)Unsigned(layer.at("LastHResult"));
+            ValidateFilterEvidence(layer);
             std::set<std::string> parents, references;
             for (auto const& parent : layer.at("Parents"))
             {
@@ -281,8 +295,9 @@ public:
     {
         auto& layer = Find(id);
         auto operation = layer.at("Operation").get<std::string>();
-        if ((operation != "AttachStorageFilter" && operation != "DetachStorageFilter") || layer.at("References").empty())
+        if (operation != "AttachStorageFilter" && operation != "DetachStorageFilter")
             throw winrt::hresult_invalid_argument();
+        ValidateFilterEvidence(layer);
         Complete(id, nonce, result, false, revision);
         if (SUCCEEDED(result) && operation == "DetachStorageFilter") layer["References"] = Json::array();
     }

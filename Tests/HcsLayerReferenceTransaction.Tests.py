@@ -10,7 +10,7 @@ parser.add_argument("--json-include", required=True, type=Path)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 source = (root / "NanaBox/HcsLayerCatalog.h").read_text(encoding="utf-8-sig")
-advance = source.split("    void Advance(", 1)[1].split("public:", 1)[0]
+advance = source.split("    void Advance(", 1)[1].split("public:", 1)[0].split("    static void ValidateFilterEvidence", 1)[0]
 reference = source.split("    void Reference(", 1)[1].split("    // The exact pre-export", 1)[0]
 fixture = r"""
 #include <nlohmann/json.hpp>

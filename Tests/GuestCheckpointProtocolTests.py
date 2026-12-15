@@ -63,6 +63,19 @@ class GuestCheckpointProtocolTests(unittest.TestCase):
         self.assert_invalid(self.valid("Freeze", {**settings, "Unexpected": 1}))
         self.assert_invalid(self.valid("Freeze", {"RuntimeEpoch": EPOCH}))
 
+    def test_observe_is_capability_free_and_requires_exact_identities(self):
+        settings = {"RuntimeEpoch": EPOCH, "OperationNonce": NONCE}
+        self.assert_valid(self.valid("ObserveThaw", settings))
+        for invalid in (
+            {"RuntimeEpoch": EPOCH},
+            {**settings, "RuntimeEpoch": EPOCH + "\n"},
+            {**settings, "RuntimeEpoch": EPOCH.upper()},
+            {**settings, "RuntimeEpoch": "00000000-0000-0000-0000-000000000000"},
+            {**settings, "OperationNonce": NONCE + "\n"},
+            {**settings, "Token": TOKEN},
+        ):
+            self.assert_invalid(self.valid("ObserveThaw", invalid))
+
     def test_thaw_requires_matching_fields_and_token_shape(self):
         settings = {"RuntimeEpoch": EPOCH, "OperationNonce": NONCE, "Token": TOKEN}
         self.assert_valid(self.valid("Thaw", settings))

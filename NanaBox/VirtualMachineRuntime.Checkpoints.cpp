@@ -549,9 +549,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
         this->m_Configuration=std::move(configuration);
         this->m_PersistedConfigurationContent=std::move(content);
     }
-    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if(request.Action==NativeCheckpointAction::ReconcilePendingProductionSave)
         return ReconcilePendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision,std::move(exited));
+    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if (request.Action == NativeCheckpointAction::RetryOnlineThaw)
         return summary({{"Success", true}, {"GuestThawConfirmed", true},
             {"Catalog", RetryOnlineCheckpointThaw(request.ExpectedRuntimeEpoch, request.ExpectedRevision)}});

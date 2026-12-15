@@ -99,7 +99,35 @@ namespace NanaBox
                     SerializeConfiguration(DeserializeConfiguration(savedContent));
             if(!original&&!recoveredOriginal&&!captured)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
             Payload=payload;Payload["AuthorizedContinuationContent"]=savedContent;
-            Operation=Store.AdvanceOperation(pending,"ContinuationAwaitingThaw",Payload);
+            Operation=Store.AdvanceOperation(pending,NativeProductionAwaitingThawPhase,Payload);
+        }
+        void TryRecordThawWitness(std::string const& currentContent,std::string const& continuationContent,
+            std::string const& continuedEpoch,std::string const& nonce)noexcept
+        {
+            // Failure of this extra durability aid never suppresses the
+            // original token-authorized thaw. Missing evidence keeps the fence.
+            try
+            {
+                if(continuedEpoch.empty()||continuationContent.empty()||
+                    ::ReadAllTextFromUtf8TextFile(Configuration)!=currentContent)return;
+                auto pending=Store.ReadOperation();auto published=Store.Read();
+                if(!pending.Exists||!published.Exists||pending.Value.at("Id")!=Operation.Value.at("Id")||
+                    !CanArmProductionThawWitness(pending.Value)||
+                    !MatchNativeProductionThawCatalog(pending.Value,published.Value,published.Value.at("Revision").get<std::uint64_t>()))return;
+                auto receipt=pending.Value.at("Payload");
+                if(receipt.contains(NativeProductionThawWitnessKey)||receipt.at("AuthorizedContinuationContent")!=continuationContent)return;
+                auto original=DeserializeConfiguration(continuationContent);
+                auto current=DeserializeConfiguration(currentContent);
+                if(original.SaveStateFile.empty()||!current.SaveStateFile.empty())return;
+                original.SaveStateFile.clear();
+                if(SerializeConfiguration(original)!=SerializeConfiguration(current))return;
+                receipt[NativeProductionThawWitnessKey]={{"Version",1},{"RuntimeEpoch",CanonicalNativeCheckpointId(continuedEpoch)},
+                    {"OperationNonce",nonce},{"ConfigurationContent",currentContent}};
+                auto candidate=pending.Value;candidate["Payload"]=receipt;
+                if(!ReadNativeProductionThawWitness(candidate))return;
+                Operation=Store.AdvanceOperation(pending,NativeProductionAwaitingThawPhase,std::move(receipt));
+            }
+            catch(...){}
         }
         void CompleteConfirmedThaw(std::string const& currentContent,std::string const& continuationContent={},
             std::string const& exactThawEpoch={})
@@ -119,13 +147,14 @@ namespace NanaBox
                     if(pending.Value.at("Id")!=Operation.Value.at("Id"))
                         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
                     if(!exactThawEpoch.empty()&&!continuationContent.empty()&&
-                        pending.Value.at("Phase")=="ContinuationAwaitingThaw")
+                        pending.Value.at("Phase")==NativeProductionAwaitingThawPhase)
                     {
                         auto receipt=pending.Value.at("Payload");
                         if(receipt.at("AuthorizedContinuationContent")!=continuationContent||
                             receipt.at("PausedCutConfirmed")!=true||receipt.at("ContinuationSaved")!=true||
                             CanonicalNativeCheckpointId(receipt.at("SourceRuntimeEpoch").get<std::string>())==exactThawEpoch)
                             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                        receipt.erase(NativeProductionThawWitnessKey);
                         receipt["GuestThawConfirmed"]=true;
                         receipt["ThawRuntimeEpoch"]=exactThawEpoch;
                         receipt["ThawConfigurationContent"]=currentContent;

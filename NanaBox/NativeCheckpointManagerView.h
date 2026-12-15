@@ -84,6 +84,9 @@ namespace NanaBox
                 }
                 if(recovery.value("PendingProductionSave",false))
                 {
+                    if(recovery.value("LiveGuestThawWitnessAvailable",false))
+                        report+=Text(L"\nIf the original recovery process is unavailable, reconcile can check a recent thaw receipt from the exact already-running continuation. This check does not start, resume or thaw a guest. If that guest or its receipt is gone, the journal remains fenced.",
+                            L"\n如果原恢复进程不可用，协调操作可检查同一运行中续接实例最近的解冻回执。检查不会启动、恢复或解冻客体；如果实例或回执已不存在，日志继续保持隔离。");
                     report+=Text(L"\nThe accepted native save needs reconciliation in its original host process. Select Inspect pending production save, then Continue original guest execution. Pending or unknown native results keep the guest fenced. Recovery resumes the original execution and confirms guest thaw; it does not create a new checkpoint. Keep this process open. If its original token is lost, automatic recovery is refused.",
                         L"\n已接受的原生保存需要在原宿主进程中协调。请选择“检查待完成生产保存”，再选择“继续原客体执行”。原生结果仍待完成或未知时，客体继续保持隔离。恢复会继续原执行并确认客体解冻，不会创建新的检查点。请保持此进程运行；原令牌丢失后将拒绝自动恢复。");
                     RecoveryDetails.Text(report);return;

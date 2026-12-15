@@ -21,6 +21,7 @@
 #include "HostCompute.h"
 #include "Utils.h"
 #include "HcnGuestNetworkNotificationRelay.h"
+#include "HcnPortReservationOutcome.h"
 #include "HcnGnsNotificationRecovery.h"
 #include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointRequest.h"
@@ -657,6 +658,7 @@ struct NanaBox::MirroredNetworking::Impl
     std::atomic<bool> Stop{false};
     std::atomic<bool> NetworkChanged{true};
     std::atomic<bool> ServiceDisconnected{false};
+    std::atomic<bool> ReservationOwnershipUnverified{false};
     HCN_CALLBACK HcnCallbackHandle = nullptr;
     HcnServiceCallbackApi HcnCallbacks;
     std::uintptr_t HcnCallbackToken = 0, HostCallbackToken = 0;
@@ -1014,6 +1016,28 @@ struct NanaBox::MirroredNetworking::Impl
         Service = nullptr;
     }
 
+    template<class Allocate>
+    auto AcquireNativeReservation(Allocate allocate)
+    {
+        if(ReservationOwnershipUnverified.load())
+            return HcnPortReservation::NativeResult<HANDLE>{HcnPortReservation::Outcome::Unavailable,
+                HcnPortReservation::Unexpected,nullptr,true};
+        static_assert(HcnPortReservation::PortAlreadyExists==static_cast<std::uint32_t>(HCN_E_PORT_ALREADY_EXISTS));
+        static_assert(HcnPortReservation::AddressInUse==(0x80000000u|
+            (static_cast<std::uint32_t>(FACILITY_WIN32)<<16)|(static_cast<std::uint32_t>(WSAEADDRINUSE)&0xffffu)));
+        auto result=HcnPortReservation::Acquire<HANDLE>(allocate,
+            [](HANDLE handle){return handle&&handle!=INVALID_HANDLE_VALUE;});
+        if(result.OwnershipUnverified)ReservationOwnershipUnverified.store(true);
+        return result;
+    }
+
+    auto AcquireExclusivePort(PortKey const& port)
+    {
+        return AcquireNativeReservation([&](HANDLE* handle) {
+            return AllocatePort(Service,port.first,HCN_PORT_ACCESS_EXCLUSIVE,port.second,handle);
+        });
+    }
+
     void CreateGuestService()
     {
         bool Firewall = !Configuration.MirroredFirewallCreatorId.empty();
@@ -1035,14 +1059,18 @@ struct NanaBox::MirroredNetworking::Impl
         HRESULT RangeResult = E_FAIL;
         for (USHORT Count = 4095; Count >= 511; Count /= 2)
         {
-            HANDLE Reservation = nullptr;
-            RangeResult = AllocateRange(Service, Count, &Range, &Reservation);
-            if (SUCCEEDED(RangeResult))
+            HCN_PORT_RANGE_RESERVATION candidate{};
+            auto attempt=AcquireNativeReservation([&](HANDLE* handle) {
+                return AllocateRange(Service,Count,&candidate,handle);
+            });
+            RangeResult=static_cast<HRESULT>(attempt.Status);
+            if(attempt.OwnershipUnverified)winrt::check_hresult(RangeResult);
+            if(attempt.State==HcnPortReservation::Outcome::Owned)
             {
-                Reservations.push_back(Reservation);
+                Reservations.push_back(attempt.Value);
+                Range=candidate;
                 break;
             }
-            if (Reservation) Release(Reservation);
         }
         winrt::check_hresult(RangeResult);
         if (Range.startingPort < 1024 || Range.endingPort <= Range.startingPort)
@@ -1056,11 +1084,11 @@ struct NanaBox::MirroredNetworking::Impl
                 auto Port = ParsePort(Value);
                 if (!Unique.insert(Port).second) throw winrt::hresult_invalid_argument(L"Duplicate mirrored port");
                 if (Port >= Range.startingPort && Port <= Range.endingPort) continue;
-                HANDLE Reservation = nullptr;
-                auto PortResult = AllocatePort(Service, List.first, HCN_PORT_ACCESS_EXCLUSIVE, static_cast<USHORT>(Port), &Reservation);
-                if (FAILED(PortResult)) { if (Reservation) Release(Reservation); winrt::check_hresult(PortResult); }
-                Reservations.push_back(Reservation);
-                ExplicitPorts.emplace(List.first, static_cast<USHORT>(Port));
+                PortKey key{List.first,static_cast<USHORT>(Port)};
+                auto attempt=AcquireExclusivePort(key);
+                winrt::check_hresult(static_cast<HRESULT>(attempt.Status));
+                Reservations.push_back(attempt.Value);
+                ExplicitPorts.insert(key);
             }
         }
     }
@@ -1293,7 +1321,7 @@ struct NanaBox::MirroredNetworking::Impl
             if (IN6_IS_ADDR_LOOPBACK(&Address) || IN6_IS_ADDR_LINKLOCAL(&Address) || IN6_IS_ADDR_MULTICAST(&Address)) return 0;
         }
         std::lock_guard Lock(PortMutex);
-        if (!Service || ServiceDisconnected || Stop) return 2;
+        if (!Service || ServiceDisconnected || Stop || ReservationOwnershipUnverified.load()) return 2;
         if (IgnoredPorts.count(Port) || (Port >= Range.startingPort && Port <= Range.endingPort)) return 0;
         PortKey Key{Protocol == IPPROTO_TCP ? HCN_PORT_PROTOCOL_TCP : HCN_PORT_PROTOCOL_UDP, static_cast<USHORT>(Port)};
         if (ExplicitPorts.count(Key)) return 0;
@@ -1301,15 +1329,14 @@ struct NanaBox::MirroredNetworking::Impl
         ++BindRequests;
         if (!AutomaticPorts.count(Key))
         {
-            HANDLE Reservation = nullptr;
-            auto Hr = AllocatePort(Service, Key.first, HCN_PORT_ACCESS_EXCLUSIVE, Key.second, &Reservation);
-            if (FAILED(Hr))
+            auto attempt=AcquireExclusivePort(Key);
+            if(attempt.State==HcnPortReservation::Outcome::Conflict)
             {
-                if (Reservation) Release(Reservation);
                 ++BindConflicts;
                 return 1;
             }
-            AutomaticPorts.emplace(Key, Reservation);
+            if(attempt.State!=HcnPortReservation::Outcome::Owned)return 2;
+            AutomaticPorts.emplace(Key,attempt.Value);
         }
         BindLeases[Key] = std::chrono::steady_clock::now() + std::chrono::seconds(45);
         return 0;
@@ -1370,12 +1397,12 @@ struct NanaBox::MirroredNetworking::Impl
         {
             if (Stop) break;
             if (ExplicitPorts.count(Port) || AutomaticPorts.count(Port)) continue;
-            HANDLE Reservation = nullptr;
-            auto Hr = AllocatePort(Service, Port.first, HCN_PORT_ACCESS_EXCLUSIVE, Port.second, &Reservation);
-            if (SUCCEEDED(Hr)) AutomaticPorts.emplace(Port, Reservation);
+            auto attempt=AcquireExclusivePort(Port);
+            if(attempt.State==HcnPortReservation::Outcome::Owned)AutomaticPorts.emplace(Port,attempt.Value);
             else
             {
-                if (Reservation) Release(Reservation);
+                if(attempt.State!=HcnPortReservation::Outcome::Conflict)
+                    winrt::check_hresult(static_cast<HRESULT>(attempt.Status));
                 if (Conflicts.size() < 256)
                     Conflicts += (Conflicts.empty() ? L"" : L", ") +
                         std::wstring(Port.first == HCN_PORT_PROTOCOL_TCP ? L"TCP " : L"UDP ") + std::to_wstring(Port.second);
@@ -1396,6 +1423,8 @@ struct NanaBox::MirroredNetworking::Impl
             Json Report = {{"Endpoints", Json::array()}};
             try
             {
+                if(ReservationOwnershipUnverified.load())
+                    throw winrt::hresult_error(E_UNEXPECTED,L"HCN port reservation ownership could not be verified; inspect and restart this owner before retrying.");
                 using Recovery=HcnGnsNotificationRecovery;
                 DWORD lastGnsType=0;
                 bool epochMatched=true;
@@ -1561,6 +1590,8 @@ struct NanaBox::MirroredNetworking::Impl
                             if (Details.value("Gelnic", false)) Details["GuestAcknowledged"] = true;
                     }
                     auto Conflicts = ReconcileAutomaticPorts(Ports);
+                    if(ReservationOwnershipUnverified.load())
+                        throw winrt::hresult_error(E_UNEXPECTED,L"HCN port reservation ownership became unverified during reconciliation.");
                     acknowledgeDisconnect();
                     if(GnsRecovery.RebindRequired())
                     {
@@ -2381,6 +2412,22 @@ nlohmann::json NanaBox::CheckGuestCheckpointLease(winrt::guid const& runtime,std
     std::atomic<bool> stop{false};RegisterGuestSocket(false,false,false,true);
     return GuestRequest(runtime,{{"Version",1},{"ResourceType","Checkpoint"},{"RequestType","Status"},
         {"Settings",{{"RuntimeEpoch",epoch},{"OperationNonce",nonce},{"Token",token}}}},stop,4,GuestToolServiceId);
+}
+nlohmann::json NanaBox::ObserveGuestCheckpointThaw(winrt::guid const& runtime,
+    std::string const& epoch,std::string const& nonce)
+{
+    if(runtime==winrt::guid{}||epoch.size()!=36||winrt::guid(epoch)==winrt::guid{}||nonce.size()!=64||
+        nonce.find_first_not_of("0123456789abcdef")!=std::string::npos)
+        throw winrt::hresult_invalid_argument();
+    // Freeze already registered this service. Observation must not create
+    // or change a host registry entry even if that registration disappeared.
+    WSADATA data{};
+    auto error=::WSAStartup(MAKEWORD(2,2),&data);
+    if(error)winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+    auto cleanup=Mile::ScopeExitTaskHandler([](){::WSACleanup();});
+    std::atomic<bool> stop{false};
+    return GuestRequest(runtime,{{"Version",1},{"ResourceType","Checkpoint"},{"RequestType","ObserveThaw"},
+        {"Settings",{{"RuntimeEpoch",epoch},{"OperationNonce",nonce}}}},stop,4,GuestToolServiceId);
 }
 void NanaBox::ThawGuestCheckpoint(winrt::guid const& runtime,std::string const& epoch,std::string const& nonce,std::string const& token)
 {

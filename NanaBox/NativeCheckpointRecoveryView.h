@@ -56,9 +56,13 @@ namespace NanaBox
             result["PendingProductionSave"]=true;
             result["SourceRuntimeEpoch"]=text(payload,"SourceRuntimeEpoch",38);
             bool thawRecorded=HasNativeProductionThawReceipt(operation);
+            auto liveWitness=ReadNativeProductionThawWitness(operation).has_value();
             result["StoppedJournalReconcileAvailable"]=thawRecorded;
-            result["Status"]=thawRecorded?"ThawRecordedJournalPending":"OriginalProcessRecoveryRequired";
-            result["Reason"]=thawRecorded?"CommittedCatalogAndGuestThawRecorded":"OriginalGuestThawCapabilityRequired";
+            result["LiveGuestThawWitnessAvailable"]=liveWitness;
+            result["Status"]=thawRecorded?"ThawRecordedJournalPending":
+                liveWitness?"ExactContinuedGuestWitnessRequired":"OriginalProcessRecoveryRequired";
+            result["Reason"]=thawRecorded?"CommittedCatalogAndGuestThawRecorded":
+                liveWitness?"ThawNotConfirmedByJournal":"OriginalGuestThawCapabilityRequired";
             return result;
         }
         if(!online)

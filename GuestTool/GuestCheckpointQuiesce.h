@@ -263,6 +263,24 @@ namespace NanaBox::GuestCheckpoint
                 {"RuntimeEpoch",epoch},{"OperationNonce",nonce},{"LeaseMilliseconds",remaining},{"Kind","LinuxFilesystemFreeze"},{"ApplicationConsistent",false}};
 #endif
         }
+#ifndef _WIN32
+        // The normal Linux service pump handles retired children. Never do
+        // this bookkeeping from the read-only thaw observation request.
+        void ReapRetired()
+        {
+            std::lock_guard lock(Gate);ReapLocked();
+            Receipt.Prune();
+        }
+#endif
+        bool ObserveThaw(std::string const& epoch,std::string const& nonce)
+        {
+#ifdef _WIN32
+            return Windows.ObserveThaw(epoch,nonce);
+#else
+            std::lock_guard lock(Gate);
+            return Receipt.Observed(epoch,nonce,Active||RecoveryUnconfirmed||!Retired.empty());
+#endif
+        }
         nlohmann::json Thaw(std::string const& token,std::string const& epoch,std::string const& nonce)
         {
 #ifdef _WIN32

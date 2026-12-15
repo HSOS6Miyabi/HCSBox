@@ -8,6 +8,7 @@
 #include "FailedProductionSaveCleanup.h"
 #include "CheckpointGuestLease.h"
 #include "CheckpointStorageLocation.h"
+#include "CheckpointArtifactFile.h"
 #include "HcsStoppedOwnership.h"
 #include <limits>
 #include <bcrypt.h>
@@ -30,6 +31,24 @@ namespace
             return NanaBox::CanonicalNativeCheckpointId(epoch);
         }
         catch(...){return {};}
+    }
+
+    // Hold the exact regular, single-link configuration bytes throughout
+    // read-only HCS/VSOCK evidence capture and the protected journal CAS.
+    std::string ReadThawWitnessConfiguration(HANDLE file)
+    {
+        constexpr auto limit=16u*1024u*1024u;
+        auto stamp=NanaBox::CheckpointArtifacts::Inspect(file);
+        if(!stamp.Length||stamp.Length>limit)throw winrt::hresult_invalid_argument();
+        std::string result(static_cast<std::size_t>(stamp.Length),'\0');
+        DWORD read=0;
+        winrt::check_bool(::ReadFile(file,result.data(),static_cast<DWORD>(result.size()),&read,nullptr));
+        if(read!=result.size())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_READ_FAULT));
+        auto after=NanaBox::CheckpointArtifacts::Inspect(file);
+        if(after.Identity!=stamp.Identity||after.Creation!=stamp.Creation||after.Write!=stamp.Write||
+            after.Change!=stamp.Change||after.Length!=stamp.Length)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        return result;
     }
 }
 
@@ -80,6 +99,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureProductionCheckpointWithCo
         if(!thawRequired||lease.Token().empty())return;
         if(!m_VirtualMachineRunning||m_PowerTransitionPending)throw winrt::hresult_illegal_method_call(L"Restore the retained production continuation before confirming guest thaw.");
         if(m_VirtualMachinePaused)SetPaused(false);
+        if(recovery&&recovery->SourceReleased&&recovery->Continued&&nativeSaved)
+            recovery->Journal->TryRecordThawWitness(m_PersistedConfigurationContent,recovery->ContinuationContent,
+                m_VirtualMachineGuid,lease.Nonce());
         // New HCS transport identity; the saved guest still owns the original
         // lease identity. A timeout does not rebind or manufacture a thaw.
         ThawGuestCheckpoint(winrt::guid(m_VirtualMachineGuid),lease.OriginalEpoch(),lease.Nonce(),lease.Token());
@@ -273,19 +295,23 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureProductionCheckpointWithCo
 
 nlohmann::json NanaBox::VirtualMachineRuntime::InspectPendingProductionSave(std::string const& expectedEpoch,std::uint64_t revision)
 {
-    auto catalog=CheckpointCatalogStore(m_ConfigurationFilePath).Read();
+    CheckpointCatalogStore store(m_ConfigurationFilePath,CheckpointCatalogStore::OpenMode::Existing);
+    auto catalog=store.Read();
     if(catalog.Value.at("Revision").get<std::uint64_t>()!=revision)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     auto save=m_PendingProductionState;
     if(!save||!save->Recovery||!save->Recovery->Lease||save->Recovery->Lease->Token().empty())
     {
-        auto pending=CheckpointCatalogStore(m_ConfigurationFilePath).ReadOperation();
+        auto pending=store.ReadOperation();
         if(!pending.Exists)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
         auto epoch=CanonicalNativeCheckpointId(expectedEpoch);
         if(CanonicalNativeCheckpointId(pending.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>())!=epoch)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-        return InspectLostHostProductionSave(pending.Value,
+        auto result=InspectLostHostProductionSave(pending.Value,
             pending.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>(),revision);
+        if(!catalog.Exists||!MatchNativeProductionThawCatalog(pending.Value,catalog.Value,revision))
+            result["LiveGuestThawWitnessAvailable"]=false;
+        return result;
     }
     if(CanonicalNativeCheckpointId(save->SourceEpoch())!=CanonicalNativeCheckpointId(expectedEpoch))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
@@ -307,11 +333,86 @@ nlohmann::json NanaBox::VirtualMachineRuntime::InspectPendingProductionSave(std:
 nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(std::string const& expectedEpoch,
     std::uint64_t revision,ExitCallback exited)
 {
-    DynamicMemoryTransition MemoryTransition(*this, true);
     auto inspection=InspectPendingProductionSave(expectedEpoch,revision);
     if(!inspection.value("RecoveryContextAvailable",false))
     {
+        if(inspection.value("LiveGuestThawWitnessAvailable",false))
+        {
+            auto path=CheckpointArtifacts::Canonical(winrt::to_string(m_ConfigurationFilePath));
+            auto directories=CheckpointArtifacts::PinAncestors(path);
+            winrt::handle configPin(::CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,
+                nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+            if(configPin.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+            auto current=ReadThawWitnessConfiguration(configPin.get());
+            auto configuration=DeserializeConfiguration(current);
+            CheckpointCatalogStore store(path,CheckpointCatalogStore::OpenMode::Existing);
+            auto catalog=store.Read();auto pending=store.ReadOperation();
+            if(!catalog.Exists||!pending.Exists||pending.Value.at("Id")!=inspection.at("OperationId")||
+                !MatchNativeProductionThawCatalog(pending.Value,catalog.Value,revision))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            auto witness=ReadNativeProductionThawWitness(pending.Value);
+            if(!witness||witness->SourceEpoch!=CanonicalNativeCheckpointId(expectedEpoch)||
+                witness->Configuration!=current||!configuration.SaveStateFile.empty()||
+                (m_VirtualMachineRunning&&CanonicalNativeCheckpointId(m_VirtualMachineGuid)!=witness->ContinuedEpoch))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            auto const& recorded=pending.Value.at("Payload");
+            auto continuation=DeserializeConfiguration(recorded.at("AuthorizedContinuationContent").get<std::string>());
+            if(continuation.SaveStateFile.empty())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            continuation.SaveStateFile.clear();
+            if(SerializeConfiguration(continuation)!=SerializeConfiguration(configuration))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            // A read-only query of the exact continued VM; not a retry of
+            // Save, Start, Pause, Resume, or even the guest's Thaw command.
+            // If the native owner or short-lived receipt is gone, keep the
+            // operation fenced; a stopped/expired guest is not evidence.
+            auto unavailable=[&](winrt::hresult_error const& error)
+            {
+                inspection["LiveGuestThawWitnessState"]="Unavailable";
+                inspection["LiveGuestThawWitnessHResult"]=static_cast<std::int32_t>(error.code());
+                return inspection;
+            };
+            std::shared_ptr<NativeProductionSavedState> observationOwner;
+            bool observed=false;
+            try
+            {
+                observationOwner=NativeProductionSavedState::Create(configuration,witness->ContinuedEpoch);
+                observationOwner->RequireOwnerState("Running");
+                auto result=ObserveGuestCheckpointThaw(winrt::guid(witness->ContinuedEpoch),
+                    witness->SourceEpoch,witness->Nonce);
+                observed=MatchNativeProductionThawObservation(result,*witness);
+            }
+            catch(winrt::hresult_error const& error){return unavailable(error);}
+            if(!observed)
+            {
+                inspection["LiveGuestThawWitnessState"]="NotObserved";
+                return inspection;
+            }
+            CheckpointArtifactStore::Guard publication;
+            if(store.Read().Content!=catalog.Content||::ReadAllTextFromUtf8TextFile(path)!=current)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            auto receipt=recorded;
+            receipt.erase(NativeProductionThawWitnessKey);
+            receipt["GuestThawConfirmed"]=true;
+            receipt["ThawRuntimeEpoch"]=witness->ContinuedEpoch;
+            receipt["ThawConfigurationContent"]=current;
+            // This native read is bounded and uses no application callback
+            // or checkpoint catalog lock. Do not publish if the observed
+            // owner changed while we waited for the artifact policy guard.
+            try{observationOwner->RequireOwnerState("Running");}
+            catch(winrt::hresult_error const& error){return unavailable(error);}
+            // Catalog revisions cannot change while this committed operation
+            // remains pending. AdvanceOperation compares the exact prior
+            // journal snapshot; it cannot overwrite another recovery.
+            auto advanced=store.AdvanceOperation(pending,NativeProductionThawReceiptPhase,std::move(receipt));
+            auto result=InspectLostHostProductionSave(advanced.Value,
+                advanced.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>(),revision);
+            result["LiveGuestThawWitnessState"]="Recorded";
+            result["Started"]=false;
+            return result;
+        }
         if(!inspection.value("StoppedJournalReconcileAvailable",false))return inspection;
+        HostedSystems::ParentMutationGuard stoppedHostedMutation(m_Configuration,m_ConfigurationFilePath);
+        DynamicMemoryTransition StoppedMemoryTransition(*this, true);
         if(m_VirtualMachine||m_VirtualMachineRunning||m_VmMutex||m_PowerTransitionPending)
             throw winrt::hresult_error(E_PENDING,L"The continuation still has a runtime owner. Retain the protected journal.");
         auto const path=m_ConfigurationFilePath;
@@ -348,6 +449,8 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(st
             {"CheckpointCreatedByReconcile",false},{"Started",false},{"FenceRequired",false},
             {"CatalogRevision",revision},{"ArtifactMaintenancePending",!artifactsComplete}};
     }
+    HostedSystems::ParentMutationGuard hostedMutation(m_Configuration,m_ConfigurationFilePath);
+    DynamicMemoryTransition MemoryTransition(*this, true);
     if(!exited)throw winrt::hresult_invalid_argument();
     auto save=m_PendingProductionState;auto context=save->Recovery;
     if(save->HasPendingOperation())return InspectPendingProductionSave(expectedEpoch,revision);
@@ -452,6 +555,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(st
         if(!m_VirtualMachineRunning)
             throw winrt::hresult_error(E_PENDING,L"Original execution is not confirmed; guest thaw was not attempted.");
         auto& lease=*context->Lease;
+        if(context->SourceReleased&&context->Continued&&SUCCEEDED(status))
+            context->Journal->TryRecordThawWitness(m_PersistedConfigurationContent,context->ContinuationContent,
+                m_VirtualMachineGuid,lease.Nonce());
         ThawGuestCheckpoint(winrt::guid(m_VirtualMachineGuid),lease.OriginalEpoch(),lease.Nonce(),lease.Token());
         lease.AcceptThaw({{"Thawed",true}});context->Thawed=true;
     }

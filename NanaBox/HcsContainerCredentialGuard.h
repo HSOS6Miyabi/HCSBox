@@ -194,6 +194,14 @@ struct Instance
     // Native-only HvSocket service data; never public catalog/configuration.
     std::optional<HvSocketService> HvSocketConfig;
 };
+// HCS echoes a JSON document carried as a string. Do not seal or activate
+// an instance unless this is exactly the Add document we just submitted.
+inline bool MatchesSubmittedAdd(Instance const& observed, std::string const& id,
+    Transport link, Secret const& expected) noexcept
+{
+    return observed.Id == id && observed.Link == link &&
+        observed.CredentialSpec.PrivateValue() == expected.PrivateValue();
+}
 struct PublicRow {std::string Id,Epoch;Transport Link;Phase State;bool NativePresent=false;PendingAction Pending=PendingAction::None;Submission Evidence=Submission::Prepared;std::optional<std::uint32_t> NativeHResult={};bool SecretRetirementPending=false;};
 struct Inventory {std::uint64_t Revision=0;Support Capability=Support::Unknown;std::vector<PublicRow> Rows;bool NativeInventoryVerified=false;std::string Notice={};};
 inline Json Query(){return {{"PropertyTypes",Json::array({"ContainerCredentialGuard"})}};}
@@ -410,7 +418,7 @@ public:
             try
             {
                 native=E.QueryPrivate();verified=true;auto present=std::find_if(native.begin(),native.end(),[&](auto const& i){return i.Id==request.Id;});
-                if(request.Operation==Action::Add&&present!=native.end()&&present->Link==found->Link)found->State=Phase::Active;
+                if(request.Operation==Action::Add&&present!=native.end()&&MatchesSubmittedAdd(*present,found->Id,found->Link,add->CredentialSpec))found->State=Phase::Active;
                 if(request.Operation==Action::Remove&&present==native.end())found->State=Phase::Removed;
             }
             catch(...){ /* persist uncertain without leaking private parse errors */ }
@@ -420,6 +428,9 @@ public:
         Advance(catalog);E.SaveLocked(catalog);
         bool pendingCleanup=found->SecretRetirementPending&&!Retire(catalog,*found);
         auto result=List(catalog,owner,E.Capability(),native,verified);
+        if(request.Operation==Action::Add&&found->State==Phase::Uncertain&&HasNativeReceipt(found->Evidence)&&
+            found->Evidence==Submission::ReturnedSuccess)
+            result.Notice="Native add returned success, but exact credential readback was not verified. The request remains uncertain.";
         if(pendingCleanup)result.Notice="Native removal succeeded; protected secret retirement remains pending. Use Reconcile to retry cleanup.";
         return result;
     }

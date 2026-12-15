@@ -8,7 +8,7 @@
   "properties": {
     "Version": {"const": 1},
     "ResourceType": {"const": "Checkpoint"},
-    "RequestType": {"enum": ["Query", "Freeze", "Thaw", "Status"]},
+    "RequestType": {"enum": ["Query", "Freeze", "Thaw", "Status", "ObserveThaw"]},
     "Settings": {"type": "object"}
   },
   "allOf": [
@@ -17,7 +17,7 @@
       "then": {"properties": {"Settings": {"type": "object", "maxProperties": 0}}}
     },
     {
-      "if": {"properties": {"RequestType": {"const": "Freeze"}}},
+      "if": {"properties": {"RequestType": {"enum": ["Freeze", "ObserveThaw"]}}},
       "then": {"properties": {"Settings": {"$ref": "#/$defs/freeze"}}}
     },
     {
@@ -26,8 +26,8 @@
     }
   ],
   "$defs": {
-    "epoch": {"type": "string", "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", "not": {"const": "00000000-0000-0000-0000-000000000000"}},
-    "nonce": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "epoch": {"type": "string", "minLength": 36, "maxLength": 36, "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", "not": {"const": "00000000-0000-0000-0000-000000000000"}},
+    "nonce": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$"},
     "freeze": {
       "type": "object", "additionalProperties": false,
       "required": ["RuntimeEpoch", "OperationNonce"],

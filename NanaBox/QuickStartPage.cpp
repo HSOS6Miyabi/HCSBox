@@ -40,6 +40,10 @@ namespace
 {
     struct WelcomeString { wchar_t const* Key; wchar_t const* English; wchar_t const* Chinese; };
     constexpr WelcomeString WelcomeStrings[] = {
+        {L"WorkspaceConnectStateUnavailable", L"The VM state is unavailable. Refresh the workspace before trying to connect.", L"暂时无法获取虚拟机状态。请刷新工作区后再尝试连接。"},
+        {L"WorkspaceConnectTransition", L"The VM is changing state. Wait for the transition to finish before connecting.", L"虚拟机正在切换状态。请等待切换完成后再连接。"},
+        {L"WorkspaceSelectedStateUnavailable", L"VM state is unavailable; power and console controls are disabled until it can be read.", L"暂时无法获取虚拟机状态；电源和控制台操作已禁用。"},
+        {L"WorkspaceStartInventoryBlocked", L"Start is unavailable because the runtime service inventory could not be fully read. Refresh the workspace before starting.", L"无法完整读取运行时服务清单，暂不能启动。请先刷新工作区。"},
         {L"WorkspaceConnectStopped", L"Start the virtual machine before connecting to its console.", L"请先启动虚拟机，再连接控制台。"},
         {L"WorkspaceActionPending", L"Operation in progress; refreshing virtual machine status…", L"操作正在进行，正在刷新虚拟机状态…"},
         {L"WorkspaceActionFailed", L"Operation failed: ", L"操作失败："},
@@ -934,6 +938,11 @@ namespace winrt::NanaBox::implementation
         if (Selected && !Found->RuntimeDiagnostic.empty()) diagnostic = Found->RuntimeDiagnostic;
         else if (Selected && !Found->LastError.empty() && Found->RuntimeState == "Stopped")
             diagnostic = std::wstring(::WelcomeText(L"WorkspaceActionFailed").c_str()) + winrt::to_hstring(Found->LastError).c_str();
+        else if (Managed && Found->RuntimeState == "Unknown")
+            diagnostic = ::WelcomeText(L"WorkspaceSelectedStateUnavailable").c_str();
+        else if (Valid && !Managed && Found->RuntimeState.empty() && this->m_DefaultDesktopFilesystemBackend &&
+            !this->m_ServiceInventoryComplete)
+            diagnostic = ::WelcomeText(L"WorkspaceStartInventoryBlocked").c_str();
         this->WorkspaceSelectedDetail().Text(winrt::hstring(diagnostic.empty() ? detail : diagnostic));
         winrt::Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(this->WorkspaceSelectedDetail(), diagnostic.empty() ?
             winrt::Windows::Foundation::IInspectable(nullptr) : winrt::box_value(winrt::hstring(detail + L"\n" + diagnostic)));
@@ -1223,7 +1232,11 @@ namespace winrt::NanaBox::implementation
             { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
             if (found == this->m_Workspaces.end() || (found->RuntimeState != "Running" && found->RuntimeState != "Paused"))
             {
-                this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceConnectStopped"));
+                auto hint = found == this->m_Workspaces.end() ? L"WorkspaceConnectStateUnavailable" :
+                    found->RuntimeState == "Stopped" ? L"WorkspaceConnectStopped" :
+                    found->RuntimeState == "Starting" || found->RuntimeState == "Stopping" ?
+                        L"WorkspaceConnectTransition" : L"WorkspaceConnectStateUnavailable";
+                this->WorkspaceStatusText().Text(::WelcomeText(hint));
                 return;
             }
             this->LaunchWorkspace(path);

@@ -52,12 +52,16 @@ namespace
             Owner, nullptr, Acl, nullptr)));
     }
 
-    winrt::handle OpenProtectedDirectory(Fs::path const& Path)
+    winrt::handle OpenProtectedDirectory(Fs::path const& Path, bool Create)
     {
         NoReparse(Path);
-        Security Descriptor; auto Attributes = Descriptor.Attributes();
-        bool Created = ::CreateDirectoryW(Path.c_str(), &Attributes) != FALSE;
-        if (!Created && ::GetLastError() != ERROR_ALREADY_EXISTS) winrt::throw_last_error();
+        bool Created = false;
+        if (Create)
+        {
+            Security Descriptor; auto Attributes = Descriptor.Attributes();
+            Created = ::CreateDirectoryW(Path.c_str(), &Attributes) != FALSE;
+            if (!Created && ::GetLastError() != ERROR_ALREADY_EXISTS) winrt::throw_last_error();
+        }
         winrt::file_handle Directory(::CreateFileW(Path.c_str(),
             FILE_READ_ATTRIBUTES | READ_CONTROL | (Created ? WRITE_DAC | WRITE_OWNER : 0),
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
@@ -128,7 +132,7 @@ namespace
     };
 }
 
-NanaBox::CheckpointCatalogStore::CheckpointCatalogStore(std::wstring const& ConfigurationPath)
+NanaBox::CheckpointCatalogStore::CheckpointCatalogStore(std::wstring const& ConfigurationPath, OpenMode Mode)
     : m_ConfigurationPath(::GetAbsolutePath(ConfigurationPath))
 {
     if (m_ConfigurationPath.empty()) throw winrt::hresult_invalid_argument();
@@ -136,14 +140,15 @@ NanaBox::CheckpointCatalogStore::CheckpointCatalogStore(std::wstring const& Conf
     winrt::check_hresult(::SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &ProgramData));
     auto Free = Mile::ScopeExitTaskHandler([&]() { ::CoTaskMemFree(ProgramData); });
     auto Base = Fs::path(ProgramData) / L"NanaBox";
-    m_Directories.push_back(OpenProtectedDirectory(Base));
+    bool const Create = Mode == OpenMode::Create;
+    m_Directories.push_back(OpenProtectedDirectory(Base, Create));
     Base /= L"Checkpoints";
-    m_Directories.push_back(OpenProtectedDirectory(Base));
+    m_Directories.push_back(OpenProtectedDirectory(Base, Create));
     auto Key = NanaBox::RuntimeControlPipe(m_ConfigurationPath);
     Key = Key.substr(Key.find_last_of(L'.') + 1);
     m_MutexName = L"Global\\NanaBox.Checkpoints." + Key;
     Base /= Key;
-    m_Directories.push_back(OpenProtectedDirectory(Base));
+    m_Directories.push_back(OpenProtectedDirectory(Base, Create));
     m_Directory = Base.wstring();
     m_File = (Base / L"catalog.json").wstring();
     m_OperationFile = (Base / L"operation.json").wstring();

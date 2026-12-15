@@ -16,6 +16,7 @@ class ServiceEffects final:public Effects
     HcsLayers::Store& Store;
     NativeApi Api;
     std::string Owner=HcsContainers::CallerSid(),Capture;
+    std::optional<Secret> CaptureSpec;
     Json ReadFile(wchar_t const* name,Json fallback)
     {
         auto path=Store.RootPath()/name;
@@ -74,8 +75,8 @@ public:
         {
             auto c=ReadLocked();auto r=std::find_if(c.Records.begin(),c.Records.end(),[&](auto const& x){return x.Id==Capture&&x.OwnerSid==Owner&&x.Pending==PendingAction::Add&&x.Evidence==Submission::ReturnedSuccess;});
             if(r==c.Records.end())throw std::runtime_error("CCG capture ownership mismatch");
-            auto i=std::find_if(result.begin(),result.end(),[&](auto const& x){return x.Id==Capture&&x.Link==r->Link;});
-            if(i==result.end())throw std::runtime_error("CCG new state unavailable");
+            auto i=std::find_if(result.begin(),result.end(),[&](auto const& x){return CaptureSpec&&MatchesSubmittedAdd(x,Capture,r->Link,*CaptureSpec);});
+            if(i==result.end())throw std::runtime_error("CCG exact Add readback unavailable");
             auto secrets=Secrets();
             PrivateJson envelope(Json::object());envelope.Value["Id"]=r->Id;envelope.Value["OwnerSid"]=Owner;envelope.Value["Epoch"]=r->Epoch;
             envelope.Value["State"]=State(*i).Release();
@@ -83,14 +84,27 @@ public:
             if(i->HvSocketConfig)envelope.Value["HvSocket"]=HostedCcg::SocketDocument(*i->HvSocketConfig).Release();
             secrets[r->Epoch]={{"Id",r->Id},{"OwnerSid",Owner},{"Sealed",Seal(envelope.Value)}};
             Store.WriteMetadata(Store.RootPath()/L"ccg-secrets.json",secrets);
-            if(Secrets()!=secrets)throw std::runtime_error("CCG protected secret publication mismatch");Capture.clear();
+            if(Secrets()!=secrets)throw std::runtime_error("CCG protected secret publication mismatch");Capture.clear();CaptureSpec.reset();
         }
         return result;
     }
     std::uint32_t ModifyPrivate(Json const& document)override
     {
+        std::string id;
+        std::optional<Secret> submitted;
+        auto const& settings=document.at("Settings");
+        if(settings.at("Operation")=="AddInstance")
+        {
+            auto const& details=settings.at("OperationDetails");
+            id=details.at("Id").get<std::string>();
+            submitted.emplace(details.at("CredentialSpec").get<std::string>());
+        }
         auto result=Api.ModifyPrivate(document);
-        if(!(result&0x80000000u)&&document.at("Settings").at("Operation")=="AddInstance")Capture=document.at("Settings").at("OperationDetails").at("Id").get<std::string>();
+        if(!(result&0x80000000u)&&submitted)
+        {
+            Capture=std::move(id);
+            CaptureSpec=std::move(submitted);
+        }
         return result;
     }
     Json Ledger()

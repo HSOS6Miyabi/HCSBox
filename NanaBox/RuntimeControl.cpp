@@ -159,15 +159,21 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
     try
     {
         if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
+        // The production gate rejects every delegated ticket today. Do not
+        // emit the dormant worker path until host-input admission is ready.
+        constexpr bool EnableDelegatedColdStartWorkerWiring = false;
         std::optional<DelegatedColdStart::StoragePin> delegatedRoot, delegatedConfig, delegatedDirectory, delegatedImage;
         if (!DelegatedTicket.empty())
         {
             RequireDelegatedColdStartHostInputsVerified();
-            auto selectedConfig = std::filesystem::path(ConfigurationPath);
-            delegatedConfig.emplace(selectedConfig, false);
-            delegatedRoot.emplace(selectedConfig.parent_path(), true);
-            delegatedDirectory.emplace(std::filesystem::path(WorkingDirectory), true);
-            delegatedImage.emplace(std::filesystem::path(::GetCurrentProcessModulePath()), false);
+            if constexpr (EnableDelegatedColdStartWorkerWiring)
+            {
+                auto selectedConfig = std::filesystem::path(ConfigurationPath);
+                delegatedConfig.emplace(selectedConfig, false);
+                delegatedRoot.emplace(selectedConfig.parent_path(), true);
+                delegatedDirectory.emplace(std::filesystem::path(WorkingDirectory), true);
+                delegatedImage.emplace(std::filesystem::path(::GetCurrentProcessModulePath()), false);
+            }
         }
         auto AbsolutePath = ::GetAbsolutePath(ConfigurationPath);
         auto PipeName = RuntimeControlPipe(AbsolutePath);
@@ -218,16 +224,19 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             }
         };
         VirtualMachineRuntime::ColdStartAdmission verifyColdStart;
-        if (!DelegatedTicket.empty())
-            verifyColdStart = [&](std::string const& exact, VirtualMachineConfiguration const&)
-            {
-                ConsumeDelegatedColdStart(AbsolutePath, DelegatedTicket, ReadyEvent, exact);
-                // The protected root, workdir and image remain pinned. The
-                // snapshot itself must be replaceable by startup's exact-byte
-                // CAS (including automatic checkpoints). A failed consume never
-                // reaches this point or proceeds to native startup.
-                delegatedConfig.reset();
-            };
+        if constexpr (EnableDelegatedColdStartWorkerWiring)
+        {
+            if (!DelegatedTicket.empty())
+                verifyColdStart = [&](std::string const& exact, VirtualMachineConfiguration const&)
+                {
+                    ConsumeDelegatedColdStart(AbsolutePath, DelegatedTicket, ReadyEvent, exact);
+                    // The protected root, workdir and image remain pinned. The
+                    // snapshot itself must be replaceable by startup's exact-byte
+                    // CAS (including automatic checkpoints). A failed consume never
+                    // reaches this point or proceeds to native startup.
+                    delegatedConfig.reset();
+                };
+        }
         auto Start = [&]()
         {
             WithNativeStartupDiagnostics([&](auto const& report)

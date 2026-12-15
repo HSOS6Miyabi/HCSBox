@@ -88,3 +88,22 @@ can reconfigure all links whose configuration files changed. The newer
 neither is used here. [networkd's Describe implementation](https://github.com/systemd/systemd/blob/main/src/network/networkd-json.c)
 defines the address, route and DNS observations. This path was verified with
 mock manager data; no live adapter was configured or inspected for this change.
+
+## Setup readiness for an existing guest link
+
+When the exact authenticated link does not have an eligible profile,
+`InspectPersistent` can return `SetupReadiness` instead of a usable revision.
+It reports the networkd administrative state and whether the fixed candidate
+profile is missing, unsafe/foreign, noncanonical or canonically owned. The
+reason distinguishes a foreign profile chosen by networkd, an existing owned
+file not selected, missing support to verify rule overrides, existing drop-ins,
+or changing/mismatched identity. HCSBox displays the reason and leaves Save
+disabled. A readiness result never contains a revision, cannot be reused as
+an authorization, and explicitly reports `ProvisioningAvailable=false`.
+
+In particular, networkd reporting a link as unmanaged proves only that
+**networkd** does not manage it. It does not exclude another manager or manual
+configuration. The guest administrator must establish physical/link ownership
+and arrange provisioning independently. HCSBox will not seed or adopt the
+profile, bootstrap a missing directory, reload networkd or activate IPv4 in
+this state. Inspection and refusal do not mutate the candidate file.

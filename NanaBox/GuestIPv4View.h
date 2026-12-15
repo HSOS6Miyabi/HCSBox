@@ -183,6 +183,34 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         }
         Buttons();
     }
+    winrt::hstring SetupBlockerText(GuestIPv4NextReloadUi::SetupBlocker blocker) const
+    {
+        using GuestIPv4NextReloadUi::SetupBlocker;
+        switch(blocker)
+        {
+        case SetupBlocker::ManagerUnavailable:
+            return Text(L"Cannot read this link's networkd state. Check whether systemd-networkd is available in the guest.",L"无法读取此接口的 networkd 状态。请检查客体内是否可用 systemd-networkd。");
+        case SetupBlocker::IdentityMismatch:
+        case SetupBlocker::EvidenceChanged:
+            return Text(L"The link or profile changed or could not be identified. Query the guest interface again.",L"接口或配置已更改，或无法确认身份。请重新查询客体接口。");
+        case SetupBlocker::UnmanagedByNetworkd:
+            return Text(L"networkd does not manage this link. Another manager may control it. Nothing was created or changed.",L"networkd 不管理此接口；它可能由其他服务管理。未创建或变更任何配置。");
+        case SetupBlocker::ProfileMissing:
+            return Text(L"No owned profile file exists for this link. Initial provisioning must be done separately by the guest administrator.",L"此接口没有 HCSBox 管理的配置文件。请由客体管理员单独完成首次配置。");
+        case SetupBlocker::UnsafeProfile:
+        case SetupBlocker::NonCanonicalProfile:
+            return Text(L"The candidate file is not a trusted standard HCSBox profile. Have the guest administrator inspect it; it will not be adopted or overwritten.",L"候选文件不是可信的标准 HCSBox 配置。请由客体管理员检查；不会接管或覆盖。");
+        case SetupBlocker::ForeignProfile:
+            return Text(L"networkd has selected another profile for this link. HCSBox cannot take over that profile.",L"networkd 已为此接口选用其他配置，HCSBox 不会接管。");
+        case SetupBlocker::SelectionUnconfirmed:
+            return Text(L"The owned profile is not confirmed active in networkd. Ask the guest administrator to verify the selected profile.",L"尚未确认 networkd 已选用此配置。请由客体管理员核对。");
+        case SetupBlocker::MissingDropInEvidence:
+        case SetupBlocker::DropIns:
+            return Text(L"Profile overrides are present or could not be ruled out. Check networkd version and drop-ins; no editable profile was authorized.",L"配置存在覆盖项或无法排除覆盖。请检查 networkd 版本和 drop-in 配置；未授权编辑。");
+        default:
+            return {};
+        }
+    }
     winrt::hstring ObservationText(GuestIPv4NextReloadUi::Observation const& observed) const
     {
         using GuestIPv4NextReloadUi::ObservationKind;
@@ -257,8 +285,9 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
             co_await winrt::resume_background();
             dispatched=true;
             auto result=execute(save?"SaveForNextReload":"InspectPersistent",settings);
-            auto returned=RequireReceipt(result,target,index,save);
-            auto observed=save?Observation{}:ReadObservation(result);
+            auto blocked=save?SetupBlocker::None:ReadSetupBlocker(result,target,index);
+            auto returned=blocked==SetupBlocker::None?RequireReceipt(result,target,index,save):std::string();
+            auto observed=save||blocked!=SetupBlocker::None?Observation{}:ReadObservation(result);
             co_await ui;
             if(self->Closed||self->Revision!=revision)co_return;
             if(self->TargetRevision==targetRevision&&self->PersistentIndex==index&&self->QueriedMac==target&&CanonicalMac(self->Target())==target)
@@ -266,9 +295,11 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
                 if(!save)
                 {
                     self->InspectedRevision=std::move(returned);
-                    self->PersistentObservation.Text(self->ObservationText(observed));
+                    self->PersistentObservation.Text(blocked==SetupBlocker::None?self->ObservationText(observed):winrt::hstring{});
                 }
-                self->PersistentStatus.Text(save?
+                if(blocked!=SetupBlocker::None)
+                    self->PersistentStatus.Text(self->SetupBlockerText(blocked));
+                else self->PersistentStatus.Text(save?
                     self->Text(L"Profile file saved for the next networkd reload. Live IPv4 was not changed. Effective settings have not been verified.",
                         L"配置文件已保存，供 networkd 下次重新加载。当前 IPv4 未更改，实际生效的设置尚未验证。"):
                     self->Text(L"Existing HCSBox-owned profile verified. Choose the settings to save, then confirm. Current live settings are not copied.",

@@ -20,7 +20,14 @@ namespace NanaBox
             for(;;)
             {
                 if(::WaitForMultipleObjects(2,ready,FALSE,INFINITE)!=WAIT_OBJECT_0+1)return;
-                try{Wake();}catch(...){}
+                try{Wake();}
+                catch(...)
+                {
+                    // No worker was guaranteed to receive this wake, so do
+                    // not await a drain acknowledgement that may never arrive.
+                    if(::WaitForSingleObject(StopEvent.get(),250)!=WAIT_TIMEOUT)return;
+                    continue;
+                }
                 // Do not spin on a manual-reset inbox event while the runtime
                 // is paused/busy. One wake stays outstanding until its worker
                 // drains the inbox; new events coalesce in the bounded queue.

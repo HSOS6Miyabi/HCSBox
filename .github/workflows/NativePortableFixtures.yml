@@ -12,7 +12,12 @@ on:
       - 'Tests/NativeDirectBootEditor.Tests.cpp'
       - 'Tests/GuestIPv4ObservationUi.Tests.cpp'
       - 'Tests/SerialPipePair.Tests.cpp'
+      - 'Tests/UefiScsiBootEditor.Tests.cpp'
+      - 'Tests/HcsProcessReconnectCursor.Tests.cpp'
+      - 'Tests/HcnGnsNotificationRecovery.Tests.cpp'
+      - 'Tests/HcsProcessReconnectWiring.Tests.py'
       - 'Tests/NativeAcceptancePreflight*.py'
+      - 'Tests/ExtractWinFspSdk*.py'
   pull_request:
     paths:
       - '.github/workflows/NativePortableFixtures.yml'
@@ -24,7 +29,12 @@ on:
       - 'Tests/NativeDirectBootEditor.Tests.cpp'
       - 'Tests/GuestIPv4ObservationUi.Tests.cpp'
       - 'Tests/SerialPipePair.Tests.cpp'
+      - 'Tests/UefiScsiBootEditor.Tests.cpp'
+      - 'Tests/HcsProcessReconnectCursor.Tests.cpp'
+      - 'Tests/HcnGnsNotificationRecovery.Tests.cpp'
+      - 'Tests/HcsProcessReconnectWiring.Tests.py'
       - 'Tests/NativeAcceptancePreflight*.py'
+      - 'Tests/ExtractWinFspSdk*.py'
   workflow_dispatch:
 
 permissions:
@@ -71,6 +81,8 @@ jobs:
             NativeDirectBootEditor
             GuestIPv4ObservationUi
             SerialPipePair
+            UefiScsiBootEditor
+            HcsProcessReconnectCursor
           )
           for fixture in "${fixtures[@]}"; do
             echo "Building and running $fixture"
@@ -78,4 +90,9 @@ jobs:
               "Tests/$fixture.Tests.cpp" -o "$work/$fixture"
             "$work/$fixture"
           done
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror \
+            Tests/HcnGnsNotificationRecovery.Tests.cpp -o "$work/HcnGnsNotificationRecovery"
+          "$work/HcnGnsNotificationRecovery" NanaBox/MirroredNetworking.cpp NanaBox/HcnGuestNetworkNotificationRelay.h
           python3 Tests/NativeAcceptancePreflight.Tests.py
+          python3 Tests/HcsProcessReconnectWiring.Tests.py
+          python3 -B Tests/ExtractWinFspSdkTests.py

@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "HcsProcessReconnectCursor.h"
 #include "HcsProcessManagement.h"
 #include "HcsProcessStreams.h"
 #include <winrt/Windows.Foundation.h>
@@ -23,7 +24,9 @@ namespace NanaBox
             Controls::TextBlock Note, SessionNotice;
             std::set<std::string> ControlOnlySessions;
             GuestProcessViewOperations Operations;std::string Runtime,LaunchNonce;Json PriorLaunch=nullptr;
-            std::map<std::string,std::array<std::uint64_t,3>> Offsets;std::uint32_t NextPage=0;
+            std::map<std::string,std::array<std::uint64_t,2>> Offsets;
+            std::map<std::string,HcsWorkflows::ReconnectInputCursor> InputCursors;
+            std::uint32_t NextPage=0;
             bool Closed=false,Busy=false,Chinese=false,Linux=false;
             winrt::hstring Text(wchar_t const* en,wchar_t const* zh)const{return Chinese?zh:en;}
             static std::string Selected(Controls::ComboBox const& box)
@@ -44,6 +47,20 @@ namespace NanaBox
                 return HcsWorkflows::HasProcessCreationTimestamp(process.value("CreateTimestamp", std::string()));
             }
 
+            std::optional<std::uint64_t> InputOffset(std::string const& id) const
+            {
+                auto cursor = InputCursors.find(id);
+                return cursor == InputCursors.end() ? std::nullopt : cursor->second.Expected();
+            }
+            void ObserveCursor(Json const& result, Json const& session)
+            {
+                if (result.value("RuntimeId", std::string()) != Runtime || !session.contains("InputCursor")) return;
+                auto const id = CanonicalNativeCheckpointId(session.at("SessionId").get<std::string>());
+                auto& cursor = InputCursors[id];
+                auto const& value = session.at("InputCursor");
+                if (value.is_null()) { cursor.Invalidate(); return; }
+                cursor.Observe(true, value.at("Open").get<bool>(), HcsWorkflows::Number(value.at("AcceptedOffset"), UINT64_MAX));
+            }
             void Form()
             {
                 auto action=Selected(Action);bool launch=action=="Launch",write=action=="Write",resize=action=="Resize";
@@ -58,13 +75,17 @@ namespace NanaBox
                 Sessions.Visibility(visible(useSession));
                 bool confirmable = attach && ConfirmableSelection();
                 bool unknownIdentity = attach && Processes.SelectedIndex() >= 0 && !confirmable;
-                SessionNotice.Visibility(visible(controlOnly || unknownIdentity));
+                bool inputUnknown = write && !controlOnly && Sessions.SelectedIndex() >= 0 && !InputOffset(Selected(Sessions));
+                SessionNotice.Visibility(visible(controlOnly || unknownIdentity || inputUnknown));
                 if (unknownIdentity)
                     SessionNotice.Text(Text(L"This process has no usable creation timestamp. Refresh the process list or select another process.",
                         L"此进程没有可用的创建时间。请刷新进程列表或选择其他进程。"));
                 else if (controlOnly)
                     SessionNotice.Text(Text(L"The original console and I/O are unavailable in this control-only session.",
                         L"此会话仅可控制进程，无法恢复原控制台或输入输出。"));
+                else if (inputUnknown)
+                    SessionNotice.Text(Text(L"Refresh the session or read its output to check the current input position before sending bytes.",
+                        L"发送输入前，请刷新会话或读取输出，以确认当前输入位置。"));
                 ConfirmAttach.Visibility(visible(confirmable));
                 if (confirmable)
                 {
@@ -80,7 +101,7 @@ namespace NanaBox
                 }
                 Dialog.IsPrimaryButtonEnabled(!Busy && !Runtime.empty() &&
                     (!inventory || Processes.SelectedIndex() >= 0) && (!useSession || Sessions.SelectedIndex() >= 0) &&
-                    (!attach || (confirmable && ConfirmAttach.IsChecked().Value())) && !(controlOnly && needsStreams));
+                    (!attach || (confirmable && ConfirmAttach.IsChecked().Value())) && !(controlOnly && needsStreams) && !inputUnknown);
             }
             Json Request()
             {
@@ -110,7 +131,13 @@ namespace NanaBox
                 {
                     auto session=Selected(Sessions);request["SessionId"]=session;auto& offsets=Offsets[session];
                     if(action=="Read"){request["StdoutOffset"]=offsets[0];request["StderrOffset"]=offsets[1];}
-                    else if(action=="Write"){request["DataBase64"]=HcsWorkflows::EncodeProcessBytes(winrt::to_string(Input.Text()));request["ExpectedInputOffset"]=offsets[2];}
+                    else if (action=="Write")
+                    {
+                        auto expected = InputOffset(session);
+                        if (!expected) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                        request["DataBase64"] = HcsWorkflows::EncodeProcessBytes(winrt::to_string(Input.Text()));
+                        request["ExpectedInputOffset"] = *expected;
+                    }
                     else if(action=="Signal")request["Signal"]=Selected(Signal);
                     else if(action=="Resize"){request["Height"]=Dimension(Height);request["Width"]=Dimension(Width);}
                 }
@@ -141,6 +168,7 @@ namespace NanaBox
                     for(auto const& session:result.at("Sessions"))
                     {
                         auto id=session.at("SessionId").get<std::string>();
+                        ObserveCursor(result, session);
                         AddSession(session);if(id==prior)selected=index;++index;
                     }
                     if(Sessions.Items().Size())Sessions.SelectedIndex(selected>=0?selected:0);
@@ -151,6 +179,7 @@ namespace NanaBox
                         if(process.contains("CreateTimestamp"))Item(Processes,winrt::to_hstring(process.at("ProcessId").dump()+" · "+process.value("ImageName",std::string())),process.dump());
                     NextPage=result.at("NextOffset").get<std::uint32_t>();
                 }
+                if (result.contains("Session")) ObserveCursor(result, result.at("Session"));
                 if(request.at("Action")=="AttachExisting" && result.contains("Session"))
                 {
                     auto const& session = result.at("Session");
@@ -166,9 +195,19 @@ namespace NanaBox
                 {
                     auto& offsets=Offsets[request.at("SessionId").get<std::string>()];auto const& streams=result.at("Streams");
                     offsets[0]=streams.at("Stdout").at("NextOffset").get<std::uint64_t>();offsets[1]=streams.at("Stderr").at("NextOffset").get<std::uint64_t>();
-                    if(streams.contains("Input"))offsets[2]=streams.at("Input").at("AcceptedOffset").get<std::uint64_t>();
+                    if (result.value("RuntimeId", std::string()) == Runtime && streams.contains("Input") &&
+                        result.contains("Session") && result.at("Session").at("SessionId") == request.at("SessionId"))
+                    {
+                        auto const& input = streams.at("Input");
+                        InputCursors[request.at("SessionId").get<std::string>()].Observe(true,
+                            !input.value("Eof", true) && !input.value("Closing", true),
+                            HcsWorkflows::Number(input.at("AcceptedOffset"), UINT64_MAX));
+                    }
                 }
-                if(result.contains("Input"))Offsets[request.at("SessionId").get<std::string>()][2]=result.at("Input").at("AcceptedOffset").get<std::uint64_t>();
+                if (request.at("Action") == "Write" && result.contains("Input") &&
+                    result.value("RuntimeId", std::string()) == Runtime)
+                    InputCursors[request.at("SessionId").get<std::string>()].Observe(true, true,
+                        HcsWorkflows::Number(result.at("Input").at("AcceptedOffset"), UINT64_MAX));
                 Output.Text(winrt::to_hstring(result.dump(2)));if(request.at("Action")=="Launch")LaunchNonce.clear();
             }
         };
@@ -226,7 +265,14 @@ namespace NanaBox
                     if (!catalog.is_null()) state->Fill(catalog, {{"Action", "List"}});
                     state->Fill(result, request);
                 }
-                else state->Output.Text(error.empty() ? state->Text(L"Process action failed.", L"进程操作失败。") : error);
+                else
+                {
+                    // A lost reply may have accepted the input. Discard our
+                    // cursor, never resend bytes, and require an owner refresh.
+                    if (request.is_object() && request.value("Action", std::string()) == "Write" && request.contains("SessionId"))
+                        state->InputCursors[request.at("SessionId").get<std::string>()].Invalidate();
+                    state->Output.Text(error.empty() ? state->Text(L"Process action failed.", L"进程操作失败。") : error);
+                }
             }
             catch (...) { ::OutputDebugStringW(L"NanaBox: could not display the guest process result.\n"); }
             try { state->Form(); }

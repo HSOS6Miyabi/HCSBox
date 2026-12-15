@@ -6,8 +6,21 @@ namespace NanaBox::SettingsText
 {
     struct Entry { std::wstring_view Key; wchar_t const* English; wchar_t const* Chinese; };
     inline constexpr Entry Strings[] = {
+        {L"NativeUefiBootEnabled.Content", L"Choose one UEFI SCSI boot target", L"选择一个 UEFI SCSI 引导目标"},
+        {L"NativeUefiBootNote.Text", L"Saved for the next cold start. Choose a virtual disk or mounted ISO at LUN 0. Secure Boot is unchanged.", L"保存后在下次冷启动时生效。请选择 LUN 0 的虚拟磁盘或已加载的 ISO。不会更改安全启动。"},
+        {L"NativeUefiBootTarget.Header", L"SCSI controller and LUN", L"SCSI 控制器和 LUN"},
+        {L"NativeUefiBootFailure.Header", L"If UEFI boot fails", L"UEFI 引导失败时"},
+        {L"NativeUefiBootDefault.Content", L"Use firmware default", L"使用固件默认行为"},
+        {L"NativeUefiBootStop.Content", L"Stop the VM", L"停止虚拟机"},
+        {L"NativeUefiBootContinue.Content", L"Do not request a stop", L"不请求停止"},
+        {L"NativeUefiBootDisk", L"Virtual disk", L"虚拟磁盘"},
+        {L"NativeUefiBootIso", L"Mounted ISO", L"已加载的 ISO"},
+        {L"NativeUefiBootNoEligible", L"No eligible boot target. In Storage, configure a virtual disk or mounted ISO in LUN 0 of a SCSI controller with a GUID.", L"没有可用的引导目标。请在存储设置中为带有 GUID 的 SCSI 控制器的 LUN 0 配置虚拟磁盘或加载 ISO。"},
+        {L"NativeUefiBootMissing", L"Select an available LUN 0 virtual disk or mounted ISO again, or turn off the UEFI SCSI boot override.", L"请重新选择可用的 LUN 0 虚拟磁盘或已加载的 ISO，或关闭 UEFI SCSI 引导覆盖。"},
+        {L"NativeUefiBootExpert", L"Typed UEFI SCSI boot cannot be combined with expert UEFI, FirmwareFile or LinuxKernelDirect settings. Turn off the new override to keep the expert settings.", L"UEFI SCSI 引导选项不能与高级 UEFI、FirmwareFile 或 LinuxKernelDirect 设置并用。若需保留高级设置，请关闭新的引导覆盖。"},
+        {L"NativeUefiBootMutuallyExclusive", L"Choose either the UEFI SCSI boot override or Linux direct boot, not both.", L"UEFI SCSI 引导覆盖与 Linux 直接引导只能选择一项。"},
         {L"NativeDirectBootEnabled.Content", L"Boot a Linux kernel directly instead of UEFI", L"直接引导 Linux 内核，不使用 UEFI"},
-        {L"NativeDirectBootNote.Text", L"Saved for the next cold start. Selecting Linux direct boot replaces any configured UEFI SCSI boot target. Disable Secure Boot and the UEFI serial console first.", L"保存后在下一次冷启动时生效。选择直接引导将替换已配置的 UEFI SCSI 引导目标。请先关闭安全启动和 UEFI 串口控制台。"},
+        {L"NativeDirectBootNote.Text", L"Saved for the next cold start. Turn off the UEFI SCSI boot override first. Disable Secure Boot and the UEFI serial console first.", L"保存后在下一次冷启动时生效。请先关闭 UEFI SCSI 引导覆盖。请先关闭安全启动和 UEFI 串口控制台。"},
         {L"NativeDirectKernel.Header", L"Linux kernel file", L"Linux 内核文件"},
         {L"NativeDirectInitrd.Header", L"Initial RAM disk (optional)", L"初始内存盘（可选）"},
         {L"NativeDirectCommandLine.Header", L"Kernel arguments (optional)", L"内核参数（可选）"},
@@ -1338,6 +1351,13 @@ namespace NanaBox::SettingsText
     };
     struct Binding { wchar_t const* Element; wchar_t const* Property; wchar_t const* Key; };
     inline constexpr Binding Bindings[] = {
+        {L"NativeUefiBootEnabled", L"Content", L"NativeUefiBootEnabled.Content"},
+        {L"NativeUefiBootNote", L"Text", L"NativeUefiBootNote.Text"},
+        {L"NativeUefiBootTarget", L"Header", L"NativeUefiBootTarget.Header"},
+        {L"NativeUefiBootFailure", L"Header", L"NativeUefiBootFailure.Header"},
+        {L"NativeUefiBootDefault", L"Content", L"NativeUefiBootDefault.Content"},
+        {L"NativeUefiBootStop", L"Content", L"NativeUefiBootStop.Content"},
+        {L"NativeUefiBootContinue", L"Content", L"NativeUefiBootContinue.Content"},
         {L"NativeDirectBootEnabled", L"Content", L"NativeDirectBootEnabled.Content"},
         {L"NativeDirectBootNote", L"Text", L"NativeDirectBootNote.Text"},
         {L"NativeDirectKernel", L"Header", L"NativeDirectKernel.Header"},

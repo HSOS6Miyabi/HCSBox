@@ -715,9 +715,15 @@ namespace
         Networkd::VerifyDirectory(root.Value);
         Networkd::Fd etc(openDirectory(root.Value,"etc"));
         Networkd::VerifyDirectory(etc.Value);
-        Networkd::Fd systemd(openDirectory(etc.Value,"systemd"));
-        Networkd::VerifyDirectory(systemd.Value);
-        Networkd::Fd network(openDirectory(systemd.Value,"network"));
+        auto openProfileDirectory=[&](int parent,char const* name) {
+            auto fd=openat(parent,name,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+            if(fd<0&&(action!="Inspect"||errno!=ENOENT))
+                Networkd::Sys("open protected systemd-networkd directory component");
+            return fd;
+        };
+        Networkd::Fd systemd(openProfileDirectory(etc.Value,"systemd"));
+        if(systemd.Value>=0)Networkd::VerifyDirectory(systemd.Value);
+        Networkd::Fd network(systemd.Value<0?-1:openProfileDirectory(systemd.Value,"network"));
         return Networkd::Dispatch(core,parentSocket,action,settings,network.Value,
             [](unsigned index,std::string const& mac) {
                 auto adapter=GuestIPv4Adapter(mac);

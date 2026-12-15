@@ -75,3 +75,18 @@ If the runner lacks an optional dependency, the affected check reports
 deferral. An incomplete guest binary bundle is labeled separately rather
 than presented as a complete package. The passive preflight has no
 authority to enable the privileged workflow gates or run any of those tests.
+
+## Ordinary WinFsp client builds
+
+To compile the Windows 9P client without installing a driver, download the
+official pinned WinFsp 2.2.26323 MSI and extract only the SDK inputs into a new
+directory under your user-owned temporary directory:
+
+```powershell
+python -B Tests/ExtractWinFspSdk.py --installer $msi --output-directory $sdk
+.\GuestTool\BuildWindowsPlan9.ps1 -WinFspSdkDirectory $sdk
+```
+
+This does not execute the MSI, add a Windows service or write to the registry.
+It does not install a WinFsp DLL or make live mounting tests possible. Actual
+WinFsp driver and mount acceptance remain separate, privileged work.

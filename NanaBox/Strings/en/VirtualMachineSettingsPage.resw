@@ -1437,7 +1437,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="HcnModifyAdd.Content" xml:space="preserve"><value>Add</value></data>
   <data name="HcnModifyRemove.Content" xml:space="preserve"><value>Remove</value></data>
   <data name="NativeDirectBootEnabled.Content" xml:space="preserve"><value>Boot a Linux kernel directly instead of UEFI</value></data>
-  <data name="NativeDirectBootNote.Text" xml:space="preserve"><value>Saved for the next cold start. Selecting Linux direct boot replaces any configured UEFI SCSI boot target. Disable Secure Boot and the UEFI serial console first.</value></data>
+  <data name="NativeDirectBootNote.Text" xml:space="preserve"><value>Saved for the next cold start. Turn off the UEFI SCSI boot override first. Disable Secure Boot and the UEFI serial console first.</value></data>
   <data name="NativeDirectKernel.Header" xml:space="preserve"><value>Linux kernel file</value></data>
   <data name="NativeDirectInitrd.Header" xml:space="preserve"><value>Initial RAM disk (optional)</value></data>
   <data name="NativeDirectCommandLine.Header" xml:space="preserve"><value>Kernel arguments (optional)</value></data>
@@ -1450,4 +1450,17 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="NativeDirectBootInitrdPath" xml:space="preserve"><value>Select an initial RAM disk on a local drive using an absolute path, or leave it empty.</value></data>
   <data name="NativeDirectBootArguments" xml:space="preserve"><value>Kernel arguments are too long or contain a line break or NUL.</value></data>
   <data name="NativeDirectBootExpert" xml:space="preserve"><value>Remove the existing expert UEFI, FirmwareFile, or LinuxKernelDirect setting before selecting typed Linux direct boot.</value></data>
+  <data name="NativeUefiBootEnabled.Content" xml:space="preserve"><value>Choose one UEFI SCSI boot target</value></data>
+  <data name="NativeUefiBootNote.Text" xml:space="preserve"><value>Saved for the next cold start. Choose a virtual disk or mounted ISO at LUN 0. Secure Boot is unchanged.</value></data>
+  <data name="NativeUefiBootTarget.Header" xml:space="preserve"><value>SCSI controller and LUN</value></data>
+  <data name="NativeUefiBootFailure.Header" xml:space="preserve"><value>If UEFI boot fails</value></data>
+  <data name="NativeUefiBootDefault.Content" xml:space="preserve"><value>Use firmware default</value></data>
+  <data name="NativeUefiBootStop.Content" xml:space="preserve"><value>Stop the VM</value></data>
+  <data name="NativeUefiBootContinue.Content" xml:space="preserve"><value>Do not request a stop</value></data>
+  <data name="NativeUefiBootDisk" xml:space="preserve"><value>Virtual disk</value></data>
+  <data name="NativeUefiBootIso" xml:space="preserve"><value>Mounted ISO</value></data>
+  <data name="NativeUefiBootNoEligible" xml:space="preserve"><value>No eligible boot target. In Storage, configure a virtual disk or mounted ISO in LUN 0 of a SCSI controller with a GUID.</value></data>
+  <data name="NativeUefiBootMissing" xml:space="preserve"><value>Select an available LUN 0 virtual disk or mounted ISO again, or turn off the UEFI SCSI boot override.</value></data>
+  <data name="NativeUefiBootExpert" xml:space="preserve"><value>Typed UEFI SCSI boot cannot be combined with expert UEFI, FirmwareFile or LinuxKernelDirect settings. Turn off the new override to keep the expert settings.</value></data>
+  <data name="NativeUefiBootMutuallyExclusive" xml:space="preserve"><value>Choose either the UEFI SCSI boot override or Linux direct boot, not both.</value></data>
 </root>

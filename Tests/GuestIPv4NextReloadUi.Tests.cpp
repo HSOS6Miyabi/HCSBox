@@ -29,6 +29,22 @@ int main()
     inspect.erase("OwnedSelectedProfile");
     Reject([&]{ (void)RequireReceipt(inspect,mac,5,false); });
 
+    assert(ReadSetupBlocker(inspect,mac,5) == SetupBlocker::None);
+    Json readiness={{"AdapterMac",mac},{"InterfaceIndex",5},{"Backend","SystemdNetworkd"},
+        {"RuntimeChanged",false},{"OwnedSelectedProfile",false},{"SaveForNextReload",false},{"ProvisioningAvailable",false},
+        {"SetupReadiness",{{"Reason","UnmanagedByNetworkdOnly"},{"CandidateProfile","Missing"},{"NetworkdState","unmanaged"}}}};
+    assert(ReadSetupBlocker(readiness,mac,5) == SetupBlocker::UnmanagedByNetworkd);
+    Reject([&]{ (void)RequireReceipt(readiness,mac,5,false); });
+    Reject([&]{ (void)ReadSetupBlocker(readiness,mac,6); });
+    readiness["Revision"]=revision;
+    Reject([&]{ (void)ReadSetupBlocker(readiness,mac,5); }); // Negative receipt cannot carry authority.
+    readiness.erase("Revision");
+    readiness["ProvisioningAvailable"]=true;
+    Reject([&]{ (void)ReadSetupBlocker(readiness,mac,5); });
+    readiness["ProvisioningAvailable"]=false;
+    readiness["SetupReadiness"]["Reason"]="UnknownClaim";
+    Reject([&]{ (void)ReadSetupBlocker(readiness,mac,5); });
+
     Json saved={{"AdapterMac",mac},{"InterfaceIndex",5},{"Backend","SystemdNetworkd"},{"Revision",revision},
         {"RuntimeChanged",false},{"Saved",true},{"Timing","NextReload"},{"EffectiveConfigurationVerified",false}};
     assert(RequireReceipt(saved,mac,5,true) == revision);

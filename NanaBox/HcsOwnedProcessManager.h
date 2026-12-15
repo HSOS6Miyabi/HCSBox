@@ -102,7 +102,8 @@ namespace NanaBox::HcsWorkflows
                 {"ProcessCallbackRegistered",session.Callback.Registered()},{"ProcessCallbackStatus",static_cast<std::int32_t>(session.Callback.RegistrationStatus())},
                 {"ProcessExitHint",session.Callback.ExitHint()},{"ProcessServiceDisconnected",session.Callback.Disconnected()},
                 {"Created",session.Created},{"Ready",session.Ready},{"ControlOnly",session.ControlOnly},
-                {"StreamsAvailable",session.Ready && !session.ControlOnly},{"CreateTimestamp",session.CreateTimestamp},{"StreamStatus",static_cast<std::int32_t>(session.StreamStatus)},{"Starting",session.Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session.CreationStatus)},
+                {"StreamsAvailable",session.Ready && !session.ControlOnly},
+                {"InputCursor",session.Ready && !session.ControlOnly ? session.Streams.InspectInputCursor() : nlohmann::json(nullptr)},{"CreateTimestamp",session.CreateTimestamp},{"StreamStatus",static_cast<std::int32_t>(session.StreamStatus)},{"Starting",session.Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session.CreationStatus)},
                 {"ControlPending",session.Control!=nullptr},{"ControlStatus",static_cast<std::int32_t>(session.ControlStatus)},
                 {"Released",session.Released},{"Exited",session.Exited},{"Exit",session.Exit},
                 {"CreationOperation",session.Creation?session.Creation->Inspect():nlohmann::json(nullptr)},
@@ -166,7 +167,12 @@ namespace NanaBox::HcsWorkflows
         void RequireCurrentAttachedSession(Session const& session)
         {
             RequireCurrentProcess(session.Pid, session.CreateTimestamp);
-            if (QueryProcessHandle(session.Handle, session.Pid).value("Exited", false)) StaleProcess();
+            auto status = QueryProcessHandle(session.Handle, session.Pid);
+            if (status.value("Exited", false) ||
+                (status.contains("CreateTimestamp") && status.at("CreateTimestamp") != session.CreateTimestamp))
+                StaleProcess();
+            RequireCurrentProcess(session.Pid, session.CreateTimestamp);
+            CheckEpoch();
         }
 
         nlohmann::json AttachExisting(ProcessRequest const& request)
@@ -218,13 +224,19 @@ namespace NanaBox::HcsWorkflows
                     {if(!result.is_null())throw winrt::hresult_error(E_UNEXPECTED);result=item;}
                 if(result.is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));return result;
             };
+            CheckEpoch();
             auto before=find(ProcessInventory());HCS_PROCESS process=nullptr;
             winrt::check_hresult(Functions.Open(System,request.ProcessId,GENERIC_READ,&process));
+            if (!process) throw winrt::hresult_error(E_UNEXPECTED);
             struct Cleanup{Api& Functions;HCS_PROCESS Handle;~Cleanup(){Functions.Close(Handle);}}cleanup{Functions,process};
-            Operation operation;winrt::check_hresult(Functions.Properties(process,operation.get(),L"{}"));operation.MarkSubmitted();Document document;
-            winrt::check_hresult(operation.Wait(5000,document));auto after=find(ProcessInventory());
-            if(before.at("CreateTimestamp")!=after.at("CreateTimestamp"))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-            return {{"ReadOnly",true},{"Inventory",after},{"Properties",document.Parse()},{"MutationAuthorized",false}};
+            auto properties=QueryProcessHandle(process,request.ProcessId);
+            if (properties.value("Exited",false) ||
+                (properties.contains("CreateTimestamp") && properties.at("CreateTimestamp") != request.CreateTimestamp))
+                StaleProcess();
+            auto after=find(ProcessInventory());
+            if(before.at("CreateTimestamp")!=after.at("CreateTimestamp"))StaleProcess();
+            CheckEpoch();
+            return {{"ReadOnly",true},{"Inventory",after},{"Properties",std::move(properties)},{"MutationAuthorized",false}};
         }
     public:
         OwnedProcessManager(std::string const& ownedSystemName,std::string const& expectedRuntime,std::string const& namespaceId={}):Runtime(CanonicalNativeCheckpointId(expectedRuntime))
@@ -253,7 +265,8 @@ namespace NanaBox::HcsWorkflows
                 {
                     Poll(*session);result["Sessions"].push_back({{"SessionId",id},{"ProcessId",session->Created?nlohmann::json(session->Pid):nlohmann::json(nullptr)},
                         {"Created",session->Created},{"Ready",session->Ready},{"ControlOnly",session->ControlOnly},
-                        {"StreamsAvailable",session->Ready && !session->ControlOnly},{"CreateTimestamp",session->CreateTimestamp},{"StreamStatus",static_cast<std::int32_t>(session->StreamStatus)},{"Starting",session->Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session->CreationStatus)},
+                        {"StreamsAvailable",session->Ready && !session->ControlOnly},
+                        {"InputCursor",session->Ready && !session->ControlOnly ? session->Streams.InspectInputCursor() : nlohmann::json(nullptr)},{"CreateTimestamp",session->CreateTimestamp},{"StreamStatus",static_cast<std::int32_t>(session->StreamStatus)},{"Starting",session->Creation!=nullptr},{"CreationStatus",static_cast<std::int32_t>(session->CreationStatus)},
                         {"Released",session->Released},{"Exited",session->Exited},{"ControlPending",session->Control!=nullptr}});
                 }
                 return result;
@@ -295,7 +308,12 @@ namespace NanaBox::HcsWorkflows
                     throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
                 auto status = QueryProcessHandle(session.Handle, session.Pid);
                 if (session.ControlOnly && !session.Exited && !status.value("Exited", false))
+                {
+                    if (status.contains("CreateTimestamp") && status.at("CreateTimestamp") != session.CreateTimestamp)
+                        StaleProcess();
                     RequireCurrentProcess(session.Pid, session.CreateTimestamp);
+                    CheckEpoch();
+                }
                 result["Properties"] = std::move(status);
                 result["Session"] = Summary(session);
                 return result;

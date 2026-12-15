@@ -351,8 +351,11 @@ namespace winrt::NanaBox::implementation
         std::vector<ScsiDeviceSettings> m_ScsiDeviceSettings;
         std::vector<ScsiControllerSettings> m_ScsiControllerSettings;
         bool m_UpdatingScsiChoices = false;
+        bool m_UpdatingNativeUefiChoices = false, m_NativeUefiChoicesDirty = false;
+        std::string m_NativeUefiController;
         void AddScsiController(NanaBox::ScsiControllerConfiguration const& Configuration);
         void RefreshScsiChoices();
+        void RefreshNativeUefiChoices();
         void UpdateScsiLocationChoices(winrt::StackPanel const& Container);
         void ScsiAddressChanged(winrt::StackPanel const& Container, bool ControllerChanged,
             std::uint32_t RequestedSlot = UINT32_MAX);

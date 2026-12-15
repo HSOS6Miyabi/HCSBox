@@ -88,7 +88,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          if [[ "$HCSBOX_PRIVILEGED_ACCEPTANCE" != true ]] && ! printf '#include <boost/json/src.hpp>\n' | g++ -std=c++17 -E -x c++ -o /dev/null -; then
+          if [[ "$HCSBOX_PRIVILEGED_ACCEPTANCE" != true ]] && ! printf '#include <boost/json/src.hpp>\n' | g++ -std=c++17 -E -x c++ -o /dev/null - 2>/dev/null; then
             echo 'Deferred native Plan 9 build: Boost.JSON development headers are not preinstalled; portable client tests still run.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -160,7 +160,7 @@ jobs:
             exit 1
           fi
           json_include=()
-          if ! printf '#include <nlohmann/json.hpp>\n' | g++ -std=c++17 -E -x c++ -o /dev/null -; then
+          if ! printf '#include <nlohmann/json.hpp>\n' | g++ -std=c++17 -E -x c++ -o /dev/null - 2>/dev/null; then
             json_root="$(mktemp -d "$RUNNER_TEMP/hcsbox-json.XXXXXXXX")"
             mkdir -p "$json_root/nlohmann"
             curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 90 \
@@ -172,7 +172,12 @@ jobs:
             )
             json_include=(-isystem "$json_root")
           fi
-          sh Tests/GuestCacheReclaim.Tests.sh
+          # This fixture calls its own compiler and includes GuestTool.cpp.
+          if (( ${#json_include[@]} )); then
+            CPLUS_INCLUDE_PATH="$json_root${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}" sh Tests/GuestCacheReclaim.Tests.sh
+          else
+            sh Tests/GuestCacheReclaim.Tests.sh
+          fi
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I . Tests/GuestLinuxGpuDependencyGraph.Tests.cpp -o /tmp/nanabox-gpu-dependency-graph-tests
           /tmp/nanabox-gpu-dependency-graph-tests
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I GuestTool "${json_include[@]}" Tests/GuestLinuxGpuProjection.Tests.cpp -lcrypto -o /tmp/nanabox-gpu-projection-tests

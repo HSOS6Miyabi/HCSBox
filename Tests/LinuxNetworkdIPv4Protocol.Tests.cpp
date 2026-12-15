@@ -22,10 +22,11 @@ int main()
     auto fixture=Build(Intent{"SystemdNetworkd","Persistent",mac,"Dhcp",{},{},0,{}});
     Json request={{"AdapterMac",mac},{"InterfaceIndex",7}};
     unsigned probes=0;
-    bool loseAfterPublish=false;
+    bool loseAfterPublish=false, unavailable=false;
     auto resolve=[&](unsigned,std::string const&){return link;};
     auto describe=[&](unsigned){
         ++probes;
+        if(unavailable)throw std::runtime_error("mock absent manager");
         auto result=report;
         if(loseAfterPublish && Read(dir.Value,fixture)!=fixture.Contents)
             result["AdministrativeState"]="unmanaged";
@@ -40,7 +41,35 @@ int main()
     };
     check(Denied([&]{dispatch("Inspect",request,true,false);})&&probes==0,"non-parent request cannot inspect");
     check(Denied([&]{dispatch("Inspect",request,false,true);})&&probes==0,"non-core request cannot inspect");
-    check(Denied([&]{dispatch("Inspect",request);})&&!Read(dir.Value,fixture),"must not bootstrap missing profile");
+    auto reason=[&]{
+        auto result=dispatch("Inspect",request);
+        if(result.at("SaveForNextReload")!=false||result.at("RuntimeChanged")!=false||
+            result.at("ProvisioningAvailable")!=false||result.at("OwnedSelectedProfile")!=false||
+            result.contains("Revision")||result.contains("ObservedIPv4"))
+            throw std::runtime_error("setup readiness authorized work");
+        return result.at("SetupReadiness").at("Reason");
+    };
+    check(reason()=="ProfileMissing"&&!Read(dir.Value,fixture),"missing profile is diagnosed without bootstrapping");
+    auto missing=Dispatch(true,true,"Inspect",request,-1,resolve,describe,hash);
+    check(missing.at("SetupReadiness").at("Reason")=="ProfileDirectoryMissing"&&missing.at("RuntimeChanged")==false,
+        "missing directory is diagnosed without creating directory or file");
+    report["AdministrativeState"]="unmanaged";
+    report.erase("NetworkFile");
+    check(reason()=="UnmanagedByNetworkdOnly","networkd unmanaged state never authorizes remote provisioning");
+    report["AdministrativeState"]="configured";
+    report["NetworkFile"]="/etc/systemd/network/"+ManagedFilename(mac);
+    unavailable=true;
+    check(reason()=="ManagerEvidenceUnavailable","missing manager is reported without guessing");
+    unavailable=false;
+    Json fakeSeed={{"AdapterMac",mac},{"InterfaceIndex",7},{"ExpectedRevision",std::string(64,'a')},
+        {"Backend","SystemdNetworkd"},{"Persistence","Persistent"},{"Timing","NextReload"},{"Mode","Dhcp"}};
+    check(Denied([&]{dispatch("SaveForNextReload",fakeSeed);})&&!Read(dir.Value,fixture),
+        "typed Save cannot seed a missing file even with a syntactically valid revision");
+    auto foreignFilename=std::filesystem::path(dirName)/fixture.Filename;
+    {std::ofstream f(foreignFilename); f<<"foreign"; }
+    check(reason()=="ProfileUnsafeOrForeign"&&std::filesystem::file_size(foreignFilename)==7,
+        "foreign candidate file is diagnosed without touching it");
+    std::filesystem::remove(foreignFilename);
     Publish(dir.Value,fixture,fixture.Contents,false); // Fixture only, not allowed by the wire.
     auto first=dispatch("Inspect",request);
     check(first.at("OwnedSelectedProfile")==true,"managed selected IPv4 profile inspected");
@@ -63,18 +92,18 @@ int main()
         {"DnsServers",Json::array({"1.1.1.1"})},{"ExpectedRevision",first.at("Revision")}});
     auto changed=report;
     report["NetworkFile"]="/etc/systemd/network/foreign.network";
-    check(Denied([&]{dispatch("SaveForNextReload",save);})&&Read(dir.Value,fixture)==fixture.Contents,
-        "foreign selected config never overwritten");
+    check(reason()=="ForeignProfileSelected"&&Denied([&]{dispatch("SaveForNextReload",save);})&&
+        Read(dir.Value,fixture)==fixture.Contents,"foreign selected profile diagnosed and never overwritten");
     report=changed;
     report.erase("NetworkFileDropins");
-    check(Denied([&]{dispatch("Inspect",request);}),"older manager without drop-in evidence fails closed");
+    check(reason()=="DropInEvidenceUnavailable","older manager without drop-in evidence fails closed");
     report=changed;
     report["NetworkFileDropins"]={"/etc/systemd/network/override.conf"};
-    check(Denied([&]{dispatch("SaveForNextReload",save);})&&Read(dir.Value,fixture)==fixture.Contents,
-        "drop-ins fail closed");
+    check(reason()=="ProfileDropInsPresent"&&Denied([&]{dispatch("SaveForNextReload",save);})&&
+        Read(dir.Value,fixture)==fixture.Contents,"drop-ins are diagnosed without saving");
     report=changed;
     report["HardwareAddress"]="02:11:22:33:44:56";
-    check(Denied([&]{dispatch("Inspect",request);}),"networkd MAC mismatch fails closed");
+    check(reason()=="ManagerIdentityMismatch","networkd MAC mismatch fails closed");
     report=changed;
     auto invalid=save;invalid["Timing"]="Now";
     check(Denied([&]{dispatch("SaveForNextReload",invalid);})&&Read(dir.Value,fixture)==fixture.Contents,"no runtime apply intent");
@@ -83,7 +112,7 @@ int main()
     check(Denied([&]{dispatch("SaveForNextReload",save,true,false);})&&Read(dir.Value,fixture)==fixture.Contents,
         "non-parent request cannot save");
     Publish(dir.Value,fixture,fixture.Contents+"IPv6AcceptRA=no\n",true);
-    check(Denied([&]{dispatch("Inspect",request);}),"marker alone never permits adoption of custom settings");
+    check(reason()=="ProfileNotCanonical","marker alone never permits adoption of custom settings");
     Publish(dir.Value,fixture,fixture.Contents,true);
     loseAfterPublish=true;
     check(Denied([&]{dispatch("SaveForNextReload",save);})&&Read(dir.Value,fixture)==fixture.Contents,

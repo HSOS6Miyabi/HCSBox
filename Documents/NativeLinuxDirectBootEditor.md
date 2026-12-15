@@ -9,11 +9,10 @@ Save the VM configuration and start the VM separately.
 The selection uses the typed configuration version 9 fields. It does not
 turn off Secure Boot or the UEFI serial console on your behalf. Turn off those
 two options before selecting Linux direct boot. The editor rejects conflicting
-expert firmware settings and does not edit them. Saving the direct mode replaces
-an explicit UEFI SCSI boot target; save a copy of the old configuration if
-you need to retain that target. Unchecking direct mode removes the typed
-kernel settings without creating a new explicit UEFI target or modifying
-existing expert settings.
+expert firmware settings and does not edit them. If a typed UEFI SCSI boot
+target is currently selected, explicitly uncheck that option before saving
+Linux direct boot. Unchecking direct mode removes the typed kernel settings
+without creating a new explicit UEFI target or modifying expert settings.
 
 The settings page validates the input format. It neither opens the boot files
 as administrator nor creates a VM. Run the existing `--check-config` command

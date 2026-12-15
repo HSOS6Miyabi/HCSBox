@@ -21,6 +21,7 @@
 #include "HostCompute.h"
 #include "Utils.h"
 #include "HcnGuestNetworkNotificationRelay.h"
+#include "HcnGnsNotificationRecovery.h"
 #include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointRequest.h"
 #include "HcsNamespaceApi.h"
@@ -663,6 +664,7 @@ struct NanaBox::MirroredNetworking::Impl
     std::atomic<DWORD> AddressCancelError{NO_ERROR}, RouteCancelError{NO_ERROR}, InterfaceCancelError{NO_ERROR};
     std::unique_ptr<HcnGuestNetworkNotificationRelay> GnsNotifications;
     std::uint64_t GnsNotificationCount=0;
+    HcnGnsNotificationRecovery GnsRecovery; // serial owner only; retained across failed passes and pause/resume
     std::atomic<HRESULT> GnsCallbackStopStatus{S_OK};
     HANDLE AddressNotification = nullptr, RouteNotification = nullptr, InterfaceNotification = nullptr;
     std::map<std::string, std::pair<winrt::guid, std::string>> EndpointIdentities;
@@ -737,6 +739,7 @@ struct NanaBox::MirroredNetworking::Impl
 
     static void CALLBACK HcnNotification(DWORD Type, void* Context, HRESULT, PCWSTR) noexcept
     {
+        Type &= ~static_cast<DWORD>(HcnNotificationFlagsReserved);
         if (Type == HcnNotificationServiceDisconnect ||
             Type == HcnNotificationNetworkCreate || Type == HcnNotificationNetworkPreDelete ||
             Type == HcnNotificationNetworkDelete)
@@ -1393,27 +1396,72 @@ struct NanaBox::MirroredNetworking::Impl
             Json Report = {{"Endpoints", Json::array()}};
             try
             {
-                bool overflow=false;DWORD lastGnsType=0;
-                if(GnsNotifications)
+                using Recovery=HcnGnsNotificationRecovery;
+                DWORD lastGnsType=0;
+                bool epochMatched=true;
+                auto acknowledgeDisconnect=[&]() {
+                    if(ServiceDisconnected.exchange(false))GnsRecovery.Note(Recovery::Disconnect);
+                };
+                acknowledgeDisconnect();
+                if(GnsNotifications&&!GnsRecovery.RebindRequired())
                 {
-                    auto notifications=GnsNotifications->Drain(RuntimeId,overflow);GnsNotificationCount+=notifications.size();
-                    for(auto const& notification:notifications)
+                    try
                     {
-                        lastGnsType=notification.Type&~static_cast<DWORD>(HcnNotificationFlagsReserved);
-                        if(lastGnsType==HcnNotificationServiceDisconnect)ServiceDisconnected.store(true);
-                        if(FAILED(notification.Status))Synchronized=false;
+                        bool overflow=false;
+                        auto notifications=GnsNotifications->Drain(RuntimeId,overflow);
+                        if(overflow)GnsRecovery.Note(Recovery::Overflow);
+                        for(auto const& notification:notifications)
+                        {
+                            if(notification.RuntimeEpoch!=RuntimeId)
+                            {
+                                epochMatched=false;
+                                GnsRecovery.Note(Recovery::WrongEpoch);
+                                continue;
+                            }
+                            ++GnsNotificationCount;
+                            lastGnsType=notification.Type&~static_cast<DWORD>(HcnNotificationFlagsReserved);
+                            if(lastGnsType==HcnNotificationServiceDisconnect)GnsRecovery.Note(Recovery::Disconnect);
+                            if(FAILED(notification.Status))GnsRecovery.Note(Recovery::NotificationFailure);
+                        }
                     }
-                    if(overflow)
-                    {Synchronized=false;if(Service)SetState("Desynchronized");}
+                    catch (...)
+                    {
+                        epochMatched=false;
+                        // Drain may not have acknowledged the relay. Do not
+                        // poll the poisoned inbox again; rebinding retires it.
+                        GnsRecovery.Note(Recovery::DrainFailure);
+                    }
                 }
-                if (ServiceDisconnected.exchange(false) || !Service || !HcnCallbackHandle||!GnsNotifications)
+                acknowledgeDisconnect();
+                if(!Service||!HcnCallbackHandle||!GnsNotifications)
+                    GnsRecovery.Note(Recovery::MissingTransport);
+                auto& diagnostics=Report["GuestNetworkNotifications"];
+                diagnostics={{"DedicatedCallback",bool(GnsNotifications)},{"RuntimeEpochMatched",epochMatched},
+                    {"ObservedCount",GnsNotificationCount},{"LastType",lastGnsType},
+                    {"QueueOverflowResync",GnsRecovery.Has(Recovery::Overflow)},
+                    {"RecoveryReasonMask",GnsRecovery.ReasonMask()},{"RecoveryPending",GnsRecovery.Pending()},
+                    {"CallbackStopCode",static_cast<std::int32_t>(GnsCallbackStopStatus.load())},
+                    {"OwnerRestartRequired",HcnGuestNetworkNotifications::RestartRequired()}};
+                if(Stop)break;
+                if(GnsRecovery.RebindRequired())
                 {
-                    Synchronized = false;
-                    ReconnectService();
+                    Synchronized=false;
+                    try
+                    {
+                        ReconnectService();
+                        GnsRecovery.Rebound();
+                    }
+                    catch (...)
+                    {
+                        diagnostics["DedicatedCallback"]=bool(GnsNotifications);
+                        diagnostics["CallbackStopCode"]=static_cast<std::int32_t>(GnsCallbackStopStatus.load());
+                        diagnostics["OwnerRestartRequired"]=HcnGuestNetworkNotifications::RestartRequired();
+                        throw;
+                    }
+                    diagnostics["DedicatedCallback"]=bool(GnsNotifications);
+                    diagnostics["CallbackStopCode"]=static_cast<std::int32_t>(GnsCallbackStopStatus.load());
+                    diagnostics["OwnerRestartRequired"]=HcnGuestNetworkNotifications::RestartRequired();
                 }
-                Report["GuestNetworkNotifications"]={{"DedicatedCallback",bool(GnsNotifications)},{"RuntimeEpochMatched",true},
-                    {"ObservedCount",GnsNotificationCount},{"LastType",lastGnsType},{"QueueOverflowResync",overflow},
-                    {"CallbackStopCode",static_cast<std::int32_t>(GnsCallbackStopStatus.load())},{"OwnerRestartRequired",HcnGuestNetworkNotifications::RestartRequired()}};
                 auto Networks = MirroredNetworks(!Configuration.MirroredFirewallCreatorId.empty());
                 std::set<std::string> Active;
                 for (auto const& Network : Networks) Active.insert(GuidString(Network));
@@ -1513,12 +1561,22 @@ struct NanaBox::MirroredNetworking::Impl
                             if (Details.value("Gelnic", false)) Details["GuestAcknowledged"] = true;
                     }
                     auto Conflicts = ReconcileAutomaticPorts(Ports);
+                    acknowledgeDisconnect();
+                    if(GnsRecovery.RebindRequired())
+                    {
+                        diagnostics["RecoveryReasonMask"]=GnsRecovery.ReasonMask();
+                        diagnostics["RecoveryPending"]=true;
+                        throw winrt::hresult_error(E_PENDING,L"Mirrored notification transport disconnected during reconciliation.");
+                    }
                     if (!Synchronized)
                     {
                         try { SetState("Synchronized"); }
                         catch (...) { ServiceDisconnected.store(true); throw; }
                     }
+                    if(!GnsRecovery.ConfirmFullSync())
+                        throw winrt::hresult_error(E_PENDING,L"Mirrored notification transport must be rebound before reporting synchronization.");
                     Synchronized = true;
+                    Report["GuestNetworkNotifications"]["RecoveryPending"]=false;
                     Report["PortRange"] = {{"Start", Range.startingPort}, {"End", Range.endingPort}};
                     Report["ExplicitPortCount"] = ExplicitPorts.size();
                     {

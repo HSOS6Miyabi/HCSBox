@@ -66,12 +66,16 @@ namespace NanaBox::LinuxNetworkdIPv4
         Require(data.is_array()&&data.size()==1&&data.at(0).is_string(),"Malformed networkd D-Bus response body");
         return Json::parse(data.at(0).get_ref<std::string const&>());
     }
-    inline Json VerifyDescription(Link const& link,Json const& report)
+    inline void RequireDescriptionIdentity(Link const& link,Json const& report)
     {
-        auto expected="/etc/systemd/network/"+ManagedFilename(link.Mac);
         Require(Number(report.at("Index"),1,0x7fffffffu)==link.Index &&
             report.at("Name")==link.Name && ReportedMac(report.at("HardwareAddress"))==link.Mac,
             "networkd did not describe the exact selected adapter");
+    }
+    inline Json VerifyDescription(Link const& link,Json const& report)
+    {
+        auto expected="/etc/systemd/network/"+ManagedFilename(link.Mac);
+        RequireDescriptionIdentity(link,report);
         Require(report.at("AdministrativeState")=="configured"&&report.at("NetworkFile")==expected,
             "networkd is not configured with the exact HCSBox profile");
         auto const& drops=report.at("NetworkFileDropins");
@@ -247,19 +251,78 @@ namespace NanaBox::LinuxNetworkdIPv4
             Require(contents.has_value(),"The selected networkd profile does not exist; adoption and bootstrap are unavailable");
             return VerifyCanonicalProfile(Link{mac,{},index},*contents);
         };
-        VerifyDirectory(dir);
         if(action=="Inspect")
         {
-            Plan file{mac,ManagedFilename(mac),{}};
-            auto evidence=identity();
-            auto contents=Read(dir,file);
-            auto desired=canonical(contents);
+            Plan const file{mac,ManagedFilename(mac),{}};
+            auto link=resolve(index,mac);
+            Require(link.Index==index&&link.Mac==mac&&!link.Name.empty(),"Selected adapter changed");
+            std::string disk="Unavailable", state="Unknown";
+            auto blocked=[&](char const* reason) -> Json {
+                return {{"Backend","SystemdNetworkd"},{"AdapterMac",mac},{"InterfaceIndex",index},
+                    {"SaveForNextReload",false},{"OwnedSelectedProfile",false},{"ProvisioningAvailable",false},
+                    {"RuntimeChanged",false},{"SetupReadiness",{{"Reason",reason},{"CandidateProfile",disk},{"NetworkdState",state}}}};
+            };
+            std::optional<std::string> contents;
+            std::optional<Intent> desired;
+            if(dir<0)disk="DirectoryMissing";
+            else
+            {
+                try
+                {
+                    VerifyDirectory(dir);
+                    contents=Read(dir,file);
+                    disk=contents?"NotCanonical":"Missing";
+                    if(contents)
+                    {
+                        desired=canonical(contents);
+                        disk="CanonicalOwned";
+                    }
+                }
+                catch(std::exception const&)
+                {
+                    if(disk!="NotCanonical")disk="UnsafeOrForeign";
+                }
+            }
+            Json report;
+            try {report=describe(index);}
+            catch(std::exception const&) {return blocked("ManagerEvidenceUnavailable");}
+            try {RequireDescriptionIdentity(link,report);}
+            catch(std::exception const&) {return blocked("ManagerIdentityMismatch");}
+            {
+                auto admin=report.find("AdministrativeState");
+                if(admin!=report.end()&&admin->is_string())
+                {
+                    auto const& value=admin->get_ref<std::string const&>();
+                    if(value=="configured"||value=="configuring"||value=="unmanaged"||value=="pending"||
+                        value=="initialized"||value=="failed"||value=="linger")state=value;
+                }
+            }
+            auto selected=report.find("NetworkFile");
+            auto expectedPath="/etc/systemd/network/"+file.Filename;
+            if(selected!=report.end()&&selected->is_string()&&*selected!=""&&*selected!=expectedPath)
+                return blocked("ForeignProfileSelected");
+            if(state=="unmanaged")return blocked("UnmanagedByNetworkdOnly");
+            if(disk=="DirectoryMissing")return blocked("ProfileDirectoryMissing");
+            if(disk=="Missing")return blocked("ProfileMissing");
+            if(disk=="UnsafeOrForeign")return blocked("ProfileUnsafeOrForeign");
+            if(!desired)return blocked("ProfileNotCanonical");
+            if(state!="configured"||selected==report.end()||*selected!=expectedPath)
+                return blocked("OwnedProfileNotConfirmedSelected");
+            auto drops=report.find("NetworkFileDropins");
+            if(drops==report.end()||!drops->is_array())return blocked("DropInEvidenceUnavailable");
+            if(!drops->empty())return blocked("ProfileDropInsPresent");
+            auto evidence=VerifyDescription(link,report);
             Json live;
-            Require(identity(&live)==evidence&&Read(dir,file)==contents,"networkd identity or file changed during inspection");
+            try
+            {
+                if(identity(&live)!=evidence||Read(dir,file)!=contents)return blocked("EvidenceChanged");
+            }
+            catch(std::exception const&) {return blocked("EvidenceChanged");}
             return {{"Backend","SystemdNetworkd"},{"AdapterMac",mac},{"InterfaceIndex",index},
                 {"SaveForNextReload",true},{"OwnedSelectedProfile",true},{"Revision",version(evidence,*contents)},
-                {"RuntimeChanged",false},{"ObservedIPv4",ObserveIPv4(desired,live,index)}};
+                {"RuntimeChanged",false},{"ObservedIPv4",ObserveIPv4(*desired,live,index)}};
         }
+        VerifyDirectory(dir);
         auto expected=settings.at("ExpectedRevision").get<std::string>();
         Require(expected.size()==64&&expected.find_first_not_of("0123456789abcdef")==std::string::npos,
             "Inspect the selected owned networkd profile before saving");

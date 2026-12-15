@@ -2118,13 +2118,32 @@
         </ScrollViewer>
         <ScrollViewer Grid.Row="1" x:Name="SectionFirmware" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <StackPanel Padding="24,12,24,20" Spacing="8" MaxWidth="920" HorizontalAlignment="Stretch">
+            <StackPanel x:Name="NativeUefiBootEditorSection" Spacing="6" Visibility="Collapsed">
+              <CheckBox x:Name="NativeUefiBootEnabled" x:Uid="/VirtualMachineSettingsPage/NativeUefiBootEnabled"
+                        Content="Choose one UEFI SCSI boot target" AutomationProperties.AutomationId="NativeUefiBootEnabled"
+                        ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+              <StackPanel x:Name="NativeUefiBootFields" Spacing="6" Visibility="Collapsed">
+                <TextBlock x:Name="NativeUefiBootNote" x:Uid="/VirtualMachineSettingsPage/NativeUefiBootNote" TextWrapping="Wrap"
+                           Text="Saved for the next cold start. Choose a virtual disk or mounted ISO at LUN 0. Secure Boot is unchanged." />
+                <ComboBox x:Name="NativeUefiBootTarget" x:Uid="/VirtualMachineSettingsPage/NativeUefiBootTarget"
+                          Header="SCSI controller and LUN" AutomationProperties.AutomationId="NativeUefiBootTarget" />
+                <TextBlock x:Name="NativeUefiBootStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                           AutomationProperties.AutomationId="NativeUefiBootStatus" />
+                <ComboBox x:Name="NativeUefiBootFailure" x:Uid="/VirtualMachineSettingsPage/NativeUefiBootFailure"
+                          Header="If UEFI boot fails" AutomationProperties.AutomationId="NativeUefiBootFailure" SelectedIndex="0">
+                  <ComboBoxItem x:Name="NativeUefiBootDefault" x:Uid="/VirtualMachineSettingsPage/NativeUefiBootDefault" Content="Use firmware default" />
+                  <ComboBoxItem x:Name="NativeUefiBootStop" x:Uid="/VirtualMachineSettingsPage/NativeUefiBootStop" Content="Stop the VM" />
+                  <ComboBoxItem x:Name="NativeUefiBootContinue" x:Uid="/VirtualMachineSettingsPage/NativeUefiBootContinue" Content="Do not request a stop" />
+                </ComboBox>
+              </StackPanel>
+            </StackPanel>
             <StackPanel x:Name="NativeDirectBootEditorSection" Spacing="6" Visibility="Collapsed">
               <CheckBox x:Name="NativeDirectBootEnabled" x:Uid="/VirtualMachineSettingsPage/NativeDirectBootEnabled"
                         Content="Boot a Linux kernel directly instead of UEFI" AutomationProperties.AutomationId="NativeDirectBootEnabled"
                         ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
               <StackPanel x:Name="NativeDirectBootFields" Spacing="6" Visibility="Collapsed">
                 <TextBlock x:Name="NativeDirectBootNote" x:Uid="/VirtualMachineSettingsPage/NativeDirectBootNote" TextWrapping="Wrap"
-                           Text="Saved for the next cold start. Selecting Linux direct boot replaces any configured UEFI SCSI boot target. Disable Secure Boot and the UEFI serial console first." />
+                           Text="Saved for the next cold start. Turn off the UEFI SCSI boot override first. Disable Secure Boot and the UEFI serial console first." />
                 <TextBox x:Name="NativeDirectKernel" x:Uid="/VirtualMachineSettingsPage/NativeDirectKernel"
                          Header="Linux kernel file" AutomationProperties.AutomationId="NativeDirectKernel" />
                 <Button x:Name="NativeDirectBrowseKernel" x:Uid="/VirtualMachineSettingsPage/NativeDirectBrowseKernel"

@@ -35,12 +35,50 @@ namespace NanaBox::GuestIPv4NextReloadUi
         auto revision = reply.value("Revision", std::string());
         if (!index || Index(reply) != index || reply.value("AdapterMac", std::string()) != mac ||
             reply.value("Backend", std::string()) != "SystemdNetworkd" || !ValidRevision(revision) ||
-            !flag("RuntimeChanged", false) ||
+            !flag("RuntimeChanged", false) || reply.contains("SetupReadiness") ||
             (saved ? (!flag("Saved", true) || !flag("EffectiveConfigurationVerified", false) ||
                       reply.value("Timing", std::string()) != "NextReload")
                    : (!flag("OwnedSelectedProfile", true) || !flag("SaveForNextReload", true))))
             throw std::invalid_argument("The networkd receipt did not match the selected link and operation.");
         return revision;
+    }
+
+    enum class SetupBlocker
+    {
+        None, ManagerUnavailable, IdentityMismatch, UnmanagedByNetworkd,
+        ProfileMissing, UnsafeProfile, NonCanonicalProfile, ForeignProfile,
+        SelectionUnconfirmed, MissingDropInEvidence, DropIns, EvidenceChanged
+    };
+
+    template<class Json>
+    SetupBlocker ReadSetupBlocker(Json const& reply,std::string const& mac,unsigned index)
+    {
+        auto readiness=reply.find("SetupReadiness");
+        if(readiness==reply.end())return SetupBlocker::None;
+        auto flag=[&](char const* key) {
+            auto i=reply.find(key);
+            return i!=reply.end()&&i->is_boolean()&&*i==false;
+        };
+        if(!index||Index(reply)!=index||reply.value("AdapterMac",std::string())!=mac||
+            reply.value("Backend",std::string())!="SystemdNetworkd"||reply.contains("Revision")||
+            reply.contains("ObservedIPv4")||!flag("SaveForNextReload")||!flag("OwnedSelectedProfile")||
+            !flag("ProvisioningAvailable")||!flag("RuntimeChanged")||!readiness->is_object()||readiness->size()!=3||
+            !readiness->contains("NetworkdState")||!readiness->at("NetworkdState").is_string()||
+            !readiness->contains("CandidateProfile")||!readiness->at("CandidateProfile").is_string())
+            throw std::invalid_argument("Networkd setup readiness did not match the selected link.");
+        auto reason=readiness->value("Reason",std::string());
+        if(reason=="ManagerEvidenceUnavailable")return SetupBlocker::ManagerUnavailable;
+        if(reason=="ManagerIdentityMismatch")return SetupBlocker::IdentityMismatch;
+        if(reason=="UnmanagedByNetworkdOnly")return SetupBlocker::UnmanagedByNetworkd;
+        if(reason=="ProfileMissing"||reason=="ProfileDirectoryMissing")return SetupBlocker::ProfileMissing;
+        if(reason=="ProfileUnsafeOrForeign")return SetupBlocker::UnsafeProfile;
+        if(reason=="ProfileNotCanonical")return SetupBlocker::NonCanonicalProfile;
+        if(reason=="ForeignProfileSelected")return SetupBlocker::ForeignProfile;
+        if(reason=="OwnedProfileNotConfirmedSelected")return SetupBlocker::SelectionUnconfirmed;
+        if(reason=="DropInEvidenceUnavailable")return SetupBlocker::MissingDropInEvidence;
+        if(reason=="ProfileDropInsPresent")return SetupBlocker::DropIns;
+        if(reason=="EvidenceChanged")return SetupBlocker::EvidenceChanged;
+        throw std::invalid_argument("Unknown networkd setup readiness reason.");
     }
 
     enum class ObservationKind { Unverified, StaticMatches, StaticDiffers, DhcpAddressObserved };

@@ -10,6 +10,7 @@
 #include "MainWindow.h"
 #include "SettingsText.h"
 #include "NativeDirectBootEditor.h"
+#include "UefiScsiBootEditor.h"
 #include "WorkspaceHistory.h"
 #include "ScsiTopology.h"
 #include "PhysicalDiskPreflight.h"
@@ -1945,6 +1946,25 @@ namespace winrt::NanaBox::implementation
             this->DetailsGuestToolsResult(), this->DetailsVmmsResultTextBox() })
             Details.Visibility(winrt::Visibility::Collapsed);
         ::BindVisibility(this->NativeDirectBootEnabled(), this->NativeDirectBootFields());
+        ::BindVisibility(this->NativeUefiBootEnabled(), this->NativeUefiBootFields());
+        this->NativeUefiBootTarget().SelectionChanged([Weak = this->get_weak()](auto const&, auto const&)
+        {
+            if (auto Page = Weak.get(); Page && !Page->m_UpdatingNativeUefiChoices && !Page->m_PopulatingControls)
+                if (auto Item = Page->NativeUefiBootTarget().SelectedItem().try_as<winrt::Windows::UI::Xaml::Controls::ComboBoxItem>())
+                {
+                    Page->m_NativeUefiController = winrt::to_string(winrt::unbox_value<winrt::hstring>(Item.Tag()));
+                    Page->NativeUefiBootStatus().Text(L"");
+                }
+        });
+        this->NativeUefiBootTarget().DropDownClosed([Weak = this->get_weak()](auto const&, auto const&)
+        {
+            if (auto Page = Weak.get(); Page && Page->m_NativeUefiChoicesDirty)
+                Page->Dispatcher().RunAsync(winrt::CoreDispatcherPriority::Low, [Weak]()
+                {
+                    if (auto Current = Weak.get()) try { Current->RefreshNativeUefiChoices(); }
+                    catch (...) { ::ShowSettingsError(Current->m_WindowHandle); }
+                });
+        });
         auto browseDirectBoot = [Weak = this->get_weak()](bool initrd)
         {
             auto Page = Weak.get();
@@ -2606,6 +2626,12 @@ namespace winrt::NanaBox::implementation
         auto ResetPopulating = Mile::ScopeExitTaskHandler([this]() { this->m_PopulatingControls = false; });
         bool const canEditDirectBoot = !this->m_MainWindow && !this->m_HostOnly && !this->m_Configuration.WcowUtilityVm.Configured;
         this->NativeDirectBootEditorSection().Visibility(canEditDirectBoot ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+        this->NativeUefiBootEditorSection().Visibility(canEditDirectBoot ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+        auto const& uefiBoot = this->m_Configuration.UefiScsiBoot;
+        this->NativeUefiBootEnabled().IsChecked(uefiBoot.has_value());
+        this->m_NativeUefiController = uefiBoot ? uefiBoot->ControllerId : std::string();
+        this->NativeUefiBootFailure().SelectedIndex(::NanaBox::UefiScsiBootEditor::StopChoice(
+            uefiBoot ? uefiBoot->StopOnBootFailure : std::optional<bool>{}));
         auto const& directBoot = this->m_Configuration.LinuxKernelDirect;
         this->NativeDirectBootEnabled().IsChecked(directBoot.has_value());
         this->NativeDirectKernel().Text(directBoot ? winrt::to_hstring(directBoot->KernelFilePath) : winrt::hstring{});
@@ -2777,6 +2803,7 @@ namespace winrt::NanaBox::implementation
             {
                 this->AddScsiDevice(Configuration, true);
             }
+            this->RefreshNativeUefiChoices();
         }
 
         {
@@ -3491,7 +3518,52 @@ namespace winrt::NanaBox::implementation
                 Result.AdditionalHcsSettings = Additional.empty() ? std::string() : Additional.dump();
                 if (!this->m_HostOnly && !Result.WcowUtilityVm.Configured)
                 {
-                    if (!this->NativeDirectBootEnabled().IsChecked().Value())
+                    bool const typedUefi = this->NativeUefiBootEnabled().IsChecked().Value();
+                    bool const typedDirect = this->NativeDirectBootEnabled().IsChecked().Value();
+                    if (typedUefi && typedDirect)
+                        throw winrt::hresult_invalid_argument(::GetSettingsString(L"NativeUefiBootMutuallyExclusive"));
+                    if (!typedUefi) Result.UefiScsiBoot.reset();
+                    else
+                    {
+                        for (auto const& item : Additional.items())
+                        {
+                            if (::_stricmp(item.key().c_str(), "Chipset") != 0 || !item.value().is_object()) continue;
+                            for (auto const& field : item.value().items())
+                                if (::_stricmp(field.key().c_str(), "Uefi") == 0 ||
+                                    ::_stricmp(field.key().c_str(), "LinuxKernelDirect") == 0 ||
+                                    ::_stricmp(field.key().c_str(), "FirmwareFile") == 0)
+                                    throw winrt::hresult_invalid_argument(::GetSettingsString(L"NativeUefiBootExpert"));
+                        }
+                        auto item = this->NativeUefiBootTarget().SelectedItem().try_as<winrt::Windows::UI::Xaml::Controls::ComboBoxItem>();
+                        if (!item) throw winrt::hresult_invalid_argument(::GetSettingsString(L"NativeUefiBootMissing"));
+                        auto selected = winrt::to_string(winrt::unbox_value<winrt::hstring>(item.Tag()));
+                        std::vector<std::string_view> controllers;
+                        std::vector<::NanaBox::UefiScsiBoot::Slot> slots;
+                        for (auto const& controller : Result.ScsiControllers) controllers.push_back(controller.Id);
+                        for (auto const& media : Result.ScsiDevices)
+                            slots.push_back({media.ControllerId, media.Location,
+                                ::NanaBox::UefiScsiBootEditor::ConfiguredBacking(media.Path) &&
+                                (media.Type == ::NanaBox::ScsiDeviceType::VirtualDisk ||
+                                 media.Type == ::NanaBox::ScsiDeviceType::VirtualImage)});
+                        try
+                        {
+                            // Resolve again against the normalized configuration that will be saved.
+                            selected = ::NanaBox::UefiScsiBoot::Resolve(selected, 0, controllers, slots);
+                        }
+                        catch (std::invalid_argument const&)
+                        {
+                            throw winrt::hresult_invalid_argument(::GetSettingsString(L"NativeUefiBootMissing"));
+                        }
+                        if (Result.UefiScsiBoot &&
+                            ::NanaBox::UefiScsiBoot::CanonicalControllerGuid(Result.UefiScsiBoot->ControllerId) ==
+                            ::NanaBox::UefiScsiBoot::CanonicalControllerGuid(selected))
+                            selected = Result.UefiScsiBoot->ControllerId;
+                        Result.UefiScsiBoot = ::NanaBox::VirtualMachineConfiguration::UefiScsiBootOptions{
+                            std::move(selected), 0,
+                            ::NanaBox::UefiScsiBootEditor::ReadStopChoice(this->NativeUefiBootFailure().SelectedIndex())};
+                        Result.Version = (std::max)(9u, Result.Version);
+                    }
+                    if (!typedDirect)
                         Result.LinuxKernelDirect.reset();
                     else
                     {
@@ -3525,7 +3597,6 @@ namespace winrt::NanaBox::implementation
                         }
                         Result.LinuxKernelDirect = ::NanaBox::VirtualMachineConfiguration::LinuxKernelDirectOptions{
                             std::move(kernel), std::move(initrd), std::move(arguments)};
-                        Result.UefiScsiBoot.reset();
                         Result.Version = (std::max)(9u, Result.Version);
                     }
                 }
@@ -7379,6 +7450,60 @@ namespace winrt::NanaBox::implementation
         this->RebuildNavigation();
     }
 
+    void VirtualMachineSettingsPage::RefreshNativeUefiChoices()
+    {
+        if (this->m_MainWindow || this->m_HostOnly || this->m_Configuration.WcowUtilityVm.Configured ||
+            this->m_UpdatingNativeUefiChoices) return;
+        if (this->NativeUefiBootTarget().IsDropDownOpen())
+        {
+            this->m_NativeUefiChoicesDirty = true;
+            return;
+        }
+        this->m_NativeUefiChoicesDirty = false;
+        this->m_UpdatingNativeUefiChoices = true;
+        auto clear = Mile::ScopeExitTaskHandler([this]() { this->m_UpdatingNativeUefiChoices = false; });
+        std::vector<std::string_view> controllers;
+        std::vector<::NanaBox::UefiScsiBoot::Slot> slots;
+        for (auto const& controller : this->m_ScsiControllerSettings) controllers.push_back(controller.Id);
+        for (auto const& media : this->m_ScsiDeviceSettings)
+        {
+            auto type = media.Type.SelectedIndex();
+            auto path = winrt::to_string(media.Path.Text());
+            slots.push_back({media.ControllerId, media.Slot, (type == 0 || type == 1) &&
+                ::NanaBox::UefiScsiBootEditor::ConfiguredBacking(path)});
+        }
+        auto candidates = ::NanaBox::UefiScsiBootEditor::Choices(controllers, slots);
+        auto choice = this->NativeUefiBootTarget();
+        choice.Items().Clear();
+        std::vector<std::string> rendered;
+        for (auto const& id : candidates)
+        {
+            auto row = std::find_if(this->m_ScsiControllerSettings.begin(), this->m_ScsiControllerSettings.end(),
+                [&](auto const& c) { return c.Id == id; });
+            auto device = std::find_if(this->m_ScsiDeviceSettings.begin(), this->m_ScsiDeviceSettings.end(),
+                [&](auto const& d) { return d.Slot == 0 &&
+                    ::NanaBox::UefiScsiBoot::CanonicalControllerGuid(d.ControllerId) ==
+                    ::NanaBox::UefiScsiBoot::CanonicalControllerGuid(id); });
+            if (row == this->m_ScsiControllerSettings.end() || device == this->m_ScsiDeviceSettings.end())
+                continue;
+            auto label = row->Name.Text().empty() ? ::GetSettingsString(L"ScsiControllerTitle") : row->Name.Text();
+            std::wstring caption(label);
+            caption += L" — LUN 0 — ";
+            caption += ::GetSettingsString(device->Type.SelectedIndex() == 0 ? L"NativeUefiBootDisk" : L"NativeUefiBootIso").c_str();
+            caption += L" (" + std::wstring(winrt::to_hstring(id)) + L")";
+            winrt::Windows::UI::Xaml::Controls::ComboBoxItem item;
+            item.Tag(winrt::box_value(winrt::to_hstring(id)));
+            item.Content(winrt::box_value(winrt::hstring(caption)));
+            choice.Items().Append(item);
+            rendered.push_back(id);
+        }
+        auto index = ::NanaBox::UefiScsiBootEditor::RetainedChoice(rendered, this->m_NativeUefiController);
+        choice.SelectedIndex(index);
+        choice.IsEnabled(!rendered.empty());
+        this->NativeUefiBootStatus().Text(rendered.empty() ? ::GetSettingsString(L"NativeUefiBootNoEligible") :
+            !this->m_NativeUefiController.empty() && index < 0 ? ::GetSettingsString(L"NativeUefiBootMissing") : winrt::hstring{});
+    }
+
     void VirtualMachineSettingsPage::RefreshScsiChoices()
     {
         if (this->m_UpdatingScsiChoices) return;
@@ -7428,6 +7553,7 @@ namespace winrt::NanaBox::implementation
             }
             this->UpdateScsiLocationChoices(Device.Container);
         }
+        if (!this->m_PopulatingControls) this->RefreshNativeUefiChoices();
     }
 
     void VirtualMachineSettingsPage::UpdateScsiLocationChoices(winrt::StackPanel const& Container)
@@ -7738,6 +7864,8 @@ namespace winrt::NanaBox::implementation
                 Found->PhysicalDiskStatus.Text(::GetSettingsString(L"PhysicalDiskIdentityRequired"));
                 Found->PhysicalDiskControls.Visibility(Found->Type.SelectedIndex() == 2
                     ? winrt::Visibility::Visible : winrt::Visibility::Collapsed);
+                if (!Page->m_PopulatingControls) try { Page->RefreshNativeUefiChoices(); }
+                catch (...) { ::ShowSettingsError(Page->m_WindowHandle); }
             }
         };
         Row.Path.TextChanged(InvalidatePhysicalDisk);

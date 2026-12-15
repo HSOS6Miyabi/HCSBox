@@ -143,6 +143,13 @@ namespace NanaBox::HcsWorkflows
                 Stop();throw;
             }
         }
+        nlohmann::json InspectInputCursor()
+        {
+            if (!Input.State) return nullptr;
+            auto& pipe = *Input.State;
+            std::lock_guard lock(pipe.Gate);
+            return {{"AcceptedOffset", pipe.Accepted}, {"Open", !pipe.Stop && !pipe.Eof && !pipe.Closing}};
+        }
         nlohmann::json Read(std::uint64_t stdoutOffset,std::uint64_t stderrOffset)
         {
             nlohmann::json result={{"Stdout",Read(Output,stdoutOffset)},{"Stderr",Read(Error,stderrOffset)}};

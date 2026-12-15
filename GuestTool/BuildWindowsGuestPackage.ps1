@@ -11,8 +11,9 @@ $target = [IO.Path]::GetFullPath($OutputZip)
 # Older guest services enforce this exact seven-file contract. Never add
 # launchers, drivers or sidecars to the VSOCK maintenance archive.
 $maintenance = [IO.Path]::GetFileName($target) -ceq 'WindowsGuestTool-x64.zip'
-if (!$maintenance -and [IO.Path]::GetFileName($target) -cne 'WindowsGuestSetup-x64.zip') {
-    throw 'Choose WindowsGuestTool-x64.zip for maintenance or WindowsGuestSetup-x64.zip for installation media.'
+$arm64Setup = [IO.Path]::GetFileName($target) -ceq 'WindowsGuestSetup-arm64.zip'
+if (!$maintenance -and !$arm64Setup -and [IO.Path]::GetFileName($target) -cne 'WindowsGuestSetup-x64.zip') {
+    throw 'Choose WindowsGuestTool-x64.zip for maintenance or WindowsGuestSetup-x64.zip / WindowsGuestSetup-arm64.zip for installation media.'
 }
 $payload = @(
     'InstallWindowsGuest.ps1','UninstallWindowsGuest.ps1','nanabox-guest-tool.exe',
@@ -21,14 +22,27 @@ $payload = @(
 # Keep the initial setup bundle separate from optional filesystem, GPU
 # transport and VSS assets in the full build artifact. Both host downloads
 # are limited to 32 MiB. The first member is stored for the DVD reader.
-$files = if ($maintenance) { $payload } else {
+$launcher = 'HCSBoxGuestToolSetup.exe'
+$files = if ($maintenance) { $payload } elseif ($arm64Setup) { @($launcher) } else {
     @('HCSBoxGuestToolSetup.exe') + $payload + @('arm64/HCSBoxGuestToolSetup.exe','arm64/nanabox-guest-tool.exe')
+}
+# The ARM64 native launcher embeds its matching guest core. No nested ZIP,
+# scripts or x64 fallback payload may enter this package.
+function Get-SourceMember([string]$Name) {
+    if ($arm64Setup -and $Name -ceq $launcher) { return Join-Path $root "arm64/$Name" }
+    return Join-Path $root $Name
+}
+if ($arm64Setup) {
+    $armDirectory = Get-Item -LiteralPath (Join-Path $root 'arm64') -Force
+    if (!$armDirectory.PSIsContainer -or ($armDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'ARM64 output must be an ordinary build directory.'
+    }
 }
 $manifest = [Collections.Generic.List[object]]::new()
 $unpacked = 0L
 $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
 foreach ($name in $files) {
-    $source = Get-Item -LiteralPath (Join-Path $root $name) -Force
+    $source = Get-Item -LiteralPath (Get-SourceMember $name) -Force
     if ($source.PSIsContainer -or $source.Length -eq 0 -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Missing or irregular Windows Guest Tool package input: $name"
     }
@@ -62,7 +76,7 @@ try {
         try {
             foreach ($name in $files) {
                 $level = if ($name -ceq 'HCSBoxGuestToolSetup.exe') { 'NoCompression' } else { 'Optimal' }
-                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $root $name),$name,$level) | Out-Null
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Get-SourceMember $name),$name,$level) | Out-Null
             }
             if ($maintenance) {
                 $content = $zip.CreateEntry('package.json').Open()
@@ -108,6 +122,29 @@ try {
             try { $actual = (Get-FileHash -InputStream $member -Algorithm SHA256).Hash }
             finally { $member.Dispose() }
             if ($actual -cne $expected[$entry.FullName]) { throw "ZIP member verification failed: $($entry.FullName)" }
+            if ($arm64Setup) {
+                # Check the verified packaged bytes, not an unpinned later source-file reopen.
+                $pe = [IO.BinaryReader]::new($entry.Open())
+                try {
+                    $dos = $pe.ReadBytes(64)
+                    if ($dos.Length -ne 64 -or [BitConverter]::ToUInt16($dos,0) -ne 0x5a4d) {
+                        throw 'ARM64 installer is not a PE executable.'
+                    }
+                    $offset = [BitConverter]::ToUInt32($dos,60)
+                    if ($offset -lt 64 -or $offset -gt ($entry.Length - 26)) { throw 'Invalid ARM64 PE offset.' }
+                    $gap = [int]($offset - 64)
+                    if ($pe.ReadBytes($gap).Length -ne $gap) { throw 'Truncated ARM64 PE header.' }
+                    $coff = $pe.ReadBytes(26)
+                    if ($coff.Length -ne 26 -or [BitConverter]::ToUInt32($coff,0) -ne 0x4550 -or
+                        [BitConverter]::ToUInt16($coff,4) -ne 0xaa64 -or
+                        [BitConverter]::ToUInt16($coff,20) -lt 112 -or
+                        [BitConverter]::ToUInt16($coff,20) -gt ($entry.Length - $offset - 24) -or
+                        ([BitConverter]::ToUInt16($coff,22) -band 0x2002) -ne 2 -or
+                        [BitConverter]::ToUInt16($coff,24) -ne 0x20b) {
+                        throw 'Expected a native Windows ARM64 PE32+ launcher executable.'
+                    }
+                } finally { $pe.Dispose() }
+            }
         }
     } finally { $zip.Dispose() }
     [IO.File]::Move($temp,$target,$true)

@@ -25,7 +25,8 @@ inline bool CreateGuestToolMedia(std::filesystem::path const& package,
     if (verifiedRelease.empty() || verifiedRelease.size() > 32u * 1024 * 1024)
         throw winrt::hresult_invalid_argument();
     const auto name = package.filename();
-    const bool standalone = name == L"WindowsGuestSetup-x64.zip";
+    const bool arm64Setup = name == L"WindowsGuestSetup-arm64.zip";
+    const bool standalone = arm64Setup || name == L"WindowsGuestSetup-x64.zip";
     const bool windows = standalone || name == L"WindowsGuestTool-x64.zip";
     if (!windows && name != L"nanabox-linux-guest-amd64.tar.gz" &&
         name != L"nanabox-linux-guest-arm64.tar.gz")
@@ -74,10 +75,20 @@ inline bool CreateGuestToolMedia(std::filesystem::path const& package,
     };
     std::span<const unsigned char> bytes(
         reinterpret_cast<unsigned char const*>(verifiedRelease.data()), verifiedRelease.size());
-    addBytes(windows ? L"tools.zip" : L"tools.tgz", bytes);
+    if (!arm64Setup) addBytes(windows ? L"tools.zip" : L"tools.tgz", bytes);
     bool nativeLauncher = false;
 
-    if (windows)
+    if (arm64Setup)
+    {
+        addBytes(L"HCSBoxGuestToolSetup.exe", NanaBox::GuestArm64SetupMember(bytes));
+        addText(L"README.txt", winrt::to_string(std::wstring_view(
+            L"Windows ARM64 only: Run HCSBoxGuestToolSetup.exe inside the guest. The native installer includes the core service.\n"
+            L"仅限 Windows ARM64：请在客体内打开 HCSBoxGuestToolSetup.exe。原生安装器已包含核心服务。\n\n"
+            L"If it declines a custom or legacy installation, use the trusted full Guest Tool distribution and native PowerShell 7 inside the guest.\n"
+            L"如果安装器不支持自定义或旧版安装，请在客体内使用可信的完整客体工具包和原生 PowerShell 7。\n")));
+        nativeLauncher = true;
+    }
+    else if (windows)
     {
         auto setup = NanaBox::GuestSetupMember(bytes);
         if (standalone && setup.empty())

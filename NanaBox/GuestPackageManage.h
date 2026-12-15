@@ -45,6 +45,14 @@ struct GuestPackageBinding
         if (!quick && !ssh && action != "Query" && action != "Install" && action != "Eject" &&
             action != "Upgrade" && action != "Uninstall") throw winrt::hresult_invalid_argument();
         if (action != "Upgrade" && action != "Uninstall") Expected = nullptr;
+        if (GuestSetupMediaOnly(platform) && !ssh)
+        {
+            // An explicit ARM64 selection never probes or writes legacy VSOCK maintenance.
+            if (quick) { quick = false; action = "Install"; }
+            if (action != "Install" && action != "Eject")
+                throw winrt::hresult_invalid_argument(
+                    L"Windows ARM64 supports installer media only; perform maintenance inside the guest.");
+        }
         auto target=platform;
         if(ssh)platform=action=="InstallSshArm"?"linux-arm64":"linux-amd64";
         auto current=Resolve();
@@ -125,6 +133,9 @@ struct GuestPackageBinding
             // Let the runtime release it at eject/stop, never delete on timeout.
             iso.clear();
             media(mount);
+            if (GuestSetupMediaOnly(platform))
+                return message("ARM64 DVD mounted. Open HCSBoxGuestToolSetup.exe inside the Windows ARM64 guest. Remote maintenance was not used.",
+                    L"ARM64 安装光盘已挂载。请在 Windows ARM64 客体中打开 HCSBoxGuestToolSetup.exe。未使用远程维护。");
             if (platform == "windows-x64")
             {
                 if (launcher)

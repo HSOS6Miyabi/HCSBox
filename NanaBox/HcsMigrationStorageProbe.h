@@ -17,6 +17,12 @@ class LocalProbe
 {
     std::vector<winrt::handle> Pins;
     std::size_t Files=0;
+    bool OfflinePins;
+    std::vector<std::pair<HANDLE,CheckpointArtifacts::FileStamp>> FileWitnesses;
+    static bool SameFile(CheckpointArtifacts::FileStamp const& a,CheckpointArtifacts::FileStamp const& b)
+    {
+        return a.Identity==b.Identity&&a.Creation==b.Creation&&a.Write==b.Write&&a.Change==b.Change&&a.Length==b.Length;
+    }
     File Record(std::wstring const& path)
     {
         auto full=CheckpointArtifacts::Canonical(winrt::to_string(path));
@@ -26,6 +32,19 @@ class LocalProbe
         for(auto& p:ancestors)Pins.push_back(std::move(p));
         auto pin=RuntimeStorage::RequireProtectedStorage(full);
         auto stamp=CheckpointArtifacts::Inspect(pin.get());Pins.push_back(std::move(pin));
+        if(OfflinePins)
+        {
+            std::wstring volume(32768,L'\0');
+            winrt::check_bool(::GetVolumePathNameW(full.c_str(),volume.data(),static_cast<DWORD>(volume.size())));
+            if(::GetDriveTypeW(volume.c_str())!=DRIVE_FIXED)throw winrt::hresult_access_denied(L"Offline preflight requires local fixed storage.");
+            winrt::handle locked(::CreateFileW(full.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+            if(locked.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+            if(!SameFile(stamp,CheckpointArtifacts::Inspect(locked.get())))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            FileWitnesses.emplace_back(locked.get(),stamp);
+            Pins.push_back(std::move(locked));
+        }
         return {std::move(exact),std::move(stamp.Identity),stamp.Creation};
     }
     static std::string Hash(std::string const& contents)
@@ -75,15 +94,25 @@ class LocalProbe
         return result;
     }
 public:
+    explicit LocalProbe(bool offlinePins=false):OfflinePins(offlinePins){}
+    void VerifyOfflinePins()const
+    {
+        if(!OfflinePins||FileWitnesses.empty())throw winrt::hresult_illegal_method_call();
+        for(auto const& [handle,expected]:FileWitnesses)
+            if(!SameFile(expected,CheckpointArtifacts::Inspect(handle)))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    }
     Plan Read(Owner owner,VirtualMachineConfiguration configuration,std::wstring const& configurationPath,
-        std::string const& expectedDiskConfig)
+        std::string const& expectedDiskConfig,std::wstring const& registeredWorkingDirectory={})
     {
         if(configuration.GuestStateFile.empty()||configuration.RuntimeStateFile.empty()||!configuration.SaveStateFile.empty()||
             configuration.VirtualPMem.Configured||configuration.ScsiDevices.empty()||configuration.ScsiDevices.size()>32||
             !configuration.AdditionalHcsSettings.empty())
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
         auto config=CheckpointArtifacts::Canonical(winrt::to_string(configurationPath));
-        auto working=std::filesystem::path(config).parent_path().wstring();
+        auto working=registeredWorkingDirectory.empty()?std::filesystem::path(config).parent_path().wstring():
+            registeredWorkingDirectory;
+        if(OfflinePins&&!std::filesystem::path(working).is_absolute())throw winrt::hresult_invalid_argument();
         auto resolve=[&](std::string const& path){return ResolveCheckpointArtifactPath(path,working);};
         Plan plan;plan.Source=std::move(owner);plan.Configuration=Record(config);
         auto const before=RuntimeStorage::ReadProtectedText(config,16*1024*1024);

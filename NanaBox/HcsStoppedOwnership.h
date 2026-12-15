@@ -11,12 +11,13 @@ class HcsStoppedOwnership
 {
     winrt::handle Mutex;
     bool Held = false;
+    std::string Namespace, Kernel;
 
   public:
     HcsStoppedOwnership(HcsNamespaceIdentity const &identity, std::string const &friendlyName)
+        : Namespace(identity.NamespaceId), Kernel(identity.KernelName(friendlyName))
     {
-        auto kernelId = identity.KernelName(friendlyName);
-        Mutex.attach(::CreateMutexW(nullptr, FALSE, RuntimeVmMutexName(kernelId).c_str()));
+        Mutex.attach(::CreateMutexW(nullptr, FALSE, RuntimeVmMutexName(Kernel).c_str()));
         winrt::check_bool(bool(Mutex));
         auto wait = ::WaitForSingleObject(Mutex.get(), 0);
         if (wait == WAIT_TIMEOUT)
@@ -26,15 +27,7 @@ class HcsStoppedOwnership
         Held = true;
         try
         {
-            HCS_SYSTEM system = nullptr;
-            auto status = HcsNamespaceApi::Instance().Open(identity.NamespaceId, kernelId, &system);
-            if (system)
-                ::HcsCloseComputeSystem(system);
-            if (SUCCEEDED(status))
-                throw winrt::hresult_illegal_method_call(
-                    L"Stop and release this HCS identity before changing storage.");
-            if (status != HCS_E_SYSTEM_NOT_FOUND)
-                winrt::check_hresult(status);
+            VerifyAbsent();
         }
         catch (...)
         {
@@ -43,6 +36,19 @@ class HcsStoppedOwnership
             throw;
         }
     }
+    void VerifyAbsent() const
+    {
+        if(!Held)throw winrt::hresult_illegal_method_call();
+        HCS_SYSTEM system=nullptr;
+        auto status=HcsNamespaceApi::Instance().Open(Namespace,Kernel,&system);
+        auto present=system!=nullptr;
+        if(present)::HcsCloseComputeSystem(system);
+        if(SUCCEEDED(status))
+            throw winrt::hresult_illegal_method_call(L"Stop and release this HCS identity before changing storage.");
+        if(present)throw winrt::hresult_error(E_UNEXPECTED,L"Conflicting HCS source absence evidence.");
+        if(status!=HCS_E_SYSTEM_NOT_FOUND)winrt::check_hresult(status);
+    }
+
     template <class Configuration>
     explicit HcsStoppedOwnership(Configuration const &configuration)
         : HcsStoppedOwnership(configuration.HcsIdentity, configuration.Name)

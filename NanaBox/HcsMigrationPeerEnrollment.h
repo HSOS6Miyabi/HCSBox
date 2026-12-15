@@ -62,10 +62,12 @@ public:
         winrt::check_bool(::FlushFileBuffers(file.get()));
     }
     // Read only from the protected administrative store, by canonical target ID.
-    static PeerEnrollment Load(std::string const& target)
+    static PeerEnrollment Load(std::string const& target,bool existingStoreOnly=false)
     {
         HostCpuGroups::RequireAdministrator();
-        auto id=CanonicalNativeCheckpointId(target);HcsLayers::Store store;
+        auto id=CanonicalNativeCheckpointId(target);
+        HcsLayers::Store store(existingStoreOnly?HcsLayers::Store::OpenMode::Existing:HcsLayers::Store::OpenMode::Create);
+        if(!store.Exists())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
         auto path=store.RootPath()/(std::wstring(L"migration-peer-")+winrt::to_hstring(id).c_str()+L".json");
         auto ancestors=CheckpointArtifacts::PinAncestors(path);
         auto v=Json::parse(RuntimeStorage::ReadProtectedText(path,1024*1024));

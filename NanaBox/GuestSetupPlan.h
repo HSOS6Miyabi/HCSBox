@@ -18,11 +18,16 @@ namespace NanaBox
         bool Installed = false;
     };
 
-    inline int GuestPlatformIndex(std::string_view platform)
+    inline constexpr bool GuestSetupMediaOnly(std::string_view platform) noexcept
+    {
+        return platform == "windows-arm64";
+    }
+    inline constexpr int GuestPlatformIndex(std::string_view platform)
     {
         if (platform == "linux-amd64") return 0;
         if (platform == "linux-arm64") return 1;
         if (platform == "windows-x64") return 2;
+        if (GuestSetupMediaOnly(platform)) return 3;
         return -1;
     }
 
@@ -33,6 +38,15 @@ namespace NanaBox
     {
         if (platform == "linux-amd64") return "nanabox-linux-guest-amd64.tar.gz";
         if (platform == "linux-arm64") return "nanabox-linux-guest-arm64.tar.gz";
+        if (GuestSetupMediaOnly(platform))
+        {
+            if (!installerMedia)
+                throw std::invalid_argument("Windows ARM64 is supported only with the installer DVD.");
+            for (auto const& asset : assets)
+                if (asset.at("name") == "WindowsGuestSetup-arm64.zip")
+                    return "WindowsGuestSetup-arm64.zip";
+            throw std::invalid_argument("This release has no Windows ARM64 installer DVD package.");
+        }
         if (platform != "windows-x64") throw std::invalid_argument("Unsupported guest platform");
         if (installerMedia)
             for (auto const& asset : assets)
@@ -53,7 +67,7 @@ namespace NanaBox
         }
 
         auto platform = probe->at("Platform").get<std::string>();
-        if (GuestPlatformIndex(platform) < 0)
+        if (GuestPlatformIndex(platform) < 0 || GuestSetupMediaOnly(platform))
             throw std::invalid_argument("No Guest Tool release package for the detected platform.");
         bool installed = probe->at("Installed").get<bool>();
         bool capable = probe->at("CanManage").get<bool>();

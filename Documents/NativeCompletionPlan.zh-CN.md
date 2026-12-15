@@ -67,3 +67,5 @@
 - [统一验收预检](NativeAcceptancePreflight.md)只核对隔离资产清单、源码提交和文件摘要。结果能说明缺少哪些条件，不会运行设备、服务或 VM，也不会把准备就绪记成验收通过。
 - 在同一 worker 仍然存活时重新打开进程窗口，可恢复原输入游标。不确定的写入不自动重发。已有进程的检查和重新连接核对运行实例、进程创建时间与可用的原生句柄证据；原 worker 消失时不恢复标准流。
 - [HCN 通知恢复](HcnGnsNotificationRecovery.md)让溢出、失败或断链保持待恢复，直到当前 worker 重新绑定通知并完成完整同步；不从旧通知取得宿主资源的写入权。
+- [Windows ARM64 离线安装盘](WindowsArm64GuestSetup.md)有独立入口和原生 ARM64 启动器，只挂载只读安装盘，不将该包送入旧版 x64 VSOCK 维护协议。WinFsp SDK 提取可供普通权限 CI 分别编译两种架构客户端；不安装或测试驱动。
+- [离线迁移源预检](HcsMigrationOfflineSourcePreflight.md)在精确已停机且无 worker 的源上核对磁盘链、VMGS、运行状态与登记。结果不是租约或最终切点，不联系目标，也不提供复制、启动或在线迁移授权。

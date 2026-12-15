@@ -33,7 +33,7 @@ inline int RunHcsMigrationCommand(std::wstring const& requestPath,std::wstring c
         if(report.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();paths.ValidateFile(report.get());validated=true;
         winrt::init_apartment(winrt::apartment_type::multi_threaded);apartment=true;
         auto action=request.at("Action").get<std::string>();
-        if(action!="HcsMigration"&&action!="HcsMigrationStatus")throw winrt::hresult_invalid_argument(L"Select a typed HCS migration service action.");
+        if(action!="HcsMigration"&&action!="HcsMigrationStatus"&&action!="HcsMigrationOfflinePreflight")throw winrt::hresult_invalid_argument(L"Select a typed HCS migration service action.");
         result=ExecuteRuntimeServiceAction(request);
         if(!result.value("Success",false))
         {code=static_cast<int>(result.value("HResult",static_cast<std::uint32_t>(E_FAIL)));if(!code)code=static_cast<int>(E_FAIL);}

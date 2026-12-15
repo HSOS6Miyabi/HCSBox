@@ -28,6 +28,8 @@ on:
       - 'GuestTool/WinFspPlan9.cpp'
       - 'GuestTool/WinFspGuestProfile.h'
       - 'GuestTool/BuildWindowsPlan9.ps1'
+      - 'Tests/PrepareWinFspCompileSdk.ps1'
+      - 'Tests/ExtractWinFspSdk*.py'
       - 'GuestTool/*WindowsGuest.ps1'
       - 'GuestTool/*LinuxGuest.sh'
       - 'GuestTool/RegisterHost.ps1'
@@ -121,6 +123,8 @@ on:
       - 'GuestTool/WinFspPlan9.cpp'
       - 'GuestTool/WinFspGuestProfile.h'
       - 'GuestTool/BuildWindowsPlan9.ps1'
+      - 'Tests/PrepareWinFspCompileSdk.ps1'
+      - 'Tests/ExtractWinFspSdk*.py'
       - 'GuestTool/*WindowsGuest.ps1'
       - 'GuestTool/*LinuxGuest.sh'
       - 'GuestTool/RegisterHost.ps1'
@@ -269,11 +273,22 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./Tests/GuestFilesystemStartupRemoval.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GuestFilesystemStartupRemovalTests')
+      - name: Compile WinFsp 9P client without installing its runtime
+        if: ${{ runner.os == 'Windows' && env.HCSBOX_PRIVILEGED_ACCEPTANCE != 'true' }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $sdk = ./Tests/PrepareWinFspCompileSdk.ps1 -ScratchParent $env:RUNNER_TEMP
+          $target = Join-Path $env:RUNNER_TEMP 'GuestFilesystem-WinFsp-CompileOnly'
+          ./GuestTool/BuildWindowsPlan9.ps1 -Architecture x64 -WinFspSdkDirectory $sdk -OutputDirectory $target
+          if (-not (Test-Path -LiteralPath (Join-Path $target 'nanabox-plan9-winfsp.exe') -PathType Leaf)) {
+            throw 'Missing WinFsp compile-only binary.'
+          }
       - name: Report deferred privileged acceptance
         if: ${{ runner.os == 'Windows' && env.HCSBOX_PRIVILEGED_ACCEPTANCE != 'true' }}
         shell: pwsh
         run: |
-          $line = 'WinFsp SDK installation and SDK-dependent provider-export tests deferred.'
+          $line = 'WinFsp installation and provider-export runtime tests remain deferred; only SDK-based compilation runs here.'
           Write-Host "::notice::$line"
           $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
       - name: Test guest filesystem network provider exports without registering provider

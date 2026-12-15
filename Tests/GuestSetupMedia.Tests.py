@@ -5,6 +5,7 @@ import hashlib
 import json
 import pathlib
 import shutil
+import struct
 import subprocess
 import tempfile
 import warnings
@@ -21,6 +22,8 @@ SOURCE = r"""
 
 int main(int argc, char** argv)
 {
+    const bool arm64 = argc > 1 && std::string_view(argv[1]) == "--arm64";
+    if (arm64) { --argc; ++argv; }
     if (argc != 3 && argc != 4) return 2;
     std::ifstream stream(argv[1], std::ios::binary);
     if (!stream) return 2;
@@ -28,7 +31,8 @@ int main(int argc, char** argv)
     const std::string expected(argv[2]);
     try
     {
-        const auto member = NanaBox::GuestSetupMember(bytes);
+        const auto member = arm64 ? NanaBox::GuestArm64SetupMember(bytes)
+                                  : NanaBox::GuestSetupMember(bytes);
         if (member.empty()) return expected == "absent" ? 0 : 1;
         const std::string payload(member.begin(), member.end());
         if (argc == 4) {
@@ -101,11 +105,42 @@ def main():
         check("invalid")
         archive.write_bytes(valid.replace(name.encode(), b"X" + name.encode()[1:], 1))
         check("invalid")
+        def arm_zip(body, *, other=False, member=name, method=zipfile.ZIP_STORED):
+            with zipfile.ZipFile(archive, "w") as handle:
+                handle.writestr(member, body, compress_type=method)
+                if other:
+                    handle.writestr("arm64/" + name, body)
+
+        def arm_pe(machine=0xaa64, characteristics=2):
+            dos = bytearray(64 + 24 + 112)
+            struct.pack_into("<HI", dos, 0, 0x5a4d, 0)
+            struct.pack_into("<I", dos, 60, 64)
+            struct.pack_into("<IH", dos, 64, 0x4550, machine)
+            struct.pack_into("<HHH", dos, 84, 112, characteristics, 0x20b)
+            return dos
+
+        source_pe = work / "synthetic-arm64.exe"
+        source_pe.write_bytes(arm_pe())
+        arm_zip(source_pe.read_bytes())
+        subprocess.run([binary, "--arm64", archive, "file", source_pe], check=True)
+        for body, kwargs in [
+            (arm_pe(0x8664), {}), (arm_pe(characteristics=0x2002), {}), (arm_pe()[:89], {}),
+            (arm_pe(), {"other": True}), (arm_pe(), {"member": "arm64/" + name}),
+            (arm_pe(), {"method": zipfile.ZIP_DEFLATED}),
+        ]:
+            arm_zip(body, **kwargs)
+            subprocess.run([binary, "--arm64", archive, "invalid"], check=True)
+
         if args.packages:
             # Verify the exact release bytes without running the GUI or installing anything.
             setup = args.packages / "WindowsGuestSetup-x64.zip"
             maintenance = args.packages / "WindowsGuestTool-x64.zip"
             subprocess.run([binary, setup, "file", root / "GuestTool" / name], check=True)
+            arm_setup = args.packages / "WindowsGuestSetup-arm64.zip"
+            subprocess.run([binary, "--arm64", arm_setup, "file",
+                            root / "GuestTool" / "arm64" / name], check=True)
+            with zipfile.ZipFile(arm_setup) as package:
+                assert package.namelist() == [name] and package.getinfo(name).compress_type == zipfile.ZIP_STORED
             subprocess.run([binary, maintenance, "absent"], check=True)
             expected = {"InstallWindowsGuest.ps1", "UninstallWindowsGuest.ps1", "nanabox-guest-tool.exe",
                         "nanabox-gpu.exe", "InstallWindowsGpuTool.ps1", "UninstallWindowsGpuTool.ps1", "README.md"}

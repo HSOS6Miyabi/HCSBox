@@ -13,7 +13,7 @@ namespace NanaBox
     // must already have verified the SHA-256 of this release archive and
     // must keep its bytes alive while using the returned view.
     inline std::span<const unsigned char> GuestSetupMember(
-        std::span<const unsigned char> package)
+        std::span<const unsigned char> package, bool singleRootEntry = false)
     {
         constexpr std::size_t endSize = 22, centralSize = 46, localSize = 30;
         constexpr std::string_view wanted = "HCSBoxGuestToolSetup.exe";
@@ -46,6 +46,7 @@ namespace NanaBox
         const std::size_t central = u32(e + 16);
         require(u16(e + 4) == 0 && u16(e + 6) == 0 && u16(e + 8) == count
             && count != 0xffff && central <= e && u32(e + 12) == e - central);
+        if (singleRootEntry) require(count == 1);
 
         std::span<const unsigned char> result;
         auto c = central;
@@ -72,6 +73,7 @@ namespace NanaBox
                 require(localVariable <= central - l - localSize && named(l + localSize, nameSize));
                 const auto payload = l + localSize + localVariable;
                 require(size <= central - payload);
+                if (singleRootEntry) require(l == 0 && size == central - payload);
                 result = package.subspan(payload, size);
 
                 constexpr auto table = []
@@ -95,5 +97,28 @@ namespace NanaBox
         }
         require(c == e);
         return result;
+    }
+
+    inline std::span<const unsigned char> GuestArm64SetupMember(
+        std::span<const unsigned char> package)
+    {
+        const auto setup = GuestSetupMember(package, true);
+        auto u16 = [&](std::size_t p)
+        {
+            return std::uint32_t(setup[p]) | (std::uint32_t(setup[p + 1]) << 8);
+        };
+        const auto valid = [&]()
+        {
+            if (setup.size() < 64 || u16(0) != 0x5a4d) return false;
+            const std::size_t pe = u16(60) | (u16(62) << 16);
+            if (pe < 64 || pe > setup.size() - 26) return false;
+            const auto optionalSize = u16(pe + 20);
+            const auto characteristics = u16(pe + 22);
+            return u16(pe) == 0x4550 && u16(pe + 2) == 0 && u16(pe + 4) == 0xaa64 &&
+                optionalSize >= 112 && optionalSize <= setup.size() - pe - 24 &&
+                (characteristics & 0x2002) == 0x0002 && u16(pe + 24) == 0x020b;
+        };
+        if (!valid()) throw std::invalid_argument("The ARM64 installer must be a native Windows ARM64 executable.");
+        return setup;
     }
 }

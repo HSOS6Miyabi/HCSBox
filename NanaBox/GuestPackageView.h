@@ -31,6 +31,10 @@ class GuestPackageView
     TextBlock Status, Current;
     bool Busy = false, CanManage = false, Loaded = false;
     unsigned Revision = 0;
+    bool MediaOnly() const
+    {
+        return Platform.SelectedIndex() == GuestPlatformIndex("windows-arm64");
+    }
     bool Chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
 
     winrt::hstring Text(wchar_t const* en, wchar_t const* zh) const
@@ -71,7 +75,10 @@ class GuestPackageView
                                    winrt::Windows::UI::Xaml::Visibility::Collapsed);
         Platform.IsEnabled(!Busy);
         QuickInstall.IsEnabled(!Busy && !AwaitingResult && Platform.SelectedIndex() >= 0);
-        Query.IsEnabled(!Busy);
+        Query.IsEnabled(!Busy && !MediaOnly());
+        QuickInstall.Content(winrt::box_value(MediaOnly()
+            ? Text(L"Mount Windows ARM64 installer DVD", L"挂载 Windows ARM64 安装光盘")
+            : Text(L"One-click install or update", L"一键安装或更新")));
         Install.IsEnabled(!Busy && !AwaitingResult && Platform.SelectedIndex() >= 0);
         Eject.IsEnabled(!Busy);
         bool linuxGuest = Platform.SelectedIndex() == 0 || Platform.SelectedIndex() == 1;
@@ -81,7 +88,7 @@ class GuestPackageView
         VerifiedDestination.IsEnabled(SshTarget.IsEnabled());
         InstallSsh.IsEnabled(SshTarget.IsEnabled() && VerifiedDestination.IsChecked().Value() &&
             NanaBoxSsh::ValidTarget(winrt::to_string(SshTarget.Text())));
-        Confirm.IsEnabled(!Busy && CanManage && !AwaitingResult);
+        Confirm.IsEnabled(!Busy && CanManage && !AwaitingResult && !MediaOnly());
         Uninstall.IsEnabled(Confirm.IsEnabled() && Confirm.IsChecked().Value());
     }
 
@@ -93,7 +100,10 @@ class GuestPackageView
         VerifiedDestination.IsChecked(false);
         Status.Text(AwaitingResult
             ? Text(L"Check the previous maintenance result before continuing.", L"请先查询上次维护结果。")
-            : Text(L"Confirm the guest platform before first installation.", L"首次安装前，请确认上方的客体系统和架构。"));
+            : MediaOnly()
+                ? Text(L"Windows ARM64 uses DVD only. Open the native installer inside the guest.",
+                       L"Windows ARM64 仅支持光盘安装。请在客体中打开原生安装器。")
+                : Text(L"Confirm the guest platform before first installation.", L"首次安装前，请确认上方的客体系统和架构。"));
         Refresh();
     }
 
@@ -104,6 +114,7 @@ class GuestPackageView
             auto view = weak.lock();
             if (!view || !view->Loaded || view->Busy) co_return;
             if (action == "Uninstall" && !view->Uninstall.IsEnabled()) co_return;
+            if (action == "Query" && !view->Query.IsEnabled()) co_return;
             if (action == "QuickInstall" && !view->QuickInstall.IsEnabled()) co_return;
             if (action == "Install" && !view->Install.IsEnabled()) co_return;
             auto ui = winrt::apartment_context();
@@ -119,7 +130,7 @@ class GuestPackageView
             }
             view->Busy = true;
             view->Reset();
-            view->Status.Text(action == "QuickInstall"
+            view->Status.Text(action == "QuickInstall" && !view->MediaOnly()
                 ? view->Text(L"Checking the guest and preparing the verified package…", L"正在查询客体并准备经校验的安装包…")
                 : view->Text(L"Working…", L"正在处理…"));
             view.reset();
@@ -239,8 +250,15 @@ public:
             targetPanel.Children().Append(button);
         };
         view->Platform.Header(winrt::box_value(view->Text(L"Guest platform", L"客体平台")));
-        for (auto value : {L"linux-amd64", L"linux-arm64", L"windows-x64"})
+        for (auto value : {L"linux-amd64", L"linux-arm64", L"windows-x64", L"windows-arm64"})
             view->Platform.Items().Append(winrt::box_value(winrt::hstring(value)));
+        if (initialPlatform == GuestPlatformIndex("windows-x64"))
+        {
+            SYSTEM_INFO native{};
+            ::GetNativeSystemInfo(&native);
+            if (native.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64)
+                initialPlatform = GuestPlatformIndex("windows-arm64");
+        }
         view->Platform.SelectedIndex(initialPlatform);
         view->Platform.SelectionChanged([weak](auto const&, auto const&) {
             if (auto state = weak.lock()) state->Reset();

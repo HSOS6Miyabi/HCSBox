@@ -7,6 +7,11 @@
 #include "HcsHostedSystemMutationGate.h"
 #include "HcsNamespaceConfiguration.h"
 #include "HcsStoppedOwnership.h"
+#include "HcsMigrationOfflineSource.h"
+#include "HcsMigrationPeerEnrollment.h"
+#include "HcsMigrationStorageProbe.h"
+#include "HcsMigrationStartAdmission.h"
+#include "NativeCheckpointCoordinator.h"
 #include "HcsCloneStorage.h"
 #include "NativeCheckpointRequest.h"
 #include "CheckpointArtifactNative.h"
@@ -1765,6 +1770,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
 }
 
 #include "RuntimeService.Clone.h"
+#include "RuntimeService.OfflineMigration.inl"
 #include "RuntimeService.Hosted.h"
 
 nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
@@ -1876,6 +1882,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"This utility-VM role uses its typed registration and lifecycle controls.");},false);
     }
     if(Action=="CloneStopped"||Action=="CloneStoppedPlan")return ExecuteStoppedCloneBroker(Store,Request,Action=="CloneStoppedPlan");
+    if(Action=="HcsMigrationOfflinePreflight")return ExecuteOfflineMigrationPreflight(Store,Request);
     if (Action == "RefreshConfiguration") return RefreshRuntimeServiceConfiguration(Store, Request);
     if (Action == "List") { auto Data = Store.Edit([](Json&) {}); Data["Success"] = true; return Data; }
     if(Action=="SaveConfigurationAndReload"||Action=="ReloadConfiguration"||Action=="GuestProcess"||Action=="GuestProcessStatus"||Action=="GuestRuntimeStatus"||Action=="HcsClone"||Action=="HcsCloneStatus"||

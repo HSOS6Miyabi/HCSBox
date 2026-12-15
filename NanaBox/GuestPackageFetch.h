@@ -21,6 +21,8 @@ inline std::filesystem::path FetchGuestPackage(std::string const& platform,
     std::string* verifiedMedia = nullptr)
 {
     if (NanaBox::GuestPlatformIndex(platform) < 0) throw std::invalid_argument("Unsupported guest platform");
+    if (NanaBox::GuestSetupMediaOnly(platform) && !verifiedMedia)
+        throw std::invalid_argument("Windows ARM64 is supported only with the installer DVD.");
 
     using Internet = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
     Internet session(WinHttpOpen(L"NanaBox-Guest/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

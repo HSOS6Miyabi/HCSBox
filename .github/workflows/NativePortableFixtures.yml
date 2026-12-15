@@ -18,6 +18,10 @@ on:
       - 'Tests/HcsProcessReconnectWiring.Tests.py'
       - 'Tests/NativeAcceptancePreflight*.py'
       - 'Tests/ExtractWinFspSdk*.py'
+      - 'Tests/UefiScsiSettingsWiring.Tests.py'
+      - 'Tests/GuestSetupPlan.Tests.cpp'
+      - 'Tests/GuestSetupMedia.Tests.py'
+      - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
   pull_request:
     paths:
       - '.github/workflows/NativePortableFixtures.yml'
@@ -35,6 +39,10 @@ on:
       - 'Tests/HcsProcessReconnectWiring.Tests.py'
       - 'Tests/NativeAcceptancePreflight*.py'
       - 'Tests/ExtractWinFspSdk*.py'
+      - 'Tests/UefiScsiSettingsWiring.Tests.py'
+      - 'Tests/GuestSetupPlan.Tests.cpp'
+      - 'Tests/GuestSetupMedia.Tests.py'
+      - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
   workflow_dispatch:
 
 permissions:
@@ -96,3 +104,11 @@ jobs:
           python3 Tests/NativeAcceptancePreflight.Tests.py
           python3 Tests/HcsProcessReconnectWiring.Tests.py
           python3 -B Tests/ExtractWinFspSdkTests.py
+          python3 Tests/UefiScsiSettingsWiring.Tests.py --json-include "$work/include"
+          python3 Tests/GuestSetupMedia.Tests.py
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror -I NanaBox -isystem "$work/include" \
+            Tests/GuestSetupPlan.Tests.cpp -o "$work/GuestSetupPlan"
+          "$work/GuestSetupPlan"
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror -isystem "$work/include" \
+            Tests/HcsMigrationOfflineSource.Tests.cpp -o "$work/HcsMigrationOfflineSource"
+          "$work/HcsMigrationOfflineSource" NanaBox/RuntimeService.OfflineMigration.inl

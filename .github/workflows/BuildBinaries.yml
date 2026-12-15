@@ -416,11 +416,33 @@ jobs:
         .\Tests\InstallWinFspSdk.ps1
         .\GuestTool\BuildWindowsPlan9.ps1
         .\GuestTool\BuildWindowsPlan9.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
+    - name: Compile x64 and ARM64 WinFsp 9P clients using extracted SDK only
+      id: winfsp_compile_only
+      if: ${{ !cancelled() && env.HCSBOX_PRIVILEGED_ACCEPTANCE != 'true' }}
+      shell: pwsh
+      timeout-minutes: 12
+      run: |
+        $sdk = .\Tests\PrepareWinFspCompileSdk.ps1 -ScratchParent $env:RUNNER_TEMP
+        $output = Join-Path $env:RUNNER_TEMP 'HCSBox-WinFsp-CompileOnly'
+        foreach ($architecture in @('x64','arm64')) {
+          $target = Join-Path $output $architecture
+          .\GuestTool\BuildWindowsPlan9.ps1 -Architecture $architecture -WinFspSdkDirectory $sdk -OutputDirectory $target
+          if (-not (Test-Path -LiteralPath (Join-Path $target 'nanabox-plan9-winfsp.exe') -PathType Leaf)) {
+            throw "Missing WinFsp compile-only binary: $architecture"
+          }
+        }
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() && steps.winfsp_compile_only.outcome == 'success' }}
+      with:
+        name: HCSBox-WinFsp-9P-compile-only
+        path: ${{ runner.temp }}/HCSBox-WinFsp-CompileOnly/*/nanabox-plan9-winfsp.exe
+        if-no-files-found: error
+        retention-days: 3
     - name: Report deferred privileged acceptance
       if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE != 'true' }}
       shell: pwsh
       run: |
-        $line = 'WinFsp SDK and Windows 9P binaries deferred; the complete portable bundle will not be assembled.'
+        $line = 'The WinFsp SDK-only compilation does not install or test the runtime; complete portable bundle assembly remains deferred.'
         Write-Host "::notice::$line"
         $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
     - name: Bundle the pinned Mile.Cirno release
@@ -428,11 +450,11 @@ jobs:
       if: ${{ !cancelled() && steps.guest_go.outcome == 'success' }}
       shell: pwsh
       run: .\GuestTool\PrepareCirnoPackage.ps1
-    - name: Build and verify Windows setup and legacy-compatible maintenance ZIPs
+    - name: Build and verify Windows x64/ARM64 setup and legacy-compatible maintenance ZIPs
       shell: pwsh
       run: |
         $packages = Join-Path $PWD 'Output\GuestPackages'
-        foreach ($file in @('WindowsGuestSetup-x64.zip','WindowsGuestTool-x64.zip')) {
+        foreach ($file in @('WindowsGuestSetup-x64.zip','WindowsGuestSetup-arm64.zip','WindowsGuestTool-x64.zip')) {
           & .\GuestTool\BuildWindowsGuestPackage.ps1 -OutputZip (Join-Path $packages $file)
         }
         $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'

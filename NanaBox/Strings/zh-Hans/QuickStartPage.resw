@@ -189,4 +189,16 @@
   <data name="WorkspaceRuntimeTimeout" xml:space="preserve"><value>运行时状态查询超时，请刷新后重试。</value></data>
   <data name="WorkspaceRuntimeServiceStopped" xml:space="preserve"><value>运行时服务已停止。</value></data>
   <data name="WorkspaceRuntimeWorkerUnavailable" xml:space="preserve"><value>工作进程尚未就绪或无法连接。</value></data>
+  <data name="WorkspaceConnectStateUnavailable" xml:space="preserve">
+    <value>暂时无法获取虚拟机状态。请刷新工作区后再尝试连接。</value>
+  </data>
+  <data name="WorkspaceConnectTransition" xml:space="preserve">
+    <value>虚拟机正在切换状态。请等待切换完成后再连接。</value>
+  </data>
+  <data name="WorkspaceSelectedStateUnavailable" xml:space="preserve">
+    <value>暂时无法获取虚拟机状态；电源和控制台操作已禁用。</value>
+  </data>
+  <data name="WorkspaceStartInventoryBlocked" xml:space="preserve">
+    <value>无法完整读取运行时服务清单，暂不能启动。请先刷新工作区。</value>
+  </data>
 </root>

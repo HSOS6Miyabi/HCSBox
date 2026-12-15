@@ -189,4 +189,16 @@
   <data name="WorkspaceRuntimeTimeout" xml:space="preserve"><value>The runtime status query timed out. Refresh and try again.</value></data>
   <data name="WorkspaceRuntimeServiceStopped" xml:space="preserve"><value>The runtime service is stopped.</value></data>
   <data name="WorkspaceRuntimeWorkerUnavailable" xml:space="preserve"><value>The worker is not ready or could not be contacted.</value></data>
+  <data name="WorkspaceConnectStateUnavailable" xml:space="preserve">
+    <value>The VM state is unavailable. Refresh the workspace before trying to connect.</value>
+  </data>
+  <data name="WorkspaceConnectTransition" xml:space="preserve">
+    <value>The VM is changing state. Wait for the transition to finish before connecting.</value>
+  </data>
+  <data name="WorkspaceSelectedStateUnavailable" xml:space="preserve">
+    <value>VM state is unavailable; power and console controls are disabled until it can be read.</value>
+  </data>
+  <data name="WorkspaceStartInventoryBlocked" xml:space="preserve">
+    <value>Start is unavailable because the runtime service inventory could not be fully read. Refresh the workspace before starting.</value>
+  </data>
 </root>

@@ -1,5 +1,7 @@
 # Guest Tool maintenance and serial terminals
 
+See the [December 2026 acceptance summary](ImplementationStatus.md) and [maintainer handoff](MaintainerHandoff.zh-CN.md) for evidence and remaining work.
+
 ## Serial console
 
 Open the running VM's connection window. The terminal buttons **1** and **2**
@@ -25,6 +27,13 @@ opening the virtual UART directly. The path format is
 `\\.\pipe\NanaBox.SerialConsole.<16 lowercase hex digits>`.
 The suffix is the 64-bit FNV-1a hash of the full upstream pipe path, with ASCII
 letters lowercased, encoded in UTF-16LE without a terminator.
+
+For an existing logger, stop its direct UART reader first. Open the matching
+terminal, copy the printed API name and configure the logger to use it.
+Verify connected on the status channel. A stable name does not imply a
+permanent listener. After closing the connection window, reopen the terminal
+to recreate the broker. A changed UART path requires updating the logger.
+An interactive session shares input with every writer.
 
 The current user can connect from a normal, non-elevated local process.
 The broker also allows SYSTEM. Remote clients are rejected. Eight raw duplex
@@ -75,6 +84,8 @@ checks its size and SHA-256 against GitHub release metadata.
   establish completion. Query again after the service restarts to inspect the
   last maintenance result. After uninstall, verify removal inside the guest.
   A connection failure alone cannot prove successful removal.
+
+A minimal Linux system can successfully answer a VSOCK query while lacking the maintenance launcher. Check /usr/bin/systemd-run before scheduling an upgrade. If absent, use the bootstrap installer and verify the installed version separately.
 
 Linux in-guest maintenance requires the systemd package backend, systemd-run
 and Python 3. Windows requires PowerShell 7 in its standard installation path.

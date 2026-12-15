@@ -1,5 +1,7 @@
 # VM management feature coverage
 
+See the [December 2026 acceptance summary](ImplementationStatus.md) and [maintainer handoff](MaintainerHandoff.zh-CN.md) for evidence and remaining work.
+
 Current implementation, build witnesses and unresolved gates: [ImplementationStatus.md](ImplementationStatus.md).
 
 This ledger distinguishes implemented source paths from actual integration

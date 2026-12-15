@@ -15,6 +15,7 @@ names for compatibility. This project is derived from M2-Team/NanaBox; original
 copyright notices and licensing are retained.
 
 - [Source and releases](https://github.com/HSOS6Miyabi/HCSBox)
+- [Maintainer handoff and roadmap / 维护交接与待办](Documents/MaintainerHandoff.zh-CN.md)
 - [Implementation and acceptance status](Documents/ImplementationStatus.md)
 - [Configuration reference](Documents/ConfigurationReference.md)
 - [Guest Tool installation](GuestTool/README.md)
@@ -30,7 +31,7 @@ Advanced unfinished features remain documented rather than presented as complete
 
 ## Download and quick start
 
-Download the [Native255 preview](https://github.com/HSOS6Miyabi/HCSBox/releases/tag/v2.0.1701.0-preview.20261209)
+Download the [Native277 preview](https://github.com/HSOS6Miyabi/HCSBox/releases/tag/v2.0.1701.0-preview.20261212.2)
 from GitHub Releases. The Windows host package is x64; Linux Guest Tool archives
 are available separately for amd64 and arm64. Verify downloads against the
 release's `SHA256SUMS`.
@@ -196,7 +197,7 @@ time or after modifying your computer name.
 Also, you are unable to enable TPM support when using HCSBox with the Virtual
 Machine Platform feature only.
 
-## Historical upstream roadmap
+## Historical upstream roadmap (outside the current delivery plan)
 
 - Future Series (T.B.D.)
   - [ ] Provide tool for Hyper-V vmcx migration. (Suggested by Belleve.)

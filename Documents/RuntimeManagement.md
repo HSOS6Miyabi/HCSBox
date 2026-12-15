@@ -1,5 +1,9 @@
 # Native runtime control
 
+See the [December 2026 acceptance summary](ImplementationStatus.md) and [maintainer handoff](MaintainerHandoff.zh-CN.md) for evidence and remaining work.
+
+If the workspace reports unavailable status, check the service, the worker and guest reachability separately. Retry the installed desktop executable as administrator. Record the service discovery error before attempting any repair. A disabled Connect button alone does not establish that a VM stopped.
+
 NanaBox includes a native worker entry point that owns one VM independently of a connection window. Run it with an elevated token:
 
 ```text

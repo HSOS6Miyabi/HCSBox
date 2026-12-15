@@ -1,5 +1,19 @@
 # HCSBox Release Notes
 
+## After Native277 · source through 7801744
+
+The README now includes eight isolated UI screenshots. Subsequent changes cover DHCP lease reconfiguration, guest installer message encoding, Windows test updates, parallel CI and configuration-specific artifact checks. See the [handoff](MaintainerHandoff.zh-CN.md) for outstanding work.
+
+## [Native277 preview](https://github.com/HSOS6Miyabi/HCSBox/releases/tag/v2.0.1701.0-preview.20261212.2) · 2026-12-12
+
+- Open separate COM1 and COM2 terminals with automatic cold-boot pipe assignment. Existing local readers can share the forwarded endpoint while the console broker is active.
+- Mount an installer ISO or use the Linux SSH bootstrap. Maintenance-capable guests can accept VSOCK upgrade and uninstall jobs. Read [requirements and result checks](GuestToolMaintenance.md) first.
+- Published assets at 1d9de878 include HCSBox-2.0.1701.0-win-x64.zip, WindowsGuestTool-x64.zip, nanabox-linux-guest-amd64.tar.gz, nanabox-linux-guest-arm64.tar.gz, nanabox-guest-files.exe and SHA256SUMS.
+
+## [Native274 preview](https://github.com/HSOS6Miyabi/HCSBox/releases/tag/v2.0.1701.0-preview.20261212) · 2026-12-12
+
+Switch-scoped WinNAT and DHCP settings, per-adapter reservations and capability-aware guest IPv4 controls. Linux static changes are runtime-only. See [network acceptance](HostNatDhcpManagement.md).
+
 ## Native UNC follow-up fixes — 2026-12-09
 
 - Fix truncation when Windows reasserts the existing allocation after reducing EOF.

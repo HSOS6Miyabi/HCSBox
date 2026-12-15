@@ -1,3 +1,16 @@
+# Implementation and acceptance status
+
+## Handoff baseline · 2026-12-15
+
+Start with the [maintenance backlog and acceptance steps](MaintainerHandoff.zh-CN.md) and [release notes](ReleaseNotes.md). The entries below are historical observations, sometimes in reverse order. “Current” and “pending” describe their original build.
+
+| Scope | Evidence | Still open |
+|---|---|---|
+| Native277, 1d9de878 | Six published assets verified. An installed Linux x64 guest received the matching package via serial bootstrap. Service configuration remained byte-identical. Desktop and managed service upgraded, normal shutdown and restart completed, the guest executable hash matched, HTTPS returned 200 and a live IPv4 query succeeded over VSOCK. | No VSOCK self-upgrade or uninstall demonstrated. The tested minimal systemd guest lacks systemd-run. No external network or GPU workload retest in this cycle. |
+| Serial forwarding | Two ordinary clients used an elevated isolated broker. Windows Terminal launched. On a live system, an exclusive legacy reader caused waiting. Moving it to the forwarded pipe restored shared output. | Broker lifetime still follows the connection window. Test unattended ownership and discovery before promising always-on logging. |
+| Management UI | Unavailable status with disabled buttons was observed while the guest was reachable. Elevated launch was used as a workaround. | Capture the failing discovery HRESULT and verify both privilege levels. |
+| Source after preview | 46dbda6 added eight sample images. Seven further commits through 7801744 updated host DHCP, localization and CI. [Build Binaries](https://github.com/HSOS6Miyabi/HCSBox/actions/runs/49238334064) passed. | Separate workflows, real hardware and failure recovery require their own evidence. |
+
 ## Workspace power and connection controls (2026-12-10)
 
 Native258 separates the accented Connect action from a single power action that switches between Start and Stop. Double-tapping a list item connects only; it does not start a stopped VM. In-flight management requests retain their launch debounce until actual RPC completion and a fresh successful inventory refresh. Failed startup messages are displayed, and internal build diagnostics are removed from normal cards. The incremental build, new resource pairs and 24-file deployment package passed scoped checks. Actual new GUI actions have not been exercised against a guest; installation is awaiting Windows elevation confirmation. A reported startup failure was independently traced to network-adapter initialization, which is not claimed fixed by the UI changes.
@@ -34,7 +47,7 @@ Native252 builds successfully and all 588 production input pins and 22 host payl
 The desktop guest-filesystem session agent also had a separate COM startup defect: its absolute security descriptor omitted owner and group. These are now copied from the existing descriptor without changing its access list. A standalone native reproduction returned `E_INVALIDARG` for the old descriptor and `S_OK` for the corrected descriptor in separate ordinary-user processes. The actual corrected session-agent executable also builds without compiler warnings. Full session-agent integration is not established by the API test or compilation.
 Native253 cold checkpoint validation passed three creates and restore with disk marker readback, then failed internal-node deletion with `ERROR_SHARING_VIOLATION`. Its operation journal and isolated test service were retained. The consolidation target's writable flush handle remained open during V2 read-only metadata readback. The current correction closes that flush handle after successful flush, retaining the separate replacement pin and all source guards. Native254 build and recovery acceptance passed. Recovery resumed the retained journal, kept its old unacknowledged partial output, published a fresh complete output, advanced the catalog from revision 4 to 5, retained A/C with B removed, and passed all eight active/descendant sector readbacks. The pending journal is gone and the unique test service was removed. No test VM started. Native253 remains unaccepted for this deletion path.
 
-## Current HCSBox candidate: Native254
+## Historical HCSBox candidate Native254
 
 The x64 host package has 24 verified payloads. Host EXE SHA256 is 051A92644EE79ACC84FD6A6E31162D75F32BC0FAB3CAF06EE9C286C4CDD31755; host ZIP SHA256 is 2E9E2D9D008D907C46C6220546037D5BA05E7BF3D0E87FACCEEC15380F9A7B3F. All application input pins match the build snapshot; the later acceptance-ledger update is documentation-only drift. The UI PRI is byte-identical to the previously inspected Native253 HCSBox English/Chinese resource artifact, and the final PE reports HCSBox product metadata. These are compiled-artifact checks, not a visual UI acceptance.
 
@@ -54,7 +67,7 @@ Policy tests pass 50 checks, configuration tests pass 27 checks, and Windows tel
 
 Native pressure tests exposed allocator consistency failures in the earlier dynamic path: both GPU and non-GPU experimental runs failed allocator consistency during release, while the same workload passed at static 640 MiB. Native247 queries guest memory-block granularity and adds whole blocks beyond the verified backing range; reinflation/reclamation within that range remains 2 MiB-aligned. The corrected isolated Linux VM with GPU Mirror completed the same allocation/free workload without allocator failure: assigned memory moved from 512 to 384 MiB, grew to 640 MiB under pressure, then returned through 512 to 384 MiB after release. Pause suspended adjustments at 384 MiB; resume restored Active. Revision-fenced disable/enable reloads preserved the same runtime and generation, and disabled assignment stayed fixed in native readback. The disposable instance was terminated after these checks. This verifies GPU-PV coexistence with a CPU memory workload, not GPU compute workload behavior or a full Windows guest acceptance. Earlier experimental Native246 packages are not accepted releases. No formal VM or installed Guest Tool has been updated.
 
-# Implementation and acceptance status
+## Historical implementation evidence
 
 Updated 2026-12-09. This is a handoff ledger, not a declaration that every
 HCS/HCN capability or production workload has passed acceptance.

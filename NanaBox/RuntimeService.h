@@ -25,6 +25,11 @@ namespace NanaBox
     nlohmann::json ReadRuntimeGuestFilesystemInventory(std::wstring const& Root,
         std::wstring const& Name,HANDLE CallerToken,std::uint32_t Offset,
         std::function<void()> const& CheckCancellation = {});
+    void RequireDelegatedColdStartHostInputsVerified();
+    nlohmann::json RequestDelegatedColdStart(std::wstring const& Root, std::wstring const& Name,
+        HANDLE CallerToken, nlohmann::json const& Input, bool Inspect, std::function<void()> const& CheckCancellation);
+    void ConsumeDelegatedColdStart(std::wstring const& SnapshotPath, std::wstring const& Ticket,
+        std::wstring const& ReadyEvent, std::string const& ExactConfiguration);
     nlohmann::json RequestDelegatedNormalShutdown(std::wstring const& Root,
         std::wstring const& Name, HANDLE CallerToken, nlohmann::json const& Input, bool Inspect,
         std::function<void()> const& CheckCancellation);

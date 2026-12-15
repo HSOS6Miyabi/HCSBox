@@ -586,14 +586,40 @@ int WINAPI wWinMain(
         }
         if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--runtime-worker"))
         {
-            if (Count < 3 || Count > 6) return ERROR_INVALID_PARAMETER;
+            if (Count < 3 || Count > 7 || (Count == 7 && !Arguments[6][0])) return ERROR_INVALID_PARAMETER;
             return NanaBox::RunRuntimeWorker(Arguments[2], Count >= 4 ? Arguments[3] : L"",
-                Count >= 5 ? Arguments[4] : L"", Count >= 6 ? Arguments[5] : L"");
+                Count >= 5 ? Arguments[4] : L"", Count >= 6 ? Arguments[5] : L"", Count == 7 ? Arguments[6] : L"");
         }
         if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--runtime-service"))
         {
             if (Count != 4) return ERROR_INVALID_PARAMETER;
             return NanaBox::RunRuntimeService(Arguments[2], Arguments[3]);
+        }
+        if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--authorized-start"))
+        {
+            if (Count != 3) return ERROR_INVALID_PARAMETER;
+            bool const Chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+            auto Text = [Chinese](wchar_t const* en, wchar_t const* zh) { return Chinese ? zh : en; };
+            auto title = Text(L"HCSBox · Managed guest cold start", L"HCSBox · 受管客体冷启动");
+            try
+            {
+                // Match the local unconditional admission gate before opening a
+                // service connection. An unavailable feature is not a grant denial.
+                NanaBox::RequireDelegatedColdStartHostInputsVerified();
+            }
+            catch (...)
+            {
+                auto error = Mile::WinRT::ToHResultError();
+                if (error.code() == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+                    ::MessageBoxW(nullptr,
+                        Text(L"Cold start is not available in this build. No request was sent and no VM was started. Changing your grant will not enable it.",
+                             L"此版本不支持冷启动。未发送请求，也未启动虚拟机。更改授权不会启用此功能。"),
+                        title, MB_OK | MB_ICONINFORMATION);
+                else
+                    ::MessageBoxW(nullptr, error.message().c_str(), title, MB_OK | MB_ICONWARNING);
+                return static_cast<int>(error.code());
+            }
+            return ERROR_NOT_SUPPORTED; // No registered cold-start transport.
         }
         if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--authorized-shutdown"))
         {

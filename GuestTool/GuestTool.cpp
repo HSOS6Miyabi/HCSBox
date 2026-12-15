@@ -11,6 +11,7 @@
 #include <wtsapi32.h>
 #include <userenv.h>
 #include <sddl.h>
+#include "WindowsGuestToolNativeSocket.h"
 #pragma comment(lib, "wtsapi32.lib")
 #pragma comment(lib, "userenv.lib")
 #pragma comment(lib, "user32.lib")
@@ -60,6 +61,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1209,12 +1211,48 @@ namespace
         Transfer(s, body.data(), body.size(), true, end);
     }
 
+#ifdef _WIN32
+    namespace NativeUpdate=NanaBox::GuestToolOwnedUpdate;
+
+    // Only the core Serve loop calls Handle with the kernel-checked parent
+    // flag. Until runtime evidence and durable worker authorization exist,
+    // this reserved resource has no offer/prepare path, including on parent.
+    std::optional<Json> NativeOfflineStatus(Json const& request,bool parentSocket)
+    {
+        using namespace NativeUpdate::Routing;
+        if(!Enabled||!parentSocket||!request.is_object())return {};
+        const auto resource=request.find("ResourceType");
+        if(resource==request.end()||!resource->is_string()||*resource!=Resource)return {};
+        const auto verb=request.find("RequestType"), version=request.find("Version"), settings=request.find("Settings");
+        const bool status=verb!=request.end()&&verb->is_string()&&
+            ExactStatus(Resource,verb->get_ref<std::string const&>(),
+                request.size()==4&&version!=request.end()&&version->is_number_integer()&&*version==1,
+                settings!=request.end()&&settings->is_object()&&settings->empty());
+        if(!status)return Json{{"Version",1},{"Success",false},{"Error","Native signed update unavailable"}};
+        return Json{{"Version",1},{"Success",true},{"Data",{{"State",Offline}}}};
+    }
+#endif
+
     void Handle(SocketType s, Agent& agent, bool parentSocket = false)
     {
         Nonblocking(s);
         auto end = Mono::now() + std::chrono::seconds(10);
         Json response;
-        try { response = agent.Dispatch(Receive(s, end), parentSocket); }
+        try
+        {
+            auto request=Receive(s,end);
+#ifdef _WIN32
+            if constexpr(NativeUpdate::Routing::Enabled)
+            {
+                if(auto offline=NativeOfflineStatus(request,parentSocket))
+                {
+                    Send(s,*offline,Mono::now()+std::chrono::seconds(5));
+                    return; // Never dispatch, run AfterReply, or accept an ACK here.
+                }
+            }
+#endif
+            response=agent.Dispatch(request,parentSocket);
+        }
         catch (std::exception const& e) { response = {{"Version", 1}, {"Success", false}, {"Error", e.what()}}; }
         Send(s, response, Mono::now() + std::chrono::seconds(5));
         if(response.value("Success",false))agent.AfterReply();

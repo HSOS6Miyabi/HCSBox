@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsNamespaceApi.h"
+#include "NativeColdStartAdmission.h"
 #include "RuntimeControl.h"
 
 namespace NanaBox
@@ -43,10 +44,11 @@ class HcsStoppedOwnership
         auto status=HcsNamespaceApi::Instance().Open(Namespace,Kernel,&system);
         auto present=system!=nullptr;
         if(present)::HcsCloseComputeSystem(system);
+        if(NativeColdStartAbsent(status,static_cast<HRESULT>(HCS_E_SYSTEM_NOT_FOUND),present))return;
         if(SUCCEEDED(status))
             throw winrt::hresult_illegal_method_call(L"Stop and release this HCS identity before changing storage.");
         if(present)throw winrt::hresult_error(E_UNEXPECTED,L"Conflicting HCS source absence evidence.");
-        if(status!=HCS_E_SYSTEM_NOT_FOUND)winrt::check_hresult(status);
+        winrt::check_hresult(status);
     }
 
     template <class Configuration>

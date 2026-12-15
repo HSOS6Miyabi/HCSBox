@@ -253,6 +253,20 @@ jobs:
           if (!(Test-Path -LiteralPath (Join-Path $scratch $exe) -PathType Leaf)) { throw "Missing compiled probe: $exe" }
         }
 
+    - name: Type-check dormant native updater adapters without linking or running
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
+      shell: pwsh
+      timeout-minutes: 6
+      run: |
+        $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vcvars = & $vswhere -latest -products '*' -find 'VC\Auxiliary\Build\vcvars64.bat' | Select-Object -First 1
+        if (!$vcvars) { throw 'No MSVC compiler for dormant guest updater adapters.' }
+        foreach ($script in @($vcvars, (Join-Path (Split-Path -Parent $vcvars) 'vcvarsamd64_arm64.bat'))) {
+          if (!(Test-Path -LiteralPath $script -PathType Leaf)) { throw 'Missing native adapter architecture toolchain.' }
+          cmd /d /c ('call "' + $script + '" && cl /nologo /std:c++17 /EHsc /W4 /WX /Zs Tests\WindowsGuestToolNativeAdapterCompile.cpp')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+
   build-metadata:
     runs-on: ubuntu-latest
     outputs:

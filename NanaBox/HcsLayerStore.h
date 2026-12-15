@@ -4,6 +4,7 @@
 #include "CheckpointArtifactFile.h"
 #include "HostComputeCpuGroups.h"
 #include <ShlObj.h>
+#include <functional>
 
 namespace NanaBox::HcsLayers
 {
@@ -45,7 +46,8 @@ public:
     // Duplicating this handle into an OCI helper retains the deny-share store
     // lock if the broker exits while parent export/import work is still alive.
     HANDLE OCILeaseLock() const noexcept { return Lock.get(); }
-    explicit Store(OpenMode mode=OpenMode::Create)
+    explicit Store(OpenMode mode=OpenMode::Create,
+        std::function<void(std::filesystem::path const&)> const& delegatedStartOnlyPathPolicy = {})
     {
         HostCpuGroups::RequireAdministrator();
         PWSTR raw = nullptr;
@@ -56,6 +58,11 @@ public:
         winrt::check_hresult(::SHGetKnownFolderPath(FOLDERID_ProgramFiles,KF_FLAG_DEFAULT,nullptr,&programs));
         Free freePrograms{programs};
         auto fallback=std::filesystem::path(programs)/L"NanaBox.HcsLayers";
+        if (delegatedStartOnlyPathPolicy)
+        {
+            delegatedStartOnlyPathPolicy(legacy);
+            delegatedStartOnlyPathPolicy(fallback);
+        }
         auto exists=[](std::filesystem::path const& path)
         {
             if(::GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES)return true;

@@ -2,6 +2,11 @@
 #include "RuntimeBuildIdentity.h"
 #include "RuntimeService.h"
 #include "ManagedPowerDelegation.h"
+#include "ManagedColdStartReservation.h"
+#include "ManagedColdStartRecovery.h"
+#include "DelegatedColdStartStorage.h"
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 #include "RuntimeErrorDetail.h"
 #include "HcsHostedSystemDependencies.h"
 #include "HcsHostedSystemMutationGate.h"
@@ -130,6 +135,8 @@ namespace
             {"StartDelaySeconds", Policy.value("StartDelaySeconds", 0u)}, {"StopTimeoutSeconds", Policy.value("StopTimeoutSeconds", 120u)},
             {"ForceOnTimeout", Policy.value("ForceOnTimeout", false)}};
     }
+    void RequireNoPersistedDelegatedColdStart(Json const& row);
+
     struct Catalog
     {
         Fs::path Root;
@@ -205,7 +212,7 @@ namespace
         }
         void Patch(std::string const& Id, std::function<void(Json&)> const& Change) const
         {
-            Edit([&](Json& Data) { for (auto& Vm : Data["Machines"]) if (Vm.at("Id") == Id) { Change(Vm); break; } });
+            Edit([&](Json& Data) { for (auto& Vm : Data["Machines"]) if (Vm.at("Id") == Id) { RequireNoPersistedDelegatedColdStart(Vm); Change(Vm); break; } });
         }
     };
     ServiceHandle OpenManager(DWORD Access)
@@ -613,25 +620,95 @@ namespace
                 std::wstring(L"Runtime command acknowledgement failed; its outcome may be unconfirmed: ") + Error.message().c_str()));
         }
     }
-    Worker Launch(Catalog const& Store, Json const& Profile)
+    void ValidateColdStartCatalog(Catalog const& store)
+    {
+        NanaBox::DelegatedColdStart::StoragePin catalog(store.Root / L"catalog.json", false);
+        // The root remains pinned by the caller. Do not retain a no-delete
+        // leaf handle through the catalog's protected atomic replacement.
+    }
+    std::uint64_t ColdStartUnix();
+    std::string ColdStartDigest(std::string const& bytes);
+    SERVICE_STATUS_PROCESS ColdStartService(Catalog const& store);
+    Fs::path ColdStartPath(Catalog const& store, Json const& row, std::string const& id);
+    Json& ColdStartFindRegistration(Json& data, std::string const& id)
+    {
+        Json* result = nullptr;
+        for (auto& row : data.at("Machines")) if (row.at("Id") == id)
+        {
+            if (result) throw winrt::hresult_access_denied();
+            result = &row;
+        }
+        if (!result) throw winrt::hresult_access_denied();
+        return *result;
+    }
+
+    using ColdLaunchWitness = NanaBox::ManagedColdStartRecovery::Witness;
+    using ColdLaunchStage = NanaBox::ManagedColdStartRecovery::Stage;
+    using ColdLaunchResolution = NanaBox::ManagedColdStartRecovery::Resolution;
+
+    Json ColdLaunchRecord(ColdLaunchWitness const& witness)
+    {
+        return {{"Ticket", witness.Ticket}, {"Ready", witness.Ready}, {"Sequence", witness.Sequence},
+            {"Pid", witness.Pid}, {"CreationTime", witness.Creation},
+            {"Stage", static_cast<unsigned>(witness.Phase)}};
+    }
+
+    ColdLaunchWitness ReadColdLaunchRecord(Json const& row)
+    {
+        using namespace NanaBox::ManagedPowerDelegation;
+        auto const& evidence = row.at("DelegatedLaunch");
+        Fields(evidence, {"Ticket", "Ready", "Sequence", "Pid", "CreationTime", "Stage"});
+        auto stage = Number(evidence.at("Stage"));
+        if (stage > static_cast<unsigned>(ColdLaunchStage::Spawned))
+            throw winrt::hresult_access_denied();
+        return {static_cast<ColdLaunchStage>(stage), evidence.at("Ticket").get<std::string>(),
+            evidence.at("Ready").get<std::string>(), Number(evidence.at("Sequence")),
+            Number(evidence.at("Pid")), Number(evidence.at("CreationTime"))};
+    }
+
+    void ClearKnownUnspawnedColdLaunch(Json& row)
+    {
+        row.erase("DelegatedStart");
+        row.erase("DelegatedLaunch");
+        row.erase("ReadyEvent");
+        row.erase("CreationTime");
+        row.erase("ImagePath");
+        row["PendingAction"] = "";
+        row["ProcessId"] = 0;
+        row["Phase"] = "Stopped";
+        row["LastError"] = "Delegated cold-start worker was not created.";
+    }
+
+    Worker Launch(Catalog const& Store, Json const& Profile, ColdLaunchWitness* delegated = nullptr)
     {
         Worker Vm; Vm.Profile = Profile;
+        auto DelegatedTicket = delegated ? delegated->Ticket : std::string();
         GUID Id{}; winrt::check_hresult(::CoCreateGuid(&Id));
         auto ReadyName = L"Global\\NanaBox.Runtime.Ready." + std::wstring(::FromGuid(Id).c_str());
         Descriptor Security; auto Attributes = Security.Attributes();
-        Vm.Ready.attach(::CreateEventW(&Attributes, TRUE, FALSE, ReadyName.c_str())); winrt::check_pointer(Vm.Ready.get());
+        if (delegated) ::SetLastError(ERROR_SUCCESS);
+        auto ready = ::CreateEventW(&Attributes, TRUE, FALSE, ReadyName.c_str());
+        auto readyError = ::GetLastError();
+        Vm.Ready.attach(ready); winrt::check_pointer(Vm.Ready.get());
+        if (delegated && readyError == ERROR_ALREADY_EXISTS)
+            throw winrt::hresult_access_denied(L"The delegated worker readiness name already exists.");
+        if (delegated) delegated->Ready = winrt::to_string(ReadyName);
         auto Image = ::GetCurrentProcessModulePath();
         auto Directory = winrt::to_hstring(Profile.at("WorkingDirectory").get<std::string>());
         auto Command = ::QuoteCommandLineArgument(Image) + L" --runtime-worker " +
             ::QuoteCommandLineArgument(winrt::to_hstring(Profile.at("SnapshotPath").get<std::string>()).c_str()) + L" " +
             ::QuoteCommandLineArgument(Directory.c_str()) + L" " + ::QuoteCommandLineArgument(ReadyName);
         auto desktopSid = Profile.value("SerialDesktopSid", std::string());
-        if (!desktopSid.empty()) Command += L" " + ::QuoteCommandLineArgument(
+        if (!desktopSid.empty() || !DelegatedTicket.empty()) Command += L" " + ::QuoteCommandLineArgument(
             winrt::to_hstring(desktopSid).c_str());
+        if (!DelegatedTicket.empty()) Command += L" " + ::QuoteCommandLineArgument(winrt::to_hstring(DelegatedTicket).c_str());
         // Persist the unique readiness identity before spawning. A supervisor
         // crash between CreateProcess and PID publication is still recoverable.
         Store.Patch(Profile.at("Id").get<std::string>(), [&](Json& Entry)
-        { Entry["ReadyEvent"] = winrt::to_string(ReadyName); Entry["Phase"] = "Starting"; Entry["ProcessId"] = 0; });
+        {
+            Entry["ReadyEvent"] = winrt::to_string(ReadyName); Entry["Phase"] = "Starting"; Entry["ProcessId"] = 0;
+            if (delegated) Entry["DelegatedLaunch"] = ColdLaunchRecord(*delegated);
+        });
         SECURITY_ATTRIBUTES Inheritable{sizeof(Inheritable), nullptr, TRUE};
         auto LogPath = Store.Root / (L"worker-" + std::wstring(winrt::to_hstring(Profile.at("Id").get<std::string>())) + L".log");
         CheckNoReparse(LogPath);
@@ -664,19 +741,61 @@ namespace
         Startup.StartupInfo.hStdInput = Input.get(); Startup.StartupInfo.hStdOutput = Log.get(); Startup.StartupInfo.hStdError = Log.get();
         Startup.lpAttributeList = AttributesList;
         PROCESS_INFORMATION Child{};
-        winrt::check_bool(::CreateProcessW(Image.c_str(), Command.data(), nullptr, nullptr, TRUE,
-            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, Fs::path(Image).parent_path().c_str(), &Startup.StartupInfo, &Child));
+        auto imageDirectory = Fs::path(Image).parent_path();
+        if (delegated)
+        {
+            auto invoking = *delegated;
+            invoking.Phase = ColdLaunchStage::Invoking;
+            Store.Patch(Profile.at("Id").get<std::string>(), [&](Json& entry)
+            { entry["DelegatedLaunch"] = ColdLaunchRecord(invoking); });
+            delegated->Phase = ColdLaunchStage::Invoking;
+        }
+        if (!::CreateProcessW(Image.c_str(), Command.data(), nullptr, nullptr, TRUE,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, imageDirectory.c_str(), &Startup.StartupInfo, &Child))
+        {
+            auto error = ::GetLastError();
+            if (delegated) delegated->Phase = ColdLaunchStage::Rejected;
+            winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+        }
         Vm.Process.attach(Child.hProcess); ::CloseHandle(Child.hThread);
+        if (delegated)
+        {
+            delegated->Phase = ColdLaunchStage::Spawned;
+            delegated->Pid = Child.dwProcessId;
+        }
         FILETIME Created{}, Exited{}, Kernel{}, User{};
         winrt::check_bool(::GetProcessTimes(Vm.Process.get(), &Created, &Exited, &Kernel, &User));
         Vm.Profile["CreationTime"] = (static_cast<std::uint64_t>(Created.dwHighDateTime) << 32) | Created.dwLowDateTime;
+        if (delegated)
+        {
+            delegated->Creation = Vm.Profile.at("CreationTime").get<std::uint64_t>();
+            Store.Patch(Profile.at("Id").get<std::string>(), [&](Json& entry)
+            { entry["DelegatedLaunch"] = ColdLaunchRecord(*delegated); });
+        }
         Vm.Profile["ProcessId"] = Child.dwProcessId; Vm.Profile["ReadyEvent"] = winrt::to_string(ReadyName);
         Vm.Profile["ImagePath"] = winrt::to_string(Image);
         return Vm;
     }
+    // Presence, even with malformed evidence, must never be interpreted as
+    // absence or handed to an ordinary lifecycle path in this disabled build.
+    bool PersistedDelegatedColdStart(Json const& row)
+    {
+        if (row.contains("DelegatedLaunch") || row.contains("DelegatedStart")) return true;
+        auto action = row.find("PendingAction");
+        return action != row.end() && *action == "DelegatedStart";
+    }
+
+    void RequireNoPersistedDelegatedColdStart(Json const& row)
+    {
+        if (PersistedDelegatedColdStart(row))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                L"This registration has disabled delegated cold-start evidence. Its state cannot be changed by this build.");
+    }
+
     bool Adopt(Catalog const& Store, Json const& Profile, Worker& Vm,
         DWORD ProcessAccess = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_TERMINATE)
     {
+        if (PersistedDelegatedColdStart(Profile)) return false;
         try
         {
             auto Snapshot = winrt::to_hstring(Profile.at("SnapshotPath").get<std::string>());
@@ -693,6 +812,18 @@ namespace
             Vm.Process = std::move(Process);
             auto Event = winrt::to_hstring(Profile.value("ReadyEvent", ""));
             if (!Event.empty()) Vm.Ready.attach(::OpenEventW(SYNCHRONIZE, FALSE, Event.c_str()));
+            if (Profile.contains("DelegatedLaunch"))
+            {
+                auto expected = ReadColdLaunchRecord(Profile);
+                auto status = Control(Vm, "Status", 1000);
+                ColdLaunchWitness observed{ColdLaunchStage::Spawned,
+                    status.at("DelegatedLaunchTicket").get<std::string>(),
+                    status.at("DelegatedLaunchReady").get<std::string>(), expected.Sequence,
+                    status.at("ProcessId").get<std::uint64_t>(), status.at("ProcessCreationTime").get<std::uint64_t>()};
+                if (!NanaBox::ManagedColdStartRecovery::MatchesOwner(expected, observed) || !Vm.Ready)
+                    return false;
+                Vm.Profile["CreationTime"] = observed.Creation;
+            }
             if (!Vm.Ready)
             {
                 Vm.Ready.attach(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -1021,6 +1152,7 @@ namespace
     }
     void UnregisterStoppedProfile(Catalog const& store,Json const& profile,std::uint64_t sequence)
     {
+        RequireNoPersistedDelegatedColdStart(profile);
         auto id=profile.at("Id").get<std::string>();(void)NanaBox::CanonicalNativeCheckpointId(id);
         auto snapshot=store.Root/(std::wstring(winrt::to_hstring(id))+L".7b");
         if(::_wcsicmp(snapshot.c_str(),winrt::to_hstring(profile.at("SnapshotPath").get<std::string>()).c_str()))
@@ -1054,6 +1186,7 @@ namespace
             auto& machines=data.at("Machines");
             for(auto entry=machines.begin();entry!=machines.end();++entry)if(entry->at("Id")==id)
             {
+                RequireNoPersistedDelegatedColdStart(*entry);
                 if(entry->value("RequestSequence",0ULL)!=sequence||entry->value("PendingAction",std::string())!="Unregister"||
                     entry->value("Phase",std::string())!="Stopped"||entry->value("ProcessId",0UL))
                     throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The registered VM changed or is still owned by a runtime.");
@@ -1070,10 +1203,42 @@ namespace
         std::map<std::string, Worker> Workers;
         std::map<std::string, ULONGLONG> Delayed;
         std::map<std::string, Json> Reconnecting;
+        auto QuarantineColdLaunch = [&](std::string const& id, Json const& profile)
+        {
+            if (PersistedDelegatedColdStart(profile)) return;
+            try
+            {
+                auto evidence = ReadColdLaunchRecord(profile);
+                if (NanaBox::ManagedColdStartRecovery::DefinitelyNotSpawned(evidence.Phase))
+                {
+                    bool cleared = false;
+                    State.Store.Patch(id, [&](Json& row)
+                    {
+                        if (row.at("Phase") == "Starting" && row.at("ProcessId") == 0 &&
+                            row.at("RequestSequence") == evidence.Sequence && row.at("PendingAction") == "DelegatedStart" &&
+                            NanaBox::ManagedColdStartRecovery::SameOperation(evidence, ReadColdLaunchRecord(row)))
+                        {
+                            ClearKnownUnspawnedColdLaunch(row);
+                            cleared = true;
+                        }
+                    });
+                    if (cleared) return;
+                }
+            }
+            catch (...) {} // malformed or ambiguous evidence is not absence
+            Reconnecting.insert_or_assign(id, profile);
+            State.Store.Patch(id, [&](Json& row)
+            {
+                if (row.contains("DelegatedLaunch") && row.at("DelegatedLaunch") == profile.at("DelegatedLaunch") &&
+                    row.at("RequestSequence") == profile.at("RequestSequence"))
+                    row["Phase"] = "Reconnecting";
+            });
+        };
         auto Initial = State.Store.Edit([](Json&) {});
         for (auto const& Vm : Initial["Machines"])
         {
             auto Id = Vm.at("Id").get<std::string>();
+            if (PersistedDelegatedColdStart(Vm)) continue;
             Worker Existing;
             if (Adopt(State.Store, Vm, Existing))
             {
@@ -1098,7 +1263,45 @@ namespace
             {
                 auto const& Id = Pending->first;
                 auto const& Profile = Pending->second;
+                if (PersistedDelegatedColdStart(Profile))
+                {
+                    Pending = Reconnecting.erase(Pending); // in-memory only
+                    continue;
+                }
                 Worker Existing;
+                if (Profile.contains("DelegatedLaunch"))
+                {
+                    // Observe only. Do not apply default startup or force-stop
+                    // policy to a worker whose launch receipt is uncertain.
+                    if (ApplyStartupPolicy && Adopt(State.Store, Profile, Existing))
+                    {
+                        auto evidence = ReadColdLaunchRecord(Profile);
+                        bool retired = false;
+                        State.Store.Patch(Id, [&](Json& row)
+                        {
+                            if (!row.contains("DelegatedLaunch") || row.at("RequestSequence") != evidence.Sequence ||
+                                !NanaBox::ManagedColdStartRecovery::SameOperation(evidence, ReadColdLaunchRecord(row)))
+                                return;
+                            row["ProcessId"] = Existing.Profile.at("ProcessId");
+                            row["CreationTime"] = Existing.Profile.at("CreationTime");
+                            row["ImagePath"] = Existing.Profile.at("ImagePath");
+                            row["Phase"] = "Reconnecting";
+                            row["LastError"] = "";
+                            row.erase("DelegatedLaunch");
+                            row.erase("DelegatedStart");
+                            if (row.at("PendingAction") == "DelegatedStart") row["PendingAction"] = "";
+                            retired = true;
+                        });
+                        if (retired)
+                        {
+                            Workers.emplace(Id, std::move(Existing));
+                            Pending = Reconnecting.erase(Pending);
+                            continue;
+                        }
+                    }
+                    ++Pending;
+                    continue;
+                }
                 if (Adopt(State.Store, Profile, Existing))
                 {
                     Workers.emplace(Id, std::move(Existing));
@@ -1126,8 +1329,13 @@ namespace
             {
                 State.Report(SERVICE_STOP_PENDING);
                 auto Latest = State.Store.Edit([](Json&) {});
+                const auto Blocked = [&](std::string const& Id)
+                {
+                    return std::any_of(Latest["Machines"].begin(), Latest["Machines"].end(), [&](Json const& row)
+                    { return row.at("Id") == Id && PersistedDelegatedColdStart(row); });
+                };
                 for (auto& [Id, Vm] : Workers)
-                    for (auto const& Entry : Latest["Machines"]) if (Entry.at("Id") == Id) Vm.Profile["Policy"] = Entry.at("Policy");
+                    for (auto const& Entry : Latest["Machines"]) if (Entry.at("Id") == Id && !Blocked(Id)) Vm.Profile["Policy"] = Entry.at("Policy");
                 for (auto& [Id, Profile] : Reconnecting)
                     for (auto const& Entry : Latest["Machines"]) if (Entry.at("Id") == Id) Profile = Entry;
                 ULONGLONG Budget = 1000;
@@ -1152,6 +1360,7 @@ namespace
                         }
                     for (auto& [Id, Vm] : Workers)
                     {
+                        if (Blocked(Id)) continue;
                         auto Found = Stops.find(Id);
                         if (Found != Stops.end())
                         {
@@ -1162,7 +1371,7 @@ namespace
                                 ::GetTickCount64() < Attempt.Deadline || Deadline <= Attempt.Deadline) continue;
                         }
                         if (Found == Stops.end())
-                            State.Store.Patch(Id, [&](Json& Data) { Data["WasRunning"] = Alive(Vm); });
+                            State.Store.Patch(Id, [&](Json& Data) { if (!PersistedDelegatedColdStart(Data)) Data["WasRunning"] = Alive(Vm); });
                         auto Result = std::async(std::launch::async, [&Store = State.Store, &Vm, Deadline]()
                         { return Stop(Store, Vm, Deadline); });
                         Stops.insert_or_assign(Id, StopAttempt{std::move(Result), Deadline, false});
@@ -1179,13 +1388,13 @@ namespace
                 bool Stopped = Reconnecting.empty();
                 for (auto const& [Id, Attempt] : Stops) Stopped = Attempt.Succeeded && Stopped;
                 for (auto const& [Id, Attempt] : Stops) if (Attempt.Succeeded) State.Store.Patch(Id, [](Json& Entry)
-                { Entry["ProcessId"] = 0; Entry["Phase"] = "Stopped"; });
+                { if (!PersistedDelegatedColdStart(Entry)) { Entry["ProcessId"] = 0; Entry["Phase"] = "Stopped"; } });
                 if (Stopped) return;
                 // A failed ordinary stop must not drop the HCS owners. The OS
                 // owns the final preshutdown deadline; keep reporting pending.
-                for (auto const& [Id, Vm] : Workers) if (Alive(Vm)) State.Store.Patch(Id, [](Json& Entry)
+                for (auto const& [Id, Vm] : Workers) if (!Blocked(Id) && Alive(Vm)) State.Store.Patch(Id, [](Json& Entry)
                 {
-                    if (Entry.value("LastError", std::string()).empty())
+                    if (!PersistedDelegatedColdStart(Entry) && Entry.value("LastError", std::string()).empty())
                         Entry["LastError"] = "The configured stop action did not complete; the runtime was retained.";
                 });
                 if (State.StopReason.load() != SERVICE_CONTROL_STOP)
@@ -1203,13 +1412,19 @@ namespace
                     }
                 }
                 for (auto const& [Id, Profile] : Reconnecting) State.Store.Patch(Id, [](Json& Entry)
-                { Entry["PendingAction"] = "Stop"; Entry["RequestSequence"] = Entry.value("RequestSequence", 0ULL) + 1; });
+                { if (!PersistedDelegatedColdStart(Entry)) { Entry["PendingAction"] = "Stop"; Entry["RequestSequence"] = Entry.value("RequestSequence", 0ULL) + 1; } });
                 ::ResetEvent(State.Stopping.get()); State.Report(SERVICE_RUNNING);
             }
             auto Data = State.Store.Edit([](Json&) {});
             for (auto const& Profile : Data["Machines"])
             {
                 auto Id = Profile.at("Id").get<std::string>();
+                if (PersistedDelegatedColdStart(Profile))
+                {
+                    Delayed.erase(Id);
+                    Reconnecting.erase(Id);
+                    continue; // preserve durable evidence; no fallback action
+                }
                 auto Found = Workers.find(Id);
                 if (auto Pending = Reconnecting.find(Id); Pending != Reconnecting.end())
                 {
@@ -1217,6 +1432,14 @@ namespace
                     RecoverOwners(true);
                     Found = Workers.find(Id);
                     if (Reconnecting.find(Id) != Reconnecting.end()) continue;
+                }
+                // A persisted delegated receipt without an in-memory owner
+                // cannot fall through to the generic delayed Start branch.
+                if (Found == Workers.end() && Profile.contains("DelegatedLaunch"))
+                {
+                    Delayed.erase(Id);
+                    QuarantineColdLaunch(Id, Profile);
+                    continue;
                 }
                 if (Found != Workers.end() && !Alive(Found->second))
                 {
@@ -1280,6 +1503,120 @@ namespace
                         auto error=winrt::to_string(Mile::WinRT::ToHResultError().message());
                         State.Store.Patch(Id,[&](Json& entry)
                         {if(entry.value("RequestSequence",0ULL)==Sequence){entry["LastError"]=error;entry["PendingAction"]="";}});
+                    }
+                    continue;
+                }
+                if (Action == "DelegatedStart")
+                {
+                    Delayed.erase(Id);
+                    if (Found != Workers.end()) continue; // only that worker can consume the ticket
+                    std::optional<NanaBox::DelegatedColdStart::StoragePin> storePin, markerPin;
+                    bool catalogTrusted = false;
+                    ColdLaunchWitness launch;
+                    launch.Sequence = Sequence;
+                    try
+                    {
+                        storePin.emplace(State.Store.Root, true);
+                        markerPin.emplace(State.Store.Root / L"service.json", false);
+                        ValidateColdStartCatalog(State.Store);
+                        catalogTrusted = true;
+                        State.Store.Edit([&](Json& latest)
+                        {
+                            // A no-op transaction retains the catalog lock for
+                            // the immediate, existing protected launcher below.
+                            auto& row = ColdStartFindRegistration(latest, Id);
+                            if (row.at("PendingAction") != "DelegatedStart" || row.at("RequestSequence") != Sequence)
+                                throw winrt::hresult_access_denied();
+                        }, false, 1000, [&]()
+                        {
+                            NanaBox::RequireDelegatedColdStartHostInputsVerified();
+                            auto latest = State.Store.Edit([](Json&) {}, false, 1000);
+                            auto const& row = ColdStartFindRegistration(latest, Id);
+                            auto const& reservation = row.at("DelegatedStart");
+                            NanaBox::ManagedColdStartReservation::Validate(reservation);
+                            using namespace NanaBox::ManagedPowerDelegation;
+                            auto time = ColdStartUnix();
+                            if (row.at("Phase") != "Stopped" || Number(row.at("ProcessId")) ||
+                                reservation.at("Dispatched").get<bool>() ||
+                                reservation.at("Sequence") != Sequence || time >= Number(reservation.at("ExpiresUnix")) ||
+                                GetTickCount64() >= Number(reservation.at("SubmitBeforeTick")) ||
+                                reservation.at("ServicePid") != ::GetCurrentProcessId() ||
+                                reservation.at("ServiceCreation") != NanaBox::RuntimeControlDetail::CreationTime(::GetCurrentProcess()) ||
+                                ColdStartService(State.Store).dwProcessId != ::GetCurrentProcessId())
+                                throw winrt::hresult_access_denied();
+                            auto path = ColdStartPath(State.Store, row, Id);
+                            NanaBox::DelegatedColdStart::StoragePin pin(path, false);
+                            auto bytes = NanaBox::RuntimeStorage::ReadProtectedText(path, 16 * 1024 * 1024);
+                            auto config = NanaBox::DeserializeConfiguration(bytes);
+                            auto digest = ColdStartDigest(bytes);
+                            if (config.WcowUtilityVm.Configured || !config.SaveStateFile.empty() ||
+                                reservation.at("SnapshotDigest") != digest)
+                                throw winrt::hresult_access_denied();
+                            auto admission = row;
+                            admission["PendingAction"] = "";
+                            auto observed = NanaBox::ManagedColdStartReservation::Snapshot(row, digest, Sequence);
+                            Json request{{"Version", 1}, {"VmId", Id}, {"Verb", "Start"}, {"RuntimeId", ""},
+                                {"Generation", 0}, {"ExpectedSequence", Sequence}, {"GrantRevision", reservation.at("GrantRevision")}};
+                            if (!Permits(request, admission, observed, reservation.at("Sid").get<std::string>(), ColdStartUnix()))
+                                throw winrt::hresult_access_denied();
+                            { NanaBox::HcsStoppedOwnership proof(config); } // the worker takes its own continuous proof
+                            auto image = Fs::path(::GetCurrentProcessModulePath());
+                            NanaBox::DelegatedColdStart::StoragePin imagePin(image, false);
+                            NanaBox::DelegatedColdStart::StoragePin inputDir(Fs::path(
+                                winrt::to_hstring(row.at("WorkingDirectory").get<std::string>()).c_str()), true);
+                            // Mark the attempt durably before spawn. A worker exit
+                            // before ticket consumption never triggers re-launch.
+                            State.Store.Patch(Id, [&](Json& fresh)
+                            { fresh.at("DelegatedStart")["Dispatched"] = true; });
+                            launch.Ticket = reservation.at("Id").get<std::string>();
+                            auto vm = Launch(State.Store, row, &launch);
+                            auto workerProfile = vm.Profile;
+                            Workers.emplace(Id, std::move(vm));
+                            State.Store.Patch(Id, [&](Json& fresh)
+                            {
+                                fresh["ProcessId"] = workerProfile.at("ProcessId");
+                                fresh["CreationTime"] = workerProfile.at("CreationTime");
+                                fresh["ImagePath"] = workerProfile.at("ImagePath");
+                                fresh["LastError"] = "";
+                            });
+                        });
+                    }
+                    catch (...)
+                    {
+                        Json reconnect;
+                        if (catalogTrusted) State.Store.Patch(Id, [&](Json& row)
+                        {
+                            if (row.at("RequestSequence") != Sequence || row.at("PendingAction") != "DelegatedStart")
+                                return;
+                            if (!row.contains("DelegatedLaunch"))
+                            {
+                                // Failure before the existing launcher sealed
+                                // any attempt (including any admission refusal).
+                                if (row.at("Phase") == "Stopped" && row.at("ProcessId") == 0 &&
+                                    NanaBox::ManagedColdStartRecovery::DefinitelyNotSpawned(launch.Phase))
+                                    ClearKnownUnspawnedColdLaunch(row);
+                                return;
+                            }
+                            auto current = ReadColdLaunchRecord(row);
+                            auto outcome = NanaBox::ManagedColdStartRecovery::ResolveFailure(launch, current);
+                            if (outcome == ColdLaunchResolution::Stopped && row.at("ProcessId") == 0)
+                            {
+                                ClearKnownUnspawnedColdLaunch(row);
+                                return;
+                            }
+                            if (outcome != ColdLaunchResolution::Reconnecting) return;
+                            row["DelegatedLaunch"] = ColdLaunchRecord(launch);
+                            row.erase("DelegatedStart");
+                            row["PendingAction"] = "";
+                            row["Phase"] = "Reconnecting";
+                            row["LastError"] = "Delegated cold-start worker submission is unconfirmed. Inspect before any retry.";
+                            reconnect = row;
+                        });
+                        if (!reconnect.is_null())
+                        {
+                            Workers.erase(Id);
+                            Reconnecting.insert_or_assign(Id, std::move(reconnect));
+                        }
                     }
                     continue;
                 }
@@ -1497,6 +1834,174 @@ std::string RuntimeInteractiveUserSid(HANDLE CallerToken)
 }
 }
 
+namespace
+{
+    std::uint64_t ColdStartUnix()
+    {
+        auto value = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (value <= 0) throw winrt::hresult_access_denied();
+        return static_cast<std::uint64_t>(value);
+    }
+
+    std::string ColdStartDigest(std::string const& bytes)
+    {
+        if (bytes.empty() || bytes.size() > 16 * 1024 * 1024) throw winrt::hresult_access_denied();
+        unsigned char hash[32]{};
+        auto status = ::BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+            reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())), static_cast<ULONG>(bytes.size()), hash, sizeof(hash));
+        if (status < 0) throw winrt::hresult_error(E_FAIL);
+        static constexpr char hex[] = "0123456789abcdef";
+        std::string result;
+        for (auto b : hash) { result += hex[b >> 4]; result += hex[b & 15]; }
+        return result;
+    }
+
+    SERVICE_STATUS_PROCESS ColdStartService(Catalog const& store)
+    {
+        auto service = OpenService(store, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS);
+        SERVICE_STATUS_PROCESS state{}; DWORD bytes = 0;
+        winrt::check_bool(::QueryServiceStatusEx(service.get(), SC_STATUS_PROCESS_INFO,
+            reinterpret_cast<BYTE*>(&state), sizeof(state), &bytes));
+        if (state.dwCurrentState != SERVICE_RUNNING || !state.dwProcessId) throw winrt::hresult_access_denied();
+        return state;
+    }
+
+    Fs::path ColdStartPath(Catalog const& store, Json const& row, std::string const& id)
+    {
+        auto path = store.Root / (std::wstring(winrt::to_hstring(id)) + L".7b");
+        if (::_wcsicmp(path.c_str(), winrt::to_hstring(row.at("SnapshotPath").get<std::string>()).c_str()))
+            throw winrt::hresult_access_denied();
+        return path;
+    }
+}
+
+void NanaBox::RequireDelegatedColdStartHostInputsVerified()
+{
+    // No runtime flag or persisted grant can substitute for native host-input
+    // admission. A later implementation must bind and retain typed VM
+    // disks/parents, boot media and state paths, not only the configuration.
+    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+        L"Delegated cold start is unavailable until all configured host inputs can be verified.");
+}
+
+nlohmann::json NanaBox::RequestDelegatedColdStart(std::wstring const& Root, std::wstring const& Name,
+    HANDLE CallerToken, Json const& Input, bool Inspect, std::function<void()> const& CheckCancellation)
+{
+    RequireDelegatedColdStartHostInputsVerified();
+    using namespace NanaBox::ManagedPowerDelegation;
+    if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
+    auto sid = RuntimeInteractiveUserSid(CallerToken);
+    auto id = CanonicalNativeCheckpointId(Input.at("VmId").get<std::string>());
+    DelegatedColdStart::StoragePin storePin(Fs::path(Root), true);
+    DelegatedColdStart::StoragePin markerPin(Fs::path(Root) / L"service.json", false);
+    Catalog store(Root, Name);
+    ValidateColdStartCatalog(store);
+    if (ColdStartService(store).dwProcessId != ::GetCurrentProcessId()) throw winrt::hresult_access_denied();
+    Json result;
+    store.Edit([&](Json& data)
+    {
+        if (CheckCancellation) CheckCancellation();
+        auto& entry = ColdStartFindRegistration(data, id);
+        if (entry.contains("RuntimeRole") || entry.contains("DelegatedStart") || entry.contains("ForcedStopTarget") ||
+            entry.at("Phase") != "Stopped" || Number(entry.at("ProcessId")) ||
+            !entry.at("PendingAction").get<std::string>().empty()) throw winrt::hresult_access_denied();
+        auto policy = Policy(entry);
+        auto now = ColdStartUnix();
+        std::uint64_t expiry = 0;
+        for (auto const& grant : policy.at("Grants"))
+            if (grant.at("Sid") == sid && grant.at("Start").get<bool>() &&
+                Number(grant.at("IssuedUnix")) <= now && now < Number(grant.at("ExpiresUnix")))
+                expiry = Number(grant.at("ExpiresUnix"));
+        if (!expiry) throw winrt::hresult_access_denied();
+        auto path = ColdStartPath(store, entry, id);
+        DelegatedColdStart::StoragePin pathPin(path, false);
+        DelegatedColdStart::StoragePin workPin(Fs::path(
+            winrt::to_hstring(entry.at("WorkingDirectory").get<std::string>()).c_str()), true);
+        auto bytes = RuntimeStorage::ReadProtectedText(path, 16 * 1024 * 1024);
+        auto digest = ColdStartDigest(bytes);
+        auto config = DeserializeConfiguration(bytes);
+        if (config.WcowUtilityVm.Configured || config.Name.empty() || !config.SaveStateFile.empty())
+            throw winrt::hresult_access_denied();
+        HcsStoppedOwnership proof(config);
+        auto sequence = Number(entry.at("RequestSequence"));
+        if (sequence >= (std::numeric_limits<std::uint64_t>::max)() - 1)
+            throw winrt::hresult_access_denied();
+        auto observation = ManagedColdStartReservation::Snapshot(entry, digest, sequence);
+        Json exact{{"Version", 1}, {"VmId", id}, {"Verb", "Start"}, {"GrantRevision", policy.at("Revision")},
+            {"ExpectedSequence", sequence}, {"RuntimeId", ""}, {"Generation", 0}};
+        auto desired = Inspect ? exact : Input;
+        if (!Inspect)
+        {
+            if (desired.at("SnapshotDigest") != digest) throw winrt::hresult_access_denied();
+            desired.erase("SnapshotDigest");
+        }
+        if (!Permits(desired, entry, observation, sid, ColdStartUnix())) throw winrt::hresult_access_denied();
+        result = exact;
+        result["SnapshotDigest"] = digest;
+        if (Inspect) return;
+        if (CheckCancellation) CheckCancellation();
+        if (ColdStartService(store).dwProcessId != ::GetCurrentProcessId() || ColdStartUnix() >= expiry)
+            throw winrt::hresult_access_denied();
+        auto ticket = HcsNamespaceIdentity::NewKernelId();
+        entry["RequestSequence"] = sequence + 1;
+        entry["PendingAction"] = "DelegatedStart";
+        entry["DelegatedStart"] = {{"Id", ticket}, {"Sid", sid}, {"GrantRevision", policy.at("Revision")},
+            {"Sequence", sequence + 1}, {"SnapshotDigest", digest}, {"ExpiresUnix", expiry},
+            {"SubmitBeforeTick", ::GetTickCount64() + 15000}, {"ServicePid", ::GetCurrentProcessId()},
+            {"ServiceCreation", RuntimeControlDetail::CreationTime(::GetCurrentProcess())}, {"Dispatched", false}};
+    }, false, 1000);
+    return result;
+}
+
+void NanaBox::ConsumeDelegatedColdStart(std::wstring const& SnapshotPath, std::wstring const& Ticket,
+    std::wstring const& ReadyEvent, std::string const& ExactConfiguration)
+{
+    RequireDelegatedColdStartHostInputsVerified();
+    auto ticket = CanonicalNativeCheckpointId(winrt::to_string(Ticket));
+    auto path = Fs::path(SnapshotPath);
+    DelegatedColdStart::StoragePin pathPin(path, false);
+    auto id = CanonicalNativeCheckpointId(winrt::to_string(path.stem().wstring()));
+    auto root = path.parent_path();
+    DelegatedColdStart::StoragePin storePin(root, true);
+    DelegatedColdStart::StoragePin markerPin(root / L"service.json", false);
+    auto marker = Json::parse(RuntimeStorage::ReadProtectedText(root / L"service.json", 65536));
+    Catalog store(root.wstring(), std::wstring(winrt::to_hstring(marker.at("ServiceName").get<std::string>())));
+    ValidateColdStartCatalog(store);
+    auto state = ColdStartService(store);
+    winrt::handle service(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, state.dwProcessId));
+    if (!service) throw winrt::hresult_access_denied();
+    auto created = RuntimeControlDetail::CreationTime(service.get());
+    store.Edit([&](Json& data)
+    {
+        auto& entry = ColdStartFindRegistration(data, id);
+        if (::_wcsicmp(ColdStartPath(store, entry, id).c_str(), path.c_str()) ||
+            ::WaitForSingleObject(service.get(), 0) != WAIT_TIMEOUT ||
+            ColdStartService(store).dwProcessId != state.dwProcessId)
+            throw winrt::hresult_access_denied();
+        auto work = Fs::path(winrt::to_hstring(entry.at("WorkingDirectory").get<std::string>()).c_str());
+        if (::_wcsicmp(work.c_str(), Fs::current_path().c_str())) throw winrt::hresult_access_denied();
+        DelegatedColdStart::StoragePin workPin(work, true);
+        if (RuntimeStorage::ReadProtectedText(path, 16 * 1024 * 1024) != ExactConfiguration)
+            throw winrt::hresult_access_denied();
+        auto launch = ReadColdLaunchRecord(entry);
+        ColdLaunchWitness current{ColdLaunchStage::Spawned, ticket, winrt::to_string(ReadyEvent),
+            entry.at("RequestSequence").get<std::uint64_t>(), ::GetCurrentProcessId(),
+            RuntimeControlDetail::CreationTime(::GetCurrentProcess())};
+        if (launch.Phase != ColdLaunchStage::Spawned || !launch.Pid || !launch.Creation ||
+            !ManagedColdStartRecovery::MatchesOwner(launch, current))
+            throw winrt::hresult_access_denied();
+        entry = ManagedColdStartReservation::Consume(entry, entry.at("DelegatedStart"), ticket,
+            ColdStartDigest(ExactConfiguration), ColdStartUnix(), ::GetTickCount64(), state.dwProcessId,
+            created, ::GetCurrentProcessId(), RuntimeControlDetail::CreationTime(::GetCurrentProcess()));
+        entry.erase("DelegatedLaunch");
+    }, false, 2000, [&]()
+    {
+        if (::WaitForSingleObject(service.get(), 0) != WAIT_TIMEOUT ||
+            ColdStartService(store).dwProcessId != state.dwProcessId)
+            throw winrt::hresult_access_denied();
+    });
+}
 nlohmann::json NanaBox::RequestDelegatedNormalShutdown(std::wstring const& Root,
     std::wstring const& Name, HANDLE CallerToken, Json const& Input, bool Inspect,
     std::function<void()> const& CheckCancellation)
@@ -1541,6 +2046,7 @@ nlohmann::json NanaBox::RequestDelegatedNormalShutdown(std::wstring const& Root,
             if (entry) throw winrt::hresult_access_denied();
             entry = &row;
         }
+        if (entry) RequireNoPersistedDelegatedColdStart(*entry);
         if (!entry || entry->contains("RuntimeRole") || entry->contains("ForcedStopTarget") ||
             entry->value("PendingAction", std::string()) != "") throw winrt::hresult_access_denied();
         auto policy = Policy(*entry);
@@ -1707,6 +2213,12 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                     {
                         row["StateDiagnostic"] = {{"Stage", stage}, {"HResult", static_cast<std::uint32_t>(result)}};
                     };
+                    if (PersistedDelegatedColdStart(profile))
+                    {
+                        diagnostic("DelegatedColdStartDisabled", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+                        rows.push_back(std::move(row));
+                        continue; // no probing or inferring state from persisted markers
+                    }
                     auto pid = profile.value("ProcessId", 0UL);
                     if (serviceState == SERVICE_STOPPED)
                         diagnostic("ServiceStopped", HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE));
@@ -1856,6 +2368,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             }
             if (!profile || profile->contains("RuntimeRole"))
                 throw winrt::hresult_invalid_argument(L"Select a registered managed virtual machine.");
+            if (!read) RequireNoPersistedDelegatedColdStart(*profile);
             result = Policy(*profile);
             if (read) return;
             auto now = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1923,6 +2436,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         Store.Edit([&](Json& data)
         {for(auto const& item:data.at("Machines"))if(CanonicalNativeCheckpointId(item.at("Id").get<std::string>())==id){profile=item;++count;}},false,1000);
         if(count!=1)throw winrt::hresult_access_denied(L"The managed VM identity is missing or ambiguous.");
+        RequireNoPersistedDelegatedColdStart(profile);
         auto snapshot=Store.Root/(winrt::to_hstring(profile.at("Id").get<std::string>()).c_str()+std::wstring(L".7b"));
         if(profile.at("SnapshotPath").get<std::string>()!=winrt::to_string(snapshot.wstring()))throw winrt::hresult_access_denied();
         auto snapshotGuard=RequireProtectedStorage(snapshot);
@@ -1969,6 +2483,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         Store.Edit([&](Json& data)
         {for(auto const& item:data.at("Machines"))if(CanonicalNativeCheckpointId(item.at("Id").get<std::string>())==id){profile=item;++count;}},false,1000);
         if(count!=1)throw winrt::hresult_access_denied(L"The managed VM identity is missing or ambiguous.");
+        RequireNoPersistedDelegatedColdStart(profile);
         auto snapshot=Store.Root/(winrt::to_hstring(profile.at("Id").get<std::string>()).c_str()+std::wstring(L".7b"));
         if(profile.at("SnapshotPath").get<std::string>()!=winrt::to_string(snapshot.wstring()))throw winrt::hresult_access_denied();
         auto snapshotGuard=RequireProtectedStorage(snapshot);
@@ -2107,6 +2622,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
                     if(registered.HcsIdentity.KernelName(registered.Name)!=Configuration.HcsIdentity.KernelName(Configuration.Name)||
                         !NanaBox::SameHcsNamespaceIdentity(registered.HcsIdentity,Configuration.HcsIdentity))
                         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Unregister the old worker identity before registering a different HCS identity at this path.");
+                    RequireNoPersistedDelegatedColdStart(Entry);
                     Id = Entry.at("Id"); Entry["Policy"] = Policy;
                     if (updateDesktopAuthorization)
                     {
@@ -2172,6 +2688,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         {
             for (auto& Entry : Data["Machines"]) if (Entry.at("Id") == Id)
             {
+                RequireNoPersistedDelegatedColdStart(Entry);
                 if (Access.Enabled)
                 {
                     auto Snapshot = Fs::path(winrt::to_hstring(Entry.at("SnapshotPath").get<std::string>()).c_str());
@@ -2219,6 +2736,11 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             capabilityCreation=(static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime;
         }
         auto Id = Request.at("Id").get<std::string>(); bool Found = false;
+        Store.Edit([&](Json& data)
+        {
+            for (auto const& row : data.at("Machines")) if (row.at("Id") == Id)
+                RequireNoPersistedDelegatedColdStart(row);
+        }, false);
         std::unique_ptr<NanaBox::HcsLayers::Store> HostedStore;
         if(Action=="Stop"||Action=="Unregister"||Action=="Start")
         {
@@ -2243,6 +2765,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             }
             for (auto& Entry : Data["Machines"]) if (Entry.at("Id") == Id)
         {
+            RequireNoPersistedDelegatedColdStart(Entry);
             Found = true;
             if(Action!="Unregister"&&Entry.value("PendingAction",std::string())=="Unregister")
                 throw winrt::hresult_error(E_PENDING,L"Finish the pending VM unregistration before changing lifecycle policy or power state.");

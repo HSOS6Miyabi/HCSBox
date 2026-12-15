@@ -3,6 +3,7 @@
 #include "HcsHostedSystemDependencies.h"
 #include "HcsHostedSystemMutationGate.h"
 #include "HostedDeviceToolQuiescence.h"
+#include "DelegatedColdStartStorage.h"
 namespace NanaBox::HostedSystems
 {
 // Final worker authority: resolve only protected creation/dependency records,
@@ -12,9 +13,32 @@ class ParentMutationGuard
 {
     std::unique_ptr<MutationGate> Gate;
 public:
-    template<class Configuration> ParentMutationGuard(Configuration const& configuration,std::wstring const& snapshotPath)
+    enum class Admission { Ordinary, DelegatedColdStartOnly };
+    template<class Configuration> ParentMutationGuard(Configuration const& configuration,
+        std::wstring const& snapshotPath, Admission admission = Admission::Ordinary)
     {
-        configuration.HcsIdentity.Validate();HcsLayers::Store store;
+        configuration.HcsIdentity.Validate();
+        bool strict = admission == Admission::DelegatedColdStartOnly;
+        std::function<void(std::filesystem::path const&)> pathPolicy;
+        if (strict) pathPolicy = DelegatedColdStart::StoragePin::RequireLocal;
+        HcsLayers::Store store(strict ? HcsLayers::Store::OpenMode::Existing : HcsLayers::Store::OpenMode::Create,
+            pathPolicy);
+        if (!store.Exists())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),
+                L"Read-only admission requires the existing protected HCS layer catalog.");
+        std::vector<DelegatedColdStart::StoragePin> trusted;
+        if (strict)
+        {
+            trusted.emplace_back(store.RootPath(), true);
+            DelegatedColdStart::StoragePin::CheckAcl(store.OCILeaseLock(), false, true);
+            unsigned count = 0;
+            for (auto const& entry : std::filesystem::directory_iterator(store.RootPath()))
+            {
+                if (++count > 4096) throw winrt::hresult_access_denied();
+                if (::_wcsicmp(entry.path().extension().c_str(), L".json")) continue;
+                trusted.emplace_back(entry.path(), false);
+            }
+        }
         auto namespaceId=configuration.HcsIdentity.NamespaceId;
         auto kernel=configuration.HcsIdentity.KernelName(configuration.Name);
         auto snapshot=std::filesystem::absolute(snapshotPath).lexically_normal();

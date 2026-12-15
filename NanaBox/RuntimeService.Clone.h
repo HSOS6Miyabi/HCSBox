@@ -44,6 +44,7 @@ namespace
         store.Edit([&](Json& data){for(auto const& item:data.at("Machines"))
             if(CanonicalNativeCheckpointId(item.at("Id").get<std::string>())==id){profile=item;++count;}},false);
         if(count!=1)throw winrt::hresult_access_denied(L"The managed clone source is missing or ambiguous.");
+        RequireNoPersistedDelegatedColdStart(profile);
         auto snapshot=store.Root/(std::wstring(winrt::to_hstring(profile.at("Id").get<std::string>()))+L".7b");
         if(profile.at("SnapshotPath").get<std::string>()!=winrt::to_string(snapshot.wstring()))throw winrt::hresult_access_denied();
         auto snapshotGuard=RequireProtectedStorage(snapshot);

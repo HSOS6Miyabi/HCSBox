@@ -14,6 +14,9 @@
 #include "CheckpointArtifactNative.h"
 #include "CheckpointArtifactFile.h"
 #include "HcsNamespaceApi.h"
+#include "HcsStoppedOwnership.h"
+#include "ColdStartInputs.h"
+#include "RuntimeService.h"
 #include "HcsLayerVmStorageScope.h"
 #include "DisconnectedNetworkStore.h"
 #include "HcsMigrationStartAdmission.h"
@@ -77,8 +80,41 @@ std::uint64_t NanaBox::VirtualMachineRuntime::SavedStateMemoryMiB() const
     return m_Configuration.DynamicMemory.Enabled ? m_Configuration.DynamicMemory.MaximumMiB : m_Configuration.MemorySize;
 }
 
-void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<void(char const*)> Progress,RuntimeStartReason Reason)
+void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<void(char const*)> Progress,
+    RuntimeStartReason Reason, ColdStartAdmission const& VerifyColdStart)
 {
+    std::optional<std::string> coldContent;
+    std::optional<VirtualMachineConfiguration> coldConfiguration;
+    std::optional<HostedSystems::ParentMutationGuard> hostedMutation;
+    std::unique_ptr<HcsStoppedOwnership> coldOwnership;
+    std::unique_ptr<DelegatedColdStart::ColdStartInputs> coldInputs;
+    if (VerifyColdStart)
+    {
+        RequireDelegatedColdStartHostInputsVerified();
+        if (Reason != RuntimeStartReason::Normal || m_VirtualMachineRunning || m_VirtualMachine ||
+            m_OwnsVmResources || m_VmMutex || m_VirtualMachineGeneration || m_PendingProductionState ||
+            m_TerminationAccepted || HasVirtualPciTransition())
+            throw winrt::hresult_illegal_method_call(L"Admission is only available to a fresh cold-start worker.");
+        coldContent = ::ReadAllTextFromUtf8TextFile(m_ConfigurationFilePath);
+        coldConfiguration = NanaBox::DeserializeConfiguration(*coldContent);
+        if (coldConfiguration->WcowUtilityVm.Configured || !coldConfiguration->SaveStateFile.empty() ||
+            coldConfiguration->Name.empty())
+            throw winrt::hresult_illegal_method_call(L"Admission cannot start a utility VM or resume saved execution.");
+        // Match ordinary startup's parent-before-VM order. Existing mode
+        // may neither initialize layer storage nor treat a missing catalog
+        // as a successful check. Do not reacquire the parent under VM ownership.
+        hostedMutation.emplace(*coldConfiguration, m_ConfigurationFilePath,
+            HostedSystems::ParentMutationGuard::Admission::DelegatedColdStartOnly);
+        coldOwnership = PinColdStartAdmission<HcsStoppedOwnership>(*coldConfiguration,
+            [&]()
+            {
+                // No storage side effects during preflight; retain the actual
+                // boot/state/VHD handles before consuming delegated authority.
+                coldInputs=std::make_unique<DelegatedColdStart::ColdStartInputs>(*coldConfiguration,
+                    HcsLayers::VmStorageScope::WorkingDirectory(),m_ConfigurationFilePath);
+            },
+            [&]() { VerifyColdStart(*coldContent,*coldConfiguration); });
+    }
     DynamicMemoryTransition MemoryTransition(*this, true);
     if(m_TerminationAccepted)throw winrt::hresult_error(E_PENDING,L"Await the original accepted termination epoch exit before startup.");
     RequireNoVirtualPciTransition();
@@ -95,17 +131,17 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     this->m_WerReport.reset();
     auto Report = [&](char const* Stage) noexcept { if (Progress) try { Progress(Stage); } catch (...) {} };
     Report("Reading configuration");
-    std::string ConfigurationFileContent = ::ReadAllTextFromUtf8TextFile(
-        this->m_ConfigurationFilePath);
+    std::string ConfigurationFileContent = coldContent ? std::move(*coldContent) :
+        ::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
 
     if(Reason==RuntimeStartReason::CheckpointContinuation&&
         ConfigurationFileContent!=this->m_PersistedConfigurationContent)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
             L"The configuration changed before saved-runtime continuation. Reload and inspect the VM before starting it.");
 
-    this->m_Configuration = NanaBox::DeserializeConfiguration(
-        ConfigurationFileContent);
-    HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
+    this->m_Configuration = coldConfiguration ? std::move(*coldConfiguration) :
+        NanaBox::DeserializeConfiguration(ConfigurationFileContent);
+    if (!hostedMutation) hostedMutation.emplace(this->m_Configuration, this->m_ConfigurationFilePath);
 
 
     if(m_Configuration.WcowUtilityVm.Configured)
@@ -221,6 +257,10 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         !SameHcsNamespaceIdentity(this->m_LockedHcsIdentity,this->m_Configuration.HcsIdentity))
         throw winrt::hresult_invalid_argument(L"The virtual machine name changed while it was running.");
 
+    // This is the same named mutex, recursively acquired on this owner
+    // thread. Drop only the early recursion level after retaining m_VmMutex.
+    coldOwnership.reset();
+
     // Cross-epoch evidence must fence this identity before any automatic
     // checkpoint, storage preparation or native create/start can mutate it.
     HcsMigration::RequireSourceStartAdmission(this->m_Configuration.HcsIdentity.NamespaceId,kernelId);
@@ -284,15 +324,17 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         {artifactRegistry.ReleaseStoppedReferences(this->m_CheckpointArtifactRuntimeLease);this->m_CheckpointArtifactRuntimeLease.clear();}catch(...){}
     });
 
+    auto grantVmAccess=[&](std::wstring const& path)
+    {winrt::check_hresult(::HcsGrantVmAccess(HcsVmId.c_str(),path.c_str()));};
     Report("Validating native storage devices");
     for (NanaBox::ScsiDeviceConfiguration& ScsiDevice
         : this->m_Configuration.ScsiDevices)
     {
-        NanaBox::ValidateScsiDeviceConfiguration(HcsVmId, ScsiDevice);
+        if(coldInputs)coldInputs->GrantScsi(ScsiDevice,grantVmAccess);
+        else NanaBox::ValidateScsiDeviceConfiguration(HcsVmId, ScsiDevice);
     }
     Report("Granting persistent memory access");
-    PreparedPMem.Grant([&](std::wstring const& path)
-    { winrt::check_hresult(::HcsGrantVmAccess(HcsVmId.c_str(), path.c_str())); });
+    PreparedPMem.Grant(grantVmAccess);
 
     Report("Preparing guest and runtime state files");
     {
@@ -300,15 +342,15 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
             CP_UTF8, this->m_Configuration.GuestStateFile));
         CheckpointArtifactStore::Guard publication;
         CheckpointMaintenance::RequireFileAllowed(GuestStateFile);
-        if (!::PathFileExistsW(GuestStateFile.c_str()))
+        if(coldInputs)coldInputs->GrantState(DelegatedColdStart::ReferenceRole::Vmgs,GuestStateFile,grantVmAccess);
+        else
         {
-            winrt::check_hresult(::HcsCreateEmptyGuestStateFile(
-                GuestStateFile.c_str()));
+            if (!::PathFileExistsW(GuestStateFile.c_str()))
+            {
+                winrt::check_hresult(::HcsCreateEmptyGuestStateFile(GuestStateFile.c_str()));
+            }
+            grantVmAccess(GuestStateFile);
         }
-
-        winrt::check_hresult(::HcsGrantVmAccess(
-            HcsVmId.c_str(),
-            GuestStateFile.c_str()));
         artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,{{GuestStateFile,CheckpointArtifactKind::GuestState}});
     }
 
@@ -317,15 +359,15 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
             CP_UTF8, this->m_Configuration.RuntimeStateFile));
         CheckpointArtifactStore::Guard publication;
         CheckpointMaintenance::RequireFileAllowed(RuntimeStateFile);
-        if (!::PathFileExistsW(RuntimeStateFile.c_str()))
+        if(coldInputs)coldInputs->GrantState(DelegatedColdStart::ReferenceRole::Vmrs,RuntimeStateFile,grantVmAccess);
+        else
         {
-            winrt::check_hresult(::HcsCreateEmptyRuntimeStateFile(
-                RuntimeStateFile.c_str()));
+            if (!::PathFileExistsW(RuntimeStateFile.c_str()))
+            {
+                winrt::check_hresult(::HcsCreateEmptyRuntimeStateFile(RuntimeStateFile.c_str()));
+            }
+            grantVmAccess(RuntimeStateFile);
         }
-
-        winrt::check_hresult(::HcsGrantVmAccess(
-            HcsVmId.c_str(),
-            RuntimeStateFile.c_str()));
         artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,{{RuntimeStateFile,CheckpointArtifactKind::RuntimeState}});
     }
 
@@ -418,7 +460,10 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     // Assign missing ports on a cold boot. Persist only after HCS starts,
     // along with the rest of the effective device configuration. A saved
     // execution state must keep its original virtual hardware.
-    if (this->m_Configuration.SaveStateFile.empty() && Reason == RuntimeStartReason::Normal)
+    // The narrow delegated route does not authorize host serial paths.
+    // Preserve the no-port recipe across starts; ordinary Start still assigns
+    // and publishes its existing automatically generated console endpoints.
+    if (!coldInputs && this->m_Configuration.SaveStateFile.empty() && Reason == RuntimeStartReason::Normal)
     {
         auto assign = [](std::string& pipe, char const* suffix)
         {
@@ -473,6 +518,7 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
         this->m_VirtualPciAdmissionLedger["Disposition"] = "RejectedBeforeCreate";
         this->m_VirtualPciAdmissionLedger["Error"] = error.what(); throw;
     }
+    if(coldInputs)coldInputs->VerifyNativeDocument(HcsDocument);
     Report("Creating compute system");
     this->m_VirtualMachine = winrt::make_self<NanaBox::ComputeSystem>(
         HcsVmId, winrt::to_hstring(HcsConfiguration),this->m_Configuration.HcsIdentity.NamespaceId);

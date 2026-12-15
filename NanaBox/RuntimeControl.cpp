@@ -2,6 +2,8 @@
 #include <chrono>
 #include "RuntimeBuildIdentity.h"
 #include "RuntimeControl.h"
+#include "RuntimeService.h"
+#include "DelegatedColdStartStorage.h"
 #include "RuntimeErrorDetail.h"
 #include "RuntimeControlProtocol.h"
 #include "VirtualMachineRuntime.h"
@@ -152,11 +154,21 @@ namespace
 
 }
 
-int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstring const& WorkingDirectory, std::wstring const& ReadyEvent, std::wstring const& SerialDesktopSid) noexcept
+int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstring const& WorkingDirectory, std::wstring const& ReadyEvent, std::wstring const& SerialDesktopSid, std::wstring const& DelegatedTicket) noexcept
 {
     try
     {
         if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
+        std::optional<DelegatedColdStart::StoragePin> delegatedRoot, delegatedConfig, delegatedDirectory, delegatedImage;
+        if (!DelegatedTicket.empty())
+        {
+            RequireDelegatedColdStartHostInputsVerified();
+            auto selectedConfig = std::filesystem::path(ConfigurationPath);
+            delegatedConfig.emplace(selectedConfig, false);
+            delegatedRoot.emplace(selectedConfig.parent_path(), true);
+            delegatedDirectory.emplace(std::filesystem::path(WorkingDirectory), true);
+            delegatedImage.emplace(std::filesystem::path(::GetCurrentProcessModulePath()), false);
+        }
         auto AbsolutePath = ::GetAbsolutePath(ConfigurationPath);
         auto PipeName = RuntimeControlPipe(AbsolutePath);
         auto Directory = WorkingDirectory.empty() ? std::filesystem::path(AbsolutePath).parent_path().wstring() : ::GetAbsolutePath(WorkingDirectory);
@@ -205,12 +217,24 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 catch (...) { std::fprintf(stderr, "Serial COM%u relay unavailable.\n", index + 1); }
             }
         };
+        VirtualMachineRuntime::ColdStartAdmission verifyColdStart;
+        if (!DelegatedTicket.empty())
+            verifyColdStart = [&](std::string const& exact, VirtualMachineConfiguration const&)
+            {
+                ConsumeDelegatedColdStart(AbsolutePath, DelegatedTicket, ReadyEvent, exact);
+                // The protected root, workdir and image remain pinned. The
+                // snapshot itself must be replaceable by startup's exact-byte
+                // CAS (including automatic checkpoints). A failed consume never
+                // reaches this point or proceeds to native startup.
+                delegatedConfig.reset();
+            };
         auto Start = [&]()
         {
             WithNativeStartupDiagnostics([&](auto const& report)
             {
                 Runtime.Start([Notification](UINT_PTR Generation)
-                    { Notification->Generation.store(Generation); ::SetEvent(Notification->Event.get()); }, report);
+                    { Notification->Generation.store(Generation); ::SetEvent(Notification->Event.get()); }, report, RuntimeStartReason::Normal, verifyColdStart);
+                verifyColdStart = {};
             });
             SyncSerial();
             if (Ready) winrt::check_bool(::SetEvent(Ready.get()));
@@ -404,6 +428,8 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 {"SerialRelay2", winrt::to_string(serial[1].ApiPath())}, {"State", !Runtime.IsRunning() ? "Stopped" : Runtime.HasHcsTemplateTransition() ? "TemplateTransition" : Runtime.IsPowerTransitionPending() ? "Stopping" : Runtime.IsPaused() ? "Paused" : "Running"},
                 {"ComPort1",Runtime.Configuration().ComPorts.ComPort1},{"ComPort2",Runtime.Configuration().ComPorts.ComPort2},{"Name", Runtime.Configuration().Name}, {"HcsIdentity",Runtime.Configuration().HcsIdentity.Describe()}, {"KernelId",Runtime.Configuration().HcsIdentity.KernelName(Runtime.Configuration().Name)}, {"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()},
+                {"DelegatedLaunchTicket", winrt::to_string(DelegatedTicket)},
+                {"DelegatedLaunchReady", DelegatedTicket.empty() ? std::string() : winrt::to_string(ReadyEvent)},
                 {"RuntimeBuildIdentity", NanaBox::RuntimeBuild::Current()},
                 {"DynamicMemory", Runtime.DynamicMemoryStatus()},
                 {"CacheReclaim", Runtime.CacheReclaimStatus()},

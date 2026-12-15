@@ -15,6 +15,7 @@ Json RefreshRuntimeServiceConfiguration(Catalog const& store, Json const& reques
     if (selected.is_null()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
     auto stopped = [](Json const& entry)
     {
+        RequireNoPersistedDelegatedColdStart(entry);
         if (entry.value("Phase", std::string()) != "Stopped" || entry.value("ProcessId", 0UL) ||
             !entry.value("PendingAction", std::string()).empty())
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),

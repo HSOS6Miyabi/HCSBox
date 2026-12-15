@@ -38,7 +38,10 @@ namespace NanaBox
         VirtualMachineRuntime(VirtualMachineRuntime const&) = delete;
         VirtualMachineRuntime& operator=(VirtualMachineRuntime const&) = delete;
 
-        void Start(ExitCallback Exited, std::function<void(char const*)> Progress = {},RuntimeStartReason Reason = RuntimeStartReason::Normal);
+        // Internal worker admission; the verifier receives the exact bytes used for cold boot.
+        using ColdStartAdmission = std::function<void(std::string const&, VirtualMachineConfiguration const&)>;
+        void Start(ExitCallback Exited, std::function<void(char const*)> Progress = {},
+            RuntimeStartReason Reason = RuntimeStartReason::Normal, ColdStartAdmission const& VerifyColdStart = {});
         nlohmann::json ExecuteGuestToolMediaRequest(nlohmann::json const& request);
         std::optional<ScsiDeviceConfiguration> const& TemporaryGuestToolMedia() const noexcept
         { return m_GuestToolMedia; }

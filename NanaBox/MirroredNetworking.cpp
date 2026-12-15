@@ -25,6 +25,7 @@
 #include "HcnGnsNotificationRecovery.h"
 #include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointRequest.h"
+#include "../GuestTool/WindowsGuestToolNativeSocket.h"
 #include "HcsNamespaceApi.h"
 
 #include <atomic>
@@ -223,6 +224,26 @@ namespace
         if (Reply.value("Version", 0) != 1 || !Reply.value("Success", false))
             throw winrt::hresult_error(E_FAIL, winrt::to_hstring(Reply.value("Error", std::string("Guest network request failed"))));
         return Reply.value("Data", Json::object());
+    }
+
+    namespace NativeUpdate=NanaBox::GuestToolOwnedUpdate;
+
+    // Uses the exact same runtime-scoped ConnectGuest primitive as legacy
+    // requests, but does not share legacy Commit, UI, or advertised routes.
+    // Disabled result does not open a socket.
+    [[maybe_unused]] bool NativeSignedGuestUpdateOffline(winrt::guid const& runtime,
+        std::atomic<bool> const& stop)
+    {
+        using namespace NativeUpdate::Routing;
+        if constexpr(!Enabled)return true;
+        else
+        {
+            const auto status=GuestRequest(runtime,{{"Version",1},{"ResourceType",Resource},
+                {"RequestType",StatusRequest},{"Settings",Json::object()}},stop,5,GuestToolServiceId);
+            if(!status.is_object()||status.size()!=1||status.value("State",std::string{})!=Offline)
+                winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
+            return true;
+        }
     }
 
     std::string AddressString(SOCKADDR_INET const& Address)

@@ -36,6 +36,13 @@ on:
       - 'Tests/HcnPortReservationOutcome.Tests.cpp'
       - 'Tests/WindowsGuestToolSetupResultTests.cpp'
       - 'Tests/NativeRoadmapCoverage*.py'
+      - 'Tests/ManagedColdStart*'
+      - 'Tests/DelegatedColdStartOfflineEvidence.py'
+      - 'Tests/NativeColdStartAdmission.Tests.cpp'
+      - 'Tests/ColdStart*.Tests.cpp'
+      - 'Tests/WindowsGuestToolNative*Tests.cpp'
+      - 'Tests/WindowsGuestNativeUpdateSigningTests.py'
+      - 'Tests/WindowsGuestNativeDormancy.Tests.py'
       - 'Tests/WorkspaceUnavailableStatus.Tests.py'
       - 'Tests/HcsLayerFilterEvidence.Tests.py'
       - 'Tests/NativeProductionThawWitness.*'
@@ -79,6 +86,13 @@ on:
       - 'Tests/HcnPortReservationOutcome.Tests.cpp'
       - 'Tests/WindowsGuestToolSetupResultTests.cpp'
       - 'Tests/NativeRoadmapCoverage*.py'
+      - 'Tests/ManagedColdStart*'
+      - 'Tests/DelegatedColdStartOfflineEvidence.py'
+      - 'Tests/NativeColdStartAdmission.Tests.cpp'
+      - 'Tests/ColdStart*.Tests.cpp'
+      - 'Tests/WindowsGuestToolNative*Tests.cpp'
+      - 'Tests/WindowsGuestNativeUpdateSigningTests.py'
+      - 'Tests/WindowsGuestNativeDormancy.Tests.py'
       - 'Tests/WorkspaceUnavailableStatus.Tests.py'
       - 'Tests/HcsLayerFilterEvidence.Tests.py'
       - 'Tests/NativeProductionThawWitness.*'
@@ -182,6 +196,16 @@ jobs:
           python3 -B Tests/ExtractWinFspSdkTests.py
           python3 Tests/UefiScsiSettingsWiring.Tests.py --json-include "$work/include"
           python3 Tests/GuestSetupMedia.Tests.py
+          python3 -B Tests/DelegatedColdStartOfflineEvidence.py --source . --include "$work/include"
+          openssl_flags=$(pkg-config --cflags --libs openssl)
+          for fixture in Stage Frame AcceptedReceipt Lifecycle OfferTransport Ledger PublisherTrust Routing; do
+            g++ -std=c++20 -Wall -Wextra -Wshadow -Werror -Wno-deprecated-declarations \
+              -isystem "$work/include" "Tests/WindowsGuestToolNative${fixture}Tests.cpp" \
+              -pthread $openssl_flags -o "$work/native-update-$fixture"
+            "$work/native-update-$fixture"
+          done
+          python3 -B Tests/WindowsGuestNativeUpdateSigningTests.py
+          python3 -B Tests/WindowsGuestNativeDormancy.Tests.py
           g++ -std=c++20 -Wall -Wextra -Wshadow -Werror -I NanaBox -isystem "$work/include" \
             Tests/GuestSetupPlan.Tests.cpp -o "$work/GuestSetupPlan"
           "$work/GuestSetupPlan"

@@ -142,11 +142,12 @@ namespace NanaBox::LinuxNetworkdIPv4
         return contents;
     }
 
-    inline void Publish(int dir, Plan const& plan, std::string const& contents, bool replace, bool inactiveDraft=false)
+    inline void Publish(int dir, Plan const& plan, std::string const& contents, bool replace, bool inactiveDraft=false, Fd* publishedPin=nullptr)
     {
         auto marker = Marker(plan.Mac);
         if (plan.Filename != ManagedFilename(plan.Mac)+(inactiveDraft?".draft":"") || contents.compare(0, marker.size(), marker) != 0)
             throw std::invalid_argument("Invalid managed networkd basename or ownership marker");
+        if(publishedPin&&publishedPin->Value!=-1)throw std::invalid_argument("Publication pin must be empty");
         if(inactiveDraft&&replace)throw std::invalid_argument("Inactive drafts cannot replace existing files");
         static std::atomic<unsigned> sequence{};
         std::string temporary;
@@ -154,7 +155,7 @@ namespace NanaBox::LinuxNetworkdIPv4
         for (unsigned i = 0; i < 16; ++i)
         {
             temporary = ".hcsbox-networkd-" + std::to_string(getpid()) + "-" + std::to_string(sequence++);
-            raw = openat(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
+            raw = openat(dir, temporary.c_str(), (publishedPin?O_RDWR:O_WRONLY) | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
             if (raw >= 0 || errno != EEXIST) break;
         }
         if (raw < 0) Sys("create networkd staging file");
@@ -163,8 +164,9 @@ namespace NanaBox::LinuxNetworkdIPv4
         {
             int Dir;
             std::string const& Name;
-            ~Cleanup() { unlinkat(Dir, Name.c_str(), 0); }
-        } cleanup{dir, temporary};
+            bool Enabled;
+            ~Cleanup() { if(Enabled)unlinkat(Dir, Name.c_str(), 0); }
+        } cleanup{dir, temporary, !publishedPin};
         if (fchmod(file.Value, 0644) != 0) Sys("set managed networkd file mode");
         std::size_t n = 0;
         while (n < contents.size())
@@ -184,6 +186,12 @@ namespace NanaBox::LinuxNetworkdIPv4
             // Fail closed if the filesystem cannot atomically refuse replacement.
             if (syscall(SYS_renameat2, dir, temporary.c_str(), dir, plan.Filename.c_str(), RENAME_NOREPLACE) != 0)
                 Sys("publish new networkd configuration without replacement");
+        }
+        cleanup.Enabled=false; // The renamed temporary basename is no longer ours.
+        if(publishedPin)
+        {
+            publishedPin->Value=file.Value;
+            file.Value=-1;
         }
     }
 

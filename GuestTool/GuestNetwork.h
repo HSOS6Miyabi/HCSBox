@@ -240,7 +240,12 @@
             args[6]=="org.freedesktop.network1"&&args[8]=="org.freedesktop.network1.Link"&&args[9]=="Describe"&&
             args[7].compare(0,32,"/org/freedesktop/network1/link/_")==0&&args[7].size()>32&&
             args[7].find_first_not_of("0123456789",32)==std::string::npos;
-        if (args.empty() || (!readNetworkdLink && args[0] != "ip" && args[0] != "sysctl" && args[0] != "resolvectl"))
+        bool const readLinkRoutes=args.size()==9&&args[0]=="/usr/sbin/ip"&&
+            (args[1]=="-4"||args[1]=="-6")&&args[2]=="-j"&&args[3]=="route"&&args[4]=="show"&&
+            args[5]=="table"&&args[6]=="all"&&args[7]=="dev"&&!args[8].empty()&&args[8].size()<16&&args[8][0]!='-';
+        bool const readLinkAddresses=args.size()==6&&args[0]=="/usr/sbin/ip"&&args[1]=="-j"&&args[2]=="address"&&
+            args[3]=="show"&&args[4]=="dev"&&!args[5].empty()&&args[5].size()<16&&args[5][0]!='-';
+        if (args.empty() || (!readNetworkdLink && !readLinkRoutes && !readLinkAddresses && args[0] != "ip" && args[0] != "sysctl" && args[0] != "resolvectl"))
             GuestFail("Unsupported network command");
         std::vector<char*> argv;
         for (auto const& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));

@@ -48,6 +48,7 @@ class NativePlan9Filesystem
         case EINVAL:error=ERROR_INVALID_PARAMETER;break;
         case EBADF:error=ERROR_INVALID_HANDLE;break;
         case EBUSY:error=ERROR_BUSY;break;
+        case EAGAIN:error=ERROR_RETRY;break;
         case ENAMETOOLONG:error=ERROR_FILENAME_EXCED_RANGE;break;
         case EOVERFLOW:case EFBIG:error=ERROR_FILE_TOO_LARGE;break;
         case ENOSYS:case ENOTSUP:error=ERROR_NOT_SUPPORTED;break;

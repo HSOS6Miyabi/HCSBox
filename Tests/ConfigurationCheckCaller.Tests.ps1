@@ -62,6 +62,13 @@ try {
         $receipt.ScsiDeviceCount -ne 0 -or $receipt.NetworkAdapterCount -ne 0) {
         throw 'No valid read-only configuration receipt.'
     }
+    if ($receipt.ConfiguredStorage.Scope -cne 'TypedConfigurationOnly' -or
+        $receipt.ConfiguredStorage.NativePropertiesQueried -cne $false -or
+        $receipt.ConfiguredStorage.Controllers.Count -ne 1 -or
+        $receipt.ConfiguredStorage.Controllers[0].Slots.Count -ne 0 -or
+        $null -ne $receipt.ConfiguredStorage.RequestedVmWideQos.IopsMaximum) {
+        throw 'The native storage configuration summary is missing or misstates the scope.'
+    }
     if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $before) { throw 'Input was changed.' }
     $receiptHash = (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash
     if ((Invoke-Check $source $report).ExitCode -eq 0 -or

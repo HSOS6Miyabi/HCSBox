@@ -25,6 +25,15 @@ on:
       - 'Tests/DynamicMemoryPolicy.Tests.cpp'
       - 'Tests/VerifyMigrationStage.Tests.py'
       - 'Tools/VerifyMigrationStage.py'
+      - 'Tools/GenerateMigrationStageManifest.py'
+      - 'Tests/GenerateMigrationStageManifest.Tests.py'
+      - 'Tests/NativeIntegrationEvidence*.py'
+      - 'Tests/LinuxGuestDesktopLauncher.Tests.py'
+      - 'Tests/VerifyPortableCiPackage*.py'
+      - 'Tests/ConfigurationStorageSummary.Tests.cpp'
+      - 'Tests/VmGenerationLabProbe.*'
+      - 'Tests/HcsLayerReferenceTransaction.Tests.py'
+      - 'Tests/Diagnostics/WindowsD3D12/**'
   pull_request:
     paths:
       - '.github/workflows/NativePortableFixtures.yml'
@@ -49,6 +58,15 @@ on:
       - 'Tests/DynamicMemoryPolicy.Tests.cpp'
       - 'Tests/VerifyMigrationStage.Tests.py'
       - 'Tools/VerifyMigrationStage.py'
+      - 'Tools/GenerateMigrationStageManifest.py'
+      - 'Tests/GenerateMigrationStageManifest.Tests.py'
+      - 'Tests/NativeIntegrationEvidence*.py'
+      - 'Tests/LinuxGuestDesktopLauncher.Tests.py'
+      - 'Tests/VerifyPortableCiPackage*.py'
+      - 'Tests/ConfigurationStorageSummary.Tests.cpp'
+      - 'Tests/VmGenerationLabProbe.*'
+      - 'Tests/HcsLayerReferenceTransaction.Tests.py'
+      - 'Tests/Diagnostics/WindowsD3D12/**'
   workflow_dispatch:
 
 permissions:
@@ -89,8 +107,10 @@ jobs:
 
           fixtures=(
             DynamicMemoryPolicy
+            ConfigurationStorageSummary
             LinuxNetworkdIPv4Transaction
             LinuxNetworkdIPv4DraftStage
+            LinuxNetworkdIPv4Promote
             LinuxNetworkdIPv4Protocol
             GuestIPv4NextReloadUi
             HcsMigrationStorageGroup
@@ -102,7 +122,7 @@ jobs:
           )
           for fixture in "${fixtures[@]}"; do
             echo "Building and running $fixture"
-            g++ -std=c++20 -Wall -Wextra -Wshadow -Werror -isystem "$work/include" \
+            g++ -std=c++20 -Wall -Wextra -Wshadow -Werror -I NanaBox -isystem "$work/include" \
               "Tests/$fixture.Tests.cpp" -o "$work/$fixture"
             "$work/$fixture"
           done
@@ -113,6 +133,15 @@ jobs:
           python3 -B Tests/NativeAcceptanceResult.Tests.py
           python3 -B Tests/NativeAcceptanceReadiness.Tests.py
           python3 -B Tests/VerifyMigrationStage.Tests.py
+          python3 -B Tests/GenerateMigrationStageManifest.Tests.py
+          python3 -B Tests/NativeIntegrationEvidence.Tests.py
+          python3 -B Tests/LinuxGuestDesktopLauncher.Tests.py
+          python3 -B Tests/VerifyPortableCiPackage.Tests.py
+          python3 -B Tests/VmGenerationLabProbe.Tests.py
+          python3 -B Tests/HcsLayerReferenceTransaction.Tests.py --json-include "$work/include"
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror \
+            Tests/Diagnostics/WindowsD3D12/ProbeModel.Tests.cpp -o "$work/WindowsD3D12ProbeModel"
+          "$work/WindowsD3D12ProbeModel"
           python3 Tests/HcsProcessReconnectWiring.Tests.py
           python3 -B Tests/ExtractWinFspSdkTests.py
           python3 Tests/UefiScsiSettingsWiring.Tests.py --json-include "$work/include"

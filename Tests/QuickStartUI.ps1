@@ -292,7 +292,8 @@ try {
     Capture-Welcome 'welcome-small-window'
     [NanaBoxNativeDialogs]::ResizeWithinWorkArea([NanaBoxNativeDialogs]::MainWindow($process.Id),[int](900 * $dpiScale),[int](660 * $dpiScale))
     Start-Sleep -Milliseconds 350
-    Invoke-ModalAction $process.Id 'QuickStartLaunchVirtualMachineButton' { Invoke-NativeDialogButton $process.Id 2 }
+    $launchPickerOwner = [NanaBoxNativeDialogs]::MainWindow($process.Id)
+    Invoke-ModalAction $process.Id 'QuickStartLaunchVirtualMachineButton' -Window $launchPickerOwner -VerifiedNativePicker
     Invoke-ModalAction $process.Id 'QuickStartVirtualMachineSettingsButton' { Invoke-NativeDialogButton $process.Id 2 }
     Invoke-Control 'QuickStartCreateVirtualMachineButton'
     Close-WindowContaining 'NameTextBox'

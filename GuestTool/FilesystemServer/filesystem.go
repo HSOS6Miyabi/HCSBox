@@ -439,51 +439,108 @@ func (n *node) FSync() error {
 	}
 	return n.file.Sync()
 }
+
+// Open a separate cursor without retargeting the caller's open directory
+// FID. Reopening the old name is insufficient: it may now name a different
+// object after a rename, unlink, or replacement in the guest.
+func (n *node) openDirectoryCursor(expected os.FileInfo) (*os.File, error) {
+	cursor, err := n.owner.root.OpenFile(n.name, os.O_RDONLY|extraOpenFlags(), 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, linux.EAGAIN
+	}
+	if err != nil {
+		return nil, err
+	}
+	actual, err := cursor.Stat()
+	if err != nil {
+		cursor.Close()
+		return nil, err
+	}
+	if !actual.IsDir() || !os.SameFile(expected, actual) {
+		cursor.Close()
+		return nil, linux.EAGAIN
+	}
+	return cursor, nil
+}
+
+// Build a whole page sequence privately. A failed restart must not make an
+// old snapshot or partly scanned result available as a successful continuation.
+func (n *node) directorySnapshot() (p9.Dirents, error) {
+	var entries p9.Dirents
+	if n.children != nil {
+		for name, child := range n.children {
+			q, _, err := child.info()
+			if err != nil {
+				continue
+			}
+			entries = append(entries, p9.Dirent{QID: q, Type: q.Type, Name: name})
+		}
+	} else {
+		if n.file == nil {
+			return nil, linux.EBADF
+		}
+		expected, err := n.file.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !expected.IsDir() {
+			return nil, linux.ENOTDIR
+		}
+		cursor, err := n.openDirectoryCursor(expected)
+		if err != nil {
+			return nil, err
+		}
+		defer cursor.Close()
+		for {
+			batch, readErr := cursor.ReadDir(256)
+			for _, entry := range batch {
+				if len(entries) >= 262144 {
+					return nil, linux.EOVERFLOW
+				}
+				child := &node{owner: n.owner, name: path.Join(n.name, entry.Name())}
+				q, _, err := child.info()
+				if err != nil {
+					continue
+				}
+				entries = append(entries, p9.Dirent{QID: q, Type: q.Type, Name: wireName(entry.Name())})
+			}
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+		}
+		// The backing name used for entry metadata must still resolve to the
+		// opened directory. This is not an atomic snapshot of guest changes.
+		current, err := n.openDirectoryCursor(expected)
+		if err != nil {
+			return nil, err
+		}
+		current.Close()
+	}
+	sortEntries(entries)
+	for i := range entries {
+		entries[i].Offset = uint64(i + 1)
+	}
+	return entries, nil
+}
+
 func (n *node) Readdir(offset uint64, count uint32) (p9.Dirents, error) {
 	if n.control != nil {
 		return nil, linux.ENOTDIR
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.loaded {
-		if n.children != nil {
-			for name, child := range n.children {
-				q, _, err := child.info()
-				if err != nil {
-					continue
-				}
-				n.entries = append(n.entries, p9.Dirent{QID: q, Type: q.Type, Name: name})
-			}
-		} else {
-			if n.file == nil {
-				return nil, linux.EBADF
-			}
-			for {
-				batch, err := n.file.ReadDir(256)
-				for _, entry := range batch {
-					if len(n.entries) >= 262144 {
-						return nil, linux.EOVERFLOW
-					}
-					child := &node{owner: n.owner, name: path.Join(n.name, entry.Name())}
-					q, _, e := child.info()
-					if e != nil {
-						continue
-					}
-					n.entries = append(n.entries, p9.Dirent{QID: q, Type: q.Type, Name: wireName(entry.Name())})
-				}
-				if errors.Is(err, io.EOF) {
-					break
-				}
-				if err != nil {
-					return nil, err
-				}
-			}
+	if offset == 0 {
+		n.entries, n.loaded = nil, false
+		entries, err := n.directorySnapshot()
+		if err != nil {
+			return nil, err
 		}
-		sortEntries(n.entries)
-		for i := range n.entries {
-			n.entries[i].Offset = uint64(i + 1)
-		}
-		n.loaded = true
+		n.entries, n.loaded = entries, true
+	} else if !n.loaded {
+		return nil, linux.EAGAIN
 	}
 	if count > 4096 {
 		count = 4096

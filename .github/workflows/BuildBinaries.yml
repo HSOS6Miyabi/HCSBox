@@ -232,6 +232,27 @@ jobs:
         & .\Tests\RuntimeLifecycleSynthetic.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'RuntimeLifecycleSynthetic')
 
 
+    - name: Compile Windows guest lab probes without executing them
+      if: ${{ !cancelled() && steps.restore_helpers.outcome == 'success' }}
+      shell: pwsh
+      timeout-minutes: 4
+      run: |
+        $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vcvars = & $vswhere -latest -products '*' -find 'VC\Auxiliary\Build\vcvars64.bat' | Select-Object -First 1
+        if (!$vcvars) { throw 'No MSVC compiler for guest lab probes.' }
+        $scratch = Join-Path $env:RUNNER_TEMP 'HCSBox-Compile-Guest-Lab-Probes'
+        New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+        $guestGeneration = Join-Path $PWD 'Tests\VmGenerationLabProbe.cpp'
+        $gpuProbe = Join-Path $PWD 'Tests\Diagnostics\WindowsD3D12\IntelD3D12Probe.cpp'
+        Push-Location $scratch
+        try {
+          cmd /d /c ('call "' + $vcvars + '" && cl /nologo /std:c++17 /EHsc /W4 /WX "' + $guestGeneration + '" /Fe:VmGenerationLabProbe.exe && cl /nologo /std:c++17 /EHsc /W4 /WX "' + $gpuProbe + '" /Fe:IntelD3D12Probe.exe /link dxgi.lib d3d12.lib d3dcompiler.lib bcrypt.lib')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally { Pop-Location }
+        foreach ($exe in @('VmGenerationLabProbe.exe','IntelD3D12Probe.exe')) {
+          if (!(Test-Path -LiteralPath (Join-Path $scratch $exe) -PathType Leaf)) { throw "Missing compiled probe: $exe" }
+        }
+
   build-metadata:
     runs-on: ubuntu-latest
     outputs:
@@ -435,14 +456,14 @@ jobs:
       if: ${{ !cancelled() && steps.winfsp_compile_only.outcome == 'success' }}
       with:
         name: HCSBox-WinFsp-9P-compile-only
-        path: ${{ runner.temp }}/HCSBox-WinFsp-CompileOnly/*/nanabox-plan9-winfsp.exe
+        path: ${{ runner.temp }}/HCSBox-WinFsp-CompileOnly
         if-no-files-found: error
         retention-days: 3
     - name: Report deferred privileged acceptance
       if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE != 'true' }}
       shell: pwsh
       run: |
-        $line = 'The WinFsp SDK-only compilation does not install or test the runtime; complete portable bundle assembly remains deferred.'
+        $line = 'The WinFsp SDK-only compilation does not install or test the runtime; the separate CI archive is not a release artifact.'
         Write-Host "::notice::$line"
         $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
     - name: Bundle the pinned Mile.Cirno release
@@ -639,7 +660,6 @@ jobs:
 
   build:
     needs: [build-metadata, host-debug, host-release, guest-binaries]
-    if: ${{ needs.guest-binaries.outputs.complete_bundle == 'true' }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -660,23 +680,66 @@ jobs:
         name: HCSBox-host-release
         path: Output/Binaries
     - uses: actions/download-artifact@v8
+      if: ${{ needs.guest-binaries.outputs.complete_bundle == 'true' }}
       with:
         name: HCSBox-guest-binaries
         path: GuestTool
-    - name: Assemble portable binaries and symbols
+    - uses: actions/download-artifact@v8
+      if: ${{ needs.guest-binaries.outputs.complete_bundle != 'true' }}
+      with:
+        name: HCSBox-guest-binaries-without-winfsp
+        path: GuestTool
+    - uses: actions/download-artifact@v8
+      if: ${{ needs.guest-binaries.outputs.complete_bundle != 'true' }}
+      with:
+        name: HCSBox-WinFsp-9P-compile-only
+        path: ${{ runner.temp }}/HCSBox-WinFsp-CompileOnly
+    - name: Stage compile-only WinFsp clients without installing the runtime
+      if: ${{ needs.guest-binaries.outputs.complete_bundle != 'true' }}
       shell: pwsh
       run: |
-        msbuild BuildAllTargets.proj /t:Packaging
+        $scratch = Join-Path $env:RUNNER_TEMP 'HCSBox-WinFsp-CompileOnly'
+        foreach ($architecture in @('x64','arm64')) {
+          $source = Join-Path $scratch "$architecture\nanabox-plan9-winfsp.exe"
+          $destination = if ($architecture -eq 'x64') { 'GuestTool' } else { 'GuestTool\arm64' }
+          if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing compile-only client: $architecture" }
+          Copy-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
+        }
+    - name: Assemble portable binaries and symbols
+      shell: pwsh
+      env:
+        HCSBOX_CI_PACKAGE_ONLY: ${{ needs.guest-binaries.outputs.complete_bundle != 'true' && 'true' || 'false' }}
+      run: |
+        msbuild BuildAllTargets.proj /t:Packaging "/p:NanaBoxCiPackageOnly=$env:HCSBOX_CI_PACKAGE_ONLY"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $tree = if ($env:HCSBOX_CI_PACKAGE_ONLY -eq 'true') { 'CiOnly' } else { 'Root' }
         foreach ($architecture in @('x64','arm64')) {
           foreach ($file in @('NanaBox.exe','NanaBox.DesktopHost.exe','resources.pri','NanaBox.OciLayerImport.exe')) {
-            $artifact = Join-Path "Output\Binaries\Root\Binaries\$architecture" $file
+            $artifact = Join-Path "Output\Binaries\$tree\Binaries\$architecture" $file
             if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "Missing packaged host artifact: $artifact" }
           }
-          $symbols = "Output\Binaries\Root\Symbols\$architecture\NanaBox.pdb"
+          $symbols = "Output\Binaries\$tree\Symbols\$architecture\NanaBox.pdb"
           if (-not (Test-Path -LiteralPath $symbols -PathType Leaf)) { throw "Missing packaged symbols: $symbols" }
         }
+    - name: Verify unaccepted archive and WinFsp client architecture without executing them
+      if: ${{ needs.guest-binaries.outputs.complete_bundle != 'true' }}
+      shell: pwsh
+      run: |
+        $archives = @(Get-ChildItem Output -File -Filter 'HCSBox_CI_Not_Live_Accepted_*_Binaries.zip')
+        if ($archives.Count -ne 1) { throw 'Expected exactly one ordinary CI archive.' }
+        $compiled = Join-Path $env:RUNNER_TEMP 'HCSBox-WinFsp-CompileOnly'
+        python -B Tests/VerifyPortableCiPackage.py $archives[0].FullName $env:GITHUB_SHA --client-root $compiled
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - uses: actions/upload-artifact@v7
+      if: ${{ needs.guest-binaries.outputs.complete_bundle != 'true' }}
+      with:
+        name: HCSBox-Portable-CI-Not-Release
+        path: Output/HCSBox_CI_Not_Live_Accepted_*.zip
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 3
+    - uses: actions/upload-artifact@v7
+      if: ${{ needs.guest-binaries.outputs.complete_bundle == 'true' }}
       with:
         name: NanaBox_All_Binaries_GitHubActions
         path: Output/Binaries

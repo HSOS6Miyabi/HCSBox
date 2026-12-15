@@ -135,6 +135,25 @@ int main(int argc,char** argv)
         Close(callbacks,&fakeFileSystem,sourceDeleteOnClose);
         Close(callbacks,&fakeFileSystem,replacedItem);
 
+        // The staged guest directory's first restart refuses an unverified
+        // namespace identity. The actual callback must surface retry and
+        // release its directory buffer so the caller can enumerate again.
+        auto retryDirectory=OpenPath(callbacks,&fakeFileSystem,const_cast<PWSTR>(L"\\retry"),
+            FILE_DIRECTORY_FILE,FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES);
+        Check(callbacks.ReadDirectory!=nullptr,"WinFsp ReadDirectory callback is missing");
+        std::array<BYTE,8192> retryBuffer{};
+        ULONG retryCount=99;
+        auto retryStatus=callbacks.ReadDirectory(&fakeFileSystem,retryDirectory,
+            nullptr,nullptr,retryBuffer.data(),static_cast<ULONG>(retryBuffer.size()),&retryCount);
+        Check(retryStatus==FspNtStatusFromWin32(ERROR_RETRY),
+            "guest EAGAIN on Readdir maps to ERROR_RETRY");
+        Check(retryCount==0,"retryable Readdir returns no partial directory entries");
+        CheckStatus(callbacks.ReadDirectory(&fakeFileSystem,retryDirectory,
+            nullptr,nullptr,retryBuffer.data(),static_cast<ULONG>(retryBuffer.size()),&retryCount),
+            "second ReadDirectory call on the same opened FID");
+        Check(retryCount>0,"retryable Readdir did not refill the directory buffer");
+        Close(callbacks,&fakeFileSystem,retryDirectory);
+
         // The Python loopback peer closes the transport on this directory's
         // first TREADDIR. The real WinFsp callback must preserve the broken
         // wire status instead of returning the generic Guard/EIO status.

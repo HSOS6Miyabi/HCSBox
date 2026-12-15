@@ -129,9 +129,28 @@ public static class NanaBoxNativeDialogs {
                 throw new InvalidOperationException("The native test resize hid the window.");
         } finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
     }
+    private static bool IsOwnedNativeDialog(int pid, IntPtr window, IntPtr owner) {
+        uint actual;
+        GetWindowThreadProcessId(window, out actual);
+        return actual == (uint)pid && ClassName(window) == "#32770" && GetWindow(window, 4) == owner;
+    }
+    public static bool HasOwnedNativeDialog(int pid, IntPtr owner) {
+        // The baseline must also see hidden dialogs; showing an old dialog
+        // during Invoke is not evidence of a newly created picker.
+        bool exists = false;
+        EnumWindows(delegate(IntPtr window, IntPtr unused) {
+            exists = IsOwnedNativeDialog(pid, window, owner);
+            return !exists;
+        }, IntPtr.Zero);
+        return exists;
+    }
     public static IntPtr ClickDialogButton(int pid, int id) {
+        return ClickDialogButton(pid, id, IntPtr.Zero);
+    }
+    public static IntPtr ClickDialogButton(int pid, int id, IntPtr owner) {
         foreach (var window in Windows(pid, true)) {
             if (ClassName(window) != "#32770") continue;
+            if (owner != IntPtr.Zero && !IsOwnedNativeDialog(pid, window, owner)) continue;
             IntPtr button = IntPtr.Zero;
             EnumChildWindows(window, delegate(IntPtr child, IntPtr unused) {
                 if (GetDlgCtrlID(child) == id && IsWindowVisible(child) &&
@@ -234,46 +253,109 @@ function Invoke-OwnedDialogControl([int]$processId,[string]$id) {
 
 # Invoke a control whose handler waits for a modal dialog, while the caller
 # locates and confirms the dialog using UI Automation.
-function Invoke-ModalAction([int]$processId,[string]$id,[scriptblock]$Confirm,[IntPtr]$Window = [IntPtr]::Zero) {
+function Invoke-VerifiedNativePickerCancel([int]$processId,[IntPtr]$Owner) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+    do {
+        if (-not [NanaBoxNativeDialogs]::IsWindow($Owner)) { throw 'Picker owner closed before cancellation' }
+        $dialog = [NanaBoxNativeDialogs]::ClickDialogButton($processId,2,$Owner)
+        if ($dialog -ne [IntPtr]::Zero) {
+            while ([NanaBoxNativeDialogs]::IsWindow($dialog) -and [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 100
+            }
+            if ([NanaBoxNativeDialogs]::IsWindow($dialog)) { throw 'Exact native picker did not close' }
+            return $dialog
+        }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'New native picker with the exact owner did not appear'
+}
+function Invoke-ModalAction([int]$processId,[string]$id,[scriptblock]$Confirm,[IntPtr]$Window = [IntPtr]::Zero,
+    [switch]$VerifiedNativePicker) {
     Write-Host "Invoke modal action: $id"
-    $job = Start-Job -ArgumentList $processId,$id,$Window.ToInt64() -ScriptBlock {
-        param([int]$targetProcessId,[string]$automationId,[long]$windowHandle)
+    if ($VerifiedNativePicker) {
+        if ($id -ne 'QuickStartLaunchVirtualMachineButton' -or $Confirm -or
+            $Window -eq [IntPtr]::Zero -or $Window -ne [NanaBoxNativeDialogs]::MainWindow($processId)) {
+            throw 'Verified picker mode requires the exact Quick Start launch button and its main owner'
+        }
+        if ([NanaBoxNativeDialogs]::HasOwnedNativeDialog($processId,$Window)) {
+            throw 'An owned native dialog was already open before Quick Start invocation'
+        }
+    }
+    $job = Start-Job -ArgumentList $processId,$id,$Window.ToInt64(),([bool]$VerifiedNativePicker) -ScriptBlock {
+        param([int]$targetProcessId,[string]$automationId,[long]$windowHandle,[bool]$allowPickerReceipt)
         $ErrorActionPreference = 'Stop'
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-        $root = [System.Windows.Automation.AutomationElement]::RootElement
         $pidCondition = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $targetProcessId)
         $idCondition = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $automationId)
+        $children = [System.Windows.Automation.TreeScope]::Children
+        $descendants = [System.Windows.Automation.TreeScope]::Descendants
         $deadline = [DateTime]::UtcNow.AddSeconds(20)
         do {
-            $windows = if ($windowHandle) {
-                [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$windowHandle)
-            } else {
-                $root.FindAll([System.Windows.Automation.TreeScope]::Children,$pidCondition)
-            }
-            foreach ($window in $windows) {
-                if ($null -eq $window -or $window.Current.ProcessId -ne $targetProcessId) { continue }
-                $element = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$idCondition)
-                if ($null -eq $element) { continue }
-                $scroll = $null
-                if ($element.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
-                    $scroll.ScrollIntoView()
+            $pattern = $null
+            try {
+                $windows = if ($windowHandle) {
+                    [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$windowHandle)
+                } else {
+                    [System.Windows.Automation.AutomationElement]::RootElement.FindAll($children,$pidCondition)
                 }
-                $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                return
+                foreach ($window in $windows) {
+                    if ($null -eq $window -or $window.Current.ProcessId -ne $targetProcessId) { continue }
+                    $element = $window.FindFirst($descendants,$idCondition)
+                    if ($null -eq $element) { continue }
+                    $scroll = $null
+                    if ($element.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+                        $handle = [IntPtr]$window.Current.NativeWindowHandle
+                        $scroll.ScrollIntoView()
+                        # The scroll may have rebuilt the XAML peer.
+                        $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+                        if ($null -eq $window -or $window.Current.ProcessId -ne $targetProcessId) { continue }
+                        $element = $window.FindFirst($descendants,$idCondition)
+                        if ($null -eq $element) { continue }
+                    }
+                    if ($element.Current.ProcessId -ne $targetProcessId -or
+                        -not $element.Current.IsEnabled -or $element.Current.IsOffscreen) { continue }
+                    $pattern = $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                    break
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] {
+                $pattern = $null
             }
+            if ($null -ne $pattern) { break }
             Start-Sleep -Milliseconds 200
         } while ([DateTime]::UtcNow -lt $deadline)
+        if ($null -ne $pattern) {
+            # Invoke outside the retry loop: the provider may dispatch and
+            # then lose its peer while the modal handler unwinds.
+            try {
+                $pattern.Invoke()
+            } catch [System.Windows.Automation.ElementNotAvailableException] {
+                if (-not $allowPickerReceipt) { throw }
+                return 'InvokePeerLost'
+            }
+            return 'Invoked'
+        }
         throw "Modal action control unavailable: $automationId"
     }
     try {
-        & $Confirm
+        $picker = [IntPtr]::Zero
+        if ($VerifiedNativePicker) {
+            $picker = Invoke-VerifiedNativePickerCancel $processId $Window
+            if ($picker -eq [IntPtr]::Zero) { throw 'No exact picker closure receipt' }
+        } else {
+            & $Confirm
+        }
         if (-not (Wait-Job -Job $job -Timeout 30)) {
             throw "Modal action did not complete after confirmation: $id"
         }
-        Receive-Job -Job $job -ErrorAction Stop
-        if ($job.State -ne 'Completed') {
+        $result = @(Receive-Job -Job $job -ErrorAction Stop)
+        if ($job.State -eq 'Completed' -and $VerifiedNativePicker -and $picker -ne [IntPtr]::Zero -and
+            $result.Count -eq 1 -and $result[0] -eq 'InvokePeerLost') {
+            Write-Host "Modal peer lost after dispatch; exact owned picker closed: $picker"
+            return
+        }
+        if ($result.Count -ne 1 -or $result[0] -ne 'Invoked' -or $job.State -ne 'Completed') {
             throw "Modal action failed: $id ($($job.State))"
         }
     } finally {

@@ -1,4 +1,5 @@
 """Drive the real NativePlan9Filesystem callbacks without creating a WinFsp volume."""
+import errno
 import pathlib
 import socket
 import struct
@@ -111,18 +112,28 @@ class CallbackServer(Server):
 
 
 class DisconnectOnReaddirServer(CallbackServer):
-    """Synthetic peer that closes the socket on the first directory read."""
+    """Synthetic peer covering a retryable refusal and a separate disconnect."""
     def __init__(self):
         self.readdir_seen = threading.Event()
+        self.readdir_retry_attempts = 0
         super().__init__()
+        self.retry_directory = Node(directory=True)
+        self.retry_directory.children["available.txt"] = Node(contents=b"ready")
+        self.root.children["retry"] = self.retry_directory
 
     def call(self, typ, r):
         if typ == 40:
-            fid, _offset, _count = r.get("IQI")
-            if self.node(fid) is self.source:
+            saved = r.pos
+            fid, offset, _count = r.get("IQI")
+            node = self.node(fid)
+            if node is self.retry_directory and offset == 0:
+                self.readdir_retry_attempts += 1
+                if self.readdir_retry_attempts == 1:
+                    raise OSError(errno.EAGAIN, "Directory identity temporarily unavailable")
+            if node is self.source:
                 self.readdir_seen.set()
                 raise ExpectedTransportClose()
-            r.pos = 0
+            r.pos = saved
         return super().call(typ, r)
 
     def serve(self):
@@ -182,6 +193,9 @@ def run(executable):
         raise AssertionError(f"Synthetic 9P server failed: {server.error!r}")
     if not server.readdir_seen.is_set():
         raise AssertionError("Native callback did not issue TREADDIR")
+
+    if server.readdir_retry_attempts != 2:
+        raise AssertionError("Retryable callback did not restart TREADDIR on the same directory")
 
     moved_tree = server.destination.children.get("tree")
     if moved_tree is not server.source_tree:

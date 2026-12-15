@@ -1,15 +1,15 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<Project 
+<Project
   DefaultTargets="Restore;Build;Packaging"
   xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="NanaBox.Project\NanaBox.Project.props" />
   <Target Name="Restore">
     <ItemGroup>
       <ProjectReference Include="$(MSBuildThisFileDirectory)NanaBox.slnx">
-        <AdditionalProperties>Configuration=Debug;Platform=x64</AdditionalProperties>   
+        <AdditionalProperties>Configuration=Debug;Platform=x64</AdditionalProperties>
       </ProjectReference>
       <ProjectReference Include="$(MSBuildThisFileDirectory)NanaBox.slnx">
-        <AdditionalProperties>Configuration=Release;Platform=x64</AdditionalProperties>   
+        <AdditionalProperties>Configuration=Release;Platform=x64</AdditionalProperties>
       </ProjectReference>
     </ItemGroup>
     <MSBuild
@@ -35,16 +35,23 @@
   <Target Name="Packaging">
     <PropertyGroup>
       <InputBinariesPath>$(MSBuildThisFileDirectory)Output\Binaries\Release\</InputBinariesPath>
-      <OutputBinariesPath>$(MSBuildThisFileDirectory)Output\Binaries\Root\Binaries\</OutputBinariesPath>
-      <OutputSymbolsPath>$(MSBuildThisFileDirectory)Output\Binaries\Root\Symbols\</OutputSymbolsPath>
+      <PortableOutputTree>Output\Binaries\Root\</PortableOutputTree>
+      <PortableOutputTree Condition="'$(NanaBoxCiPackageOnly)' == 'true'">Output\Binaries\CiOnly\</PortableOutputTree>
+      <OutputBinariesPath>$(MSBuildThisFileDirectory)$(PortableOutputTree)Binaries\</OutputBinariesPath>
+      <OutputSymbolsPath>$(MSBuildThisFileDirectory)$(PortableOutputTree)Symbols\</OutputSymbolsPath>
       <OutputFileNamePrefix Condition="'$(NanaBoxBuildPreviewRelease)' != 'true'">NanaBox_$(MileProjectVersion)</OutputFileNamePrefix>
       <OutputFileNamePrefix Condition="'$(NanaBoxBuildPreviewRelease)' == 'true'">NanaBoxPreview_$(MileProjectVersion)</OutputFileNamePrefix>
+      <OutputFileNamePrefix Condition="'$(NanaBoxCiPackageOnly)' == 'true'">HCSBox_CI_Not_Live_Accepted_$(MileProjectVersion)</OutputFileNamePrefix>
     </PropertyGroup>
 
     <MakeDir Directories="$(OutputBinariesPath)arm64" />
     <MakeDir Directories="$(OutputBinariesPath)x64" />
     <MakeDir Directories="$(OutputSymbolsPath)arm64" />
     <MakeDir Directories="$(OutputSymbolsPath)x64" />
+    <WriteLinesToFile Condition="'$(NanaBoxCiPackageOnly)' == 'true'"
+        File="$(OutputBinariesPath)CI-NOT-LIVE-ACCEPTED.txt"
+        Lines="CI package for source $(GITHUB_SHA);No WinFsp installation, mount, guest, device or privileged acceptance was performed.;Not a release artifact."
+        Overwrite="true" />
 
     <Copy SourceFiles="$(MSBuildThisFileDirectory)License.md" DestinationFiles="$(OutputBinariesPath)License.txt" />
     <Copy SourceFiles="$(MSBuildThisFileDirectory)ReadMe.md" DestinationFiles="$(OutputBinariesPath)ReadMe.txt" />
@@ -92,7 +99,7 @@
     <Copy SourceFiles="$(InputBinariesPath)arm64\NanaBox.pdb" DestinationFiles="$(OutputSymbolsPath)arm64\NanaBox.pdb" />
     <Copy SourceFiles="$(InputBinariesPath)x64\NanaBox.pdb" DestinationFiles="$(OutputSymbolsPath)x64\NanaBox.pdb" />
 
-    <Exec Command="7z a -r .\Output\$(OutputFileNamePrefix)_Binaries.zip .\Output\Binaries\Root\Binaries\*.*" WorkingDirectory="$(MSBuildThisFileDirectory)"/>
-    <Exec Command="7z a -r .\Output\$(OutputFileNamePrefix)_DebugSymbols.zip .\Output\Binaries\Root\Symbols\*.*" WorkingDirectory="$(MSBuildThisFileDirectory)"/>
+    <Exec Command="7z a -r .\Output\$(OutputFileNamePrefix)_Binaries.zip .\$(PortableOutputTree)Binaries\*" WorkingDirectory="$(MSBuildThisFileDirectory)"/>
+    <Exec Command="7z a -r .\Output\$(OutputFileNamePrefix)_DebugSymbols.zip .\$(PortableOutputTree)Symbols\*" WorkingDirectory="$(MSBuildThisFileDirectory)"/>
   </Target>
 </Project>

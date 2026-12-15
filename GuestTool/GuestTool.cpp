@@ -80,6 +80,7 @@
 #ifndef _WIN32
 #include "LinuxNetworkdIPv4Protocol.h"
 #include "LinuxNetworkdIPv4DraftStage.h"
+#include "LinuxNetworkdIPv4Promote.h"
 #endif
 #ifdef _WIN32
 #include "GuestPackageWindows.h"
@@ -702,6 +703,15 @@ namespace
 #include "GuestIPv4Configuration.h"
 
 #ifndef _WIN32
+    Json DescribeGuestNetworkdLink(unsigned index)
+    {
+        namespace Networkd=NanaBox::LinuxNetworkdIPv4;
+        auto raw=RunNetworkCommand({"/usr/bin/busctl","--address=unix:path=/run/dbus/system_bus_socket",
+            "--auto-start=no","--timeout=2s","--json=short","call","org.freedesktop.network1",
+            "/org/freedesktop/network1/link/_"+std::to_string(index),"org.freedesktop.network1.Link","Describe"});
+        return Networkd::DecodeDescribe(raw);
+    }
+
     Json RootNetworkdProfileOperation(std::string const& action,Json const& settings)
     {
         namespace Networkd=NanaBox::LinuxNetworkdIPv4;
@@ -730,14 +740,7 @@ namespace
                 auto observed=Networkd::Number(adapter.at("Index"),1,0x7fffffffu);
                 if(observed!=index)GuestFail("Selected IPv4 adapter index changed");
                 return Networkd::Link{mac,adapter.at("Name").get<std::string>(),observed};
-            },[](unsigned index) {
-                // Exact read-only link call. Do not activate a manager or inherit
-                // a bus address (or executable path) from a process environment.
-                auto raw=RunNetworkCommand({"/usr/bin/busctl","--address=unix:path=/run/dbus/system_bus_socket",
-                    "--auto-start=no","--timeout=2s","--json=short","call","org.freedesktop.network1",
-                    "/org/freedesktop/network1/link/_"+std::to_string(index),"org.freedesktop.network1.Link","Describe"});
-                return Networkd::DecodeDescribe(raw);
-            },[](std::string const& value) {
+            },DescribeGuestNetworkdLink,[](std::string const& value) {
                 Digest digest; digest.Update(std::vector<unsigned char>(value.begin(),value.end())); return digest.Finish();
             });
     }
@@ -768,6 +771,55 @@ namespace
         Networkd::Fd drafts(openDirectory(lib.Value,"nanabox-networkd-staging"));
         return Networkd::StageInitialDraft(std::cin,drafts.Value,[](Json const& settings){
             return RootNetworkdProfileOperation("PrepareInitialProfile",settings);
+        });
+    }
+
+    Json PromoteLocalNetworkdDraft()
+    {
+        namespace Networkd=NanaBox::LinuxNetworkdIPv4;
+        if(geteuid()!=0)GuestFail("Local networkd profile promotion requires an existing root session");
+        auto openDirectory=[](int parent,char const* name) {
+            auto fd=openat(parent,name,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+            if(fd<0)Networkd::Sys("open protected local promotion directory");
+            return fd;
+        };
+        Networkd::Fd root(openDirectory(AT_FDCWD,"/"));Networkd::VerifyDirectory(root.Value);
+        Networkd::Fd var(openDirectory(root.Value,"var"));Networkd::VerifyDirectory(var.Value);
+        Networkd::Fd lib(openDirectory(var.Value,"lib"));Networkd::VerifyDirectory(lib.Value);
+        Networkd::Fd drafts(openDirectory(lib.Value,"nanabox-networkd-staging"));
+        Networkd::Fd etc(openDirectory(root.Value,"etc"));Networkd::VerifyDirectory(etc.Value);
+        Networkd::Fd systemd(openDirectory(etc.Value,"systemd"));Networkd::VerifyDirectory(systemd.Value);
+        Networkd::Fd profiles(openDirectory(systemd.Value,"network"));
+        return Networkd::PromoteInactiveDraft(std::cin,drafts.Value,profiles.Value,[](Json const& settings){
+            return RootNetworkdProfileOperation("PrepareInitialProfile",settings);
+        },[&](unsigned index,std::string const& mac){
+            auto verifyComponent=[](int parent,char const* name,int fd) {
+                struct stat path{}, pinned{};
+                if(fstatat(parent,name,&path,AT_SYMLINK_NOFOLLOW)!=0||fstat(fd,&pinned)!=0)
+                    Networkd::Sys("verify current promotion directory");
+                if(!S_ISDIR(path.st_mode)||path.st_dev!=pinned.st_dev||path.st_ino!=pinned.st_ino)
+                    GuestFail("A protected promotion directory changed");
+            };
+            verifyComponent(root.Value,"etc",etc.Value);
+            verifyComponent(etc.Value,"systemd",systemd.Value);
+            verifyComponent(systemd.Value,"network",profiles.Value);
+            verifyComponent(root.Value,"var",var.Value);
+            verifyComponent(var.Value,"lib",lib.Value);
+            verifyComponent(lib.Value,"nanabox-networkd-staging",drafts.Value);
+            auto before=GuestIPv4Adapter(mac);
+            auto name=before.at("Name").get<std::string>();
+            if(Networkd::Number(before.at("Index"),1,0x7fffffffu)!=index)
+                GuestFail("Selected promotion adapter index changed");
+            auto report=DescribeGuestNetworkdLink(index);
+            auto query=[&](char const* family){
+                return Json::parse(RunNetworkCommand({"/usr/sbin/ip",family,"-j","route","show","table","all","dev",name}));
+            };
+            auto ipv4=query("-4"), ipv6=query("-6");
+            auto addresses=Json::parse(RunNetworkCommand({"/usr/sbin/ip","-j","address","show","dev",name}));
+            auto after=GuestIPv4Adapter(mac);
+            if(before!=after)GuestFail("Selected promotion adapter changed during kernel readback");
+            return Networkd::DormantLink{{mac,name,index},std::move(report),before.at("Addresses"),
+                std::move(ipv4),std::move(ipv6),std::move(addresses),before.at("Up").get<bool>()};
         });
     }
 #endif
@@ -1488,6 +1540,12 @@ int main(int argc, char** argv)
         {
             auto arg = fs::path(argv[i]).u8string();
 #ifndef _WIN32
+            if (arg == "--promote-networkd-ipv4-draft")
+            {
+                if(argc!=2)GuestFail("Use the draft promotion command alone with typed JSON on stdin");
+                std::cout<<PromoteLocalNetworkdDraft().dump()<<'\n';
+                return 0;
+            }
             if (arg == "--stage-networkd-ipv4-draft")
             {
                 if(argc!=2)GuestFail("Use the draft staging command alone with typed JSON on stdin");

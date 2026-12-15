@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HeadlessGuestQuery.h"
+#include "ConfigurationStorageSummary.h"
 #include <Mile.Helpers.h>
 
 namespace NanaBox
@@ -46,6 +47,8 @@ inline int RunConfigurationCheck(std::wstring const& configurationPath,std::wstr
             {"ScsiControllerCount",roundTrip.ScsiControllers.size()},{"ScsiDeviceCount",roundTrip.ScsiDevices.size()},
             {"NetworkAdapterCount",roundTrip.NetworkAdapters.size()},{"HostAdmissionChecked",false},
             {"StorageContentChecked",false},{"ConfigurationModified",false}};
+        result["ConfiguredStorage"] = ConfigurationStorageSummary(roundTrip,
+            [](auto type) { return FromScsiDeviceType(type); });
         if (roundTrip.LinuxKernelDirect) result["TypedBootMode"] = "LinuxKernelDirect";
         if (roundTrip.UefiScsiBoot)
         {

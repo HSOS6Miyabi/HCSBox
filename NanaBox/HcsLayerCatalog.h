@@ -13,6 +13,7 @@ class Catalog
 {
     using Json = nlohmann::json;
     Json Value;
+    static constexpr std::size_t MaxReferences = 4096;
     static std::string Id(Json const& value)
     {
         auto text = value.get<std::string>();
@@ -56,7 +57,7 @@ public:
             if ((kind != "ReadOnly" && kind != "Writable" && kind != "LegacyWritable") ||
                 (phase != "Pending" && phase != "Ready" && phase != "Uncertain" && phase != "Deleted"))
                 throw winrt::hresult_invalid_argument();
-            if (!layer.at("References").is_array() || layer.at("References").size() > 4096 ||
+            if (!layer.at("References").is_array() || layer.at("References").size() > MaxReferences ||
                 !layer.at("Parents").is_array() || layer.at("Parents").size() > 128 ||
                 !layer.at("Operation").is_string() || layer.at("Operation").get<std::string>().size() > 64)
                 throw winrt::hresult_invalid_argument();
@@ -163,6 +164,8 @@ public:
     void Reference(std::string const& id, std::string const& consumer, bool acquire, std::uint64_t revision)
     {
         (void)Id(consumer);
+        if (Unsigned(Value.at("Revision")) != revision)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         auto& layer = Find(id);
         if (layer.at("Phase") != "Ready") throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
         // A runtime consumer must not impersonate a filter owner, even when
@@ -173,8 +176,14 @@ public:
         auto found = std::find(refs.begin(), refs.end(), Json(consumer));
         if (acquire && found != refs.end()) return;
         if (!acquire && found == refs.end()) return;
+        if (acquire && refs.size() >= MaxReferences)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TOO_MANY_OPEN_FILES));
+        // Stage any allocating operation before publishing the next revision.
+        auto next = refs;
+        if (acquire) next.push_back(consumer);
+        else next.erase(next.begin() + (found - refs.begin()));
         Advance(revision);
-        if (acquire) refs.push_back(consumer); else refs.erase(found);
+        refs.swap(next);
     }
     // The exact pre-export parent rows are recorded in the OCI journal first.
     // A failed/crashed helper cannot make these parents readable again.
@@ -250,7 +259,7 @@ public:
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), L"The selected consumer does not own a filter lease.");
             if (acquire && !refs.empty())
             {
-                if (refs.size() >= 4096) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TOO_MANY_OPEN_FILES));
+                if (refs.size() >= MaxReferences) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TOO_MANY_OPEN_FILES));
                 Advance(revision); refs.push_back(consumer);
                 return {false, layer.at("OperationId").get<std::string>()};
             }

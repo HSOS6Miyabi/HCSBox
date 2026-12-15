@@ -24,3 +24,22 @@ given and does not create a manifest or copy, mount, merge, start or
 activate anything. It cannot infer that the source provided every actual
 disk or parent, validate VHDX parent metadata, prove a final cut, or secure
 exclusive write access. The result is not an authorization to migrate.
+
+## Generate the destination manifest from an offline source export
+
+`Tools/GenerateMigrationStageManifest.py` accepts a canonical absolute
+export directory and the independently supplied SHA-256 of its
+`source-layout.json`:
+
+```sh
+python3 -B Tools/GenerateMigrationStageManifest.py /absolute/offline/export EXPECTED_LAYOUT_SHA256 > stage.json
+```
+
+Write the output **outside** the source export. The layout uses the same
+identity and role keys as the destination manifest, but member records have
+`SourceFile` (the local leaf) and `File` (the destination leaf), not
+`Size` or `Sha256`. The generator checks pinned file identity before and
+after hashing and omits all source names from the output. Transfer the
+manifest digest over a trusted channel distinct from the staged files.
+This step does not make an active source quiescent, prove the layout is
+complete, or fence any writer.

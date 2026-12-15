@@ -54,23 +54,41 @@ VERIFY
 )
 status=0
 if /bin/sh -c "$verify_and_install" hcsbox-verified-install "$media" check; then
-    if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
-        echo 'Administrator access is required. Sign in as an administrator and run sh install.sh from this media.' >&2
+    elevation=direct
+    if [ "$(id -u)" -ne 0 ]; then
+        if command -v sudo >/dev/null 2>&1; then
+            elevation=sudo
+        elif command -v pkexec >/dev/null 2>&1; then
+            elevation=pkexec
+        else
+            elevation=missing
+        fi
+    fi
+    if [ "$elevation" = missing ]; then
+        echo 'No administrator prompt is available. Sign in as an administrator and run sh install.sh from this media.' >&2
         status=1
     else
         printf 'Install or update HCSBox Guest Tool in this guest? [y/N] '
-        if IFS= read -r answer; then
-            case "$answer" in
-                y|Y|yes|YES)
-                    if [ "$(id -u)" = 0 ]; then
-                        /bin/sh -c "$verify_and_install" hcsbox-verified-install "$media" install || status=$?
-                    else
-                        sudo -- /bin/sh -c "$verify_and_install" hcsbox-verified-install "$media" install || status=$?
-                    fi
-                    ;;
-                *) echo 'Installation cancelled.' ;;
-            esac
-        fi
+        answer=
+        if IFS= read -r answer; then :; else answer=; fi
+        case "$answer" in
+            y|Y|yes|YES)
+                case "$elevation" in
+                    direct) set -- /bin/sh ;;
+                    sudo) set -- sudo -- /bin/sh ;;
+                    pkexec) set -- pkexec /bin/sh ;;
+                esac
+                # Re-verify the same protected media after consent and elevation.
+                "$@" -c "$verify_and_install" hcsbox-verified-install "$media" install || status=$?
+                if [ "$status" -eq 0 ]; then
+                    echo 'HCSBox Guest Tool setup completed.'
+                else
+                    printf 'Setup did not complete (exit %s). No alternate method was attempted.\n' "$status" >&2
+                    echo 'Review the message above, or retry from the original media using your guest administrator account.' >&2
+                fi
+                ;;
+            *) echo 'Installation cancelled.' ;;
+        esac
     fi
 else
     status=1

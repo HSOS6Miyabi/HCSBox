@@ -28,6 +28,28 @@ namespace NanaBox
         void Open(std::wstring const& pipe, unsigned port = 1)
         {
             if (port != 1 && port != 2) throw winrt::hresult_invalid_argument();
+            bool const start = broker_.ApiPath().empty() || pipe != currentPipe_;
+            try
+            {
+                if (start)
+                {
+                    broker_.Pause(false);
+                    broker_.Start(pipe);
+                    currentPipe_ = pipe;
+                }
+                OpenBroker(broker_.ApiPath(), port);
+            }
+            catch (...)
+            {
+                if (start) Close();
+                throw;
+            }
+        }
+
+        static void OpenBroker(std::wstring const& api, unsigned port)
+        {
+            if ((port != 1 && port != 2) || !IsSerialBrokerPath(api))
+                throw winrt::hresult_invalid_argument();
             PWSTR folder = nullptr;
             winrt::check_hresult(SHGetKnownFolderPath(
                 FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &folder));
@@ -47,37 +69,20 @@ namespace NanaBox
                 systemDirectory.find(L';') != std::wstring::npos)
                 throw winrt::hresult_invalid_argument();
 
-            bool const start = broker_.ApiPath().empty() || pipe != currentPipe_;
-            try
-            {
-                if (start)
-                {
-                    broker_.Pause(false);
-                    broker_.Start(pipe);
-                    currentPipe_ = pipe;
-                }
-                auto api = broker_.ApiPath();
-                if (!IsSerialBrokerPath(api)) throw winrt::hresult_invalid_argument();
-                // WT owns a pseudoconsole. Keep a console parent alive for the GUI
-                // subsystem child so AttachConsole can join that pseudoconsole.
-                // The configured VM pipe never enters the command line.
-                auto command = L"\"" + wt + L"\" new-tab --title \"NanaBox COM" +
-                    std::to_wstring(port) + L"\" -- \"" + systemDirectory +
-                    L"\\cmd.exe\" /d /v:off /c start /b /wait \"NanaBox Serial\" \"" +
-                    exe + L"\" --serial-terminal \"" + api + L"\"";
-                STARTUPINFOW startup{};
-                startup.cb = sizeof(startup);
-                PROCESS_INFORMATION child{};
-                winrt::check_bool(CreateProcessW(wt.c_str(), command.data(), nullptr, nullptr,
-                    FALSE, 0, nullptr, nullptr, &startup, &child));
-                CloseHandle(child.hThread);
-                CloseHandle(child.hProcess);
-            }
-            catch (...)
-            {
-                if (start) Close();
-                throw;
-            }
+            // WT owns a pseudoconsole. Keep a console parent alive for the GUI
+            // subsystem child so AttachConsole can join that pseudoconsole.
+            // The configured VM pipe never enters the command line.
+            auto command = L"\"" + wt + L"\" new-tab --title \"NanaBox COM" +
+                std::to_wstring(port) + L"\" -- \"" + systemDirectory +
+                L"\\cmd.exe\" /d /v:off /c start /b /wait \"NanaBox Serial\" \"" +
+                exe + L"\" --serial-terminal \"" + api + L"\"";
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            PROCESS_INFORMATION child{};
+            winrt::check_bool(CreateProcessW(wt.c_str(), command.data(), nullptr, nullptr,
+                FALSE, 0, nullptr, nullptr, &startup, &child));
+            CloseHandle(child.hThread);
+            CloseHandle(child.hProcess);
         }
 
     private:
@@ -162,11 +167,16 @@ namespace NanaBox
             }
         };
         winrt::handle pipe, status;
-        DWORD error = connect(pipe, apiPath, GENERIC_READ | GENERIC_WRITE);
-        if (!error) error = connect(status, apiPath + L".status", GENERIC_READ);
+        constexpr DWORD readAccess = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+        constexpr DWORD writeAccess = FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES;
+        DWORD error = connect(pipe, apiPath, readAccess | writeAccess);
+        if (!error) error = connect(status, apiPath + L".status", readAccess);
         if (error)
         {
-            display("Cannot connect to the NanaBox serial broker.\r\n");
+            if (error == ERROR_ACCESS_DENIED)
+                display("Access denied by the NanaBox serial broker. Use an authorized local account; "
+                    "for a managed VM, ask its administrator to authorize desktop serial access.\r\n");
+            else display("Cannot connect to the NanaBox serial broker.\r\n");
             return error;
         }
 
@@ -256,6 +266,12 @@ namespace NanaBox
                     }
                     else if (line == "paused")
                         display("\r\n[Serial] VM stopped. Waiting for power on.\r\n");
+                    else if (line == "busy")
+                        display("\r\n[Serial] Upstream pipe is busy. Waiting for its current client.\r\n");
+                    else if (line == "missing")
+                        display("\r\n[Serial] Upstream pipe is missing. Waiting for the guest.\r\n");
+                    else if (line == "denied")
+                        display("\r\n[Serial] Access to the upstream pipe was denied.\r\n");
                     else if (line == "waiting")
                         display("\r\n[Serial] Waiting for the serial port.\r\n");
                     else return ERROR_INVALID_DATA;

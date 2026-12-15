@@ -280,6 +280,8 @@ NanaBox::CheckpointCatalogSnapshot NanaBox::CheckpointCatalogStore::BeginOperati
 {
     CatalogLock Lock(m_MutexName);
     RequireSnapshot(ReadLocked(), Catalog);
+    // Refuse before disk preparation if no publication revision is available.
+    (void)NextRevision(Catalog.Value);
     if (ReadOperationLocked().Exists)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY), L"Recover the unfinished checkpoint operation first.");
     GUID Id{}; winrt::check_hresult(::CoCreateGuid(&Id));

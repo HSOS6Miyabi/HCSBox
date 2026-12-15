@@ -1,0 +1,17 @@
+# Windows Guest Tool setup: acceptance and release checks
+
+Use disposable guests with no personal data. Record host and guest Windows builds, architecture, elevation level, HCSBox source commit, tag and SHA-256 of the package and launcher. A build, fixture, or service registration alone does not demonstrate a working guest tool.
+
+| Gate | What to verify | Release evidence |
+| --- | --- | --- |
+| Release packaging | Build Windows x64 and ARM64 Guest Tool and launchers. Check both PE machine types and embedded manifest resource #1 (requireAdministrator and uiAccess=false). WindowsGuestTool-x64.zip must contain only the seven allowlisted files plus package.json. Verify WindowsGuestSetup-x64.zip contains the exact root x64 launcher, ARM64 launcher under arm64/, legacy PowerShell entry points, and all other expected members. Validate the root launcher is stored, with matching CRC and sizes in both headers, and its SHA-256 matches the built file. Verify the archive cap and published checksum against the exact final asset. | CI output, member list, exact sizes and SHA-256. |
+| Host media | Download by release identity with SHA-256 verification. Generate media from a new ZIP; check that the DVD shows the native x64 launcher and that its bytes match the packaged launcher. Confirm the existing fallback and CLI remain accessible. Repeat with a previous release missing the setup companion; confirm legacy media works. A present but malformed setup companion must fail, never silently fall back. Cancel media creation and try a corrupted archive; no partial or misleading media should be offered. | Screenshots or a directory listing, launcher hashes and exact failure/cancel outcomes. |
+| Clean Windows x64 guest | From Explorer on the DVD, run the launcher as a normal user, accept elevation and confirm the install. Verify both original service names, Running state, protected installation path, default optional permissions, and a real guest query from the host; reboot to confirm startup. Repeat on a supported guest without PowerShell 7. | Service and file readback, guest query and post-reboot check. |
+| Cancellation and pre-existing state | Cancel at UAC or setup confirmation. On separate snapshots check an existing service, a partial setup directory, and the legacy scheduled task. Each refusal must leave existing service configuration and files unchanged. Run the documented administrator CLI on an appropriate snapshot to exercise the existing upgrade path. | Before/after file hashes and service/task state. |
+| Rollback | With a controlled installer failure in an isolated fixture or disposable guest, verify only newly created services/files are rolled back and the failure is reported. Check that refusal to clean fully is explicit and directs the operator to the CLI. | Failure result and cleanup readback, not merely installer exit. |
+| ARM64 and other package paths | The direct ISO launcher is x64-only. On native ARM64 Windows use and verify the documented ARM64 package path. Rerun the existing unattended Windows CLI and Linux standalone package checks without changing their supported workflow. | ARM64 native launch/architecture result and unattended installer regression results. |
+
+The ZIP member fixture checks extraction logic in isolation, not SCM, Explorer,
+UAC, the hypervisor's DVD device, or a host-to-guest result. Record unsupported
+or unavailable combinations as not verified. Do not publish a new release from
+this checklist without release authorization.

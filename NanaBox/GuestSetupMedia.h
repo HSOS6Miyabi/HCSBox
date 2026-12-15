@@ -1,0 +1,99 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <string_view>
+
+namespace NanaBox
+{
+    // A narrow reader for the exact stored installer member. The caller
+    // must already have verified the SHA-256 of this release archive and
+    // must keep its bytes alive while using the returned view.
+    inline std::span<const unsigned char> GuestSetupMember(
+        std::span<const unsigned char> package)
+    {
+        constexpr std::size_t endSize = 22, centralSize = 46, localSize = 30;
+        constexpr std::string_view wanted = "HCSBoxGuestToolSetup.exe";
+        auto require = [](bool condition)
+        {
+            if (!condition) throw std::invalid_argument("Invalid Guest Tool ZIP archive");
+        };
+        require(package.size() >= endSize && package.size() <= 32u * 1024 * 1024);
+        auto u16 = [&](std::size_t p)
+        {
+            return std::uint32_t(package[p]) | (std::uint32_t(package[p + 1]) << 8);
+        };
+        auto u32 = [&](std::size_t p) { return u16(p) | (u16(p + 2) << 16); };
+        auto named = [&](std::size_t offset, std::size_t length)
+        {
+            return std::string_view(reinterpret_cast<const char*>(package.data() + offset),
+                length) == wanted;
+        };
+
+        // The maximum standard ZIP comment length bounds the backward scan.
+        auto e = package.size() - endSize;
+        const auto earliest = e > 0xffffu ? e - 0xffffu : 0;
+        for (;; --e)
+        {
+            if (u32(e) == 0x06054b50 && u16(e + 20) == package.size() - e - endSize)
+                break;
+            require(e > earliest);
+        }
+        const auto count = u16(e + 10);
+        const std::size_t central = u32(e + 16);
+        require(u16(e + 4) == 0 && u16(e + 6) == 0 && u16(e + 8) == count
+            && count != 0xffff && central <= e && u32(e + 12) == e - central);
+
+        std::span<const unsigned char> result;
+        auto c = central;
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            require(e - c >= centralSize && u32(c) == 0x02014b50 && u16(c + 34) == 0);
+            const auto nameSize = u16(c + 28);
+            const auto variableSize = nameSize + u16(c + 30) + u16(c + 32);
+            require(variableSize <= e - c - centralSize);
+            if (named(c + centralSize, nameSize))
+            {
+                require(result.empty());
+                const auto flags = u16(c + 8);
+                const auto crc = u32(c + 16);
+                const std::size_t size = u32(c + 20), l = u32(c + 42);
+                // Support only a stored, nonempty member with known size
+                // and CRC in both headers (UTF-8 flag is harmless).
+                require((flags & ~0x800u) == 0 && u16(c + 10) == 0 && size > 0
+                    && u32(c + 24) == size && l <= central && central - l >= localSize);
+                require(u32(l) == 0x04034b50 && u16(l + 6) == flags && u16(l + 8) == 0
+                    && u32(l + 14) == crc && u32(l + 18) == size && u32(l + 22) == size
+                    && u16(l + 26) == nameSize);
+                const auto localVariable = nameSize + u16(l + 28);
+                require(localVariable <= central - l - localSize && named(l + localSize, nameSize));
+                const auto payload = l + localSize + localVariable;
+                require(size <= central - payload);
+                result = package.subspan(payload, size);
+
+                constexpr auto table = []
+                {
+                    std::array<std::uint32_t, 256> values{};
+                    for (std::uint32_t n = 0; n < values.size(); ++n)
+                    {
+                        auto value = n;
+                        for (int bit = 0; bit < 8; ++bit)
+                            value = (value >> 1) ^ ((value & 1) ? 0xedb88320u : 0u);
+                        values[n] = value;
+                    }
+                    return values;
+                }();
+                std::uint32_t check = 0xffffffffu;
+                for (auto value : result)
+                    check = (check >> 8) ^ table[(check ^ value) & 0xffu];
+                require((check ^ 0xffffffffu) == crc);
+            }
+            c += centralSize + variableSize;
+        }
+        require(c == e);
+        return result;
+    }
+}

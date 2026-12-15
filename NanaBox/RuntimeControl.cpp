@@ -4,6 +4,7 @@
 #include "RuntimeErrorDetail.h"
 #include "RuntimeControlProtocol.h"
 #include "VirtualMachineRuntime.h"
+#include "SerialConsoleBroker.h"
 #include "Utils.h"
 #include "NetworkPortSettings.h"
 #include "MirroredNetworking.h"
@@ -123,7 +124,7 @@ namespace
 
 }
 
-int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstring const& WorkingDirectory, std::wstring const& ReadyEvent) noexcept
+int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstring const& WorkingDirectory, std::wstring const& ReadyEvent, std::wstring const& SerialDesktopSid) noexcept
 {
     try
     {
@@ -143,11 +144,45 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
         winrt::check_bool(::SetCurrentDirectoryW(Directory.c_str()));
         auto Notification = std::make_shared<ExitNotification>();
         VirtualMachineRuntime Runtime(AbsolutePath);
+        SerialConsoleBroker serial[2];
+        std::string serialUpstream[2];
+        ULONGLONG serialRetry[2]{};
+        auto SyncSerial = [&]() noexcept
+        {
+            if (Runtime.Configuration().WcowUtilityVm.Configured) return;
+            auto const& ports = Runtime.Configuration().ComPorts;
+            for (unsigned index = 0; index < 2; ++index)
+            {
+                auto const& upstream = index ? ports.ComPort2 : ports.ComPort1;
+                try
+                {
+                    auto& relay = serial[index];
+                    auto running = Runtime.IsRunning() && !Runtime.IsPowerTransitionPending();
+                    relay.Pause(!running || Runtime.IsPaused());
+                    // Keep attached clients through a restart of the same COM
+                    // endpoint, including a transient absence of an auto path.
+                    if (!running) continue;
+                    if (upstream != serialUpstream[index])
+                    {
+                        relay.Stop();
+                        serialUpstream[index] = upstream;
+                        serialRetry[index] = 0;
+                    }
+                    if (!upstream.empty() && relay.ApiPath().empty() && GetTickCount64() >= serialRetry[index])
+                    {
+                        serialRetry[index] = GetTickCount64() + 1000;
+                        relay.Start(std::wstring(winrt::to_hstring(upstream)), SerialDesktopSid);
+                    }
+                }
+                catch (...) { std::fprintf(stderr, "Serial COM%u relay unavailable.\n", index + 1); }
+            }
+        };
         auto Start = [&]()
         {
             Runtime.Start([Notification](UINT_PTR Generation)
             { Notification->Generation.store(Generation); ::SetEvent(Notification->Event.get()); },
             [](char const* Stage) { std::fprintf(stderr, "Runtime startup: %s\n", Stage); std::fflush(stderr); });
+            SyncSerial();
             if (Ready) winrt::check_bool(::SetEvent(Ready.get()));
         };
         bool Restarting = false;
@@ -157,7 +192,12 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             if(!Runtime.IsRunning()&&(!Runtime.HasHcsMigrationTransition()||Runtime.HasCommittedMigrationTarget())&&
                 !Runtime.HasRetainedWerReport())
             { return Runtime.CompleteRetainedExit(); }
-            if (!Runtime.AcceptExit(Notification->Generation.exchange(0))) return false;
+            if (!Runtime.AcceptExit(Notification->Generation.exchange(0)))
+            {
+                SyncSerial();
+                return false;
+            }
+            SyncSerial();
             if(Runtime.HasHcsMigrationTransition()||Runtime.HasRetainedWerReport())return false;
             if (!Restarting) return true;
             Restarting = false;
@@ -167,6 +207,7 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
         auto Dispatch = [&](Json const& Request)
         {
             auto Command = ValidateRequest(Request);
+            auto refreshSerial = Mile::ScopeExitTaskHandler([&]() { SyncSerial(); });
             if(Runtime.Configuration().WcowUtilityVm.Configured&&Command!="Status"&&Command!="Shutdown"&&Command!="Restart"&&Command!="ForcePowerOff"&&Command!="ForceRestart")
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),L"Use the utility-VM lifecycle and hosted-container controls for this role.");
             auto Identity = Json{{"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
@@ -277,7 +318,9 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                     {"MacAddress", Adapter.MacAddress},
                     {"MacAddressMode", NanaBox::UsesDynamicMacAddress(Adapter) ? "Dynamic" : "Static"},
                     {"ExplicitMacAddressMode", !Adapter.MacAddressMode.empty()}});
-            return Json{{"State", !Runtime.IsRunning() ? "Stopped" : Runtime.HasHcsTemplateTransition() ? "TemplateTransition" : Runtime.IsPowerTransitionPending() ? "Stopping" : Runtime.IsPaused() ? "Paused" : "Running"},
+            SyncSerial();
+            return Json{{"SerialRelay1", winrt::to_string(serial[0].ApiPath())},
+                {"SerialRelay2", winrt::to_string(serial[1].ApiPath())}, {"State", !Runtime.IsRunning() ? "Stopped" : Runtime.HasHcsTemplateTransition() ? "TemplateTransition" : Runtime.IsPowerTransitionPending() ? "Stopping" : Runtime.IsPaused() ? "Paused" : "Running"},
                 {"ComPort1",Runtime.Configuration().ComPorts.ComPort1},{"ComPort2",Runtime.Configuration().ComPorts.ComPort2},{"Name", Runtime.Configuration().Name}, {"HcsIdentity",Runtime.Configuration().HcsIdentity.Describe()}, {"KernelId",Runtime.Configuration().HcsIdentity.KernelName(Runtime.Configuration().Name)}, {"RuntimeId", Runtime.RuntimeId()}, {"ProcessId", ::GetCurrentProcessId()},
                 {"ProcessCreationTime", CreationTime(::GetCurrentProcess())}, {"Generation", Runtime.Generation()},
                 {"RuntimeBuildIdentity", NanaBox::RuntimeBuild::Current()},

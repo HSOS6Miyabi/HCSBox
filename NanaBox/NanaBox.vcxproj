@@ -580,6 +580,8 @@
     <ClInclude Include="GuestIPv4View.h" />
     <ClInclude Include="GuestPackageManage.h" />
     <ClInclude Include="GuestPackageView.h" />
+    <ClInclude Include="GuestSetupPlan.h" />
+    <ClInclude Include="GuestSetupMedia.h" />
     <ClInclude Include="GuestPackageFetch.h" />
     <ClInclude Include="GuestPackageSsh.h" />
     <ClInclude Include="GuestToolMedia.h" />

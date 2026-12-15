@@ -1,5 +1,16 @@
 # Pending native production save: original-process reconciliation
 
+### Unreleased publication guard
+
+Stopped recovery now checks the operation ID **and** the base/current
+catalog revisions. A published operation must agree with the intended
+configuration and the operation-specific catalog state. A stale journal,
+reverted configuration, inconsistent checkpoint or unexpected graph is a
+conflict: keep the journal and investigate ownership and disk identities.
+This check does not prove a live pivot, successful thaw or safe cross-process
+recovery. Do not force a second save to clear an outstanding operation.
+See [continuation acceptance](ContinuationAcceptance.zh-CN.md).
+
 The working tree implements typed `InspectPendingProductionSave` and `ReconcilePendingProductionSave` checkpoint actions. Both require `Version: 1`, `ExpectedRevision` and `ExpectedRuntimeEpoch`; unknown fields are rejected. The epoch is the original source epoch, retained across saved execution continuation. These requests run on the authenticated original runtime owner queue. The same context is attached before native submission and preserved through every unconfirmed Publish, Terminate, exit, disk recovery, Start and thaw failure, including terminal native success.
 
 Example request (replace the revision and epoch with the current management listing):

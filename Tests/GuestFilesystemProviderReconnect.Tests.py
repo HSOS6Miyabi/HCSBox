@@ -175,6 +175,29 @@ int main() {
             Check(p.Starts==1,"second absence must not start a second instance");
         }
         {
+            Plan p; p.Query.Results={{false,false,false},{true,true,true}};
+            auto result=Run(p);
+            Check(result==WN_NET_ERROR,"bootstrap that exits before readiness must fail");
+            Check(p.Starts==1,"a completed new bootstrap must not trigger a second launch");
+            Check(p.PublishedCalls==0,"completed bootstrap must not probe the published share");
+        }
+        {
+            Plan p; p.Query.Results={{true,true,false},{true,true,true}};
+            auto result=Run(p);
+            Check(result==ERROR_TIMEOUT,"completed bootstrap must invalidate earlier publication");
+            Check(p.Starts==0,"a completed instance still present must not cause a new launch");
+            Check(p.PublishedCalls==1,"readiness probe must reject the completed instance");
+        }
+        {
+            Plan p; p.Query.Results={{true,true,false}};
+            p.Published={true,false,true,true};
+            auto result=Run(p);
+            Check(result==WN_SUCCESS,"publication lost on readback must be retried");
+            Check(p.Starts==0,"transient publication loss must not replace a live bootstrap");
+            Check(p.PublishedCalls==4 && p.ResolveCalls==2,
+                "retry must revalidate both publication and share");
+        }
+        {
             Plan p; p.Query.Results={{true,false,false},{true,false,false},{true,false,false}};
             auto result=Run(p);
             Check(result==ERROR_TIMEOUT,"persistently starting instance must exhaust bounded wait");

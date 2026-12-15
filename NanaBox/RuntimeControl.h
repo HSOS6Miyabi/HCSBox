@@ -25,7 +25,7 @@ namespace NanaBox
         nlohmann::json const& Request, RuntimeControlOwner const& Owner,
         unsigned long TimeoutMilliseconds = 30000);
     int RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstring const& WorkingDirectory = {},
-        std::wstring const& ReadyEvent = {}) noexcept;
+        std::wstring const& ReadyEvent = {}, std::wstring const& SerialDesktopSid = {}) noexcept;
     unsigned long QueryRuntimeControlProcessId(std::wstring const& ConfigurationPath, unsigned long TimeoutMilliseconds = 1000);
     bool RuntimeControlSelfTest();
 }

@@ -1,11 +1,80 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include <Mile.Json.h>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
 namespace NanaBox
 {
+    enum class NativePublicationState { Unpublished, Committed, Conflict };
+
+    // A LastOperationId match alone is insufficient: a crash can leave the
+    // committed catalog beside a reverted configuration. Never retire the
+    // journal in that state, or write a configuration from a stale revision.
+    // Caller additionally verifies the live file identities and VM ownership.
+    inline NativePublicationState NativeCheckpointPublicationState(
+        nlohmann::json const& catalog, nlohmann::json const& operation,
+        std::string const& content)
+    {
+        using State = NativePublicationState;
+        try
+        {
+            auto revision = [](nlohmann::json const& value)
+            {
+                if (!value.is_number_integer() ||
+                    (!value.is_number_unsigned() && value.get<std::int64_t>() < 0))
+                    throw std::invalid_argument("Invalid checkpoint revision");
+                return value.get<std::uint64_t>();
+            };
+            auto base = revision(operation.at("BaseRevision"));
+            auto current = revision(catalog.at("Revision"));
+            auto id = operation.at("Id").get<std::string>();
+            if (id.empty() || base == (std::numeric_limits<std::uint64_t>::max)())
+                return State::Conflict;
+            if (catalog.value("LastOperationId", std::string()) != id)
+                return current == base ? State::Unpublished : State::Conflict;
+            if (current != base + 1) return State::Conflict;
+
+            auto const& payload = operation.at("Payload");
+            auto const& kind = operation.at("Kind");
+            if (!payload.contains("NextConfiguration"))
+            {
+                // Recovery of an abandoned preparation can publish a no-op
+                // catalog revision. Its caller still checks the original bytes.
+                if ((kind == "Create" || kind == "Restore") &&
+                    !payload.contains("Checkpoint") && !payload.contains("ActiveDisks"))
+                    return State::Committed;
+                return State::Conflict;
+            }
+            auto const& next = payload.at("NextConfiguration");
+            if (!next.is_object() || nlohmann::json::parse(content) != next)
+                return State::Conflict;
+            if (kind == "RemoveGraph" || kind == "Consolidate")
+            {
+                auto expected = payload.at("NextCatalog");
+                expected["Revision"] = current;
+                expected["LastOperationId"] = id;
+                return expected == catalog ? State::Committed : State::Conflict;
+            }
+            if (catalog.at("CurrentParentId") != payload.at("CheckpointId"))
+                return State::Conflict;
+            if (kind == "Restore")
+                return catalog.at("ActiveDisks") == payload.at("ActiveDisks") ?
+                    State::Committed : State::Conflict;
+            if (kind != "Create") return State::Conflict;
+            auto const& checkpoint = payload.at("Checkpoint");
+            if (checkpoint.at("Id") != payload.at("CheckpointId") ||
+                catalog.at("ActiveDisks") != checkpoint.at("Disks"))
+                return State::Conflict;
+            for (auto const& item : catalog.at("Checkpoints"))
+                if (item == checkpoint) return State::Committed;
+        }
+        catch (std::exception const&) { return State::Conflict; }
+        return State::Conflict;
+    }
+
     // A journal is evidence of submitted work, never the actual HCS attachment.
     // Only a wholly unsubmitted preparation or a fully confirmed cut is safe
     // to pass to the stopped owner's subsequent file/configuration verification.

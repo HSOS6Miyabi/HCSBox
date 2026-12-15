@@ -1,5 +1,7 @@
 # VM management feature coverage
 
+> **Unreleased delta:** See the [continuation ledger](ContinuationAcceptance.zh-CN.md). The patch adds worker-owned serial relays, guest installation routing and stricter checkpoint publication checks. Host builds, fixtures and actual guest acceptance are separate gates. The matrix below describes the handoff baseline. Hyper-V Manager and VMMS compatibility are outside this continuation. Their historical rows are not native HCS requirements or acceptance evidence.
+
 See the [December 2026 acceptance summary](ImplementationStatus.md) and [maintainer handoff](MaintainerHandoff.zh-CN.md) for evidence and remaining work.
 
 Current implementation, build witnesses and unresolved gates: [ImplementationStatus.md](ImplementationStatus.md).

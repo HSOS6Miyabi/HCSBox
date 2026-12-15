@@ -3,6 +3,7 @@
 #include "GuestPackageFetch.h"
 #include "GuestPackageSsh.h"
 #include "GuestToolMedia.h"
+#include "GuestSetupPlan.h"
 #include "GuestPackageView.h"
 #include "GuestIPv4View.h"
 
@@ -39,24 +40,47 @@ struct GuestPackageBinding
         std::lock_guard lock(Gate);
         bool zh=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;
         auto message=[&](char const* en,wchar_t const* cn){return Json{{"Message",zh?winrt::to_string(std::wstring_view(cn)):std::string(en)}};};
+        bool quick = action == "QuickInstall";
         bool ssh=action=="InstallSsh"||action=="InstallSshArm";
+        if (!quick && !ssh && action != "Query" && action != "Install" && action != "Eject" &&
+            action != "Upgrade" && action != "Uninstall") throw winrt::hresult_invalid_argument();
+        if (action != "Upgrade" && action != "Uninstall") Expected = nullptr;
         auto target=platform;
         if(ssh)platform=action=="InstallSshArm"?"linux-arm64":"linux-amd64";
         auto current=Resolve();
         auto runtime=winrt::guid(winrt::to_hstring(current.at("RuntimeId").get<std::string>()));
-        if(action=="Query")
+        bool existing = false;
+        if (quick || action == "Query")
         {
-            Expected=nullptr;
-            auto info=ManageGuestPackage(runtime,action,platform,{});
-            Expected=current;
-            auto result=info.value("LastResult","");
-            if(!result.empty())
+            Json info;
+            bool refused = false;
+            try { info = ManageGuestPackage(runtime,"Query",platform,{}); }
+            catch (winrt::hresult_error const& error)
             {
-                auto displayResult=zh?winrt::to_string(std::wstring_view(
-                    result=="Success"?L"上次维护成功":result=="Pending"?L"维护进行中":L"上次维护失败")):result;
-                info["Version"]=info.at("Version").get<std::string>()+" \xC2\xB7 "+displayResult;
+                // Only a refused initial connection offers the bootstrap path.
+                // Timeouts, access errors and malformed replies stay failures.
+                if (!quick || (error.code() != HRESULT_FROM_WIN32(WSAECONNREFUSED) &&
+                    error.code() != HRESULT_FROM_WIN32(ERROR_CONNECTION_REFUSED))) throw;
+                refused = true;
             }
-            return info;
+            auto plan = PlanGuestSetup(platform, refused ? nullptr : &info);
+            platform = plan.Platform;
+            existing = plan.Installed;
+            if (current != Resolve()) throw winrt::hresult_error(E_CHANGED_STATE);
+            if (plan.Action == GuestSetupAction::Upgrade) Expected = current;
+            if (!quick)
+            {
+                info["CanManage"] = plan.Action == GuestSetupAction::Upgrade;
+                return info;
+            }
+            if (plan.Action == GuestSetupAction::Pending)
+            {
+                auto pending = message("Maintenance is already in progress. Check the version again later.",
+                    L"已有维护任务正在运行，请稍后查询版本。");
+                pending["MaintenancePending"] = true;
+                return pending;
+            }
+            action = plan.Action == GuestSetupAction::Upgrade ? "Upgrade" : "Install";
         }
         if(action=="Upgrade"||action=="Uninstall")
         {
@@ -71,6 +95,7 @@ struct GuestPackageBinding
         };
         if(action=="Eject"){media({{"Action","Eject"}});return message("Installer ejected.",L"安装盘已弹出。");}
         std::filesystem::path archive,iso;
+        std::string verifiedMedia;
         auto cleanup=Mile::ScopeExitTaskHandler([&](){
             std::error_code ec;
             if(!archive.empty())
@@ -82,7 +107,7 @@ struct GuestPackageBinding
         });
         if(action!="Uninstall")
         {
-            archive=FetchGuestPackage(platform);
+            archive=FetchGuestPackage(platform,action=="Install"?&verifiedMedia:nullptr);
             if(current!=Resolve())throw winrt::hresult_error(E_CHANGED_STATE);
         }
         if(ssh)
@@ -93,18 +118,36 @@ struct GuestPackageBinding
         if(action=="Install")
         {
             iso=archive.parent_path()/L"GuestTools.iso";
-            CreateGuestToolMedia(archive,iso);
+            bool launcher = CreateGuestToolMedia(archive,iso,verifiedMedia);
+            if (current != Resolve()) throw winrt::hresult_error(E_CHANGED_STATE);
             auto stage=archive.parent_path().filename().wstring().substr(8);
             std::filesystem::remove(archive);
-            media({{"Action","Mount"},{"Stage",winrt::to_string(stage)}});
+            Json mount={{"Action","Mount"},{"Stage",winrt::to_string(stage)}};
+            // After dispatch, even a lost reply may mean the DVD is in use.
+            // Let the runtime release it at eject/stop, never delete on timeout.
             iso.clear();
-            return platform=="windows-x64"?message("Run install.cmd on the DVD.",L"请运行光盘中的 install.cmd。"):
-                message("Run sudo sh install.sh on the DVD.",L"请在光盘目录运行 sudo sh install.sh。");
+            media(mount);
+            if (platform == "windows-x64")
+            {
+                if (launcher && !existing)
+                    return message("DVD mounted. For a new installation, open HCSBoxGuestToolSetup.exe in the guest and approve the Windows prompt. For an existing installation, use install.cmd instead.",
+                        L"安装光盘已挂载。首次安装请在客体中双击 HCSBoxGuestToolSetup.exe 并确认 Windows 提示。已有安装请改用 install.cmd。");
+                return message("DVD mounted. Run install.cmd in the guest to install or preserve existing settings. PowerShell 7 x64 is required.",
+                    L"安装光盘已挂载。请在客体中运行 install.cmd 安装或保留现有设置，需要 PowerShell 7 x64。");
+            }
+            return message("DVD mounted. In the guest, open Install HCSBox Guest Tool if your desktop allows it. Otherwise run sudo sh install.sh from the DVD.",
+                L"安装光盘已挂载。请在客体中打开“安装 HCSBox 客体工具”。如果桌面不允许运行，请在光盘目录执行 sudo sh install.sh。");
         }
+        if (action!="Upgrade" && action!="Uninstall") throw winrt::hresult_invalid_argument();
         auto result=ManageGuestPackage(runtime,action,platform,archive.wstring());
         if(!result.value("Accepted",false))throw winrt::hresult_error(E_FAIL);
-        return message("Guest accepted the request. Check the service after maintenance.",
-            L"客体已接受维护请求。请稍后查询版本或检查服务状态。");
+        auto accepted = action == "Uninstall"
+            ? message("Removal request accepted. Verify removal inside the guest; a lost connection is not proof.",
+                L"卸载请求已受理。请在客体中确认卸载结果，连接中断不代表卸载成功。")
+            : message("Update request accepted. After the service restarts, choose Check version to verify the result.",
+                L"升级请求已受理。服务重启后，请点“查询版本”核实结果。");
+        accepted["MaintenanceAccepted"] = true;
+        return accepted;
     }
 };
 }

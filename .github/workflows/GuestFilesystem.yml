@@ -271,6 +271,10 @@ jobs:
         shell: pwsh
         timeout-minutes: 2
         run: ./Tests/GuestFilesystemProviderReconnect.Tests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'GuestFilesystemProviderReconnectTests')
+      - name: Test provider reconnect state machine with GCC
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: python Tests/GuestFilesystemProviderReconnect.Tests.py --output-directory "${RUNNER_TEMP}/GuestFilesystemProviderReconnectTests"
       - name: Test guest filesystem settings, parser and approval
         if: runner.os == 'Windows'
         shell: pwsh

@@ -44,7 +44,8 @@ namespace NanaBox::HostNatDhcp
         for (size_t i = 240; i < request.size();)
         {
             auto code = request[i++]; if (!code) continue; if (code == 255) { ended = true; break; }
-            if (i == request.size()) return result; auto length = request[i++];
+            if (i == request.size()) return result;
+            auto length = request[i++];
             if (i + length > request.size() || options.count(code)) return result;
             options.emplace(code,std::vector<uint8_t>(request.begin()+i,request.begin()+i+length)); i += length;
         }
@@ -66,13 +67,29 @@ namespace NanaBox::HostNatDhcp
         };
         auto eraseMine=[&](){ for(auto it=result.Leases.begin();it!=result.Leases.end();)if(it->at("Mac")==mac && it->at("State")!="declined")it=result.Leases.erase(it);else ++it; };
         if(type==7) { if(ciaddr&&candidate==ciaddr){eraseMine();} return result; }
-        if(type==4) { if(server==s.Gateway && requested && requested==candidate) { eraseMine(); result.Leases.push_back({{"Mac",mac},{"Address",requested},{"Expires",now+s.LeaseSeconds},{"State","declined"}}); } return result; }
+        if(type==4)
+        {
+            if(server==s.Gateway && requested)
+            {
+                // Only a tracked offer or lease can be declined. In particular,
+                // a reservation alone must not create duplicate quarantines.
+                for(auto& lease : result.Leases)
+                {
+                    if(lease.at("Mac")!=mac || lease.at("Address")!=requested || lease.at("State")=="declined") continue;
+                    lease["Expires"]=(std::max)(lease.at("Expires").get<uint64_t>(),now+s.LeaseSeconds);
+                    lease["State"]="declined";
+                    break;
+                }
+            }
+            return result;
+        }
         uint8_t responseType=0;
         if(type==1)
         {
             if(!candidate&&requested&&available(requested))candidate=requested;
             if(!candidate)for(uint32_t ip=s.Pool.First;;++ip){if(available(ip)){candidate=ip;break;}if(ip==s.Pool.Last)break;}
-            if(!candidate||!available(candidate))return result;responseType=2;
+            if (!candidate || !available(candidate)) return result;
+            responseType = 2;
         }
         else if(type==3)
         {
@@ -82,7 +99,12 @@ namespace NanaBox::HostNatDhcp
             if(candidate!=wanted||!available(wanted))responseType=6;else responseType=5;
         }
         else return result;
-        if(responseType!=6){eraseMine();result.Leases.push_back({{"Mac",mac},{"Address",candidate},{"Expires",now+(responseType==2?60:s.LeaseSeconds)},{"State",responseType==2?"offer":"bound"}});}
+        // DISCOVER may reoffer an already-bound address, but is not a release
+        // or renewal. Keep the original lease until an actual REQUEST succeeds.
+        const bool reoffersBoundLease = responseType == 2 &&
+            std::any_of(result.Leases.begin(), result.Leases.end(), [&](auto const& lease)
+            { return lease.at("Mac") == mac && lease.at("Address") == candidate && lease.at("State") == "bound"; });
+        if(responseType!=6 && !reoffersBoundLease){eraseMine();result.Leases.push_back({{"Mac",mac},{"Address",candidate},{"Expires",now+(responseType==2?60:s.LeaseSeconds)},{"State",responseType==2?"offer":"bound"}});}
         result.Bytes.assign(240,0);auto& out=result.Bytes;
         out[0]=2;out[1]=1;out[2]=6;std::copy(request.begin()+4,request.begin()+8,out.begin()+4);
         out[10]=0x80;std::copy(request.begin()+28,request.begin()+44,out.begin()+28);

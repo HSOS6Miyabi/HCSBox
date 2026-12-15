@@ -33,8 +33,9 @@ regular /etc/nanabox-guest/owner
 regular /etc/nanabox-guest/backend
 backend=$(cat /etc/nanabox-guest/backend)
 unit=/etc/systemd/system/nanabox-guest-bundle.service
+maintenance=/etc/systemd/system/nanabox-guest-maintenance@.service
 init=/etc/init.d/nanabox-guest
-for service in "$unit" "$init"; do
+for service in "$unit" "$maintenance" "$init"; do
     if [ -e "$service" ] || [ -L "$service" ]; then regular "$service"; grep -Fxq '# Managed by NanaBox Guest Services v1' "$service" || { echo 'A foreign startup registration was retained.' >&2; exit 1; }; fi
 done
 case "$backend" in
@@ -69,6 +70,7 @@ for metadata in services.json backend install-state.json owner; do
 done
 for component in nanabox-guest-tool nanabox-guest-supervisor nanabox-guest-files nanabox-plan9 nanabox-guest-service uninstall-guest-package gpu-environment-compatibility.sh; do rm -f "/opt/nanabox-gns/$component"; done
 if [ -f "$unit" ]; then rm -f "$unit"; fi
+if [ -f "$maintenance" ]; then rm -f "$maintenance"; fi
 if [ -f "$init" ]; then rm -f "$init"; fi
 if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
 rmdir /etc/nanabox-guest /opt/nanabox-gns 2>/dev/null || true

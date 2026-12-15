@@ -1,5 +1,16 @@
 # Native online production checkpoints
 
+### Unreleased publication guard
+
+Stopped recovery now checks the operation ID **and** the base/current
+catalog revisions. A published operation must agree with the intended
+configuration and the operation-specific catalog state. A stale journal,
+reverted configuration, inconsistent checkpoint or unexpected graph is a
+conflict: keep the journal and investigate ownership and disk identities.
+This check does not prove a live pivot, successful thaw or safe cross-process
+recovery. Do not force a second save to clear an outstanding operation.
+See [continuation acceptance](ContinuationAcceptance.zh-CN.md).
+
 This document describes the live disk-pivot backend. The separate
 [temporary execution-continuation backend](NativeProductionContinuation.md)
 handles supported non-GPU VMs with persistent state by saving and restoring the

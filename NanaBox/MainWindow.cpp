@@ -642,8 +642,19 @@ void NanaBox::MainWindow::OnCommand(
             auto const& pipe = index ? ports.ComPort2 : ports.ComPort1;
             if (this->CanOpenSerialTerminal(pipe))
             {
-                this->m_SerialPipes[index] = pipe;
-                this->m_SerialTerminals[index].Open(Mile::ToWideString(CP_UTF8, pipe), index + 1);
+                if (this->m_ConnectedRuntime)
+                {
+                    auto status = this->ConnectedRequest("Status");
+                    auto address = status.value(index ? "SerialRelay2" : "SerialRelay1", std::string());
+                    if (address.empty()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),
+                        L"The runtime serial relay is unavailable. Check the worker version and COM configuration.");
+                    SerialTerminal::OpenBroker(std::wstring(winrt::to_hstring(address)), index + 1);
+                }
+                else
+                {
+                    this->m_SerialPipes[index] = pipe;
+                    this->m_SerialTerminals[index].Open(Mile::ToWideString(CP_UTF8, pipe), index + 1);
+                }
             }
         }
         catch (...) { ::ShowErrorMessageDialog(this->m_hWnd, Mile::WinRT::ToHResultError()); }

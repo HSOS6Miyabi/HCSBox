@@ -92,6 +92,7 @@ namespace winrt::NanaBox::implementation
         struct Workspace
         {
             std::wstring Path, Name, Guest, ServiceName, ServiceRoot, SourcePath, RuntimeBuildDiagnostic;
+            std::wstring RuntimeDiagnostic;
             std::string ManagedId, RuntimeState, StartPolicy, LastError, PendingAction, ForegroundRuntimeId;
             bool Managed = false;
             std::uint32_t Processors = 0;
@@ -112,8 +113,12 @@ namespace winrt::NanaBox::implementation
         winrt::handle m_SettingsThread;
         bool m_Refreshing = false, m_RefreshPending = false;
         std::shared_ptr<std::atomic_bool> m_WorkspaceRpcCompleted;
+        bool m_ServiceInventoryComplete = false;
+        std::vector<std::wstring> m_ManagedConfigurationPaths;
         bool m_WorkspaceActionAwaitRefresh = false;
         bool m_WorkspaceActionManaged = true;
+        std::string m_WorkspaceActionId;
+        std::wstring m_WorkspaceActionServiceName, m_WorkspaceActionServiceRoot;
         ULONGLONG m_WorkspaceActionStarted = 0, m_WorkspaceActionCompletedAt = 0;
         ULONGLONG m_LastManagedRefresh = 0;
         winrt::fire_and_forget RefreshWorkspaces(bool Force);

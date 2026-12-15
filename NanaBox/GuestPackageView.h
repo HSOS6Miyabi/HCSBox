@@ -5,6 +5,9 @@
 #include <memory>
 #include <string>
 #include <Mile.Json.h>
+#include "GuestSetupPlan.h"
+#include "GuestPackageSsh.h"
+#include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
@@ -21,7 +24,10 @@ class GuestPackageView
     winrt::Windows::UI::Xaml::Controls::CheckBox Confirm;
     winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton SshOptions;
     winrt::Windows::UI::Xaml::Controls::TextBox SshTarget;
-    Button Query, Install, Eject, Upgrade, Uninstall, InstallSsh;
+    Button Query, QuickInstall, Install, Eject, Uninstall, InstallSsh;
+    winrt::Windows::UI::Xaml::Controls::ProgressBar Progress;
+    winrt::Windows::UI::Xaml::Controls::CheckBox VerifiedDestination;
+    bool AwaitingResult = false;
     TextBlock Status, Current;
     bool Busy = false, CanManage = false, Loaded = false;
     unsigned Revision = 0;
@@ -32,23 +38,50 @@ class GuestPackageView
         return Chinese ? zh : en;
     }
 
+    winrt::hstring MaintenanceHint(std::string const& reason) const
+    {
+        if (reason == "PowerShellMissing")
+            return Text(L"Remote maintenance needs PowerShell 7 x64 in the guest's default installation folder.",
+                        L"远程维护需要在 Windows 客体的默认目录安装 PowerShell 7 x64。");
+        if (reason == "PythonMissing")
+            return Text(L"Install Python 3 in the guest, then check again.", L"请在客体中安装 Python 3 后重新查询。");
+        if (reason == "ManagerUnavailable")
+            return Text(L"The guest's service manager is unavailable. Check systemd and systemctl.",
+                        L"客体服务管理器不可用，请检查 systemd 和 systemctl。");
+        if (reason == "NotPrivileged")
+            return Text(L"Start Guest Tool with its installed service account, then check again.",
+                        L"请使用安装时配置的服务账户启动 Guest Tool 后重新查询。");
+        if (reason == "StateUnavailable" || reason == "InstalledFilesInvalid")
+            return Text(L"Check Guest Tool's installation and state directory before repairing it from the DVD.",
+                        L"请检查 Guest Tool 的安装及状态目录，再通过安装光盘修复。");
+        if (reason == "MaintenanceUnitMissing")
+            return Text(L"Use the DVD or trusted SSH once to install the maintenance service.",
+                        L"请先通过安装光盘或受信任的 SSH 补装维护服务。");
+        if (reason == "UnsupportedInstall")
+            return Text(L"This installation does not support remote maintenance. Use the installer DVD.",
+                        L"当前安装方式不支持远程维护，请使用安装光盘。");
+        return Text(L"This Guest Tool needs a manual update from the installer DVD.",
+                    L"此版本的 Guest Tool 需要通过安装光盘手动更新。");
+    }
+
     void Refresh()
     {
+        Progress.IsIndeterminate(Busy);
+        Progress.Visibility(Busy ? winrt::Windows::UI::Xaml::Visibility::Visible :
+                                   winrt::Windows::UI::Xaml::Visibility::Collapsed);
         Platform.IsEnabled(!Busy);
+        QuickInstall.IsEnabled(!Busy && !AwaitingResult && Platform.SelectedIndex() >= 0);
         Query.IsEnabled(!Busy);
-        Install.IsEnabled(!Busy && Platform.SelectedIndex() >= 0);
+        Install.IsEnabled(!Busy && !AwaitingResult && Platform.SelectedIndex() >= 0);
         Eject.IsEnabled(!Busy);
         bool linuxGuest = Platform.SelectedIndex() == 0 || Platform.SelectedIndex() == 1;
         if (!linuxGuest) SshOptions.IsChecked(false);
         SshOptions.IsEnabled(!Busy && linuxGuest);
-        SshTarget.IsEnabled(SshOptions.IsEnabled());
-        std::wstring target(SshTarget.Text());
-        auto separator = target.find(L'@');
-        InstallSsh.IsEnabled(SshTarget.IsEnabled() && separator != std::wstring::npos &&
-            separator > 0 && separator + 1 < target.size() && target.find_last_of(L'@') == separator &&
-            target.front() != L'-' && target.find_first_of(L" \t\r\n") == std::wstring::npos);
-        Upgrade.IsEnabled(!Busy && CanManage);
-        Confirm.IsEnabled(Upgrade.IsEnabled());
+        SshTarget.IsEnabled(SshOptions.IsEnabled() && SshOptions.IsChecked().Value() && !AwaitingResult);
+        VerifiedDestination.IsEnabled(SshTarget.IsEnabled());
+        InstallSsh.IsEnabled(SshTarget.IsEnabled() && VerifiedDestination.IsChecked().Value() &&
+            NanaBoxSsh::ValidTarget(winrt::to_string(SshTarget.Text())));
+        Confirm.IsEnabled(!Busy && CanManage && !AwaitingResult);
         Uninstall.IsEnabled(Confirm.IsEnabled() && Confirm.IsChecked().Value());
     }
 
@@ -57,8 +90,10 @@ class GuestPackageView
         CanManage = false;
         Confirm.IsChecked(false);
         Current.Text(L"");
-        Status.Text(Text(L"Check the running guest for its version and available actions.",
-                         L"请查询运行中的客体，查看工具版本和可用操作。"));
+        VerifiedDestination.IsChecked(false);
+        Status.Text(AwaitingResult
+            ? Text(L"Check the previous maintenance result before continuing.", L"请先查询上次维护结果。")
+            : Text(L"Confirm the guest platform before first installation.", L"首次安装前，请确认上方的客体系统和架构。"));
         Refresh();
     }
 
@@ -69,12 +104,13 @@ class GuestPackageView
             auto view = weak.lock();
             if (!view || !view->Loaded || view->Busy) co_return;
             if (action == "Uninstall" && !view->Uninstall.IsEnabled()) co_return;
-            if (action == "Upgrade" && !view->Upgrade.IsEnabled()) co_return;
+            if (action == "QuickInstall" && !view->QuickInstall.IsEnabled()) co_return;
+            if (action == "Install" && !view->Install.IsEnabled()) co_return;
             auto ui = winrt::apartment_context();
             auto execute = view->Execute;
             auto revision = view->Revision;
-            auto platform = winrt::unbox_value<winrt::hstring>(view->Platform.SelectedItem());
-            auto argument = winrt::to_string(platform);
+            auto argument = view->Platform.SelectedIndex() < 0 ? std::string() :
+                winrt::to_string(winrt::unbox_value<winrt::hstring>(view->Platform.SelectedItem()));
             if (action == "InstallSsh")
             {
                 if (!view->InstallSsh.IsEnabled()) co_return;
@@ -83,12 +119,15 @@ class GuestPackageView
             }
             view->Busy = true;
             view->Reset();
-            view->Status.Text(view->Text(L"Working…", L"正在处理…"));
+            view->Status.Text(action == "QuickInstall"
+                ? view->Text(L"Checking the guest and preparing the verified package…", L"正在查询客体并准备经校验的安装包…")
+                : view->Text(L"Working…", L"正在处理…"));
             view.reset();
 
             co_await winrt::resume_background();
             winrt::hstring message, version, detected;
-            bool managed = false, success = false;
+            bool managed = false, success = false, pending = false;
+            std::string reason, lastResult;
             try
             {
                 auto result = execute(action, argument);
@@ -97,8 +136,16 @@ class GuestPackageView
                     version = winrt::to_hstring(result.at("Version").get<std::string>());
                     detected = winrt::to_hstring(result.at("Platform").get<std::string>());
                     managed = result.at("Installed").get<bool>() && result.at("CanManage").get<bool>();
+                    reason = result.value("CannotManageReason", std::string());
+                    lastResult = result.value("LastResult", std::string());
+                    pending = lastResult == "Pending" || reason == "Busy";
                 }
-                else message = winrt::to_hstring(result.at("Message").get<std::string>());
+                else
+                {
+                    message = winrt::to_hstring(result.at("Message").get<std::string>());
+                    pending = result.value("MaintenanceAccepted", false) ||
+                        result.value("MaintenancePending", false);
+                }
                 success = true;
             }
             catch (winrt::hresult_error const& error) { message = error.message(); }
@@ -117,29 +164,33 @@ class GuestPackageView
             }
             if (success && action == "Query")
             {
+                view->AwaitingResult = pending;
+                view->Platform.SelectedIndex(GuestPlatformIndex(winrt::to_string(detected)));
                 std::wstring current(view->Text(L"Installed version: ", L"已安装版本："));
                 current += version.c_str();
                 current += L" · ";
                 current += detected.c_str();
+                if (lastResult == "Success") current += view->Text(L" · Last maintenance succeeded", L" · 上次维护成功").c_str();
+                if (lastResult == "Failed") current += view->Text(L" · Last maintenance failed", L" · 上次维护失败").c_str();
                 view->Current.Text(current);
-                view->CanManage = managed && detected == platform;
-                message = detected != platform
-                    ? view->Text(L"Select the detected platform and check again.", L"请选择检测到的平台并重新查询。")
+                view->CanManage = managed && !pending;
+                message = pending
+                    ? view->Text(L"Maintenance in progress. Check again after the service restarts.",
+                                 L"维护正在进行中，请在服务重启后再次查询。")
                     : managed
-                    ? view->Text(L"Upgrade and uninstall are available over VSOCK.", L"可通过 VSOCK 升级或卸载。")
-                    : view->Text(L"To update this version, mount the ISO and run the installer in the guest.",
-                                 L"请挂载 ISO 并在客体内运行安装程序，以更新此版本。");
+                    ? view->Text(L"One-click update is available without a DVD.", L"可直接一键更新，无需挂载光盘。")
+                    : view->MaintenanceHint(reason);
+            }
+            else if (success)
+            {
+                if (pending) view->AwaitingResult = true;
             }
             else
             {
-                auto hint = !success
-                    ? (action == "Query"
-                        ? view->Text(L"Guest Tool unavailable. ", L"无法连接到 Guest Tool。")
-                        : view->Text(L"Request failed. Check the guest before retrying. ", L"请求失败，请检查客体状态后再试。"))
-                    : action == "Install"
-                    ? view->Text(L"ISO mounted. Run the installer in the guest, then eject the ISO. ",
-                                 L"ISO 已挂载。请在客体内运行安装程序，完成后弹出 ISO。")
-                    : view->Text(L"", L"");
+                auto hint = action == "Query" || action == "QuickInstall"
+                    ? view->Text(L"Check the running guest before retrying. For a first install, you can mount the DVD in More options. ",
+                                 L"重试前请先检查客体状态。首次安装也可在“更多选项”中直接挂载光盘。")
+                    : view->Text(L"Request failed. Check the guest before retrying. ", L"请求失败，请检查客体状态后再试。");
                 message = winrt::hstring(std::wstring(hint) + message.c_str());
             }
             view->Status.Text(message);
@@ -149,7 +200,7 @@ class GuestPackageView
     }
 
 public:
-    static void Append(winrt::Windows::UI::Xaml::Controls::StackPanel parent, Operation execute)
+    static void Append(winrt::Windows::UI::Xaml::Controls::StackPanel parent, Operation execute, int initialPlatform)
     {
         using namespace winrt::Windows::UI::Xaml;
         using namespace winrt::Windows::UI::Xaml::Controls;
@@ -167,45 +218,73 @@ public:
         expand.Checked([body](auto const&, auto const&) { body.Visibility(Visibility::Visible); });
         expand.Unchecked([body, weak](auto const&, auto const&) {
             body.Visibility(Visibility::Collapsed);
-            if (auto state = weak.lock()) state->Confirm.IsChecked(false);
+            if (auto state = weak.lock())
+            {
+                state->Confirm.IsChecked(false);
+                state->VerifiedDestination.IsChecked(false);
+            }
         });
         group.Children().Append(expand);
         group.Children().Append(body);
 
+        StackPanel targetPanel = body;
         auto addText = [&](TextBlock block) {
             block.TextWrapping(TextWrapping::Wrap);
             block.IsTextSelectionEnabled(true);
-            body.Children().Append(block);
+            targetPanel.Children().Append(block);
         };
         auto addButton = [&](Button button, char const* action, wchar_t const* en, wchar_t const* zh) {
             button.Content(winrt::box_value(view->Text(en, zh)));
             button.Click([weak, action](auto const&, auto const&) { Run(weak, action); });
-            body.Children().Append(button);
+            targetPanel.Children().Append(button);
         };
         view->Platform.Header(winrt::box_value(view->Text(L"Guest platform", L"客体平台")));
         for (auto value : {L"linux-amd64", L"linux-arm64", L"windows-x64"})
             view->Platform.Items().Append(winrt::box_value(winrt::hstring(value)));
-        view->Platform.SelectedIndex(0);
+        view->Platform.SelectedIndex(initialPlatform);
         view->Platform.SelectionChanged([weak](auto const&, auto const&) {
             if (auto state = weak.lock()) state->Reset();
         });
         body.Children().Append(view->Platform);
-        addButton(view->Query, "Query", L"Check version", L"查询版本");
-        addText(view->Current);
-        addText(view->Status);
         TextBlock note;
-        note.Text(view->Text(L"For a new installation or an older version, mount the ISO and run the installer inside the guest.",
-                             L"首次安装或更新旧版工具时，请挂载 ISO 并在客体内运行安装程序。"));
+        note.Text(view->Text(
+            L"Update the detected Guest Tool over VSOCK. For a new or older guest, mount a verified DVD and finish installation inside the guest.",
+            L"检测到支持维护的 Guest Tool 时，通过 VSOCK 直接更新。首次安装或版本过旧时，将挂载已校验的光盘，请在客体内完成安装。"));
         addText(note);
-        addButton(view->Install, "Install", L"Mount installer ISO", L"挂载安装 ISO");
-        addButton(view->Eject, "Eject", L"Eject installer ISO", L"弹出安装 ISO");
+        addButton(view->QuickInstall, "QuickInstall", L"One-click install or update", L"一键安装或更新");
+        auto resources = Application::Current().Resources();
+        auto accent = winrt::box_value(L"AccentButtonStyle");
+        if (resources.HasKey(accent)) view->QuickInstall.Style(resources.Lookup(accent).as<Style>());
+        body.Children().Append(view->Progress);
+        addText(view->Status);
+        addText(view->Current);
+        addButton(view->Query, "Query", L"Check version and result", L"查询版本和维护结果");
+        addButton(view->Eject, "Eject", L"Eject installer DVD", L"弹出安装光盘");
+        Primitives::ToggleButton more;
+        more.Content(winrt::box_value(view->Text(L"More options", L"更多选项")));
+        StackPanel advanced;
+        advanced.Spacing(8);
+        advanced.Visibility(Visibility::Collapsed);
+        more.Checked([advanced](auto const&, auto const&) { advanced.Visibility(Visibility::Visible); });
+        more.Unchecked([advanced, weak](auto const&, auto const&) {
+            advanced.Visibility(Visibility::Collapsed);
+            if (auto state = weak.lock())
+            {
+                state->Confirm.IsChecked(false);
+                state->VerifiedDestination.IsChecked(false);
+            }
+        });
+        body.Children().Append(more);
+        body.Children().Append(advanced);
+        targetPanel = advanced;
+        addButton(view->Install, "Install", L"Mount installer DVD only", L"仅挂载安装光盘");
         StackPanel sshBody;
         sshBody.Spacing(8);
         sshBody.Visibility(Visibility::Collapsed);
         view->SshOptions.Content(winrt::box_value(view->Text(L"Linux installation via SSH", L"通过 SSH 安装到 Linux")));
         view->SshOptions.Checked([sshBody](auto const&, auto const&) { sshBody.Visibility(Visibility::Visible); });
         view->SshOptions.Unchecked([sshBody](auto const&, auto const&) { sshBody.Visibility(Visibility::Collapsed); });
-        body.Children().Append(view->SshOptions);
+        advanced.Children().Append(view->SshOptions);
         TextBlock requirements;
         requirements.TextWrapping(TextWrapping::Wrap);
         requirements.Text(view->Text(
@@ -215,22 +294,39 @@ public:
         view->SshTarget.Header(winrt::box_value(view->Text(L"SSH destination", L"SSH 目标")));
         view->SshTarget.PlaceholderText(L"user@host");
         view->SshTarget.TextChanged([weak](auto const&, auto const&) {
-            if (auto state = weak.lock()) state->Refresh();
+            if (auto state = weak.lock())
+            {
+                state->VerifiedDestination.IsChecked(false);
+                state->Refresh();
+            }
         });
         sshBody.Children().Append(view->SshTarget);
+        view->VerifiedDestination.Content(winrt::box_value(view->Text(
+            L"I verified that this SSH destination is the intended guest.",
+            L"我已确认 SSH 地址对应目标客体。")));
+        sshBody.Children().Append(view->VerifiedDestination);
         view->InstallSsh.Content(winrt::box_value(view->Text(L"Install via SSH", L"通过 SSH 安装")));
         view->InstallSsh.Click([weak](auto const&, auto const&) { Run(weak, "InstallSsh"); });
         sshBody.Children().Append(view->InstallSsh);
-        body.Children().Append(sshBody);
-        addButton(view->Upgrade, "Upgrade", L"Upgrade Guest Tool", L"升级 Guest Tool");
+        advanced.Children().Append(sshBody);
         TextBlock label;
         label.TextWrapping(TextWrapping::Wrap);
         label.Text(view->Text(L"I confirm removal of Guest Tool from this guest.", L"我确认从此客体卸载 Guest Tool。"));
         view->Confirm.Content(label);
         auto refresh = [weak](auto const&, auto const&) { if (auto state = weak.lock()) state->Refresh(); };
+        view->SshOptions.Checked(refresh);
+        view->SshOptions.Unchecked([weak](auto const&, auto const&) {
+            if (auto state = weak.lock())
+            {
+                state->VerifiedDestination.IsChecked(false);
+                state->Refresh();
+            }
+        });
+        view->VerifiedDestination.Checked(refresh);
+        view->VerifiedDestination.Unchecked(refresh);
         view->Confirm.Checked(refresh);
         view->Confirm.Unchecked(refresh);
-        body.Children().Append(view->Confirm);
+        advanced.Children().Append(view->Confirm);
         addButton(view->Uninstall, "Uninstall", L"Uninstall Guest Tool", L"卸载 Guest Tool");
 
         // Only the outer group owns the state. The state holds no reference to the group.
@@ -251,7 +347,7 @@ public:
 }
 
 inline void AppendGuestPackageView(winrt::Windows::UI::Xaml::Controls::StackPanel panel,
-    std::function<nlohmann::json(std::string const&, std::string const&)> execute)
+    std::function<nlohmann::json(std::string const&, std::string const&)> execute, int initialPlatform)
 {
-    NanaBox::GuestPackageView::Append(panel, std::move(execute));
+    NanaBox::GuestPackageView::Append(panel, std::move(execute), initialPlatform);
 }

@@ -18,7 +18,33 @@ systemd_property() (
     printf '%s\n' "$value"
 )
 umask 077
-[ "$(id -u)" = 0 ] || { echo 'Run the guest package installer as root.' >&2; exit 1; }
+usage() {
+    cat <<'USAGE'
+Usage: sudo sh InstallLinuxGuestPackage.sh [OPTIONS]
+
+Install or update the verified local bundle and start the guest service.
+Without configuration options, an existing owned bundle keeps its backend
+and service settings. First-time installs enable only the core Guest Tool;
+the startup backend is detected automatically.
+
+  --package PATH              Use a different verified offline bundle
+  --profile PATH              Use a root-owned JSON installation profile
+  --backend NAME              auto, systemd, openrc, sysv or manual
+  --no-start                  Install without starting
+  --enable-network            Enable guest networking integration
+  --enable-guest-filesystem   Enable guest file access (read-only by default)
+  --allow-guest-filesystem-write
+                              Permit separately authorized writes
+  --enable-plan9              Enable Plan 9 sharing
+  --enable-file-exchange      Enable file exchange
+  --allow-clock-set           Permit host-requested clock adjustments
+  --allow-checkpoint-quiesce  Permit filesystem quiescing
+  --allow-shutdown            Permit guest shutdown requests
+  --allow-cache-reclaim       Permit guest cache reclaim
+  --allow-gpu-management      Enable GPU management
+  -h, --help                  Show this help
+USAGE
+}
 package=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 backend=auto
 start=1
@@ -36,6 +62,7 @@ profile=
 explicit_settings=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        -h|--help) usage; exit 0 ;;
         --package|--offline-package) shift; [ "$#" -gt 0 ] || exit 2; package=$1 ;;
         --profile) shift; [ "$#" -gt 0 ] && [ -z "$profile" ] || exit 2; profile=$1 ;;
         --backend|--service-backend) shift; [ "$#" -gt 0 ] || exit 2; backend=$1; explicit_settings=true ;;
@@ -57,6 +84,7 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+[ "$(id -u)" = 0 ] || { echo 'Run the guest package installer as root (for example: sudo sh InstallLinuxGuestPackage.sh). Use --help for options.' >&2; exit 1; }
 [ -z "$profile" ] || [ "$explicit_settings" = false ] || { echo 'Use a complete profile or individual service options, not both.' >&2; exit 2; }
 [ "$write" = false ] || [ "$files" = true ] || { echo 'Writable guest files require --enable-guest-filesystem.' >&2; exit 2; }
 for tool in stat sha256sum awk grep uname cp mv mkdir chmod chown cmp head tail rm cat dirname mktemp; do command -v "$tool" >/dev/null || { echo "Missing installation tool: $tool" >&2; exit 1; }; done
@@ -130,6 +158,18 @@ EOF
 fi
 "$package/bin/nanabox-guest-tool" --diagnose-platform
 "$package/bin/nanabox-guest-supervisor" --diagnose-platform >/dev/null
+preserve_settings=false
+installed_owner=/etc/nanabox-guest/owner
+if [ -z "$profile" ] && [ "$explicit_settings" = false ] &&
+        { [ -e "$installed_owner" ] || [ -L "$installed_owner" ]; }; then
+    regular "$installed_owner"
+    [ "$(cat "$installed_owner")" = 'NanaBox.GuestServices.v1' ] || { echo 'A foreign installation owns the guest service configuration.' >&2; exit 1; }
+    regular /etc/nanabox-guest/backend
+    regular /etc/nanabox-guest/services.json
+    backend=$(cat /etc/nanabox-guest/backend)
+    case "$backend" in systemd|openrc|sysv|manual) ;; *) echo 'The installed startup backend is not recognized.' >&2; exit 1 ;; esac
+    preserve_settings=true
+fi
 if [ "$backend" = auto ]; then
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then backend=systemd
     elif command -v rc-service >/dev/null && command -v rc-update >/dev/null && [ -x /sbin/openrc-run ]; then backend=openrc
@@ -173,9 +213,10 @@ if [ ! -f "$owner" ]; then
     done
 fi
 unit=/etc/systemd/system/nanabox-guest-bundle.service
+maintenance=/etc/systemd/system/nanabox-guest-maintenance@.service
 init=/etc/init.d/nanabox-guest
-for service in "$unit" "$init"; do
-    if [ -e "$service" ]; then regular "$service"; grep -Fxq '# Managed by NanaBox Guest Services v1' "$service" || { echo 'A foreign startup service uses this name.' >&2; exit 1; }; fi
+for service in "$unit" "$maintenance" "$init"; do
+    if [ -e "$service" ] || [ -L "$service" ]; then regular "$service"; grep -Fxq '# Managed by NanaBox Guest Services v1' "$service" || { echo 'A foreign startup service uses this name.' >&2; exit 1; }; fi
 done
 if [ -e "$unit" ] && command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
     fragment=$(systemd_property FragmentPath nanabox-guest-bundle.service) || { echo 'Cannot establish the systemd service identity.' >&2; exit 1; }
@@ -198,6 +239,9 @@ if [ -f /etc/nanabox-guest/backend ]; then previous=$(cat /etc/nanabox-guest/bac
 case "$previous" in systemd|openrc|sysv|manual) ;; *) echo 'Unrecognized previous startup registration.' >&2; exit 1 ;; esac
 case "$previous" in systemd) [ -f "$unit" ] || { echo 'The previous systemd registration is missing; repair its ownership before changing backends.' >&2; exit 1; } ;;
     openrc|sysv) [ -f "$init" ] || { echo 'The previous init registration is missing; repair its ownership before changing backends.' >&2; exit 1; } ;; esac
+if [ "$backend" != systemd ] && [ -f "$maintenance" ]; then
+    rm -f "$maintenance"
+fi
 if [ "$previous" != "$backend" ]; then
     case "$previous" in
         systemd) systemctl disable nanabox-guest-bundle.service ;;
@@ -223,16 +267,18 @@ for binary in nanabox-guest-tool nanabox-guest-supervisor nanabox-guest-files na
 stage_file "$package/nanabox-guest-service.sh" /opt/nanabox-gns/nanabox-guest-service 0755
 stage_file "$package/UninstallLinuxGuestPackage.sh" /opt/nanabox-gns/uninstall-guest-package 0755
 stage_file "$package/GuestGpuEnvironmentCompatibility.sh" /opt/nanabox-gns/gpu-environment-compatibility.sh 0644
-regular /opt/nanabox-gns/gpu-environment-compatibility.sh
-. /opt/nanabox-gns/gpu-environment-compatibility.sh
-if [ "$plan9" = true ] || [ "$Gpumanagement" = true ]; then
-    nanabox_gpu_compat_enable
-else
-    nanabox_gpu_compat_disable
+if [ "$preserve_settings" = false ]; then
+    regular /opt/nanabox-gns/gpu-environment-compatibility.sh
+    . /opt/nanabox-gns/gpu-environment-compatibility.sh
+    if [ "$plan9" = true ] || [ "$Gpumanagement" = true ]; then
+        nanabox_gpu_compat_enable
+    else
+        nanabox_gpu_compat_disable
+    fi
+    temporary=$(mktemp /etc/nanabox-guest/.services.XXXXXXXX)
+    printf '{"Version":1,"Core":{"Enabled":true,"FileExchange":%s,"AllowClockSet":%s,"CheckpointQuiesce":%s,"AllowShutdown":%s,"AllowGpuManagement":%s,"AllowCacheReclaim":%s},"Network":{"Enabled":%s},"Filesystem":{"Enabled":%s,"AllowWrite":%s},"Plan9":{"Enabled":%s}}\n' "$exchange" "$clock" "$checkpoint" "$shutdown" "$Gpumanagement" "$cache_reclaim" "$network" "$files" "$write" "$plan9" > "$temporary"
+    chmod 0600 "$temporary"; mv -f "$temporary" /etc/nanabox-guest/services.json
 fi
-temporary=$(mktemp /etc/nanabox-guest/.services.XXXXXXXX)
-printf '{"Version":1,"Core":{"Enabled":true,"FileExchange":%s,"AllowClockSet":%s,"CheckpointQuiesce":%s,"AllowShutdown":%s,"AllowGpuManagement":%s,"AllowCacheReclaim":%s},"Network":{"Enabled":%s},"Filesystem":{"Enabled":%s,"AllowWrite":%s},"Plan9":{"Enabled":%s}}\n' "$exchange" "$clock" "$checkpoint" "$shutdown" "$Gpumanagement" "$cache_reclaim" "$network" "$files" "$write" "$plan9" > "$temporary"
-chmod 0600 "$temporary"; mv -f "$temporary" /etc/nanabox-guest/services.json
 metadata_file /etc/nanabox-guest/backend "$backend"
 if [ "$backend" = systemd ]; then
     protected /etc/systemd/system
@@ -259,6 +305,20 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 UNIT
     chmod 0644 "$temporary"; mv -f "$temporary" "$unit"
+    temporary=$(mktemp /etc/systemd/system/.nanabox-maintenance.XXXXXXXX)
+    cat > "$temporary" <<'UNIT'
+# Managed by NanaBox Guest Services v1
+[Unit]
+Description=NanaBox guest package maintenance (%i)
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /var/lib/nanabox-gns/NanaBoxMaintenance-%i/maintenance.py
+User=root
+UMask=0077
+TimeoutStartSec=infinity
+UNIT
+    chmod 0644 "$temporary"; mv -f "$temporary" "$maintenance"
     systemctl daemon-reload; systemctl enable nanabox-guest-bundle.service
 elif [ "$backend" = sysv ] || [ "$backend" = openrc ]; then
     protected /etc/init.d

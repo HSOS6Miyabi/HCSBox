@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #include "pch.h"
+#include "NativeCheckpointRecoveryPolicy.h"
 #include "NativeCheckpointGraph.h"
 #include "CheckpointDiskConsolidation.h"
 #include "CheckpointStorageLocation.h"
@@ -144,9 +145,21 @@ namespace
     {
         if(operation.Value.at("Kind")!="RemoveGraph")throw winrt::hresult_access_denied();
         auto payload=operation.Value.at("Payload");auto id=payload.at("CheckpointId").get<std::string>();
-        if(catalog.Value.value("LastOperationId",std::string())==operation.Value.at("Id").get<std::string>())
-        {NanaBox::CheckpointArtifactStore::Guard publication;store.CompleteOperation(operation);NanaBox::CompleteCheckpointArtifactPublication(path,operation);return {id,catalog.Value,NanaBox::DeserializeConfiguration(content)};}
-        if(operation.Value.at("BaseRevision")!=catalog.Value.at("Revision"))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        auto publicationState = NanaBox::NativeCheckpointPublicationState(catalog.Value, operation.Value, content);
+        if (publicationState == NanaBox::NativePublicationState::Conflict)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                L"The checkpoint journal, active configuration and catalog do not agree. All recovery files were retained.");
+        if (publicationState == NanaBox::NativePublicationState::Committed)
+        {
+            for (auto const& output : payload.at("Outputs"))
+                Verify(output.at("Target").get<std::string>(), output.at("TargetInfo"));
+            NanaBox::CheckpointArtifactStore::Guard publication;
+            if (::ReadAllTextFromUtf8TextFile(path) != content)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            store.CompleteOperation(operation);
+            NanaBox::CompleteCheckpointArtifactPublication(path, operation);
+            return {id, catalog.Value, NanaBox::DeserializeConfiguration(content)};
+        }
         auto original=NanaBox::DeserializeConfiguration(payload.at("ExpectedConfigurationContent").get<std::string>());
         auto next=original;Pins pins;
         for(auto const& output:payload.at("Outputs"))

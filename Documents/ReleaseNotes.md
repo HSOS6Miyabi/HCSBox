@@ -1,5 +1,12 @@
 # HCSBox Release Notes
 
+## Unreleased · continuation from e6af991
+
+* Guest Tool now offers a single install/update action. Supported installations can accept an update over VSOCK. For a fresh installation, open the installer on the mounted DVD inside the guest. The Windows x64 launcher needs guest administrator approval; Linux desktop support depends on the file manager and mount policy. CLI entry points are retained.
+* Keep the six historical release assets. To include native Windows setup, attach a seventh, separate `WindowsGuestSetup-x64.zip` to the **same release**. Never replace `WindowsGuestTool-x64.zip` with the setup archive. The latter name belongs to the existing, strict maintenance format. [Packaging and guest checks](WindowsGuestSetupAcceptance.md).
+* Managed VM workers now own serial relays. QuickStart shows discovery and operation diagnostics, and guards against duplicate starts while inventory is uncertain. The patch also covers Linux maintenance capability reporting, checkpoint recovery checks, DHCP lease handling and reconnect regressions.
+* No release or automatic deployment is implied. See the [remaining acceptance work](ContinuationAcceptance.zh-CN.md).
+
 ## After Native277 · source through 7801744
 
 The README now includes eight isolated UI screenshots. Subsequent changes cover DHCP lease reconfiguration, guest installer message encoding, Windows test updates, parallel CI and configuration-specific artifact checks. See the [handoff](MaintainerHandoff.zh-CN.md) for outstanding work.

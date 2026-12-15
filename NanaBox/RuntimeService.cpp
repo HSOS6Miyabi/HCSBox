@@ -617,6 +617,9 @@ namespace
         auto Command = ::QuoteCommandLineArgument(Image) + L" --runtime-worker " +
             ::QuoteCommandLineArgument(winrt::to_hstring(Profile.at("SnapshotPath").get<std::string>()).c_str()) + L" " +
             ::QuoteCommandLineArgument(Directory.c_str()) + L" " + ::QuoteCommandLineArgument(ReadyName);
+        auto desktopSid = Profile.value("SerialDesktopSid", std::string());
+        if (!desktopSid.empty()) Command += L" " + ::QuoteCommandLineArgument(
+            winrt::to_hstring(desktopSid).c_str());
         // Persist the unique readiness identity before spawning. A supervisor
         // crash between CreateProcess and PID publication is still recoverable.
         Store.Patch(Profile.at("Id").get<std::string>(), [&](Json& Entry)
@@ -1517,7 +1520,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
     if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
     ServiceHandle manager(::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ENUMERATE_SERVICE | SC_MANAGER_CONNECT));
     winrt::check_bool(bool(manager));
-    Json rows = Json::array(), failures = Json::array();
+    Json rows = Json::array(), failures = Json::array(), diagnostics = Json::array();
     DWORD resume = 0;
     auto deadline = ::GetTickCount64() + 3000;
     for (;;)
@@ -1567,6 +1570,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                 }
                 catch(...) {} // Old service metadata never implies a matching build.
 
+                auto serviceState = services[index].ServiceStatusProcess.dwCurrentState;
                 for (auto const& profile : data.at("Machines"))
                 {
                     auto id = CanonicalNativeCheckpointId(profile.at("Id").get<std::string>());
@@ -1578,7 +1582,21 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                         {"SnapshotPath", winrt::to_string(snapshot.wstring())}, {"Policy", profile.at("Policy")},
                         {"RuntimeBuildIdentity", nullptr}, {"ServiceBuildIdentity", serviceBuild},
                         {"State", "Unknown"}, {"StateVerified", false}, {"PendingAction", profile.value("PendingAction", std::string())}, {"LastError", profile.value("LastError", std::string())}};
+                    auto diagnostic = [&](char const* stage, HRESULT result)
+                    {
+                        row["StateDiagnostic"] = {{"Stage", stage}, {"HResult", static_cast<std::uint32_t>(result)}};
+                    };
                     auto pid = profile.value("ProcessId", 0UL);
+                    if (serviceState == SERVICE_STOPPED)
+                        diagnostic("ServiceStopped", HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE));
+                    else if (!pid && profile.value("Phase", std::string()) != "Stopped")
+                        diagnostic("WorkerUnavailable", HRESULT_FROM_WIN32(ERROR_NOT_READY));
+                    if (pid && ::GetTickCount64() >= deadline)
+                    {
+                        auto result = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+                        if (serviceState != SERVICE_STOPPED) diagnostic("WorkerStatus", result);
+                        else row["StateDiagnostic"]["WorkerHResult"] = static_cast<std::uint32_t>(result);
+                    }
                     if (!pid && profile.value("Phase", std::string()) == "Stopped") row["State"] = "Stopped";
                     if (::GetTickCount64() < deadline && pid)
                     {
@@ -1586,7 +1604,8 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                         {
                             Worker worker; worker.Profile = profile;
                             worker.Process.attach(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
-                            if (worker.Process && Alive(worker))
+                            if (!worker.Process) winrt::throw_last_error();
+                            if (!Alive(worker)) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_NOT_READY));
                             {
                                 FILETIME created{}, exited{}, kernel{}, user{};
                                 winrt::check_bool(::GetProcessTimes(worker.Process.get(), &created, &exited, &kernel, &user));
@@ -1598,7 +1617,14 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                                 row["RuntimeBuildIdentity"] = status.value("RuntimeBuildIdentity", Json(nullptr));
                             }
                         }
-                        catch (...) {} // Unknown never becomes a false stopped observation.
+                        catch (...)
+                        {
+                            // Never turn an unsuccessful status probe into a Stopped observation.
+                            auto result = Mile::WinRT::ToHResultError().code();
+                            if (serviceState != SERVICE_STOPPED) diagnostic("WorkerStatus", result);
+                            else row["StateDiagnostic"]["WorkerHResult"] = static_cast<std::uint32_t>(result);
+                        }
+                        if (row.at("StateVerified") == true) row.erase("StateDiagnostic");
                     }
                     if (profile.contains("ForcedStopTarget"))
                     { row["State"] = "Stopping"; row["StateVerified"] = false; }
@@ -1609,11 +1635,17 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                     rows.push_back(std::move(row));
                 }
             }
-            catch (...) { failures.push_back(winrt::to_string(name)); }
+            catch (...)
+            {
+                auto result = Mile::WinRT::ToHResultError().code();
+                failures.push_back(winrt::to_string(name));
+                diagnostics.push_back({{"ServiceName", winrt::to_string(name)},
+                    {"Stage", "ServiceDiscovery"}, {"HResult", static_cast<std::uint32_t>(result)}});
+            }
         }
         if (success) break;
     }
-    return {{"Version", 1}, {"Success", true}, {"Machines", std::move(rows)}, {"UnavailableServices", std::move(failures)}};
+    return {{"Version", 1}, {"Success", true}, {"Machines", std::move(rows)}, {"UnavailableServices", std::move(failures)}, {"Diagnostics", std::move(diagnostics)}};
 }
 
 #include "RuntimeService.Clone.h"
@@ -1863,6 +1895,14 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         registrationStage=L"source path and policy";
         auto Source = ::GetAbsolutePath(winrt::to_hstring(Request.at("ConfigurationPath").get<std::string>()).c_str());
         auto Policy = NormalizePolicy(Request.value("Policy", Json::object()));
+        std::string desktopSid;
+        auto updateDesktopAuthorization = Request.contains("AuthorizeRegistrarSerialConsole");
+        if (Request.value("AuthorizeRegistrarSerialConsole", false))
+        {
+            desktopSid = HcsContainers::CallerSid();
+            if (!IsGuestFilesystemAccountSid(desktopSid)) throw winrt::hresult_access_denied();
+            (void)ResolveGuestFilesystemUserSid(desktopSid);
+        }
         registrationStage=L"read source configuration";
         auto Content = ::ReadAllTextFromUtf8TextFile(Source);
         registrationStage=L"deserialize source configuration";
@@ -1893,7 +1933,16 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
                     if(registered.HcsIdentity.KernelName(registered.Name)!=Configuration.HcsIdentity.KernelName(Configuration.Name)||
                         !NanaBox::SameHcsNamespaceIdentity(registered.HcsIdentity,Configuration.HcsIdentity))
                         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Unregister the old worker identity before registering a different HCS identity at this path.");
-                    Id = Entry.at("Id"); Entry["Policy"] = Policy; return;
+                    Id = Entry.at("Id"); Entry["Policy"] = Policy;
+                    if (updateDesktopAuthorization)
+                    {
+                        if (Entry.value("Phase", "") != "Stopped" || Entry.value("ProcessId", 0UL))
+                            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),
+                                L"Stop the runtime before changing its serial console authorization.");
+                        if (desktopSid.empty()) Entry.erase("SerialDesktopSid");
+                        else Entry["SerialDesktopSid"] = desktopSid;
+                    }
+                    return;
                 }
             for (auto const& Entry : Data["Machines"])
             {
@@ -1912,7 +1961,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             ::WriteAllTextToUtf8TextFile(Snapshot.wstring(), Content.substr(3)); Protect(Snapshot);
             Data["Machines"].push_back({{"Id", Id}, {"Name", Configuration.Name}, {"SourcePath", winrt::to_string(Source)}, {"SnapshotPath", winrt::to_string(Snapshot.wstring())},
                 {"WorkingDirectory", winrt::to_string(Fs::path(Source).parent_path().wstring())}, {"Policy", Policy},
-                {"PendingAction", ""}, {"RequestSequence", 0}, {"WasRunning", false}, {"Phase", "Stopped"}, {"ProcessId", 0}});
+                {"SerialDesktopSid", desktopSid}, {"PendingAction", ""}, {"RequestSequence", 0}, {"WasRunning", false}, {"Phase", "Stopped"}, {"ProcessId", 0}});
         });
         registrationStage=L"enroll protected configuration snapshot";
         artifactRegistry.EnrollConfiguration((Store.Root/(winrt::to_hstring(Id).c_str()+std::wstring(L".7b"))).wstring(),workingDirectory);

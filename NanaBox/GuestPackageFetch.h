@@ -5,6 +5,7 @@
 #include <sddl.h>
 #include <winhttp.h>
 #include <Mile.Json.h>
+#include "GuestSetupPlan.h"
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -16,13 +17,10 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "ole32.lib")
 
-inline std::filesystem::path FetchGuestPackage(std::string const& platform)
+inline std::filesystem::path FetchGuestPackage(std::string const& platform,
+    std::string* verifiedMedia = nullptr)
 {
-    std::string name;
-    if (platform == "linux-amd64") name = "nanabox-linux-guest-amd64.tar.gz";
-    else if (platform == "linux-arm64") name = "nanabox-linux-guest-arm64.tar.gz";
-    else if (platform == "windows-x64") name = "WindowsGuestTool-x64.zip";
-    else throw std::invalid_argument("Unsupported guest platform");
+    if (NanaBox::GuestPlatformIndex(platform) < 0) throw std::invalid_argument("Unsupported guest platform");
 
     using Internet = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
     Internet session(WinHttpOpen(L"NanaBox-Guest/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -93,6 +91,7 @@ inline std::filesystem::path FetchGuestPackage(std::string const& platform)
         tag.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_+") != std::string::npos)
         throw std::runtime_error("Invalid HCSBox release tag");
 
+    auto name = NanaBox::GuestPackageAsset(platform, verifiedMedia != nullptr, latest->at("assets"));
     for (auto const& asset : latest->at("assets"))
     {
         if (asset.at("name") != name) continue;
@@ -145,6 +144,9 @@ inline std::filesystem::path FetchGuestPackage(std::string const& platform)
             RemoveDirectoryW(dir.c_str());
             throw std::runtime_error("Cannot stage guest package");
         }
+        // Hand off the exact bytes hashed above. The ISO builder does not
+        // reopen the staging path when selecting an executable to put on a DVD.
+        if (verifiedMedia) *verifiedMedia = std::move(data);
         return file;
     }
     throw std::runtime_error("Latest HCSBox release lacks " + name);

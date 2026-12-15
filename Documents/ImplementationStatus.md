@@ -1,5 +1,9 @@
 # Implementation and acceptance status
 
+## Unreleased continuation based on e6af991
+
+The [continuation ledger](ContinuationAcceptance.zh-CN.md) separates source changes, fixture results and remaining live acceptance. See [Guest Tool maintenance](GuestToolMaintenance.md), [Windows setup checks](WindowsGuestSetupAcceptance.md) and [managed serial access](ManagedSerialConsole.md). The historical entries below are not evidence for this patch.
+
 ## Handoff baseline · 2026-12-15
 
 Start with the [maintenance backlog and acceptance steps](MaintainerHandoff.zh-CN.md) and [release notes](ReleaseNotes.md). The entries below are historical observations, sometimes in reverse order. “Current” and “pending” describe their original build.

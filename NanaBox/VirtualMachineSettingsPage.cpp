@@ -1908,8 +1908,19 @@ namespace winrt::NanaBox::implementation
                 binding->Service=[execute](auto const& input){return nlohmann::json::parse(execute(input.dump()));};
             else if(this->m_HostOperations->ReportTestResult||this->m_GuestQuery)
                 binding->Service=[](auto const&)->nlohmann::json{throw winrt::hresult_error(E_NOTIMPL);};
+            int initialPlatform = -1;
+            SYSTEM_INFO host{};
+            ::GetNativeSystemInfo(&host);
+            if (this->m_Configuration.GuestType == ::NanaBox::GuestType::Windows &&
+                host.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64)
+                initialPlatform = 2;
+            else if (this->m_Configuration.GuestType == ::NanaBox::GuestType::Linux)
+            {
+                if (host.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) initialPlatform = 0;
+                else if (host.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) initialPlatform = 1;
+            }
             ::AppendGuestPackageView(this->GuestStatusPanel(),[binding](auto const& action,auto const& platform)
-                {return binding->Run(action,platform);});
+                {return binding->Run(action,platform);},initialPlatform);
         }
         this->m_QueryEditor = std::make_shared<::NanaBox::StructuredSettingsEditor>(this->HcsQueryEditor(), L"HcsQueryEditor");
         this->m_SystemEditor = std::make_shared<::NanaBox::StructuredSettingsEditor>(this->AdditionalHcsSettingsEditor(), L"AdditionalHcsSettingsEditor");

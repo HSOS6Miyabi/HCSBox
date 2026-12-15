@@ -15,10 +15,12 @@ preserved. Resuming saved state retains its device layout. If a different tool
 already owns the upstream COM pipe, release that connection before using the
 HCSBox terminal. Opening a tab does not terminate existing serial clients.
 
-Press Ctrl+] to detach the terminal. The connection window owns the broker.
-During power transitions it retains client connections, drops offline input and
-reopens the same upstream pipe. Closing the connection window or changing the
-pipe ends the associated broker session.
+Press Ctrl+] to detach the terminal. A managed background VM worker owns
+its COM relays independently of the connection window. A foreground VM
+without that worker retains its window-owned broker. Power transitions
+drop offline input; reconnect after the worker exits or its pipe changes.
+See [managed serial access](ManagedSerialConsole.md) for discovery,
+explicit authorization and revocation.
 
 ### Local debugger API
 
@@ -31,12 +33,13 @@ letters lowercased, encoded in UTF-16LE without a terminator.
 For an existing logger, stop its direct UART reader first. Open the matching
 terminal, copy the printed API name and configure the logger to use it.
 Verify connected on the status channel. A stable name does not imply a
-permanent listener. After closing the connection window, reopen the terminal
-to recreate the broker. A changed UART path requires updating the logger.
+permanent listener. For a foreground-only broker, reopen the terminal after
+closing its window. A changed UART path requires updating the logger.
 An interactive session shares input with every writer.
 
-The current user can connect from a normal, non-elevated local process.
-The broker also allows SYSTEM. Remote clients are rejected. Eight raw duplex
+The foreground owner can use a normal local process. A SYSTEM worker
+requires elevated administrator access or an explicit, local registrar grant.
+Remote clients are rejected. Eight raw duplex
 clients can share one port, including the terminal. Serial output is broadcast
 and input is shared. Avoid concurrent typing or sending secrets while another
 client is attached. Output is not replayed to new clients. Slow clients can
@@ -46,7 +49,10 @@ The optional read-only consumer interface uses the same path with `.status`
 appended. It reports `connected`, `waiting` or `paused` with LF delimiters.
 Power state notices do not enter the raw byte stream.
 
-Example for PowerShell, using the printed pipe name without the path prefix.
+PowerShell example for a foreground owner or elevated administrator, using
+the printed pipe name without the path prefix. A granted desktop client must
+use the specific data/attribute rights described in the managed serial guide;
+this example requests broader generic rights.
 
 ~~~powershell
 $name = Read-Host 'NanaBox.SerialConsole.<suffix>'
@@ -62,32 +68,69 @@ try {
 
 ## Guest Tool
 
-In the running VM's settings open **Guest Tool → Installation and updates**.
-Select the guest architecture. The host downloads the matching asset from the
-most recently published HCSBox release (including previews) over HTTPS and
-checks its size and SHA-256 against GitHub release metadata.
+In the running VM's settings open **Guest Tool · Installation and updates**.
+Confirm the guest OS and CPU architecture, then choose **One-click install
+or update**. A read-only query checks the running guest. A capable agent can
+accept an update directly over Hyper-V sockets. If the initial connection
+is refused, or an agent reports that it needs a bootstrap, the host prepares
+a DVD. It does not run anything inside the guest. A timeout or ambiguous
+write does not trigger an automatic retry or fallback to SSH. If a mount
+reply is lost, inspect the running VM and use Eject before retrying.
+
+The host downloads the matching release asset over HTTPS and checks size
+and SHA-256 against the newest published release metadata (including
+previews). This is not independent signing. Only use a release you trust.
+For Windows x64, media prefers the separate WindowsGuestSetup-x64.zip;
+older releases without it retain the legacy install.cmd flow. If the
+companion exists but fails verification, installation stops. Updates always
+use WindowsGuestTool-x64.zip, never the setup companion.
+
+Use the following controls for explicit checks, recovery or manual setup:
 
 * **Install via SSH** works for systemd Linux guests with a trusted host key,
   non-interactive SSH key access, Python 3 and root or non-interactive sudo.
   Verify the destination before submitting. This installs on the specified SSH
   host, which the hypervisor cannot identify automatically.
-* **Mount installer ISO** attaches a temporary DVD on a free SCSI slot. On
-  Windows x64, install PowerShell 7 and run install.cmd on the DVD. On Linux,
-  run `sudo sh install.sh` from its mounted directory. Eject the installer
+* **Mount installer DVD only** attaches a temporary DVD on a free SCSI slot.
+  For a clean Windows x64 guest, open HCSBoxGuestToolSetup.exe on the DVD,
+  approve UAC and confirm the initial core and network service installation.
+  This path does not require or install PowerShell 7. For an existing
+  installation, or a DVD without the launcher, use PowerShell 7 x64 in its
+  default location and run install.cmd. The PowerShell CLI remains available.
+  The ARM64 launcher is in the arm64 folder of the extracted companion ZIP,
+  not the x64 DVD root. Native Windows ARM64 VSOCK maintenance is not added.
+  On Linux, open **Install HCSBox Guest Tool** from the mounted DVD if your
+  desktop allows optical-media launchers, then confirm inside the guest.
+  If the desktop blocks the launcher, the mount path is user-writable,
+  or the guest is headless, use `sudo sh install.sh` in the mounted directory.
+  If the guest has no sudo, an administrator can run `sh install.sh` as root. Eject the installer
   before saving execution state. Guest consent is required for this path.
-* **Check version** queries the running native guest service over Hyper-V sockets.
+* **Check version and result** queries the running native guest service over Hyper-V sockets.
   The build fingerprint is derived from its executable. Older services need one
   bootstrap via the ISO or Linux SSH before they can accept maintenance requests.
-* **Upgrade** transfers the verified package over VSOCK. **Uninstall** requires
-  the removal checkbox. Both launch a separate guest-side job so that replacing
+* **One-click install or update** transfers the verified package over VSOCK
+  when supported. On Windows x64, maintenance still needs PowerShell 7 in
+  the default location. The installed service handles these typed requests,
+  without relaunching setup. **Uninstall Guest Tool** requires the removal checkbox. Both launch a separate guest-side job so that replacing
   the service can continue when its connection closes. Acceptance does not
   establish completion. Query again after the service restarts to inspect the
   last maintenance result. After uninstall, verify removal inside the guest.
   A connection failure alone cannot prove successful removal.
 
-A minimal Linux system can successfully answer a VSOCK query while lacking the maintenance launcher. Check /usr/bin/systemd-run before scheduling an upgrade. If absent, use the bootstrap installer and verify the installed version separately.
+A minimal Linux system can successfully answer a VSOCK query without supporting
+maintenance. The query reports why when maintenance is unavailable. Bootstrap
+older installations via the ISO or SSH to provision the dedicated maintenance
+unit, then check the installed version again.
 
-Linux in-guest maintenance requires the systemd package backend, systemd-run
-and Python 3. Windows requires PowerShell 7 in its standard installation path.
+Linux in-guest maintenance requires the portable systemd package backend,
+systemctl and Python 3 at /usr/bin/python3, but not systemd-run. The installer
+registers an independent `nanabox-guest-maintenance@.service` that continues
+after the Guest Tool connection closes. A failed upgrade attempts to restore
+the previous managed files and restart the bundle. If the bundle does not
+come back, examine the maintenance instance in the guest journal; a failed
+rollback leaves its snapshot in the root-only job directory. Manual repair
+may be required after interruption or a failed rollback. After uninstall,
+check the bundle and maintenance units and owned programs are gone; user
+data and maintenance result logs are retained. Windows requires PowerShell 7 in its standard installation path.
 No SSH password, arbitrary shell command or guest executable path is part of
 the maintenance protocol. The virtualization host is a trusted package source.

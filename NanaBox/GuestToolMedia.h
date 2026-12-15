@@ -1,6 +1,8 @@
 ﻿#pragma once
 
 #include <windows.h>
+#include "GuestSetupMedia.h"
+#include "../GuestTool/LinuxGuestDesktopInstaller.h"
 #include <sddl.h>
 #include <memory>
 #pragma comment(lib, "advapi32.lib")
@@ -15,12 +17,16 @@
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "oleaut32.lib")
 
-// The caller initializes COM and verifies the downloaded release archive.
-inline void CreateGuestToolMedia(std::filesystem::path const& package,
-    std::filesystem::path const& iso)
+// The caller initializes COM and passes the exact release bytes checked by
+// FetchGuestPackage. No executable is opened or executed by the host.
+inline bool CreateGuestToolMedia(std::filesystem::path const& package,
+    std::filesystem::path const& iso, std::string const& verifiedRelease)
 {
+    if (verifiedRelease.empty() || verifiedRelease.size() > 32u * 1024 * 1024)
+        throw winrt::hresult_invalid_argument();
     const auto name = package.filename();
-    const bool windows = name == L"WindowsGuestTool-x64.zip";
+    const bool standalone = name == L"WindowsGuestSetup-x64.zip";
+    const bool windows = standalone || name == L"WindowsGuestTool-x64.zip";
     if (!windows && name != L"nanabox-linux-guest-amd64.tar.gz" &&
         name != L"nanabox-linux-guest-arm64.tar.gz")
         throw winrt::hresult_invalid_argument();
@@ -59,13 +65,28 @@ inline void CreateGuestToolMedia(std::filesystem::path const& package,
         if (!stream) throw std::bad_alloc();
         add(path, stream.get());
     };
-    winrt::com_ptr<IStream> archive;
-    winrt::check_hresult(SHCreateStreamOnFileEx(package.c_str(),
-        STGM_READ | STGM_SHARE_DENY_WRITE, 0, FALSE, nullptr, archive.put()));
-    add(windows ? L"tools.zip" : L"tools.tgz", archive.get());
+    auto addBytes = [&](wchar_t const* file, std::span<const unsigned char> bytes)
+    {
+        winrt::com_ptr<IStream> data;
+        data.attach(SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size())));
+        if (!data) throw std::bad_alloc();
+        add(file, data.get());
+    };
+    std::span<const unsigned char> bytes(
+        reinterpret_cast<unsigned char const*>(verifiedRelease.data()), verifiedRelease.size());
+    addBytes(windows ? L"tools.zip" : L"tools.tgz", bytes);
+    bool nativeLauncher = false;
 
     if (windows)
     {
+        auto setup = NanaBox::GuestSetupMember(bytes);
+        if (standalone && setup.empty())
+            throw std::invalid_argument("The Windows setup package is missing its launcher.");
+        if (standalone)
+        {
+            addBytes(L"HCSBoxGuestToolSetup.exe", setup);
+            nativeLauncher = true;
+        }
         addText(L"install.cmd", R"cmd(@echo off
 setlocal
 cd /d "%~dp0" || exit /b 1
@@ -74,7 +95,7 @@ if not exist "%ProgramFiles%\PowerShell\7\pwsh.exe" (
     pause
     exit /b 1
 )
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference='Stop'; $p=Start-Process -FilePath (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe') -Verb RunAs -Wait -PassThru -ArgumentList ('-NoProfile -File '+(Join-Path $PWD 'setup.ps1')); exit $p.ExitCode"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference='Stop'; $p=Start-Process -FilePath (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe') -Verb RunAs -Wait -PassThru -ArgumentList ('-NoProfile -File '+[char]34+(Join-Path $PWD 'setup.ps1')+[char]34); exit $p.ExitCode"
 if errorlevel 1 (
     echo Installation failed or cancelled.
     pause
@@ -102,12 +123,18 @@ try {
     Remove-Item -LiteralPath $dir -Recurse -Force
 }
 )ps");
-        addText(L"README.txt", winrt::to_string(
-            L"Windows x64: Install PowerShell 7 x64 in its default location. Double-click install.cmd and approve elevation.\n"
-            L"Windows x64：请先将 PowerShell 7 x64 安装到默认位置。双击 install.cmd，允许以管理员身份运行。\n"));
+        std::wstring instructions;
+        if (nativeLauncher)
+            instructions = L"Windows x64: For a new installation, open HCSBoxGuestToolSetup.exe and approve the prompt.\n"
+                L"Windows x64：首次安装请双击 HCSBoxGuestToolSetup.exe 并确认系统提示。\n\n";
+        instructions += L"Manual setup or update: Install PowerShell 7 x64 in its default location, then run install.cmd.\n"
+            L"手动安装或更新：请先将 PowerShell 7 x64 安装到默认位置，再运行 install.cmd。\n";
+        addText(L"README.txt", winrt::to_string(std::wstring_view(instructions)));
     }
     else
     {
+        addText(L"Install-Guest-Tool.desktop", LinuxGuestDesktopEntry);
+        addText(L"launch-install.sh", LinuxGuestDesktopLauncher);
         addText(L"install.sh", R"sh(#!/bin/sh
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -180,7 +207,9 @@ else
 fi
 )sh");
         addText(L"README.txt", winrt::to_string(
-            L"Linux: Open a terminal in the mounted DVD directory and run sudo sh install.sh. Upgrades require Python 3 and retain existing service options.\n"
+            L"Linux: Open Install HCSBox Guest Tool if your desktop allows it, and confirm the installation.\n"
+            L"Linux：如果桌面允许，请打开“安装 HCSBox 客体工具”并确认安装。\n"
+            L"For headless or restricted desktops, open a terminal in the mounted DVD directory and run sudo sh install.sh. Upgrades require Python 3 and retain existing service options.\n"
             L"Linux：在已挂载的光盘目录中打开终端，运行 sudo sh install.sh。升级需要 Python 3，并保留现有服务选项。\n"));
     }
 
@@ -216,4 +245,5 @@ fi
         SetFileInformationByHandle(output.get(), FileDispositionInfo, &disposition, sizeof(disposition));
         throw;
     }
+    return nativeLauncher;
 }

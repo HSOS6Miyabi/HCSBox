@@ -55,6 +55,26 @@ try {
             }
         }
     }
+    # Embed the exact built service binary and its legacy CLI uninstaller. The
+    # GUI launcher does not load elevated code from sibling files or tools.zip.
+    Copy-Item -LiteralPath (Join-Path $OutputDirectory 'nanabox-guest-tool.exe') -Destination 'setup-service.exe'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UninstallWindowsGuest.ps1') -Destination 'setup-uninstall.ps1'
+    @('101 RCDATA "setup-service.exe"', '102 RCDATA "setup-uninstall.ps1"') | Set-Content -LiteralPath 'setup.rc' -Encoding ascii
+    $source = Join-Path $PSScriptRoot 'WindowsGuestToolSetup.cpp'
+    $target = Join-Path $OutputDirectory 'HCSBoxGuestToolSetup.exe'
+    $cmd = 'call "' + $vc + '" && rc /nologo /fo setup.res setup.rc && cl /nologo /EHsc /std:c++17 /W4 /O2 /MT "' + $source +
+        '" setup.res /Fe:"' + $target + '" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTUAC:"level=''requireAdministrator'' uiAccess=''false''" advapi32.lib ole32.lib oleaut32.lib shell32.lib taskschd.lib user32.lib uuid.lib'
+    cmd /c $cmd
+    if ($LASTEXITCODE -ne 0) { throw 'Windows Guest Tool graphical setup compilation failed.' }
+    # Check the PE resource itself; a sidecar manifest is not on the DVD.
+    $inspect = 'call "' + $vc + '" && mt.exe -nologo -inputresource:"' + $target + '";#1 -out:setup-manifest.xml'
+    cmd /d /c $inspect
+    if ($LASTEXITCODE -ne 0) { throw 'Windows Guest Tool setup has no readable embedded manifest.' }
+    $xml = [xml](Get-Content -LiteralPath 'setup-manifest.xml' -Raw)
+    $level = $xml.SelectSingleNode("//*[local-name()='requestedExecutionLevel']")
+    if (!$level -or $level.level -cne 'requireAdministrator' -or $level.uiAccess -cne 'false') {
+        throw 'The Guest Tool installer must request administrator consent without UIAccess.'
+    }
 } finally { Pop-Location; Remove-Item -LiteralPath $temporary -Recurse -Force }
 if ($IncludeCheckpointProvider) {
     & (Join-Path $PSScriptRoot 'BuildWindowsGuestCheckpointVss.ps1') -Architecture $Architecture -OutputDirectory $OutputDirectory

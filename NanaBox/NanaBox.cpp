@@ -586,8 +586,9 @@ int WINAPI wWinMain(
         }
         if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--runtime-worker"))
         {
-            if (Count < 3 || Count > 5) return ERROR_INVALID_PARAMETER;
-            return NanaBox::RunRuntimeWorker(Arguments[2], Count >= 4 ? Arguments[3] : L"", Count >= 5 ? Arguments[4] : L"");
+            if (Count < 3 || Count > 6) return ERROR_INVALID_PARAMETER;
+            return NanaBox::RunRuntimeWorker(Arguments[2], Count >= 4 ? Arguments[3] : L"",
+                Count >= 5 ? Arguments[4] : L"", Count >= 6 ? Arguments[5] : L"");
         }
         if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--runtime-service"))
         {

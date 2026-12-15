@@ -447,6 +447,10 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
     if(kind=="Consolidate")return RecoverNativeCheckpointConsolidationStopped(ConfigurationPath,revision);
     if(kind=="RemoveGraph")return RecoverNativeCheckpointGraphStopped(ConfigurationPath,
         revision.value_or(catalog.Value.at("Revision").get<std::uint64_t>()));
+    auto publicationState = NativeCheckpointPublicationState(catalog.Value, operation.Value, content);
+    if (publicationState == NativePublicationState::Conflict)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+            L"The checkpoint journal, active configuration and catalog do not agree. All recovery files were retained.");
     if(payload.value("OnlineCapture",false))
     {
         try
@@ -462,12 +466,16 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
     }
     auto before=payload.at("ExpectedConfigurationContent").get<std::string>();
     auto beforeConfig=DeserializeConfiguration(before);
-    if(beforeConfig.Name!=current.Name)throw winrt::hresult_access_denied(L"Recovery VM identity changed.");
+    if(beforeConfig.Name!=current.Name || !SameHcsNamespaceIdentity(beforeConfig.HcsIdentity,current.HcsIdentity) ||
+        beforeConfig.HcsIdentity.KernelName(beforeConfig.Name)!=current.HcsIdentity.KernelName(current.Name))
+        throw winrt::hresult_access_denied(L"Recovery VM identity changed.");
     auto next=payload.contains("NextConfiguration")?DeserializeConfiguration(payload.at("NextConfiguration").dump()):beforeConfig;
     auto nextContent=std::string("\xEF\xBB\xBF")+SerializeConfiguration(next);
     if(content!=before&&content!=nextContent)
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The configuration changed outside the pending checkpoint transaction.");
-    if(next.Name!=current.Name)throw winrt::hresult_access_denied(L"Recovered checkpoint configuration changed the VM identity.");
+    if(next.Name!=current.Name || !SameHcsNamespaceIdentity(next.HcsIdentity,current.HcsIdentity) ||
+        next.HcsIdentity.KernelName(next.Name)!=current.HcsIdentity.KernelName(current.Name))
+        throw winrt::hresult_access_denied(L"Recovered checkpoint configuration changed the VM identity.");
     if(payload.contains("NextConfiguration")&&(kind=="Create"||kind=="Restore"))
     {
         auto const& disks=kind=="Create"?payload.at("Checkpoint").at("Disks"):payload.at("ActiveDisks");
@@ -486,8 +494,11 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
             VerifyDisk(disk.at("Child").get<std::string>(),disk.at("ChildInfo"));
         }
     }
-    if(catalog.Value.value("LastOperationId",std::string())==operation.Value.at("Id").get<std::string>())
-    {CheckpointArtifactStore::Guard publication;
+    if(publicationState == NativePublicationState::Committed)
+    {
+        CheckpointArtifactStore::Guard publication;
+        if (::ReadAllTextFromUtf8TextFile(ConfigurationPath) != content)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         if(!payload.value("ContinuationCapture",false)){Store.CompleteOperation(operation);CompleteCheckpointArtifactPublication(ConfigurationPath,operation);}
         return {id,catalog.Value,std::move(current)};}
     auto updated=catalog.Value;
@@ -520,8 +531,10 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
     CheckpointArtifactStore::Guard publication;
     if(kind=="Create"&&payload.contains("Checkpoint"))
         CheckpointMaintenance::RequireConfigurationAllowed(DeserializeConfiguration(payload.at("Checkpoint").at("Configuration").dump()),CheckpointArtifactWorkingDirectory());
-    if(content!=std::string("\xEF\xBB\xBF")+SerializeConfiguration(next))PublishConfiguration(ConfigurationPath,content,next);
+    if (content != nextContent) PublishConfiguration(ConfigurationPath,content,next);
     else RequireCheckpointConfigurationPublication(ConfigurationPath,next,CheckpointArtifactWorkingDirectory());
+    if (::ReadAllTextFromUtf8TextFile(ConfigurationPath) != nextContent)
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
     auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated),payload.value("ContinuationCapture",false));
     return {id,published.Value,std::move(next)};

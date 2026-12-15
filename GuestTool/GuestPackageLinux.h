@@ -4,8 +4,50 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+inline constexpr const char* GuestMaintenanceUnit =
+    "/etc/systemd/system/nanabox-guest-maintenance@.service";
+
+inline bool GuestMaintenanceTrustedFile(const char* path, bool executable = false)
+{
+    struct stat info{};
+    return lstat(path, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == 0 &&
+        info.st_nlink == 1 && !(info.st_mode & 0022) &&
+        (!executable || access(path, X_OK) == 0);
+}
+
+inline std::string GuestMaintenanceRead(const char* path)
+{
+    if (!GuestMaintenanceTrustedFile(path)) return {};
+    std::ifstream file(path);
+    std::string line;
+    std::getline(file, line);
+    return line;
+}
+
+inline const char* GuestPackageMaintenanceUnavailable()
+{
+    if (GuestMaintenanceRead("/etc/nanabox-guest/owner") != "NanaBox.GuestServices.v1" ||
+        GuestMaintenanceRead("/etc/nanabox-guest/backend") != "systemd")
+        return "UnsupportedInstall";
+    if (access("/usr/bin/python3", X_OK) != 0)
+        return "PythonMissing";
+    struct stat manager{};
+    if ((access("/usr/bin/systemctl", X_OK) != 0 && access("/bin/systemctl", X_OK) != 0) ||
+        access("/run/systemd/system", X_OK) != 0 ||
+        lstat("/run/systemd/private", &manager) != 0 || !S_ISSOCK(manager.st_mode) ||
+        manager.st_uid != 0)
+        return "ManagerUnavailable";
+    if (GuestMaintenanceRead(GuestMaintenanceUnit) != "# Managed by NanaBox Guest Services v1")
+        return "MaintenanceUnitMissing";
+    if (!GuestMaintenanceTrustedFile("/etc/nanabox-guest/services.json") ||
+        !GuestMaintenanceTrustedFile("/opt/nanabox-gns/uninstall-guest-package", true))
+        return "InstalledFilesInvalid";
+    return nullptr;
+}
 
 // The caller owns a fresh root-only staging directory outside the bundle.
 // systemd runs the worker in its own unit so replacing GuestTool cannot kill it.
@@ -15,9 +57,20 @@ inline void LaunchGuestPackageMaintenance(bool uninstall, std::filesystem::path 
     const auto worker = directory / "maintenance.py";
     try
     {
-        if (!archive.is_absolute() || archive.string().find_first_of("$%\r\n") != std::string::npos ||
-            access("/usr/bin/python3", X_OK) != 0)
-            throw std::runtime_error("Invalid maintenance path or missing Python 3.");
+        if (auto reason = GuestPackageMaintenanceUnavailable())
+            throw std::runtime_error(reason);
+        const auto instance = directory.filename().string();
+        constexpr auto prefix = "NanaBoxMaintenance-";
+        if (directory.parent_path() != "/var/lib/nanabox-gns" ||
+            instance.size() != 51 || instance.compare(0, 19, prefix) != 0 ||
+            instance.find_first_not_of("0123456789abcdef", 19) != std::string::npos)
+            throw std::runtime_error("Invalid guest package staging directory.");
+        const auto unit = "nanabox-guest-maintenance@" + instance.substr(19) + ".service";
+
+        std::ofstream request(directory / "operation", std::ios::binary);
+        request << (uninstall ? "uninstall" : "upgrade");
+        request.close();
+        if (!request) throw std::runtime_error("Cannot write guest package request.");
 
         std::ofstream file;
         file.exceptions(std::ios::failbit | std::ios::badbit);
@@ -32,12 +85,14 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import tarfile
 import time
+import sys
+import tempfile
 
-archive = Path(sys.argv[2])
-work = archive.parent
+work = Path(__file__).parent
+archive = work / 'package.tar.gz'
+operation = work / 'operation'
 package = work / 'package'
 config = Path('/etc/nanabox-guest')
 os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
@@ -122,26 +177,94 @@ def install_options():
             options.append(flag)
     return options
 
+bundle_unit = 'nanabox-guest-bundle.service'
+systemctl = shutil.which('systemctl')
+
+def upgrade(command):
+    # Preserve exact bytes and permissions of the managed installation and
+    # the compatibility files the installer can edit. Never snapshot user data.
+    owned = [config / name for name in ('owner', 'backend', 'services.json', 'install-state.json')]
+    owned += [Path('/opt/nanabox-gns') / name for name in (
+        'nanabox-guest-tool', 'nanabox-guest-supervisor', 'nanabox-guest-files',
+        'nanabox-plan9', 'nanabox-guest-service', 'uninstall-guest-package',
+        'gpu-environment-compatibility.sh')]
+    owned += [Path('/etc/systemd/system') / name for name in (
+        bundle_unit, 'nanabox-guest-maintenance@.service')]
+    owned += [Path(name) for name in ('/etc/profile', '/etc/ld.so.conf')]
+    before = []
+    saved = work / 'rollback'
+    saved.mkdir(mode=0o700)
+    for index, path in enumerate(owned):
+        snapshot = saved / str(index)
+        try:
+            trusted(path)
+        except FileNotFoundError:
+            snapshot = None
+        else:
+            group = path.stat().st_gid
+            shutil.copy2(path, snapshot)
+            os.chown(snapshot, 0, group)
+        before.append((path, snapshot))
+    active = subprocess.check_output([systemctl, 'show', '--property=ActiveState', bundle_unit])
+    require(active == b'ActiveState=active\n')
+    enabled = subprocess.run([systemctl, 'is-enabled', bundle_unit], stdout=subprocess.PIPE)
+    require(enabled.stdout in (b'enabled\n', b'disabled\n'))
+    was_disabled = enabled.stdout == b'disabled\n'
+    try:
+        subprocess.check_call(command)
+        if was_disabled:
+            subprocess.check_call([systemctl, 'disable', bundle_unit])
+    except subprocess.CalledProcessError:
+        subprocess.check_call([systemctl, 'stop', bundle_unit])
+        for path, snapshot in before:
+            if snapshot is None:
+                if path.exists() or path.is_symlink():
+                    trusted(path).unlink()
+                continue
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.nanabox-rollback-', delete=False) as stream:
+                temporary = Path(stream.name)
+            try:
+                os.chown(temporary, 0, snapshot.stat().st_gid)
+                shutil.copy2(snapshot, temporary)
+                temporary.replace(path)
+            finally:
+                if temporary.exists():
+                    temporary.unlink()
+        subprocess.check_call([systemctl, 'daemon-reload'])
+        subprocess.check_call([systemctl, 'disable' if was_disabled else 'enable', bundle_unit])
+        subprocess.check_call([systemctl, 'start', bundle_unit])
+        print('Guest Tool upgrade failed; previous bundle restored.', file=sys.stderr)
+        shutil.rmtree(saved, ignore_errors=True)
+        raise
+    else:
+        shutil.rmtree(saved, ignore_errors=True)
+
 result = 'Failed'
 try:
     lock = os.open('/run/nanabox-guest-maintenance.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     require(trusted(config / 'owner').read_text().strip() == 'NanaBox.GuestServices.v1')
     require(trusted(config / 'backend').read_text().strip() == 'systemd')
-    if sys.argv[1] == 'uninstall':
+    require(re.fullmatch(r'NanaBoxMaintenance-[0-9a-f]{32}', work.name))
+    require(trusted(work / 'owner').read_text() == 'NanaBox.GuestPackage.' + work.name[19:])
+    requested = trusted(operation).read_text()
+    if requested == 'uninstall':
         script = trusted(Path('/opt/nanabox-gns/uninstall-guest-package'))
         command = ['/bin/sh', str(script)]
     else:
-        require(sys.argv[1] == 'upgrade')
+        require(requested == 'upgrade')
         unpack()
         command = ['/bin/sh', str(package / 'InstallLinuxGuestPackage.sh')] + install_options()
     # Allow the calling service to send the acceptance reply before it stops.
     time.sleep(1)
-    subprocess.check_call(command)
+    if requested == 'upgrade':
+        upgrade(command)
+    else:
+        subprocess.check_call(command)
     result = 'Success'
 finally:
     shutil.rmtree(str(package), ignore_errors=True)
-    for item in (archive, Path(__file__)):
+    for item in (archive, operation, Path(__file__)):
         try:
             item.unlink()
         except OSError:
@@ -155,10 +278,11 @@ finally:
         const auto child = fork();
         if (child == 0)
         {
-            execl("/usr/bin/systemd-run", "systemd-run", "--quiet",
-                "/usr/bin/python3", "-I",
-                worker.c_str(), uninstall ? "uninstall" : "upgrade", archive.c_str(),
+            execl("/usr/bin/systemctl", "systemctl", "--no-block", "start", unit.c_str(),
                 static_cast<char*>(nullptr));
+            if (errno == ENOENT)
+                execl("/bin/systemctl", "systemctl", "--no-block", "start", unit.c_str(),
+                    static_cast<char*>(nullptr));
             _exit(127);
         }
         if (child < 0)

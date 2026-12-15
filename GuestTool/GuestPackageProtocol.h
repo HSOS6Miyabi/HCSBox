@@ -43,6 +43,21 @@ class GuestPackageProtocol
 #endif
     }
 
+#ifdef _WIN32
+    static const char* GuestPackageMaintenanceUnavailable()
+    {
+        wchar_t programFiles[32768];
+        const DWORD size = GetEnvironmentVariableW(L"ProgramFiles", programFiles, 32768);
+        if (!size || size >= 32768) return "PowerShellMissing";
+        auto path = fs::path(programFiles) / L"PowerShell\\7\\pwsh.exe";
+        DWORD attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            return "PowerShellMissing";
+        return nullptr;
+    }
+#endif
+
     static fs::path Root()
     {
 #ifdef _WIN32
@@ -136,7 +151,7 @@ class GuestPackageProtocol
             if (preparing)
             {
                 if (status == "Success") completed.push_back(entry.path());
-                for (auto file : {"package.zip", "package.tar.gz", "maintain.ps1", "maintenance.py"})
+                for (auto file : {"package.zip", "package.tar.gz", "maintain.ps1", "maintenance.py", "operation"})
                 {
                     auto path = entry.path() / file;
                     if (fs::is_regular_file(fs::symlink_status(path, error))) fs::remove(path, error);
@@ -212,16 +227,22 @@ public:
     {
         auto platform = Platform();
         bool available = parentSocket && !platform.empty() && Privileged();
-        std::string result, version;
+        std::string result, version, reason;
+        if (!available) reason = "NotPrivileged";
         try
         {
             static const auto digest = ExecutableVersion();
             version = digest;
-            if (available) result = LastResult(false);
+            if (available)
+            {
+                result = LastResult(false);
+                if (auto missing = GuestPackageMaintenanceUnavailable()) reason = missing;
+            }
         }
-        catch (std::exception const&) { available = false; }
+        catch (std::exception const&) { reason = "StateUnavailable"; }
+        available = available && reason.empty();
         return {{"Installed", true}, {"Version", version}, {"Platform", platform},
-            {"CanManage", available}, {"LastResult", result}};
+            {"CanManage", available}, {"CannotManageReason", reason}, {"LastResult", result}};
     }
 
     void Reap()
@@ -233,6 +254,8 @@ public:
     {
         Reap();
         if (!Privileged() || Platform().empty()) GuestFail("Guest package management is unavailable");
+        if (action != "Abort")
+            if (auto reason = GuestPackageMaintenanceUnavailable()) GuestFail(reason);
         if (action == "Begin" || action == "Uninstall")
         {
             if (Current) GuestFail("Guest package upload is already active");

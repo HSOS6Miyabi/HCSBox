@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -14,7 +15,7 @@
 
 namespace NanaBox
 {
-    // Start and Stop belong to the UI thread. One worker owns all pipe I/O.
+    // Start and Stop belong to the runtime owner thread. One worker owns all pipe I/O.
     class SerialConsoleBroker
     {
         static constexpr size_t Limit = 256 * 1024;
@@ -139,7 +140,7 @@ namespace NanaBox
             PSECURITY_DESCRIPTOR descriptor = nullptr;
             ~Security() { LocalFree(descriptor); }
 
-            bool Init()
+            bool Init(std::wstring const& desktopSid)
             {
                 Handle token;
                 if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token.value)) return false;
@@ -154,6 +155,25 @@ namespace NanaBox
                 std::unique_ptr<wchar_t, decltype(&LocalFree)> owner(sid, LocalFree);
                 std::wstring acl = L"D:P(A;;GA;;;SY)(A;;GA;;;";
                 acl += sid;
+                if (std::wstring_view(sid) == L"S-1-5-18")
+                {
+                    acl += L")(A;;GA;;;BA";
+                    if (!desktopSid.empty())
+                    {
+                        PSID candidate = nullptr;
+                        if (!ConvertStringSidToSidW(desktopSid.c_str(), &candidate)) return false;
+                        std::unique_ptr<void, decltype(&LocalFree)> freeCandidate(candidate, LocalFree);
+                        LPWSTR canonical = nullptr;
+                        if (!ConvertSidToStringSidW(candidate, &canonical)) return false;
+                        std::unique_ptr<wchar_t, decltype(&LocalFree)> freeCanonical(canonical, LocalFree);
+                        if (desktopSid != canonical || EqualSid(candidate, reinterpret_cast<TOKEN_USER*>(data.data())->User.Sid))
+                            return false;
+                        // FILE_APPEND_DATA aliases FILE_CREATE_PIPE_INSTANCE.
+                        // Do not grant generic write or allow this client to
+                        // register additional server-side instances.
+                        acl += L")(A;;0x100183;;;" + desktopSid;
+                    }
+                }
                 // The broker may run elevated. The same user's normal desktop
                 // token must be able to write without elevating a debugger.
                 acl += L")S:(ML;;NW;;;ME)";
@@ -185,10 +205,10 @@ namespace NanaBox
             Append("\r\n[Serial] " + message + "\r\n");
         }
 
-        bool OpenClients(Endpoint* peers)
+        bool OpenClients(Endpoint* peers, std::wstring const& desktopSid)
         {
             Security security;
-            if (!security.Init()) return false;
+            if (!security.Init(desktopSid)) return false;
             SECURITY_ATTRIBUTES attributes{ sizeof(attributes), security.descriptor, FALSE };
             auto statusPath = api_ + L".status";
             for (DWORD i = 0; i < 2 * Clients; ++i)
@@ -238,7 +258,9 @@ namespace NanaBox
                             Status(false, error == ERROR_PIPE_BUSY ? "Busy. Waiting for the serial port." :
                                 "Waiting for pipe (Windows error " + std::to_string(error) + ").");
                         previous = error;
-                        state = "waiting\n";
+                        state = error == ERROR_ACCESS_DENIED ? "denied\n" :
+                            error == ERROR_PIPE_BUSY ? "busy\n" :
+                            error == ERROR_FILE_NOT_FOUND ? "missing\n" : "waiting\n";
                         retry = GetTickCount64() + 1000;
                     }
                     else
@@ -348,11 +370,12 @@ namespace NanaBox
 
         ~SerialConsoleBroker() { Stop(); }
 
-        void Start(std::wstring const& com1Pipe)
+        void Start(std::wstring const& com1Pipe, std::wstring const& desktopSid = {})
         {
             Stop();
             output_.clear();
             if (com1Pipe.size() <= 9 || _wcsnicmp(com1Pipe.c_str(), LR"(\\.\pipe\)", 9) ||
+                !_wcsnicmp(com1Pipe.c_str(), LR"(\\.\pipe\NanaBox.SerialConsole.)", std::wstring_view(LR"(\\.\pipe\NanaBox.SerialConsole.)").size()) ||
                 com1Pipe.find(L'\0') != std::wstring::npos)
             {
                 Status(false, "Configure a local serial named pipe.");
@@ -376,7 +399,7 @@ namespace NanaBox
             ResetEvent(stop_.value);
             // Publish the API only after we own both first pipe instances.
             auto peers = std::make_unique<Endpoint[]>(2 * Clients);
-            if (!OpenClients(peers.get()))
+            if (!OpenClients(peers.get(), desktopSid))
             {
                 api_.clear();
                 Status(false, "Debugger pipe unavailable.");

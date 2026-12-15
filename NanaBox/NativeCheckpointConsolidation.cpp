@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "NativeCheckpointRecoveryPolicy.h"
 #include "NativeCheckpointConsolidation.h"
 #include "ConfigurationManager.h"
 #include "CheckpointDiskConsolidation.h"
@@ -76,10 +77,21 @@ namespace
         auto payload=operation.Value.at("Payload");auto id=payload.at("CheckpointId").get<std::string>();
         if(operation.Value.at("Kind")!="Consolidate")throw winrt::hresult_access_denied();
         auto original=NanaBox::DeserializeConfiguration(payload.at("ExpectedConfigurationContent").get<std::string>());
-        if(catalog.Value.value("LastOperationId",std::string())==operation.Value.at("Id").get<std::string>())
-        {NanaBox::CheckpointArtifactStore::Guard publication;store.CompleteOperation(operation);NanaBox::CompleteCheckpointArtifactPublication(path,operation);return {id,catalog.Value,NanaBox::DeserializeConfiguration(content)};}
-        if(operation.Value.at("BaseRevision")!=catalog.Value.at("Revision"))
-            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        auto publicationState = NanaBox::NativeCheckpointPublicationState(catalog.Value, operation.Value, content);
+        if (publicationState == NanaBox::NativePublicationState::Conflict)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                L"The checkpoint journal, active configuration and catalog do not agree. All recovery files were retained.");
+        if (publicationState == NanaBox::NativePublicationState::Committed)
+        {
+            for (auto const& output : payload.at("Outputs"))
+                Verify(output.at("Target").get<std::string>(), output.at("TargetInfo"));
+            NanaBox::CheckpointArtifactStore::Guard publication;
+            if (::ReadAllTextFromUtf8TextFile(path) != content)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            store.CompleteOperation(operation);
+            NanaBox::CompleteCheckpointArtifactPublication(path, operation);
+            return {id, catalog.Value, NanaBox::DeserializeConfiguration(content)};
+        }
         auto leaf=Leaf(catalog.Value,id);ValidateConfiguration(original);
         auto next=original;
         NanaBox::CheckpointStorageLocation storage(path,original.HasCheckpointSettings?original.CheckpointSettings.Location:std::string(),store.Directory());
@@ -141,6 +153,8 @@ namespace
         NanaBox::CheckpointArtifactStore::Guard publication;
         NanaBox::RequireCheckpointConfigurationPublication(path,next,NanaBox::CheckpointArtifactWorkingDirectory());
         if(content!=nextContent)::WriteAllTextToUtf8TextFile(path,NanaBox::SerializeConfiguration(next),&content);
+        if (::ReadAllTextFromUtf8TextFile(path) != nextContent)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         operation=store.AdvanceOperation(operation,"ConfigurationPublished",payload);
         auto published=NanaBox::PublishCheckpointArtifactOperation(path,store,catalog,operation,payload.at("NextCatalog"));
         return {id,published.Value,std::move(next)};

@@ -18,7 +18,7 @@ foreach ($input in @((Join-Path $jsonInclude 'Mile.Json.h'), $source,
 }
 $exe = Join-Path $OutputDirectory 'NativeCheckpointRecoveryPolicy.Tests.exe'
 $obj = Join-Path $OutputDirectory 'NativeCheckpointRecoveryPolicy.Tests.obj'
-$includeArgs = @('/I"' + $runtimeInclude + '"', '/I"' + $jsonInclude + '"') -join ' '
+$includeArgs = '/I"' + $runtimeInclude + '" /I"' + $jsonInclude + '"'
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'MSVC was not found; vswhere.exe is unavailable.' }
 $vcvars = & $vswhere -latest -products '*' -find 'VC\Auxiliary\Build\vcvars64.bat' | Select-Object -First 1

@@ -239,6 +239,22 @@ namespace
         Check(decline.Bytes.empty() && decline.Leases.size() == 1 && decline.Leases[0].at("State") == "declined" &&
             decline.Leases[0].at("Address") == 0xc0a83264,
             "DHCPDECLINE quarantines the offered address");
+        auto reserved = Settings::Parse(discoverReservation);
+        auto reservedDecline = Request(4, "001122334455", 1, 0, 0xc0a83266, 0xc0a83201);
+        auto unsolicitedDecline = Handle(reserved, reservedDecline, Json::array(), now + 1);
+        Check(unsolicitedDecline.Bytes.empty() && unsolicitedDecline.Leases.empty(),
+            "a reservation without an offer or bound lease cannot be declined");
+        auto firstReservedDecline = Handle(reserved, reservedDecline, reservedOffer.Leases, now + 2);
+        auto repeatedReservedDecline = Handle(reserved, reservedDecline, firstReservedDecline.Leases, now + 3);
+        Check(firstReservedDecline.Leases.size() == 1 &&
+            firstReservedDecline.Leases[0].at("State") == "declined" &&
+            repeatedReservedDecline.Leases == firstReservedDecline.Leases,
+            "a repeated reserved-address decline cannot create duplicate quarantines");
+        auto longHeldLease = Json::array({Lease("001122334455", "192.168.50.102", now + 3600, "bound")});
+        auto longHeldDecline = Handle(reserved, reservedDecline, longHeldLease, now + 2);
+        Check(longHeldDecline.Leases.size() == 1 && longHeldDecline.Leases[0].at("State") == "declined" &&
+            longHeldDecline.Leases[0].at("Expires") == now + 3600,
+            "declining a bound address after shortening lease duration cannot truncate quarantine");
         auto afterDecline = Handle(settings, Request(1, "021122334455"), decline.Leases, now + 3);
         Check(Read32(afterDecline.Bytes, 16) == 0xc0a83265, "declined address remains unavailable to another MAC");
         Json declinedSameMac = Json::array({Lease("001122334455", "192.168.50.100", now + 500, "declined"),
@@ -263,6 +279,14 @@ namespace
         Check(Read32(afterReconfiguration.Bytes, 16) == 0xc0a83265 &&
             afterReconfiguration.Leases.size() == 2 && afterReconfiguration.Leases[0] == historical[0],
             "a historical lease at the maximum duration is preserved and its address is not reassigned");
+        auto rediscover = Handle(settings, Request(1, "021122334455"), historical, now);
+        Check(ReplyType(rediscover.Bytes) == 2 && Read32(rediscover.Bytes, 16) == 0xc0a83264 &&
+            rediscover.Leases == historical,
+            "rediscover reoffers a bound address without shortening the persisted lease");
+        auto reloaded = Json::parse(rediscover.Leases.dump());
+        auto afterOfferTimeout = Handle(settings, Request(1), reloaded, now + 61);
+        Check(ReplyType(afterOfferTimeout.Bytes) == 2 && Read32(afterOfferTimeout.Bytes, 16) == 0xc0a83265,
+            "bound address remains unavailable to another client after the ordinary offer timeout");
         auto renewed = Handle(settings, Request(3, "021122334455", 1, 0xc0a83264), historical, now);
         Check(ReplyType(renewed.Bytes) == 5 && renewed.Leases.size() == 1 &&
             renewed.Leases[0].at("State") == "bound" &&

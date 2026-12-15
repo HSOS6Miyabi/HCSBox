@@ -5,6 +5,7 @@
 #include <winrt/base.h>
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include "RuntimeControl.h"
 #include "NativeCheckpointRequest.h"
 #include "HcsProcessRequest.h"
@@ -159,7 +160,33 @@ namespace NanaBox::RuntimeControlDetail
             !request.at("Action").is_string()||!request.at("Settings").is_object()||request.dump().size()>16384)
             throw winrt::hresult_invalid_argument(L"Invalid guest IPv4 request.");
         auto action=request.at("Action").get<std::string>();
-        if(action!="Query"&&action!="Update")throw winrt::hresult_invalid_argument(L"Unsupported guest IPv4 action.");
+        if(action=="Query"||action=="Update")return;
+        if(action!="InspectPersistent"&&action!="SaveForNextReload")
+            throw winrt::hresult_invalid_argument(L"Unsupported guest IPv4 action.");
+        auto const& s=request.at("Settings");
+        auto fail=[] { throw winrt::hresult_invalid_argument(L"Invalid typed persistent guest IPv4 request."); };
+        if(!s.contains("AdapterMac")||!s.at("AdapterMac").is_string()||
+            !s.contains("InterfaceIndex")||!s.at("InterfaceIndex").is_number_integer())fail();
+        auto const& mac=s.at("AdapterMac").get_ref<std::string const&>();
+        auto index=s.at("InterfaceIndex").get<std::uint64_t>();
+        if(mac.size()!=12||mac.find_first_not_of("0123456789abcdef")!=std::string::npos||
+            mac=="000000000000"||std::string_view("13579bdf").find(mac[1])!=std::string_view::npos||
+            !index||index>0x7fffffffu)fail();
+        if(action=="InspectPersistent"){if(s.size()!=2)fail();return;}
+        if(s.value("Backend",std::string{})!="SystemdNetworkd"||s.value("Persistence",std::string{})!="Persistent"||
+            s.value("Timing",std::string{})!="NextReload"||!s.contains("ExpectedRevision")||
+            !s.at("ExpectedRevision").is_string())fail();
+        auto const& revision=s.at("ExpectedRevision").get_ref<std::string const&>();
+        if(revision.size()!=64||revision.find_first_not_of("0123456789abcdef")!=std::string::npos)fail();
+        auto mode=s.value("Mode",std::string{});
+        if(mode=="Dhcp"){if(s.size()!=7)fail();return;}
+        if(mode!="Static"||s.size()!=11||!s.contains("Address")||!s.at("Address").is_string()||
+            !s.contains("PrefixLength")||!s.at("PrefixLength").is_number_integer()||
+            !s.contains("Gateway")||!s.at("Gateway").is_string()||
+            !s.contains("DnsServers")||!s.at("DnsServers").is_array()||s.at("DnsServers").size()>16)fail();
+        auto prefix=s.at("PrefixLength").get<std::uint64_t>();
+        if(!prefix||prefix>32)fail();
+        for(auto const& dns:s.at("DnsServers"))if(!dns.is_string())fail();
     }
 
     inline std::string ValidateRequest(Json const& Request)

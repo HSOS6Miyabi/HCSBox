@@ -234,7 +234,13 @@
 #ifndef _WIN32
     std::string RunNetworkCommand(Arguments const& args)
     {
-        if (args.empty() || (args[0] != "ip" && args[0] != "sysctl" && args[0] != "resolvectl"))
+        bool const readNetworkdLink=args.size()==10&&args[0]=="/usr/bin/busctl"&&
+            args[1]=="--address=unix:path=/run/dbus/system_bus_socket"&&args[2]=="--auto-start=no"&&
+            args[3]=="--timeout=2s"&&args[4]=="--json=short"&&args[5]=="call"&&
+            args[6]=="org.freedesktop.network1"&&args[8]=="org.freedesktop.network1.Link"&&args[9]=="Describe"&&
+            args[7].compare(0,32,"/org/freedesktop/network1/link/_")==0&&args[7].size()>32&&
+            args[7].find_first_not_of("0123456789",32)==std::string::npos;
+        if (args.empty() || (!readNetworkdLink && args[0] != "ip" && args[0] != "sysctl" && args[0] != "resolvectl"))
             GuestFail("Unsupported network command");
         std::vector<char*> argv;
         for (auto const& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));

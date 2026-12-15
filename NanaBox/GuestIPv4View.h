@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "MirroredNetworking.h"
+#include "GuestIPv4NextReloadUi.h"
 #include "RuntimeControlProtocol.h"
 #include "RuntimeService.h"
 #include "Utils.h"
@@ -71,11 +72,19 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
     ComboBox Mode;
     ComboBoxItem StaticItem,DhcpItem;
     CheckBox Acknowledge;
+    StackPanel PersistentPanel;
+    TextBlock PersistentStatus;
+    Button PersistentInspect,PersistentSave;
+    ComboBox PersistentMode;
+    TextBox PersistentAddress,PersistentPrefix,PersistentGateway,PersistentDns;
+    CheckBox PersistentConsent;
+    unsigned PersistentIndex=0;
+    std::string InspectedRevision;
     std::function<std::string()> Mac;
     GuestIPv4Execute Execute;
     Json Capabilities=Json::object();
     std::string QueriedMac;
-    std::uint64_t Revision=0;
+    std::uint64_t Revision=0, TargetRevision=0;
     bool Busy=false,Closed=false,Chinese=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;
     winrt::hstring Text(wchar_t const* en,wchar_t const* zh) const{return Chinese?zh:en;}
     static std::string CanonicalMac(std::string const& text)
@@ -94,6 +103,20 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
     }
     bool Static() const{return Mode.SelectedIndex()==0;}
     std::string Target() const{return winrt::to_string(TargetMac.Text());}
+    void ClearPersistentInspection()
+    {
+        InspectedRevision.clear();
+        PersistentConsent.IsChecked(false);
+    }
+    void ClearPersistentTarget()
+    {
+        PersistentIndex=0;
+        ClearPersistentInspection();
+        PersistentMode.SelectedIndex(-1);
+        PersistentAddress.Text(L"");PersistentPrefix.Text(L"");
+        PersistentGateway.Text(L"");PersistentDns.Text(L"");
+        PersistentStatus.Text(L"");
+    }
     void Buttons()
     {
         if(Closed)return;
@@ -109,6 +132,19 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         Acknowledge.Visibility(!known||persistent?winrt::Windows::UI::Xaml::Visibility::Collapsed:winrt::Windows::UI::Xaml::Visibility::Visible);
         Acknowledge.IsEnabled(!Busy&&known&&!persistent);
         Apply.IsEnabled(!Busy&&selected&&enabled&&(persistent||Acknowledge.IsChecked().Value()));
+
+        bool link=selected&&PersistentIndex!=0;
+        bool inspected=link&&!InspectedRevision.empty();
+        bool persistentStatic=PersistentMode.SelectedIndex()==0;
+        bool chosen=persistentStatic||PersistentMode.SelectedIndex()==1;
+        PersistentPanel.Visibility(link?winrt::Windows::UI::Xaml::Visibility::Visible:winrt::Windows::UI::Xaml::Visibility::Collapsed);
+        PersistentInspect.IsEnabled(!Busy&&link);
+        PersistentMode.IsEnabled(!Busy&&inspected);
+        PersistentAddress.IsEnabled(!Busy&&inspected&&persistentStatic);
+        PersistentPrefix.IsEnabled(PersistentAddress.IsEnabled());PersistentGateway.IsEnabled(PersistentAddress.IsEnabled());
+        PersistentDns.IsEnabled(PersistentAddress.IsEnabled());
+        PersistentConsent.IsEnabled(!Busy&&inspected&&chosen);
+        PersistentSave.IsEnabled(!Busy&&inspected&&chosen&&PersistentConsent.IsChecked().Value());
     }
     void Fill(Json const& value,bool populate)
     {
@@ -146,11 +182,91 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         }
         Buttons();
     }
+    static winrt::Windows::Foundation::IAsyncAction RunPersistent(std::shared_ptr<GuestIPv4View> self,bool save)
+    {
+        using namespace NanaBox::GuestIPv4NextReloadUi;
+        if(self->Closed||self->Busy||!(save?self->PersistentSave.IsEnabled():self->PersistentInspect.IsEnabled()))co_return;
+        auto revision=self->Revision, targetRevision=self->TargetRevision;
+        auto ui=winrt::apartment_context();
+        auto index=self->PersistentIndex;
+        auto target=self->QueriedMac;
+        auto inspected=self->InspectedRevision;
+        self->ClearPersistentInspection(); // Never replay a receipt after an attempted save.
+        bool dispatched=false;
+        winrt::hstring error;
+        try
+        {
+            if(!index||target.empty()||CanonicalMac(self->Target())!=target)
+                throw winrt::hresult_invalid_argument(self->Text(L"Query this Linux interface again.",L"请重新查询此 Linux 接口。"));
+            Json settings={{"AdapterMac",target},{"InterfaceIndex",index}};
+            if(save)
+            {
+                if(!ValidRevision(inspected))throw winrt::hresult_invalid_argument();
+                auto selected=self->PersistentMode.SelectedIndex();
+                if(selected!=0&&selected!=1)throw winrt::hresult_invalid_argument();
+                try
+                {
+                    settings=SaveSettings<Json>(target,index,inspected,selected==0,
+                        winrt::to_string(self->PersistentAddress.Text()),
+                        winrt::to_string(self->PersistentPrefix.Text()),winrt::to_string(self->PersistentGateway.Text()),
+                        winrt::to_string(self->PersistentDns.Text()));
+                }
+                catch(std::invalid_argument const&)
+                {
+                    throw winrt::hresult_invalid_argument(self->Text(
+                        L"Enter usable IPv4 values: prefix 1–32, optional different gateway in the same subnet, and at most 16 unique DNS servers.",
+                        L"请输入有效的 IPv4 参数：前缀 1–32，可选网关须位于同一子网且与地址不同，DNS 服务器最多 16 个且不能重复。"));
+                }
+            }
+            self->Busy=true;self->Buttons();
+            self->PersistentStatus.Text(save?self->Text(L"Saving the profile for the next reload…",L"正在保存配置，供下次重新加载使用…"):
+                self->Text(L"Checking ownership of the selected networkd profile…",L"正在检查所选 networkd 配置文件的归属…"));
+            auto execute=self->Execute;
+            co_await winrt::resume_background();
+            dispatched=true;
+            auto result=execute(save?"SaveForNextReload":"InspectPersistent",settings);
+            auto returned=RequireReceipt(result,target,index,save);
+            co_await ui;
+            if(self->Closed||self->Revision!=revision)co_return;
+            if(self->TargetRevision==targetRevision&&self->PersistentIndex==index&&self->QueriedMac==target&&CanonicalMac(self->Target())==target)
+            {
+                if(!save)self->InspectedRevision=std::move(returned);
+                self->PersistentStatus.Text(save?
+                    self->Text(L"Profile file saved for the next networkd reload. Live IPv4 was not changed. Effective settings have not been verified.",
+                        L"配置文件已保存，供 networkd 下次重新加载。当前 IPv4 未更改，实际生效的设置尚未验证。"):
+                    self->Text(L"Existing HCSBox-owned profile verified. Choose the settings to save, then confirm. Current live settings are not copied.",
+                        L"已验证现有配置文件归 HCSBox 管理。请选择要保存的设置并确认，不会复制当前运行设置。"));
+            }
+        }
+        catch(winrt::hresult_error const& failure){error=failure.message();}
+        catch(std::exception const& failure){error=winrt::to_hstring(failure.what());}
+        catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
+        co_await ui;
+        if(self->Closed||self->Revision!=revision)co_return;
+        self->Busy=false;
+        if(self->TargetRevision==targetRevision&&self->PersistentIndex==index&&self->QueriedMac==target&&!error.empty())
+        {
+            auto explanation=save?(dispatched?
+                self->Text(L"Save not confirmed. Inspect the selected profile again before retrying. This action does not request a reload. ",
+                    L"未确认保存成功。重试前请重新检查所选配置文件。此操作不会请求重新加载。"):
+                self->Text(L"Nothing was sent. Correct the settings, then inspect the selected profile again. ",
+                    L"未发送请求。请修正设置后重新检查所选配置文件。")):
+                self->Text(L"No editable profile was verified. An existing HCSBox-owned profile and a compatible Linux Guest Tool are required. ",
+                    L"未验证到可编辑的配置文件。需要已有的 HCSBox 管理配置文件和兼容的 Linux Guest Tool。");
+            self->PersistentStatus.Text(winrt::hstring(std::wstring(explanation)+error.c_str()));
+        }
+        self->Buttons();
+    }
+    static winrt::fire_and_forget StartPersistent(std::shared_ptr<GuestIPv4View> self,bool save)
+    {
+        try{co_await RunPersistent(std::move(self),save);}catch(...){}
+    }
     static winrt::Windows::Foundation::IAsyncAction Run(std::shared_ptr<GuestIPv4View> self,bool update)
     {
         if(self->Closed||self->Busy)co_return;
-        auto revision=self->Revision;
+        auto revision=self->Revision, targetRevision=self->TargetRevision;
         auto ui=winrt::apartment_context();winrt::hstring error;
+        if(!update)self->ClearPersistentTarget();
         Json settings;std::string target;
         try
         {
@@ -176,6 +292,7 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
                     settings["AllowNonPersistent"]=self->Acknowledge.IsChecked().Value();
                 }
             }
+            if(update)self->ClearPersistentTarget(); // Immediate edits cannot reuse a persistent-profile receipt.
             self->Busy=true;self->Buttons();
             self->Status.Text(update?self->Text(L"Applying guest IPv4 settings…",L"正在应用客体 IPv4 设置…"):self->Text(L"Querying the selected guest interface…",L"正在查询所选客体接口…"));
             // Invalidate authorization to apply until this explicit request succeeds.
@@ -185,9 +302,17 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
             auto result=execute(update?"Update":"Query",settings);
             co_await ui;
             if(self->Closed||self->Revision!=revision)co_return;
-            if(CanonicalMac(self->Target())!=target)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),self->Text(L"The selected MAC changed. Query again.",L"所选 MAC 已更改，请重新查询。"));
+            if(self->TargetRevision!=targetRevision||CanonicalMac(self->Target())!=target)
+            {self->Busy=false;self->Buttons();co_return;}
             if(CanonicalMac(result.at("AdapterMac").get<std::string>())!=target)throw winrt::hresult_invalid_argument(L"Guest replied for a different adapter.");
             self->Fill(result,!update);
+            if(!update)
+            {
+                self->PersistentIndex=GuestIPv4NextReloadUi::Index(result);
+                if(self->PersistentIndex)
+                    self->PersistentStatus.Text(self->Text(L"Inspect the existing profile first. Saving will not reload networkd.",
+                        L"请先检查现有配置文件。保存不会重新加载 networkd。"));
+            }
             self->Status.Text(update?self->Text(L"Applied. Current guest state is shown above.",L"已应用，上方显示客体当前状态。") :self->Text(L"Query completed. Review the settings before applying.",L"查询完成，请检查设置后应用。"));
         }
         catch(winrt::hresult_error const& failure){error=failure.message();}
@@ -196,7 +321,7 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         co_await ui;
         if(self->Closed||self->Revision!=revision)co_return;
         self->Busy=false;
-        if(!error.empty())
+        if(self->TargetRevision==targetRevision&&!error.empty())
         {
             self->QueriedMac.clear();
             self->Capabilities=Json::object();
@@ -242,20 +367,60 @@ public:
         self->Acknowledge.IsChecked(false);self->Acknowledge.Content(winrt::box_value(self->Text(L"I accept runtime-only settings that may be replaced by the guest network manager or after restart.",L"我接受仅临时生效的设置，客体网络管理服务或重启可能覆盖这些设置。")));self->Panel.Children().Append(self->Acknowledge);
         self->Apply.Content(winrt::box_value(self->Text(L"Apply inside guest",L"应用到客体")));self->Panel.Children().Append(self->Apply);
         self->Status.Text(self->Text(L"Query the running guest to discover supported changes.",L"请先查询运行中的客体以获取支持的操作。"));self->Status.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);self->Status.IsTextSelectionEnabled(true);self->Panel.Children().Append(self->Status);
+        self->PersistentPanel.Spacing(8);self->PersistentPanel.Margin({0,12,0,0});
+        TextBlock profileTitle;
+        profileTitle.Text(self->Text(L"Linux networkd · Next reload only",L"Linux networkd · 仅在下次重新加载时生效"));
+        self->PersistentPanel.Children().Append(profileTitle);
+        TextBlock profileNote;
+        profileNote.Text(self->Text(L"Edit only an existing HCSBox-owned profile for this Linux interface. Save does not apply changes now or create a profile.",
+            L"只能编辑此 Linux 接口现有的 HCSBox 管理配置文件。保存不会立即应用设置，也不会创建配置文件。"));
+        profileNote.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        self->PersistentPanel.Children().Append(profileNote);
+        self->PersistentInspect.Content(winrt::box_value(self->Text(L"Inspect networkd profile",L"检查 networkd 配置文件")));
+        self->PersistentPanel.Children().Append(self->PersistentInspect);
+        self->PersistentMode.Header(winrt::box_value(self->Text(L"IPv4 mode for next reload",L"下次重新加载时的 IPv4 模式")));
+        ComboBoxItem profileStatic,profileDhcp;
+        profileStatic.Content(winrt::box_value(self->Text(L"Static IPv4",L"静态 IPv4")));
+        profileDhcp.Content(winrt::box_value(L"DHCP"));
+        self->PersistentMode.Items().Append(profileStatic);self->PersistentMode.Items().Append(profileDhcp);
+        self->PersistentMode.SelectedIndex(-1);self->PersistentPanel.Children().Append(self->PersistentMode);
+        auto profileField=[&](TextBox box,wchar_t const* en,wchar_t const* zh,int maximum)
+        {box.Header(winrt::box_value(self->Text(en,zh)));box.MaxLength(maximum);self->PersistentPanel.Children().Append(box);};
+        profileField(self->PersistentAddress,L"Profile IPv4 address",L"配置 IPv4 地址",15);
+        profileField(self->PersistentPrefix,L"Profile prefix length",L"配置前缀长度",2);
+        profileField(self->PersistentGateway,L"Profile gateway (optional)",L"配置网关（可选）",15);
+        profileField(self->PersistentDns,L"Profile DNS (optional, space or comma separated)",L"配置 DNS（可选，空格或逗号分隔）",512);
+        self->PersistentConsent.IsChecked(false);
+        self->PersistentConsent.Content(winrt::box_value(self->Text(L"I confirm these settings may take effect at the next networkd reload and interrupt guest connectivity.",
+            L"我确认这些设置可能在 networkd 下次重新加载时生效，并可能中断客体网络。")));
+        self->PersistentPanel.Children().Append(self->PersistentConsent);
+        self->PersistentSave.Content(winrt::box_value(self->Text(L"Save for next reload",L"保存供下次重新加载")));
+        self->PersistentPanel.Children().Append(self->PersistentSave);
+        self->PersistentStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        self->PersistentStatus.IsTextSelectionEnabled(true);self->PersistentPanel.Children().Append(self->PersistentStatus);
+        self->Panel.Children().Append(self->PersistentPanel);
         std::weak_ptr<GuestIPv4View> weak=self;
         self->Query.Click([weak](auto const&,auto const&){if(auto view=weak.lock())Start(view,false);});
         self->Apply.Click([weak](auto const&,auto const&){if(auto view=weak.lock())Start(view,true);});
+        self->PersistentInspect.Click([weak](auto const&,auto const&){if(auto view=weak.lock())StartPersistent(view,false);});
+        self->PersistentSave.Click([weak](auto const&,auto const&){if(auto view=weak.lock())StartPersistent(view,true);});
         auto refresh=[weak](auto const&,auto const&){if(auto view=weak.lock())view->Buttons();};
         self->TargetMac.TextChanged([weak](auto const&,auto const&){if(auto view=weak.lock())view->InvalidateTarget();});
         self->Mode.SelectionChanged(refresh);self->Acknowledge.Checked(refresh);self->Acknowledge.Unchecked(refresh);
+        self->PersistentConsent.Checked(refresh);self->PersistentConsent.Unchecked(refresh);
+        auto draftChanged=[weak](auto const&,auto const&){if(auto view=weak.lock()){view->PersistentConsent.IsChecked(false);view->Buttons();}};
+        self->PersistentMode.SelectionChanged(draftChanged);self->PersistentAddress.TextChanged(draftChanged);
+        self->PersistentPrefix.TextChanged(draftChanged);self->PersistentGateway.TextChanged(draftChanged);self->PersistentDns.TextChanged(draftChanged);
         self->Panel.Unloaded([weak](auto const&,auto const&){if(auto view=weak.lock()){view->Closed=true;++view->Revision;}});
-        self->Panel.Loaded([weak](auto const&,auto const&){if(auto view=weak.lock()){view->Closed=false;view->Busy=false;view->QueriedMac.clear();view->Buttons();}});
+        self->Panel.Loaded([weak](auto const&,auto const&){if(auto view=weak.lock()){view->Closed=false;view->Busy=false;view->QueriedMac.clear();view->ClearPersistentTarget();view->Buttons();}});
         self->Buttons();parent.Children().Append(group);return self;
     }
     void InvalidateTarget()
     {
         if(Closed)return;
+        ++TargetRevision;
         QueriedMac.clear();Capabilities=Json::object();Acknowledge.IsChecked(false);
+        ClearPersistentTarget();
         Current.Text(L"");Limit.Text(L"");
         Status.Text(Text(L"The MAC changed. Query the running guest again.",L"MAC 已更改，请重新查询运行中的客体。"));Buttons();
     }

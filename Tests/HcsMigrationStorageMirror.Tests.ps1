@@ -44,3 +44,21 @@ exit /b %errorlevel%
 & $env:ComSpec /d /c $batch
 if ($LASTEXITCODE -ne 0) { throw "HCS storage mirror fake tests failed: $LASTEXITCODE" }
 Write-Output "HCS storage mirror fake tests passed. Output: $OutputDirectory"
+$groupSource=Join-Path $PSScriptRoot 'HcsMigrationStorageGroup.Tests.cpp'
+$groupExe=Join-Path $OutputDirectory 'HcsMigrationStorageGroup.Tests.exe'
+$groupObj=Join-Path $OutputDirectory 'HcsMigrationStorageGroup.Tests.obj'
+$groupBatch=Join-Path $OutputDirectory 'build-hcs-migration-storage-group-tests.cmd'
+@"
+@echo off
+call "$vcvars" >nul
+if errorlevel 1 exit /b %errorlevel%
+cl /nologo /std:c++20 /EHsc /W4 /WX /utf-8 /Y- $includeArgs /c "$groupSource" /Fo"$groupObj"
+if errorlevel 1 exit /b %errorlevel%
+link /nologo "$groupObj" windowsapp.lib runtimeobject.lib virtdisk.lib ole32.lib /OUT:"$groupExe"
+if errorlevel 1 exit /b %errorlevel%
+"$groupExe"
+exit /b %errorlevel%
+"@ | Set-Content -LiteralPath $groupBatch -Encoding ascii
+& $env:ComSpec /d /c $groupBatch
+if ($LASTEXITCODE -ne 0) { throw "HCS storage group tests failed: $LASTEXITCODE" }
+Write-Output "HCS storage group tests passed. Output: $OutputDirectory"

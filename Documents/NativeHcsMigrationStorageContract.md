@@ -37,6 +37,40 @@ always reports VM-wide consistency and forward eligibility as false. Its local
 source identity is explicitly scoped to one host. The new target directory is
 broker scratch admission, not a global shared-backing identity proof.
 
+## VM-wide local preparation and recovery
+
+Live-source `Plan` and `Inspect` now include a read-only `SourceStorage`
+diagnostic. An identified namespaced owner's configured virtual-disk topology
+is normalized by native SCSI controller and LUN. The probe pins ordinary local
+files and their ancestors, observes each VHD/VHDX backing chain through
+information-only native handles, and binds the distinct configuration, VMGS and
+runtime-state files by local identity and creation time. It checks the exact
+currently persisted configuration before and after inspection. The report exposes
+slots, counts, virtual capacity, or a non-path failure status, not local file
+identities or paths. It is not an HCS-held attachment readback or a final cut.
+Temporary Guest Tool media, other optical/raw storage, VirtualPMem, unmanaged
+or changed configuration, and absent persistent state block this diagnostic
+or make it unavailable rather than silently dropping a dependency.
+
+The broker-only local preparation implementation binds the exact source and
+enrolled peer/session to the complete expected slot set. Each registered
+single-disk native mirror has its own operation GUID, phase and revision.
+Current broker admission accepts only base VHD/VHDX disks; differencing chains
+are inventoried but not admitted to group preparation. Every member must be
+admitted before the first mirror can start; Break is unavailable here. The
+protected aggregate receipt is updated by compare-and-swap with flushed
+readback. Existing journals, stale/unknown members or ambiguous writes are
+never replayed. A new broker process can validate a receipt against the exact
+previously enrolled plan and operation set, but can only report the last
+durable phases. It cannot resume a lost native handle or infer a writer.
+
+Group preparation has no management command enabled. VMGS and runtime-state
+are explicitly **not captured**, synchronized disks do not establish a shared
+final cut, and both source and destination forward gates remain unchanged.
+The portable fixture injects journal/CAS failures and verifies exact-set
+matching; the native mirror and receipt writer still need isolated Windows
+integration and two-host storage/failure acceptance.
+
 ## Public native evidence
 
 The local Windows SDK 10.0.26100.0 `um/computecore.h` declares source initialize,

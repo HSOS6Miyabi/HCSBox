@@ -4,6 +4,8 @@
 #include "VirtualMachineRuntime.h"
 #include "HcsHostedParentMutationGuard.h"
 #include "HcsMigrationPeerEndpoint.h"
+#include "HcsMigrationStorageProbe.h"
+#include "HcsMigrationStorageGroup.h"
 #include "NativeCheckpointCoordinator.h"
 #include "Utils.h"
 
@@ -44,6 +46,32 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteHcsMigrationRequest(nlohma
     {
         auto result=m_MigrationManager->Execute(request,safeHardware,acquirePeer);
         m_HcsMigrationTransition=m_MigrationManager->HasSubmitted();
+        if(request.Operation==HcsMigration::Action::Plan||request.Operation==HcsMigration::Action::Inspect)
+        {
+            result["SourceStorage"]={{"Version",1},{"Status","UnsupportedConfiguredStorage"},
+                {"StateCutCaptured",false},{"StorageConsistencyVerified",false},{"ForwardMigrationEligible",false}};
+            if(safeHardware&&!m_GuestToolMedia&&!m_HcsMigrationTransition&&!m_Configuration.VirtualPMem.Configured&&
+                m_Configuration.HcsIdentity.HasKernelId())
+            {
+                try
+                {
+                    HcsMigration::StorageGroup::LocalProbe probe;
+                    HcsMigration::StorageGroup::Owner owner{request.RuntimeId,
+                        CanonicalNativeCheckpointId(m_Configuration.HcsIdentity.NamespaceId),
+                        CanonicalNativeCheckpointId(m_Configuration.HcsIdentity.KernelId)};
+                    result["SourceStorage"]=probe.Read(std::move(owner),m_Configuration,
+                        m_ConfigurationFilePath,m_PersistedConfigurationContent).Diagnostic();
+                }
+                catch(...)
+                {
+                    // A configured dependency may be missing or inaccessible.
+                    // Retain migration status and no mutable operation; never
+                    // enumerate paths or exception strings in this report.
+                    result["SourceStorage"]["Status"]="ConfiguredStorageUnavailable";
+                    result["SourceStorage"]["HResult"]=static_cast<std::uint32_t>(winrt::to_hresult());
+                }
+            }
+        }
         return result;
     }
     catch(...)

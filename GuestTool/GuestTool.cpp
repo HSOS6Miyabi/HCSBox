@@ -77,6 +77,9 @@
 #include "GuestMemoryTelemetry.h"
 #include "GuestCacheReclaim.h"
 #include "GuestNetworkInventory.h"
+#ifndef _WIN32
+#include "LinuxNetworkdIPv4Protocol.h"
+#endif
 #ifdef _WIN32
 #include "GuestPackageWindows.h"
 #else
@@ -697,6 +700,43 @@ namespace
 #include "GuestNetwork.h"
 #include "GuestIPv4Configuration.h"
 
+#ifndef _WIN32
+    Json GuestPersistentIPv4Dispatch(bool core,bool parentSocket,std::string const& action,Json const& settings)
+    {
+        namespace Networkd=NanaBox::LinuxNetworkdIPv4;
+        Networkd::CheckAuthentication(core,parentSocket);
+        if(geteuid()!=0) GuestFail("Persistent guest IPv4 requires the root-owned guest service");
+        auto openDirectory=[](int parent,char const* name) {
+            auto fd=openat(parent,name,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+            if(fd<0)Networkd::Sys("open protected systemd-networkd directory component");
+            return fd;
+        };
+        Networkd::Fd root(openDirectory(AT_FDCWD,"/"));
+        Networkd::VerifyDirectory(root.Value);
+        Networkd::Fd etc(openDirectory(root.Value,"etc"));
+        Networkd::VerifyDirectory(etc.Value);
+        Networkd::Fd systemd(openDirectory(etc.Value,"systemd"));
+        Networkd::VerifyDirectory(systemd.Value);
+        Networkd::Fd network(openDirectory(systemd.Value,"network"));
+        return Networkd::Dispatch(core,parentSocket,action,settings,network.Value,
+            [](unsigned index,std::string const& mac) {
+                auto adapter=GuestIPv4Adapter(mac);
+                auto observed=Networkd::Number(adapter.at("Index"),1,0x7fffffffu);
+                if(observed!=index)GuestFail("Selected IPv4 adapter index changed");
+                return Networkd::Link{mac,adapter.at("Name").get<std::string>(),observed};
+            },[](unsigned index) {
+                // Exact read-only link call. Do not activate a manager or inherit
+                // a bus address (or executable path) from a process environment.
+                auto raw=RunNetworkCommand({"/usr/bin/busctl","--address=unix:path=/run/dbus/system_bus_socket",
+                    "--auto-start=no","--timeout=2s","--json=short","call","org.freedesktop.network1",
+                    "/org/freedesktop/network1/link/_"+std::to_string(index),"org.freedesktop.network1.Link","Describe"});
+                return Networkd::DecodeDescribe(raw);
+            },[](std::string const& value) {
+                Digest digest; digest.Update(std::vector<unsigned char>(value.begin(),value.end())); return digest.Finish();
+            });
+    }
+#endif
+
     class Agent
     {
         GuestPackageProtocol Package;
@@ -755,7 +795,8 @@ namespace
                 auto const& settings = request.at("Settings");
                 Json result;
                 if (resource == "Heartbeat" || resource == "GuestInformation" ||
-                    resource == "TimeSync" || resource == "FileExchange" || resource == "KeyboardInput" || resource == "Checkpoint" || resource == "GuestLifecycle"||resource=="GuestGpuDeployment" || resource == "GuestMemory" || resource == "GuestNetworkIPv4")
+                    resource == "TimeSync" || resource == "FileExchange" || resource == "KeyboardInput" || resource == "Checkpoint" || resource == "GuestLifecycle"||resource=="GuestGpuDeployment" || resource == "GuestMemory" || resource == "GuestNetworkIPv4" ||
+                    resource == "GuestNetworkIPv4Persistent")
                     Fields(request, {"Version","ResourceType","RequestType","Settings"});
                 if (resource == "Heartbeat" && action == "Query")
                 {
@@ -777,6 +818,15 @@ namespace
                     {
                         result["QueryCapabilities"].push_back("GuestNetworkIPv4");
                         result["Capabilities"]["GuestNetworkIPv4"]=GuestIPv4Capabilities();
+#ifndef _WIN32
+                        if(parentSocket)
+                        {
+                            result["QueryCapabilities"].push_back("GuestNetworkIPv4Persistent");
+                            result["Capabilities"]["GuestNetworkIPv4Persistent"]={{"Backend","SystemdNetworkd"},
+                                {"Actions",{"Inspect","SaveForNextReload"}},{"RequiresOwnedSelectedProfile",true},
+                                {"RuntimeApply",false}};
+                        }
+#endif
                     }
 #ifndef _WIN32
                     result["Capabilities"]["GuestToolShutdown"]=Shutdown.Query();
@@ -787,6 +837,15 @@ namespace
                     if (Net || !parentSocket) GuestFail("Guest package maintenance requires the parent on the core service");
                     Fields(request, {"Version","ResourceType","RequestType","Settings"});
                     result = Package.Dispatch(action, settings);
+                }
+                else if (resource == "GuestNetworkIPv4Persistent")
+                {
+#ifndef _WIN32
+                    Fields(request, {"Version","ResourceType","RequestType","Settings"});
+                    result=GuestPersistentIPv4Dispatch(!Net,parentSocket,action,settings);
+#else
+                    GuestFail("Persistent systemd-networkd IPv4 is only available in Linux guests");
+#endif
                 }
                 else if (resource == "GuestNetworkIPv4")
                 {

@@ -349,6 +349,9 @@ Json GuestIPv4Dispatch(std::string const& action,Json const& settings)
         result["DefaultRoutes"]=Json::parse(RunNetworkCommand({"ip","-4","-j","route","show","default","dev",dev}));
 #endif
     result["AdapterMac"]=mac;result["AdapterName"]=adapter.at("Name");
+#ifndef _WIN32
+    result["InterfaceIndex"]=adapter.at("Index");
+#endif
     result["Capabilities"]=GuestIPv4Capabilities();
     return result;
 }

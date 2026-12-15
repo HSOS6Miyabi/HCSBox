@@ -2281,7 +2281,8 @@ nlohmann::json NanaBox::RequestGuestIPv4Configuration(winrt::guid const& runtime
     std::string const& action, nlohmann::json const& settings,
     std::shared_ptr<std::atomic<bool>> const& cancellation)
 {
-    if (runtime == winrt::guid{} || (action != "Query" && action != "Update") ||
+    bool const persistent = action == "InspectPersistent" || action == "SaveForNextReload";
+    if (runtime == winrt::guid{} || (!persistent && action != "Query" && action != "Update") ||
         !settings.is_object() || settings.dump().size() > 16384)
         throw winrt::hresult_invalid_argument();
     RegisterGuestSocket(false, false, false, true);
@@ -2293,9 +2294,10 @@ nlohmann::json NanaBox::RequestGuestIPv4Configuration(winrt::guid const& runtime
     auto const& stop = cancellation ? *cancellation : localStop;
     // The guest validates the MAC and settings and reports its platform's
     // persistence limits. Never retry an update after an ambiguous timeout.
-    return GuestRequest(runtime, {{"Version", 1}, {"ResourceType", "GuestNetworkIPv4"},
-        {"RequestType", action}, {"Settings", settings}}, stop,
-        action == "Query" ? 8 : 30, GuestToolServiceId);
+    return GuestRequest(runtime, {{"Version", 1},
+        {"ResourceType", persistent ? "GuestNetworkIPv4Persistent" : "GuestNetworkIPv4"},
+        {"RequestType", action == "InspectPersistent" ? "Inspect" : action}, {"Settings", settings}}, stop,
+        action == "Query" || action == "InspectPersistent" ? 8 : 30, GuestToolServiceId);
 }
 
 nlohmann::json NanaBox::QueryGuestCheckpointQuiesce(winrt::guid const& runtime)

@@ -48,3 +48,9 @@
 在 Windows x64 宿主，以 `06f7afa` 源码的 Release 宿主启动独立原生 HCS Debian 13.7 amd64 Live 客体。使用核对过 SHA-256 的官方引导介质和单独制作的 Guest Tool 安装 ISO；两个只读光驱、零网卡、无可写磁盘。不使用 VMMS。配置检查通过，客体内安装命令返回 0，用 root 验证已安装可执行文件，`nanabox-guest-bundle.service` 实际处于 active 并有有效主进程。宿主自带 `--query-guest … system …` 通过 VSOCK 返回只读客体信息，并以相同运行实例核对 RuntimeEpochVerified、架构和已安装 GuestPackage 能力。独立 worker 随测试关机后退出，未接触其他实例。
 
 此验收只覆盖该 Linux 客体的首次安装、服务和只读回读；不能从 `CanManage=true` 推断升级、解冻、卸载已运行。当前批次的新功能仍分别按构建、夹具和实际执行范围记录。
+
+
+### 存储预检与 Linux 持久配置
+
+- 原生迁移 Plan/Inspect 能读取配置中 SCSI 虚拟磁盘的后备链和 VMGS/运行态文件证据，公开回执不含本机路径。镜像组按源、对端、会话及磁盘集合验证各子回执；这不等于捕获关闭写入的切点，也不授权目标运行。双机存储一致性交接及前向迁移仍未实现。
+- Linux 客体界面可检查并保存已由 networkd 选中的 HCSBox 自有 IPv4 配置供下次重载使用。只保存文件，不创建、接管或加载配置，不改当前地址。初始配置管理、有效地址生效后的读回和实际 networkd 客体验收仍待完成。

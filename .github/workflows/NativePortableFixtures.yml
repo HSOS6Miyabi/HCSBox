@@ -12,6 +12,7 @@ on:
       - 'Tests/NativeDirectBootEditor.Tests.cpp'
       - 'Tests/GuestIPv4ObservationUi.Tests.cpp'
       - 'Tests/SerialPipePair.Tests.cpp'
+      - 'Tests/NativeAcceptancePreflight*.py'
   pull_request:
     paths:
       - '.github/workflows/NativePortableFixtures.yml'
@@ -23,6 +24,7 @@ on:
       - 'Tests/NativeDirectBootEditor.Tests.cpp'
       - 'Tests/GuestIPv4ObservationUi.Tests.cpp'
       - 'Tests/SerialPipePair.Tests.cpp'
+      - 'Tests/NativeAcceptancePreflight*.py'
   workflow_dispatch:
 
 permissions:
@@ -76,3 +78,4 @@ jobs:
               "Tests/$fixture.Tests.cpp" -o "$work/$fixture"
             "$work/$fixture"
           done
+          python3 Tests/NativeAcceptancePreflight.Tests.py

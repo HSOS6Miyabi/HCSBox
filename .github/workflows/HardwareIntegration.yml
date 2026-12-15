@@ -3,6 +3,11 @@ name: Hyper-V hardware integration
 on:
   workflow_dispatch:
     inputs:
+      run_privileged_acceptance:
+        description: Run privileged acceptance on the runner (requires explicit approval)
+        type: boolean
+        required: false
+        default: false
       windows_config:
         description: Absolute path to a disposable Windows guest .7b on the runner
         required: true
@@ -34,6 +39,7 @@ permissions:
 
 jobs:
   hardware:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true }}
     runs-on: [self-hosted, Windows, X64, nanabox-hyperv]
     timeout-minutes: 45
     steps:

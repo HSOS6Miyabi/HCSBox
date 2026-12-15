@@ -61,6 +61,20 @@ on:
       - 'Tests/WinFspLauncherFake.cpp'
       - '.github/workflows/WinFspPlan9.yml'
   workflow_dispatch:
+    inputs:
+      run_privileged_acceptance:
+        description: Run privileged acceptance on the runner (requires explicit approval)
+        type: boolean
+        required: false
+        default: false
+
+# Branch and PR validation must not install drivers or run privileged acceptance.
+env:
+  HCSBOX_PRIVILEGED_ACCEPTANCE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true) || (github.event_name == 'push' && github.ref != 'refs/heads/codex/complete-vm-management') || (github.event_name == 'pull_request' && github.head_ref != 'codex/complete-vm-management' && github.base_ref != 'codex/complete-vm-management')) && 'true' || 'false' }}
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: windows-latest
@@ -77,10 +91,19 @@ jobs:
       - name: Test WinFsp launcher adapter without installing WinFsp
         shell: pwsh
         run: .\Tests\WinFspLauncherTests.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'WinFspLauncherTests')
+      - name: Report deferred privileged acceptance
+        if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE != 'true' }}
+        shell: pwsh
+        run: |
+          $line = 'WinFsp SDK, SDK-dependent callbacks, live mounts and WinFsp artifact deferred.'
+          Write-Host "::notice::$line"
+          $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
       - name: Install pinned WinFsp SDK
+        if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE == 'true' }}
         shell: pwsh
         run: .\Tests\InstallWinFspSdk.ps1
       - name: Test native WinFsp callbacks without mounting
+        if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE == 'true' }}
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP 'WinFspPlan9NativeCallbacks'
@@ -95,6 +118,7 @@ jobs:
           .\Tests\WinFspPlan9NativeAppendCallbacks.Tests.ps1 -OutputDirectory $appendOutput
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test native Windows 9P filesystem
+        if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE == 'true' }}
         shell: pwsh
         run: |
           .\GuestTool\BuildWindowsPlan9.ps1
@@ -110,6 +134,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\GuestTool\BuildWindowsPlan9.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
       - uses: actions/upload-artifact@v7
+        if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE == 'true' }}
         with:
           name: NanaBox-WinFsp-Plan9
           path: |

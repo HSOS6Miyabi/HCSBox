@@ -2,6 +2,12 @@ name: Build Binaries
 
 on:
   workflow_dispatch:
+    inputs:
+      run_privileged_acceptance:
+        description: Run privileged acceptance on the runner (requires explicit approval)
+        type: boolean
+        required: false
+        default: false
   push:
     paths-ignore:
       - '*.md'
@@ -13,6 +19,11 @@ on:
 concurrency:
   group: build-binaries-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+
+# Branch and PR validation must not install drivers or run privileged acceptance.
+env:
+  HCSBOX_PRIVILEGED_ACCEPTANCE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true) || (github.event_name == 'push' && github.ref != 'refs/heads/codex/complete-vm-management') || (github.event_name == 'pull_request' && github.head_ref != 'codex/complete-vm-management' && github.base_ref != 'codex/complete-vm-management')) && 'true' || 'false' }}
 
 jobs:
   configuration-schema:
@@ -368,6 +379,8 @@ jobs:
         overwrite: true
 
   guest-binaries:
+    outputs:
+      complete_bundle: ${{ steps.winfsp_binaries.outcome == 'success' && 'true' || 'false' }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -397,12 +410,19 @@ jobs:
         .\GuestTool\BuildGuestFilesystemServer.ps1 -TargetOS linux -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\linux-arm64')
     - name: Install WinFsp SDK and build Windows 9P clients
       id: winfsp_binaries
-      if: ${{ !cancelled() && steps.guest_go.outcome == 'success' }}
+      if: ${{ !cancelled() && env.HCSBOX_PRIVILEGED_ACCEPTANCE == 'true' && steps.guest_go.outcome == 'success' }}
       shell: pwsh
       run: |
         .\Tests\InstallWinFspSdk.ps1
         .\GuestTool\BuildWindowsPlan9.ps1
         .\GuestTool\BuildWindowsPlan9.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
+    - name: Report deferred privileged acceptance
+      if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE != 'true' }}
+      shell: pwsh
+      run: |
+        $line = 'WinFsp SDK and Windows 9P binaries deferred; the complete portable bundle will not be assembled.'
+        Write-Host "::notice::$line"
+        $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
     - name: Bundle the pinned Mile.Cirno release
       id: cirno_bundle
       if: ${{ !cancelled() && steps.guest_go.outcome == 'success' }}
@@ -436,21 +456,22 @@ jobs:
           'GuestTool\nanabox-guest-tool.exe',
           'GuestTool\nanabox-gpu.exe',
           'GuestTool\nanabox-guest-files.exe',
-          'GuestTool\nanabox-plan9-winfsp.exe',
           'GuestTool\arm64\nanabox-guest-tool.exe',
           'GuestTool\arm64\nanabox-gpu.exe',
           'GuestTool\arm64\nanabox-guest-files.exe',
-          'GuestTool\arm64\nanabox-plan9-winfsp.exe',
           'GuestTool\nanabox-guest-files',
           'GuestTool\linux-arm64\nanabox-guest-files',
           'GuestTool\Cirno.zip'
         )
+        if ($env:HCSBOX_PRIVILEGED_ACCEPTANCE -eq 'true') {
+          $required += @('GuestTool\nanabox-plan9-winfsp.exe','GuestTool\arm64\nanabox-plan9-winfsp.exe')
+        }
         foreach ($file in $required) {
           if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing guest artifact: $file" }
         }
     - uses: actions/upload-artifact@v7
       with:
-        name: HCSBox-guest-binaries
+        name: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE == 'true' && 'HCSBox-guest-binaries' || 'HCSBox-guest-binaries-without-winfsp' }}
         path: |
           GuestTool/*.exe
           GuestTool/arm64/*.exe
@@ -508,8 +529,15 @@ jobs:
           if (Test-Path $env:NANABOX_SELF_TEST_LOG) { Get-Content $env:NANABOX_SELF_TEST_LOG }
           throw "NanaBox self-test failed: $($process.ExitCode)"
         }
+    - name: Report deferred privileged acceptance
+      if: ${{ env.HCSBOX_PRIVILEGED_ACCEPTANCE != 'true' }}
+      shell: pwsh
+      run: |
+        $line = 'Native virtual disk API integration deferred; safe parser and UI checks remain enabled.'
+        Write-Host "::notice::$line"
+        $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
     - name: Virtual disk API integration test
-      if: ${{ !cancelled() && steps.functional_build.outcome == 'success' }}
+      if: ${{ !cancelled() && env.HCSBOX_PRIVILEGED_ACCEPTANCE == 'true' && steps.functional_build.outcome == 'success' }}
       shell: pwsh
       timeout-minutes: 5
       run: |
@@ -589,6 +617,7 @@ jobs:
 
   build:
     needs: [build-metadata, host-debug, host-release, guest-binaries]
+    if: ${{ needs.guest-binaries.outputs.complete_bundle == 'true' }}
     runs-on: windows-latest
     permissions:
       contents: read

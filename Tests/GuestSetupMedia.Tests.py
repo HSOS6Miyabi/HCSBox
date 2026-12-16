@@ -23,7 +23,8 @@ SOURCE = r"""
 int main(int argc, char** argv)
 {
     const bool arm64 = argc > 1 && std::string_view(argv[1]) == "--arm64";
-    if (arm64) { --argc; ++argv; }
+    const bool x64 = argc > 1 && std::string_view(argv[1]) == "--x64";
+    if (arm64 || x64) { --argc; ++argv; }
     if (argc != 3 && argc != 4) return 2;
     std::ifstream stream(argv[1], std::ios::binary);
     if (!stream) return 2;
@@ -32,7 +33,7 @@ int main(int argc, char** argv)
     try
     {
         const auto member = arm64 ? NanaBox::GuestArm64SetupMember(bytes)
-                                  : NanaBox::GuestSetupMember(bytes);
+                                  : x64 ? NanaBox::GuestX64SetupMember(bytes) : NanaBox::GuestSetupMember(bytes);
         if (member.empty()) return expected == "absent" ? 0 : 1;
         const std::string payload(member.begin(), member.end());
         if (argc == 4) {
@@ -219,6 +220,19 @@ def main():
             struct.pack_into("<IH", dos, 64, 0x4550, machine)
             struct.pack_into("<HHH", dos, 84, 112, characteristics, 0x20b)
             return dos
+
+        source_x64 = work / "synthetic-x64.exe"
+        source_x64.write_bytes(arm_pe(0x8664))
+        arm_zip(source_x64.read_bytes(), other=True)
+        subprocess.run([binary, "--x64", archive, "file", source_x64], check=True)
+        for wrong in (arm_pe(), arm_pe(0x8664, characteristics=0x2002),
+                      arm_pe(0x8664)[:89], b"not an executable"):
+            arm_zip(wrong)
+            subprocess.run([binary, "--x64", archive, "invalid"], check=True)
+        make([])
+        subprocess.run([binary, "--x64", archive, "absent"], check=True)
+        arm_zip(source_x64.read_bytes())
+        subprocess.run([binary, "--arm64", archive, "invalid"], check=True)
 
         source_pe = work / "synthetic-arm64.exe"
         source_pe.write_bytes(arm_pe())

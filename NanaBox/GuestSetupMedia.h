@@ -99,10 +99,8 @@ namespace NanaBox
         return result;
     }
 
-    inline std::span<const unsigned char> GuestArm64SetupMember(
-        std::span<const unsigned char> package)
+    inline void RequireGuestSetupPeMachine(std::span<const unsigned char> setup, std::uint32_t machine)
     {
-        const auto setup = GuestSetupMember(package, true);
         auto u16 = [&](std::size_t p)
         {
             return std::uint32_t(setup[p]) | (std::uint32_t(setup[p + 1]) << 8);
@@ -114,11 +112,26 @@ namespace NanaBox
             if (pe < 64 || pe > setup.size() - 26) return false;
             const auto optionalSize = u16(pe + 20);
             const auto characteristics = u16(pe + 22);
-            return u16(pe) == 0x4550 && u16(pe + 2) == 0 && u16(pe + 4) == 0xaa64 &&
+            return u16(pe) == 0x4550 && u16(pe + 2) == 0 && u16(pe + 4) == machine &&
                 optionalSize >= 112 && optionalSize <= setup.size() - pe - 24 &&
                 (characteristics & 0x2002) == 0x0002 && u16(pe + 24) == 0x020b;
         };
-        if (!valid()) throw std::invalid_argument("The ARM64 installer must be a native Windows ARM64 executable.");
+        if (!valid()) throw std::invalid_argument("The setup launcher must be a native Windows executable for this package architecture.");
+    }
+
+    inline std::span<const unsigned char> GuestX64SetupMember(std::span<const unsigned char> package)
+    {
+        const auto setup = GuestSetupMember(package);
+        // A genuine older archive can omit the launcher; malformed launchers
+        // are not treated as absent and never silently select the fallback.
+        if (!setup.empty()) RequireGuestSetupPeMachine(setup, 0x8664);
+        return setup;
+    }
+
+    inline std::span<const unsigned char> GuestArm64SetupMember(std::span<const unsigned char> package)
+    {
+        const auto setup = GuestSetupMember(package, true);
+        RequireGuestSetupPeMachine(setup, 0xaa64);
         return setup;
     }
 }

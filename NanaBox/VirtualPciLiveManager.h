@@ -257,9 +257,13 @@ namespace NanaBox::VirtualPciLive
                 if(!selected.empty())
                 {
                     auto phase=Record.at("Phase").get<std::string>();
-                    auto unresolved=(phase=="Intent"||phase=="Submitted")?
+                    auto const journalInstance=(phase=="Intent"||phase=="Submitted"||phase=="NativeSucceeded"||phase=="Committed")?
                         Record.at("Request").at("InstanceId").get<std::string>():std::string();
-                    result["SelectedDeviceEvidence"]=DescribeVirtualPciSelection(selected,Active,unresolved,false);
+                    auto evidence=DescribeVirtualPciSelection(selected,Active,
+                        phase=="Intent"||phase=="Submitted"?journalInstance:std::string(),false);
+                    if(auto publication=VirtualPciSelectedPublication(selected,journalInstance,phase,Dirty))
+                        evidence["PublicationState"]=publication;
+                    result["SelectedDeviceEvidence"]=std::move(evidence);
                 }
                 return result;
             }

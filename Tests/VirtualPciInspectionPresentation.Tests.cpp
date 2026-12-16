@@ -14,12 +14,28 @@ int main()
     check(Parse({{"Success",true}}).State==LedgerState::Unavailable,"old response is not attachment evidence");
     nlohmann::json reply={{"Success",true},{"Phase","NativeSucceeded"},{"MetadataCommitted",false},
         {"SelectedDeviceEvidence",{{"State","RecordedInOwnerLedger"}}}};
+    check(Parse(reply).Publication==PublicationState::NotReported,"legacy owner-wide NativeSucceeded is not selected-instance proof");
+    reply["SelectedDeviceEvidence"]["PublicationState"]="ConfigurationCommitUnconfirmed";
     auto pending=Parse(reply);
-    check(pending.State==LedgerState::Recorded&&pending.PublicationPending,"show both ledger record and pending publication");
-    reply["Phase"]="Committed";reply["MetadataCommitted"]=true;
-    check(!Parse(reply).PublicationPending,"committed record is no longer publication-pending");
+    check(pending.State==LedgerState::Recorded&&pending.Publication==PublicationState::ConfigurationCommitUnconfirmed,
+        "selected configuration commit remains unconfirmed");
+    reply["Phase"]="Committed";
+    reply["JournalPublicationPending"]=true;
+    reply["SelectedDeviceEvidence"]["PublicationState"]="FinalJournalPublicationUnconfirmed";
+    check(Parse(reply).Publication==PublicationState::FinalJournalPublicationUnconfirmed,
+        "configuration completed but final selected journal write is unconfirmed");
+    reply["JournalPublicationPending"]=false;reply["MetadataCommitted"]=true;
+    reply["SelectedDeviceEvidence"]["PublicationState"]="Committed";
+    check(Parse(reply).Publication==PublicationState::Committed,"exact selected publication committed");
+    reply["SelectedDeviceEvidence"]["State"]="NotInOwnerLedger";
+    check(Parse(reply).Publication==PublicationState::Committed,"exact completed removal can be absent from ledger");
     reply["SelectedDeviceEvidence"]["State"]="NativeOutcomeUnknown";
-    check(Parse(reply).State==LedgerState::UnknownOutcome,"map unknown without claiming absence");
+    auto unknown=Parse(reply);
+    check(unknown.State==LedgerState::UnknownOutcome&&unknown.Publication==PublicationState::NotReported,
+        "unresolved native outcome does not claim committed metadata");
+    reply["SelectedDeviceEvidence"]["State"]="RecordedInOwnerLedger";
+    reply["SelectedDeviceEvidence"]["PublicationState"]=true;
+    check(Parse(reply).Publication==PublicationState::NotReported,"unsupported publication field is not evidence");
     reply["Success"]=false;
     check(Parse(reply).State==LedgerState::Unavailable,"a failed response cannot present a selected result");
     return failures?1:0;

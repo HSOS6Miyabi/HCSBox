@@ -24,6 +24,13 @@ Other runtime mutations, checkpoint work, clone and migration work are fenced wh
 
 ## What the result means
 
-HcsCompleted means HCS returned a successful terminal operation result. MetadataCommitted separately reports durable configuration settlement. GuestReadiness is always NotVerified; driver loading, guest device enumeration and DMA operation are not claimed. OperationHandleRetained, NativeHResult, Phase, Frozen and Recovery expose the actual settlement state. Inspect is observation; Settle performs only retained-handle polling and metadata settlement.
+HcsCompleted means HCS returned a successful terminal operation result. MetadataCommitted separately requires both configuration settlement and final journal publication. GuestReadiness is always NotVerified; driver loading, guest device enumeration and DMA operation are not claimed. OperationHandleRetained, NativeHResult, Phase, Frozen and Recovery expose the actual settlement state. Inspect is observation; Settle performs only retained-handle polling and metadata settlement.
 
 This is a source draft with a real native default backend and product call sites. The coding task ran no tests, builds, native provider queries, HCS operations, VMs, device preparation or administrator commands. Local unsupported hardware was not probed. Independent mock validation belongs in the separate validation report and does not establish platform acceptance.
+
+A selected-instance Inspect reports publication only for the exact instance
+spelling in the owner's current journal request. It distinguishes an
+unconfirmed configuration commit from an unconfirmed final journal
+publication after the configuration update completed. Older replies with
+only owner-wide phase fields and replies for a different selected device
+do not attribute publication to that device. This is not device readback.

@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "VirtualPciConfiguration.h"
+#include <string_view>
 
 namespace NanaBox
 {
@@ -40,6 +41,17 @@ namespace NanaBox
             {"KernelDeviceReadback","NotQueried"},{"GuestDeviceReadback","NotQueried"},
             {"GuestWorkload","NotVerified"}};
     }
+    // Publication is about the exact journal request, not every device
+    // shown by the same owner. This is not device attachment evidence.
+    inline char const* VirtualPciSelectedPublication(std::string_view selected,
+        std::string_view journalInstance,std::string_view phase,bool journalPublicationPending) noexcept
+    {
+        if(selected.empty()||selected!=journalInstance)return nullptr;
+        if(phase=="NativeSucceeded")return "ConfigurationCommitUnconfirmed";
+        if(phase=="Committed")return journalPublicationPending?"FinalJournalPublicationUnconfirmed":"Committed";
+        return nullptr;
+    }
+
     // Pure request construction only. This function never submits HCS work.
     // An executor must bind epoch/VM ownership and readiness immediately before
     // dispatch, retain the operation through completion and reconcile afterwards.

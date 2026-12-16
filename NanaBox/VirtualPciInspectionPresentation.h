@@ -13,20 +13,28 @@ namespace NanaBox::VirtualPciInspectionPresentation
         return visible&&!requested.empty()&&requested==current&&requestedTicket==currentTicket;
     }
     enum class LedgerState { Unavailable, Recorded, NotRecorded, UnknownOutcome, WrongSpelling, Exited };
+    enum class PublicationState { NotReported, ConfigurationCommitUnconfirmed, FinalJournalPublicationUnconfirmed, Committed };
     struct Summary
     {
         LedgerState State = LedgerState::Unavailable;
-        bool PublicationPending = false;
+        PublicationState Publication = PublicationState::NotReported;
     };
     inline Summary Parse(nlohmann::json const& reply)
     {
         Summary output;
         if(!reply.value("Success",false))return output;
-        output.PublicationPending=reply.value("Phase",std::string())=="NativeSucceeded"&&
-            !reply.value("MetadataCommitted",false);
         if(!reply.contains("SelectedDeviceEvidence"))return output;
         auto const& value=reply.at("SelectedDeviceEvidence");
+        if(!value.is_object())return output;
         auto const state=value.value("State",std::string());
+        auto const publication=value.find("PublicationState");
+        if(publication!=value.end()&&publication->is_string()&&
+            (state=="RecordedInOwnerLedger"||state=="NotInOwnerLedger"))
+        {
+            if(*publication=="ConfigurationCommitUnconfirmed")output.Publication=PublicationState::ConfigurationCommitUnconfirmed;
+            else if(*publication=="FinalJournalPublicationUnconfirmed")output.Publication=PublicationState::FinalJournalPublicationUnconfirmed;
+            else if(*publication=="Committed")output.Publication=PublicationState::Committed;
+        }
         if(state=="RecordedInOwnerLedger")output.State=LedgerState::Recorded;
         else if(state=="NotInOwnerLedger")output.State=LedgerState::NotRecorded;
         else if(state=="NativeOutcomeUnknown")output.State=LedgerState::UnknownOutcome;

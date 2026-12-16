@@ -24,5 +24,14 @@ int main()
         "ledger success never promotes guest readiness or workload");
     bool invalid=false;try{(void)read("a/b");}catch(std::invalid_argument const&){invalid=true;}
     check(invalid,"reject an untyped instance ID");
+    auto config=VirtualPciSelectedPublication("DisplayPci","DisplayPci","NativeSucceeded",false);
+    check(config&&std::string_view(config)=="ConfigurationCommitUnconfirmed","pending commit belongs to the stored request");
+    auto journal=VirtualPciSelectedPublication("DisplayPci","DisplayPci","Committed",true);
+    check(journal&&std::string_view(journal)=="FinalJournalPublicationUnconfirmed","commit callback returned but final journal write is unconfirmed");
+    auto committed=VirtualPciSelectedPublication("DisplayPci","DisplayPci","Committed",false);
+    check(committed&&std::string_view(committed)=="Committed","resolved selected journal");
+    check(!VirtualPciSelectedPublication("DisplayPci","NewPci","NativeSucceeded",true),"unrelated journal operation never labels selected device");
+    check(!VirtualPciSelectedPublication("displaypci","DisplayPci","Committed",true),"case alias never inherits pending publication");
+    check(!VirtualPciSelectedPublication("DisplayPci","DisplayPci","Submitted",true),"submitted is not publication evidence");
     return failures?1:0;
 }

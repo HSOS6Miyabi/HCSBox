@@ -184,8 +184,10 @@ namespace NanaBox
                 default:break;
                 }
                 std::wstring text(label);
-                if(summary.PublicationPending)
-                    text+=T(L" HCS reported completion, but the configuration update is not yet durably committed.",L" HCS 已报告完成，但配置更新尚未持久提交。");
+                if(summary.Publication==Presentation::PublicationState::ConfigurationCommitUnconfirmed)
+                    text+=T(L" HCS reported completion for this instance, but the configuration commit is unconfirmed.",L" HCS 已报告此实例的操作完成，但尚未确认配置提交。");
+                else if(summary.Publication==Presentation::PublicationState::FinalJournalPublicationUnconfirmed)
+                    text+=T(L" The configuration update for this instance completed, but publication of the final journal record is unconfirmed.",L" 此实例的配置已更新，但尚未确认最终台账记录已写入。");
                 text+=T(L" This does not verify current attachment, guest detection or workload success.",L" 此结果不验证当前挂载、来宾检测或工作负载是否成功。");
                 row->InspectionStatus.Text(winrt::hstring(text));
             }

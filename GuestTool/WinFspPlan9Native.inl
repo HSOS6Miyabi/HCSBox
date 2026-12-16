@@ -199,21 +199,31 @@ class NativePlan9Filesystem
     static NTSTATUS WriteFile(FSP_FILE_SYSTEM* fs,PVOID context,PVOID buffer,UINT64 offset,ULONG length,
         BOOLEAN append,BOOLEAN constrained,PULONG count,FSP_FSCTL_FILE_INFO* info)
     {
-        *count=0;return Call(fs,[&](auto&)->NTSTATUS
+        *count=0;return Call(fs,[&](auto& owner)->NTSTATUS
         {
             auto& file=File(context);Describe(file,info);
             const bool atomicAppend=!!append||IsAppendOnly(&file.Handle);
+            auto refresh=[&]
+            {
+                NanaBox::WinFspWriteObservation::RefreshAfterAcknowledgement(*count,[&]{Describe(file,info);},
+                    [&](unsigned long acknowledged) noexcept
+                    {
+                        if(owner.State.NativeDiagnostic())
+                            std::fprintf(stderr,"Native Write: acknowledged-bytes=%lu metadata=unavailable append=%u; write not replayed\n",
+                                acknowledged,static_cast<unsigned>(atomicAppend));
+                    });
+            };
             if(atomicAppend)
             {
                 // A constrained append would extend EOF, so it writes zero.
                 if(constrained)return 0;
                 auto result=AppendWrite(static_cast<char const*>(buffer),length,&file.Handle);
-                Require(result);*count=static_cast<ULONG>(result);Describe(file,info);return 0;
+                Require(result);*count=static_cast<ULONG>(result);refresh();return 0;
             }
             if(constrained){if(offset>=info->FileSize)return 0;length=static_cast<ULONG>((std::min)(UINT64(length),info->FileSize-offset));}
             if(offset>INT64_MAX)throw RemoteError(75);
             auto result=Write(nullptr,static_cast<char const*>(buffer),length,static_cast<fuse_off_t>(offset),&file.Handle);
-            Require(result);*count=static_cast<ULONG>(result);Describe(file,info);return 0;
+            Require(result);*count=static_cast<ULONG>(result);refresh();return 0;
         });
     }
     static NTSTATUS FlushFile(FSP_FILE_SYSTEM* fs,PVOID context,FSP_FSCTL_FILE_INFO* info)

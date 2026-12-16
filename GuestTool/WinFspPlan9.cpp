@@ -16,6 +16,7 @@ typedef NTSTATUS* PNTSTATUS;
 #include <fuse.h>
 #include <fcntl.h>
 #include <cerrno>
+#include <cstdio>
 #include <climits>
 #include <atomic>
 #include <iostream>
@@ -31,6 +32,7 @@ typedef NTSTATUS* PNTSTATUS;
 #include <cstring>
 #include <iterator>
 #include "Plan9Client.h"
+#include "WinFspWriteObservation.h"
 #include "WddmMapping.h"
 #include "WinFspLauncher.h"
 #include "WinFspGuestProfile.h"

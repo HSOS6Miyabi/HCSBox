@@ -28,7 +28,7 @@
 #include "ConfigurationManager.h"
 #include "Utils.h"
 #include "GuestFilesystemApproval.h"
-#include "ScopedGuestFilesystemSharePreview.h"
+#include "ScopedGuestFilesystemShareStage.h"
 #include "HostDhcpLifecycle.h"
 #include "HcsContainerManagement.h"
 #include "WcowUtilityVmConfiguration.h"
@@ -2765,6 +2765,71 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             NanaBox::ValidateGuestFilesystemAliasReservation(catalog.at("Machines"),id,access);
             result=Preview(share,ExistingApproval{id,access.Alias,revision,access.Enabled,access.ReadOnly,
                 std::move(access.AuthorizedUserSids)},local);
+        },false);
+        result["Success"]=true;
+        return result;
+    }
+    if (Action == "InspectScopedGuestFilesystemShare" || Action == "StageScopedGuestFilesystemShare" ||
+        Action == "RevokeScopedGuestFilesystemShare")
+    {
+        using namespace NanaBox::ScopedGuestFilesystemShare;
+        bool const stage=Action=="StageScopedGuestFilesystemShare";
+        bool const revoke=Action=="RevokeScopedGuestFilesystemShare";
+        for(auto const& [key,value]:Request.items())
+        {
+            (void)value;
+            if(key!="Action"&&key!="Root"&&key!="ServiceName"&&key!="Id"&&
+                !((stage||revoke)&&key=="ExpectedStageRevision")&&!(stage&&key=="Share"))
+                throw winrt::hresult_invalid_argument(L"Unexpected scoped share argument.");
+        }
+        auto const id=CanonicalNativeCheckpointId(Request.at("Id").get<std::string>());
+        auto registration=OpenService(Store,SERVICE_QUERY_CONFIG);
+        std::set<std::string> local;
+        if(stage)for(auto const& choice:LocalGuestFilesystemUsers())local.emplace(choice.Sid);
+        auto const actor=(stage||revoke)?HcsContainers::CallerSid():std::string{};
+        FILETIME time{};
+        if(stage||revoke)::GetSystemTimeAsFileTime(&time);
+        auto const stamp=(static_cast<std::uint64_t>(time.dwHighDateTime)<<32)|time.dwLowDateTime;
+        Json result;
+        Store.Edit([&](Json& catalog)
+        {
+            Json* profile=nullptr;
+            for(auto& row:catalog.at("Machines"))if(row.at("Id")==id)
+            {
+                if(profile)throw winrt::hresult_access_denied();
+                profile=&row;
+            }
+            if(!profile||profile->contains("RuntimeRole"))throw winrt::hresult_access_denied();
+            ExistingApproval current{};
+            auto const approval=profile->value("GuestFilesystemApproval",Json());
+            if(stage)
+            {
+                RequireNoPersistedDelegatedColdStart(*profile);
+                if(!approval.is_object()||approval.size()!=2)throw winrt::hresult_access_denied();
+                auto const revision=GuestFilesystemApprovalRevision(approval.at("Revision"));
+                auto access=ToGuestFilesystemAccess(approval.at("Access"));
+                NanaBox::ValidateGuestFilesystemAliasReservation(catalog.at("Machines"),id,access);
+                current={id,access.Alias,revision,access.Enabled,access.ReadOnly,std::move(access.AuthorizedUserSids)};
+            }
+            else if(!revoke&&approval.is_object()&&approval.size()==2&&approval.contains("Revision")&&approval.contains("Access"))
+            {
+                try
+                {
+                    if(ToGuestFilesystemAccess(approval.at("Access")).Enabled)
+                        current.Revision=GuestFilesystemApprovalRevision(approval.at("Revision"));
+                }
+                catch(std::exception const&) { current.Revision=0; }
+            }
+            auto prior=profile->value("ScopedGuestFilesystemShareStage",Json());
+            if(stage||revoke)
+            {
+                prior=UpdateStage(prior,Request.at("ExpectedStageRevision"),stage?Request.at("Share"):Json(),
+                    revoke,current,local,actor,stamp);
+                (*profile)["ScopedGuestFilesystemShareStage"]=prior;
+            }
+            result=StageSummary(prior,current.Revision);
+            if(!prior.is_null())result["Audit"]=prior.at("Audit");
+            if(result.at("ApprovalCurrent")==true)result["RequestedPolicy"]=prior.at("Policy");
         },false);
         result["Success"]=true;
         return result;

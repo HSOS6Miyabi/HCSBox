@@ -91,6 +91,44 @@ namespace
             if(result!=ERROR_SUCCESS){value.Phase=result==ERROR_BUSY?"Busy":"Stopping";return false;}
             value.Phase="Unmounted";return true;
         }
+        Json ObserveInventory(Json const& inventory,std::string const& selected)
+        {
+            Json items=Json::array();
+            for(auto const& binding:inventory.at("Items"))
+            {
+                auto id=winrt::to_string(Hosted::Guid(winrt::to_hstring(binding.at("Id").get<std::string>()).c_str()));
+                if(!selected.empty()&&selected!=id)continue;
+                Json item={{"Id",binding.at("Id")},{"Alias",binding.at("Alias")},{"ReadOnly",binding.at("ReadOnly")},
+                    {"ApprovalRevision",binding.at("ApprovalRevision")},{"Instance",binding.at("Instance")}};
+                try
+                {
+                    auto mapping=Session::FindMapping(Owner,winrt::to_hstring(id).c_str());
+                    auto current=Entries.find(id);
+                    auto const havePrevious=current!=Entries.end()&&!current->second.Mapping.Profile.empty();
+                    if(!mapping)item["Phase"]="NeedsProvisioning";
+                    else if(havePrevious&&(current->second.Binding!=binding||current->second.Mapping.Profile!=mapping->Profile||
+                        current->second.Mapping.Instance!=mapping->Instance))item["Phase"]="Replacing";
+                    else
+                    {
+                        Entry observed;observed.Binding=binding;observed.Mapping=*mapping;observed.Suppressed=Suppressed(id);
+                        if(observed.Suppressed)
+                        {
+                            auto query=[&]{return Hosted::QueryBootstrap(Session::WinFspModule(),mapping->Profile,mapping->Instance);};
+                            observed.Phase=NanaBox::GuestFilesystemSessionReadiness::ObserveSuppressed(query,
+                                havePrevious&&current->second.Suppressed&&current->second.Phase=="Busy");
+                        }
+                        else RefreshStatus(observed,true);
+                        item["Phase"]=observed.Phase;item["Suppressed"]=observed.Suppressed;
+                        if(havePrevious&&!current->second.Error.empty()&&observed.Phase!="Ready")
+                            item["Error"]=current->second.Error;
+                    }
+                }
+                catch(std::exception const& error){item["Phase"]="Error";item["Error"]=error.what();}
+                items.push_back(std::move(item));
+            }
+            if(!selected.empty()&&items.empty())throw Hosted::Failure("The selected guest is not currently authorized and running",ERROR_NOT_FOUND);
+            return {{"Version",1},{"Success",true},{"Items",std::move(items)}};
+        }
         void Reconcile(Json const& inventory)
         {
             std::set<std::string> desired;
@@ -153,11 +191,13 @@ namespace
             if(action!="List"&&action!="Status"&&action!="Mount"&&action!="Unmount"&&action!="Open")throw Hosted::Failure("Unsupported desktop filesystem action",ERROR_INVALID_PARAMETER);
             if(action=="List"&&request.contains("Id"))throw Hosted::Failure("List does not select a guest identity",ERROR_INVALID_PARAMETER);
             for(auto const& [key,value]:request.items())if(key!="Version"&&key!="Action"&&key!="Id")throw Hosted::Failure("Unexpected desktop filesystem request field",ERROR_INVALID_PARAMETER);
-            ::SetEvent(Wake.Value);
+            bool const observeOnly=action=="List"||action=="Status";
+            if(!observeOnly)::SetEvent(Wake.Value);
             auto inventory=NanaBox::GuestFilesystemInventoryRpc::RequestAll(L"NanaBox.Runtime");
             std::string selected;
             if(action!="List")selected=winrt::to_string(Hosted::Guid(winrt::to_hstring(request.at("Id").get<std::string>()).c_str()));
             std::lock_guard lock(Gate);
+            if(observeOnly)return ObserveInventory(inventory,selected);
             if(action=="Unmount")Suppress(selected,true);
             Reconcile(inventory);Json items=Json::array();bool found=false;
             for(auto const& binding:inventory.at("Items"))

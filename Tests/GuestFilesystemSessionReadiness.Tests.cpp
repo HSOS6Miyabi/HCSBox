@@ -29,5 +29,16 @@ int main()
     check(initialized,absent,true,true,"NotRunning",2,1);
     check(initialized,starting,true,true,"Starting",2,1);
     check(initialized,initialized,true,true,"Ready",2,1);
+    auto suppressed=[](State state,bool previouslyBusy,std::string_view expected)
+    {
+        unsigned queries=0;
+        auto result=ObserveSuppressed([&]{++queries;return state;},previouslyBusy);
+        assert(result==expected&&queries==1);
+    };
+    suppressed(absent,true,"Unmounted");
+    suppressed(completed,true,"Unmounted");
+    suppressed(starting,false,"Stopping");
+    suppressed(initialized,false,"Stopping");
+    suppressed(initialized,true,"Busy");
     assert(!CanOpen(true,true)&&!CanOpen(false,false)&&CanOpen(false,true));
 }

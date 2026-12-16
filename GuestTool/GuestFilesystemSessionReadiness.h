@@ -20,6 +20,15 @@ namespace NanaBox::GuestFilesystemSessionReadiness
         return Candidate(after)?"Ready":after.Phase();
     }
 
+    // A read-only status request must not ask a running provider to stop.
+    template<class Query>
+    char const* ObserveSuppressed(Query query,bool previouslyBusy)
+    {
+        auto status=query();
+        if(!status.InstancePresent||status.Completed)return "Unmounted";
+        return previouslyBusy?"Busy":"Stopping";
+    }
+
     constexpr bool CanOpen(bool suppressed,bool ready) noexcept
     {
         return !suppressed&&ready;

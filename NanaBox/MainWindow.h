@@ -19,6 +19,7 @@
 
 #include "MainWindowControl.h"
 #include "ClassicResolutionProbe.h"
+#include "EnhancedDisplaySubmission.h"
 #include "ConsoleReconnectPolicy.h"
 #include "ConsolePointerConfinement.h"
 #include <optional>
@@ -232,7 +233,7 @@ namespace NanaBox
         CSize m_RecommendedDisplayResolution = CSize(1024, 768);
         std::uint32_t m_RecommendedZoomLevel = 100;
         CSize m_DisplayResolution = CSize(1024, 768);
-        std::uint32_t m_AppliedDisplayScale = 0;
+        EnhancedDisplaySubmission m_EnhancedDisplaySubmission;
         UINT64 m_SyncDisplaySettingsCheckPoint = 0;
         RECT m_RememberedMainWindowRect;
         LONG_PTR m_RememberedMainWindowStyle;

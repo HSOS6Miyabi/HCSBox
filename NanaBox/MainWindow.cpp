@@ -1157,51 +1157,49 @@ void NanaBox::MainWindow::OnTimer(
             this->SyncClassicResolution();
             return;
         }
-        if (!this->m_RdpClient || this->m_ManualDisplayZoom || !this->m_Configuration.VideoMonitor.EnableContentResizing ||
-            this->IsIconic() || !this->m_RdpClient->Connected() ||
-            this->m_RdpClientMode != RdpClientMode::EnhancedVideoSyncedSession)
+        auto const eligible = [&]()
         {
-            return;
-        }
-
-        UINT64 CurrentCheckPoint = ::GetTickCount64();
-        if (this->m_SyncDisplaySettingsCheckPoint > CurrentCheckPoint)
+            return !this->m_ConsoleClosing && !this->m_ManualDisplayZoom &&
+                this->m_Configuration.VideoMonitor.EnableContentResizing && !this->IsIconic() &&
+                this->m_RdpClientMode == RdpClientMode::EnhancedVideoSyncedSession;
+        };
+        if (!eligible()) return;
+        auto Client = this->m_RdpClient;
+        const auto Epoch = this->m_RdpConnectionEpoch;
+        auto const current = [&]()
         {
-            return;
-        }
-        else
-        {
-            this->m_SyncDisplaySettingsCheckPoint = CurrentCheckPoint + 200;
-        }
-
-        CSize DisplayResolution = this->m_RecommendedDisplayResolution;
-        if (DisplayResolution.cx < 200 || DisplayResolution.cy < 200) return;
-        if (this->m_DisplayResolution == DisplayResolution && this->m_AppliedDisplayScale == this->m_RecommendedZoomLevel)
-        {
-            return;
-        }
-
+            return EnhancedDisplayRequest{this->m_RdpConnectionEpoch,
+                this->m_RecommendedDisplayResolution.cx, this->m_RecommendedDisplayResolution.cy,
+                this->m_RecommendedZoomLevel};
+        };
         try
         {
-            this->m_RdpClient->UpdateSessionDisplaySettings(
-                DisplayResolution.cx,
-                DisplayResolution.cy,
-                // Physical dimensions are millimeters, not desktop pixels.
-                (std::max)(10, ::MulDiv(DisplayResolution.cx, 2540,
-                    USER_DEFAULT_SCREEN_DPI * static_cast<int>(this->m_RecommendedZoomLevel))),
-                (std::max)(10, ::MulDiv(DisplayResolution.cy, 2540,
-                    USER_DEFAULT_SCREEN_DPI * static_cast<int>(this->m_RecommendedZoomLevel))),
-                0,
-                this->m_RecommendedZoomLevel,
-                100);
-
-            this->m_DisplayResolution = DisplayResolution;
-            this->m_AppliedDisplayScale = this->m_RecommendedZoomLevel;
+            if (!Client || !Client->Connected() || Epoch != this->m_RdpConnectionEpoch ||
+                !eligible()) return;
+            auto const now = ::GetTickCount64();
+            if (this->m_SyncDisplaySettingsCheckPoint > now) return;
+            auto const request = current();
+            if (request.Width < 200 || request.Height < 200 ||
+                !this->m_EnhancedDisplaySubmission.Begin(request)) return;
+            this->m_SyncDisplaySettingsCheckPoint = now + 200;
+            bool accepted = false;
+            try
+            {
+                Client->UpdateSessionDisplaySettings(request.Width, request.Height,
+                    // Physical dimensions are millimeters, not desktop pixels.
+                    (std::max)(10, ::MulDiv(request.Width, 2540,
+                        USER_DEFAULT_SCREEN_DPI * static_cast<int>(request.Scale))),
+                    (std::max)(10, ::MulDiv(request.Height, 2540,
+                        USER_DEFAULT_SCREEN_DPI * static_cast<int>(request.Scale))),
+                    0, request.Scale, 100);
+                accepted = true;
+            }
+            catch (...) {}
+            // A successful dispatch is not framebuffer readback. Retain
+            // observed pixels and ignore a completion superseded by reentry.
+            this->m_EnhancedDisplaySubmission.Complete(request, current(), accepted && eligible());
         }
-        catch (...)
-        {
-
-        }
+        catch (...) { /* ActiveX status may disappear during reconnect. */ }
     }
 }
 
@@ -2535,7 +2533,6 @@ void NanaBox::MainWindow::RdpClientInitialize()
 {
     if (this->m_RdpClientMode == RdpClientMode::EnhancedVideoSyncedSession)
         this->m_RdpClientMode = RdpClientMode::EnhancedSession;
-    this->m_AppliedDisplayScale = 0;
     auto lease = this->m_RdpControlCallbacks.Replace();
     this->m_RdpClient = winrt::make_self<NanaBox::RdpClient>();
 

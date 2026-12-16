@@ -2,6 +2,19 @@
 #include <cassert>
 int main()
 {
+    using NanaBox::HcsWorkflows::ExactRuntimeReply;
+    using NanaBox::HcsWorkflows::PreserveSessionIndex;
+    using NanaBox::HcsWorkflows::ReleasedSessionActionAvailable;
+    static_assert(ExactRuntimeReply("running-owner","running-owner"));
+    static_assert(!ExactRuntimeReply("running-owner","old-owner"));
+    static_assert(!ExactRuntimeReply("running-owner",""));
+    static_assert(!ExactRuntimeReply("",""));
+    static_assert(PreserveSessionIndex(3)==3);
+    static_assert(PreserveSessionIndex(-1)==-1);
+    static_assert(ReleasedSessionActionAvailable(true,"Read"));
+    static_assert(!ReleasedSessionActionAvailable(true,"Terminate"));
+    static_assert(!ReleasedSessionActionAvailable(true,"Write"));
+    static_assert(ReleasedSessionActionAvailable(false,"Write"));
     using NanaBox::HcsWorkflows::ReconnectInputCursor;
     ReconnectInputCursor first, wrongSession;
     assert(!first.Expected());

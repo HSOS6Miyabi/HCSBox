@@ -27,6 +27,16 @@ namespace NanaBox::HcsContainers::RecoveryEvidence
         return InventoryId::Ambiguous;
     }
 
+    enum class ProcessRecovery { NotApplicable, ObservationFailed, ContainerOnly, ExactRunningOwner };
+    constexpr ProcessRecovery ClassifyProcessRecovery(bool recovering,std::string_view action,std::string_view phase,
+        bool reconciled,bool exactRunningOwner) noexcept
+    {
+        using Result=ProcessRecovery;
+        if(!recovering||action!="Process"||(phase!="Pending"&&phase!="Uncertain"))return Result::NotApplicable;
+        if(!reconciled)return Result::ObservationFailed;
+        return exactRunningOwner?Result::ExactRunningOwner:Result::ContainerOnly;
+    }
+
     constexpr bool AbsenceLeavesCreateUncertain(bool hosted,std::string_view action,
         std::string_view phase,bool runtimePreviouslyObserved,bool observedAbsent) noexcept
     {

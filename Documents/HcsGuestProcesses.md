@@ -94,3 +94,5 @@ Official references: [HcsCreateProcess](https://learn.microsoft.com/en-us/virtua
 [HCS process schemas](https://learn.microsoft.com/en-us/virtualization/api/hcs/schemareference#processparameters),
 [operation notifications](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcscreateoperationwithnotifications),
 and [Microsoft hcsshim process stream implementation](https://github.com/microsoft/hcsshim/blob/main/internal/hcs/process.go).
+
+Refreshing the session list keeps only the exact selected session if it survives; it does not select a replacement. A released session may still be selected to read retained output, but its control actions and input are disabled. A successful launch remains reported if the subsequent list refresh fails.

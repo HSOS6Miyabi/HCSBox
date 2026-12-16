@@ -573,8 +573,11 @@ inline Json Execute(Json const& input)
     auto original=LastOriginalIntent(item);
     auto previousOperation=original?original->at("Action").get<std::string>():std::string();
     auto previousPhase=original?original->at("Phase").get<std::string>():std::string();
+    auto previousIntentId=original?original->at("OperationId").get<std::string>():std::string();
+    const bool originalEpochMatches=original&&original->at("Epoch")==item.at("Epoch");
+    const auto priorRuntime=item.at("RuntimeId").get<std::string>();
     auto nonce=catalog.Begin(item,operation);catalog.Publish(store);HRESULT result=S_OK;std::string finalPhase;
-    bool creationAwaitingProof=false;
+    bool creationAwaitingProof=false,exactProcessRecoveryOwner=false;
     try
     {
         if(create)
@@ -638,6 +641,8 @@ inline Json Execute(Json const& input)
                     ContainerOptions::RetainMappings(item,std::move(restored));
                 }
                 finalPhase=state;
+                exactProcessRecoveryOwner=originalEpochMatches&&!priorRuntime.empty()&&
+                    item.at("RuntimeId")==priorRuntime&&state=="Running";
             }
         }
     }
@@ -649,6 +654,16 @@ inline Json Execute(Json const& input)
         response["RecoveryRequired"]=true;
         response["RecoveryEvidence"]="NativeCreationOutcomeUnverified";
         response["ResourcesRetained"]=true;
+    }
+    auto processRecovery=RecoveryEvidence::ClassifyProcessRecovery(recover,previousOperation,previousPhase,
+        SUCCEEDED(result),exactProcessRecoveryOwner);
+    if(processRecovery!=RecoveryEvidence::ProcessRecovery::NotApplicable)
+    {
+        bool exact=processRecovery==RecoveryEvidence::ProcessRecovery::ExactRunningOwner;
+        response["ProcessRecovery"]={{"OriginalOperationId",previousIntentId},{"ProcessOutcome","Unknown"},
+            {"ContainerStateReconciled",processRecovery!=RecoveryEvidence::ProcessRecovery::ObservationFailed},
+            {"ExactRunningOwnerObserved",exact},{"ReplayPerformed",false},
+            {"NextStep",exact?"BindFreshAndInspectOwnedProcess":"InspectCurrentContainerWithoutReplay"}};
     }
     return WithForwardingLedger(std::move(response),store,item);
 }

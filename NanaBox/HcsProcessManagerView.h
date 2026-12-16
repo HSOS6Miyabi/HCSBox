@@ -22,7 +22,7 @@ namespace NanaBox
             Controls::TextBox Application,Arguments,Directory,User,Environment,Input,Height,Width,Output;
             Controls::CheckBox Console, ConfirmAttach;
             Controls::TextBlock Note, SessionNotice;
-            std::set<std::string> ControlOnlySessions;
+            std::set<std::string> ControlOnlySessions,ReleasedSessions;
             GuestProcessViewOperations Operations;std::string Runtime,LaunchNonce;Json PriorLaunch=nullptr;
             std::map<std::string,std::array<std::uint64_t,2>> Offsets;
             std::map<std::string,HcsWorkflows::ReconnectInputCursor> InputCursors;
@@ -54,8 +54,15 @@ namespace NanaBox
             }
             void ObserveCursor(Json const& result, Json const& session)
             {
-                if (result.value("RuntimeId", std::string()) != Runtime || !session.contains("InputCursor")) return;
+                if (result.value("RuntimeId", std::string()) != Runtime) return;
                 auto const id = CanonicalNativeCheckpointId(session.at("SessionId").get<std::string>());
+                if(session.value("Released",false))
+                {
+                    ReleasedSessions.insert(id);
+                    InputCursors.erase(id);
+                    return;
+                }
+                if(!session.contains("InputCursor"))return;
                 auto& cursor = InputCursors[id];
                 auto const& value = session.at("InputCursor");
                 if (value.is_null()) { cursor.Invalidate(); return; }
@@ -70,14 +77,18 @@ namespace NanaBox
                 bool attach = action == "AttachExisting", inventory = attach || action == "InspectExisting";
                 bool useSession = action != "List" && action != "NextPage" && !launch && !inventory;
                 bool controlOnly = useSession && Sessions.SelectedIndex() >= 0 && ControlOnlySessions.contains(Selected(Sessions));
+                bool released=useSession&&Sessions.SelectedIndex()>=0&&ReleasedSessions.contains(Selected(Sessions));
                 bool needsStreams = action == "Read" || write || action == "CloseInput" || resize;
                 Processes.Visibility(visible(inventory));
                 Sessions.Visibility(visible(useSession));
                 bool confirmable = attach && ConfirmableSelection();
                 bool unknownIdentity = attach && Processes.SelectedIndex() >= 0 && !confirmable;
                 bool inputUnknown = write && !controlOnly && Sessions.SelectedIndex() >= 0 && !InputOffset(Selected(Sessions));
-                SessionNotice.Visibility(visible(controlOnly || unknownIdentity || inputUnknown));
-                if (unknownIdentity)
+                SessionNotice.Visibility(visible(controlOnly || unknownIdentity || inputUnknown || released));
+                if(released)
+                    SessionNotice.Text(Text(L"This session was released. You can read retained output, but cannot control the process.",
+                        L"此会话已释放。只能读取保留的输出，不能再控制进程。"));
+                else if (unknownIdentity)
                     SessionNotice.Text(Text(L"This process has no usable creation timestamp. Refresh the process list or select another process.",
                         L"此进程没有可用的创建时间。请刷新进程列表或选择其他进程。"));
                 else if (controlOnly)
@@ -101,7 +112,8 @@ namespace NanaBox
                 }
                 Dialog.IsPrimaryButtonEnabled(!Busy && !Runtime.empty() &&
                     (!inventory || Processes.SelectedIndex() >= 0) && (!useSession || Sessions.SelectedIndex() >= 0) &&
-                    (!attach || (confirmable && ConfirmAttach.IsChecked().Value())) && !(controlOnly && needsStreams) && !inputUnknown);
+                    (!attach || (confirmable && ConfirmAttach.IsChecked().Value())) && !(controlOnly && needsStreams) && !inputUnknown&&
+                    HcsWorkflows::ReleasedSessionActionAvailable(released,action));
             }
             Json Request()
             {
@@ -129,7 +141,10 @@ namespace NanaBox
                 }
                 else
                 {
-                    auto session=Selected(Sessions);request["SessionId"]=session;auto& offsets=Offsets[session];
+                    auto session=Selected(Sessions);
+                    if(!HcsWorkflows::ReleasedSessionActionAvailable(ReleasedSessions.contains(session),action))
+                        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE),L"This session has already been released.");
+                    request["SessionId"]=session;auto& offsets=Offsets[session];
                     if(action=="Read"){request["StdoutOffset"]=offsets[0];request["StderrOffset"]=offsets[1];}
                     else if (action=="Write")
                     {
@@ -162,16 +177,24 @@ namespace NanaBox
 
             void Fill(Json const& result,Json const& request)
             {
+                if(!HcsWorkflows::ExactRuntimeReply(Runtime,result.value("RuntimeId",std::string())))return;
                 if(result.contains("Sessions"))
                 {
-                    auto prior=Sessions.SelectedIndex()>=0?Selected(Sessions):std::string();Sessions.Items().Clear();ControlOnlySessions.clear();int selected=-1,index=0;
+                    auto prior=Sessions.SelectedIndex()>=0?Selected(Sessions):std::string();Sessions.Items().Clear();
+                    ControlOnlySessions.clear();ReleasedSessions.clear();int selected=-1,index=0;
+                    std::set<std::string> surviving;
                     for(auto const& session:result.at("Sessions"))
                     {
                         auto id=session.at("SessionId").get<std::string>();
+                        surviving.insert(id);
                         ObserveCursor(result, session);
                         AddSession(session);if(id==prior)selected=index;++index;
                     }
-                    if(Sessions.Items().Size())Sessions.SelectedIndex(selected>=0?selected:0);
+                    for(auto it=InputCursors.begin();it!=InputCursors.end();)
+                        if(!surviving.contains(it->first))it=InputCursors.erase(it);else ++it;
+                    for(auto it=Offsets.begin();it!=Offsets.end();)
+                        if(!surviving.contains(it->first))it=Offsets.erase(it);else ++it;
+                    Sessions.SelectedIndex(HcsWorkflows::PreserveSessionIndex(selected));
                 }
                 if(result.contains("Processes"))
                 {
@@ -180,7 +203,7 @@ namespace NanaBox
                     NextPage=result.at("NextOffset").get<std::uint32_t>();
                 }
                 if (result.contains("Session")) ObserveCursor(result, result.at("Session"));
-                if(request.at("Action")=="AttachExisting" && result.contains("Session"))
+                if((request.at("Action")=="AttachExisting"||request.at("Action")=="Launch") && result.contains("Session"))
                 {
                     auto const& session = result.at("Session");
                     auto id = winrt::to_hstring(session.at("SessionId").get<std::string>());
@@ -196,7 +219,8 @@ namespace NanaBox
                     auto& offsets=Offsets[request.at("SessionId").get<std::string>()];auto const& streams=result.at("Streams");
                     offsets[0]=streams.at("Stdout").at("NextOffset").get<std::uint64_t>();offsets[1]=streams.at("Stderr").at("NextOffset").get<std::uint64_t>();
                     if (result.value("RuntimeId", std::string()) == Runtime && streams.contains("Input") &&
-                        result.contains("Session") && result.at("Session").at("SessionId") == request.at("SessionId"))
+                        result.contains("Session") && result.at("Session").at("SessionId") == request.at("SessionId") &&
+                        !ReleasedSessions.contains(request.at("SessionId").get<std::string>()))
                     {
                         auto const& input = streams.at("Input");
                         InputCursors[request.at("SessionId").get<std::string>()].Observe(true,
@@ -313,9 +337,27 @@ namespace NanaBox
                 result = execute(request);
                 if (!result.value("Success", false))
                     throw winrt::hresult_error(E_FAIL, winrt::to_hstring(result.value("Message", std::string("Process action failed"))));
-                if (request.at("Action") == "Launch")
-                    catalog = execute({{"Version", 1}, {"Action", "List"}, {"ExpectedRuntimeId", request.at("ExpectedRuntimeId")}});
+                if(!HcsWorkflows::ExactRuntimeReply(request.at("ExpectedRuntimeId").get<std::string>(),
+                    result.value("RuntimeId",std::string())))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                        L"The guest process result belongs to a different or unreported runtime. Reopen process management.");
+                if(request.contains("SessionId")&&result.contains("Session")&&
+                    result.at("Session").at("SessionId")!=request.at("SessionId"))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The process result belongs to a different session.");
                 succeeded = true;
+                if(request.at("Action")=="Launch")
+                {
+                    // A list failure after an accepted launch does not undo
+                    // the launch or make replaying it appropriate.
+                    try
+                    {
+                        auto refresh=execute({{"Version",1},{"Action","List"},{"ExpectedRuntimeId",request.at("ExpectedRuntimeId")}});
+                        if(refresh.value("Success",false)&&HcsWorkflows::ExactRuntimeReply(
+                            request.at("ExpectedRuntimeId").get<std::string>(),refresh.value("RuntimeId",std::string())))
+                            catalog=std::move(refresh);
+                    }
+                    catch(...){}
+                }
             }
             catch (winrt::hresult_error const& failure)
             {
@@ -351,6 +393,8 @@ namespace NanaBox
         auto inventory = state->Operations.Execute({{"Version", 1}, {"Action", "List"}, {"ExpectedRuntimeId", runtime}});
         co_await winrt::resume_foreground(dispatcher);
         if (state->Closed || !anchor.IsLoaded()) co_return;
+        if(!inventory.value("Success",false)||!HcsWorkflows::ExactRuntimeReply(runtime,inventory.value("RuntimeId",std::string())))
+            co_return;
         state->Runtime = std::move(runtime);
         state->Linux=inventory.value("RuntimeOsType",std::string())=="Linux";
         for(auto const& signal:state->Linux?std::vector<std::string>{"SIGHUP","SIGINT","SIGTERM","SIGUSR1","SIGUSR2"}:std::vector<std::string>{"CtrlC","CtrlBreak","CtrlClose","CtrlLogOff","CtrlShutdown"})State::Item(state->Signal,winrt::to_hstring(signal),signal);

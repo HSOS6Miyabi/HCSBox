@@ -17,4 +17,11 @@ int main()
     static_assert(!AbsenceLeavesCreateUncertain(true,"Create","Uncertain",false,true));
     static_assert(!AbsenceLeavesCreateUncertain(false,"Delete","Uncertain",false,true));
     static_assert(!AbsenceLeavesCreateUncertain(false,"Create","Uncertain",true,true));
+    using R=ProcessRecovery;
+    static_assert(ClassifyProcessRecovery(true,"Process","Pending",true,true)==R::ExactRunningOwner);
+    static_assert(ClassifyProcessRecovery(true,"Process","Uncertain",false,false)==R::ObservationFailed);
+    static_assert(ClassifyProcessRecovery(true,"Process","Uncertain",true,false)==R::ContainerOnly);
+    static_assert(ClassifyProcessRecovery(true,"Process","Complete",true,true)==R::NotApplicable);
+    static_assert(ClassifyProcessRecovery(true,"Create","Uncertain",true,true)==R::NotApplicable);
+    static_assert(ClassifyProcessRecovery(false,"Process","Uncertain",true,true)==R::NotApplicable);
 }

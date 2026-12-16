@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "CpuGroupInventoryReadback.h"
 #include "NativeCheckpointRequest.h"
 #include "HostCpuTopologyObservation.h"
 #include <winrt/Windows.Foundation.h>
@@ -20,7 +21,7 @@ namespace NanaBox
             Controls::ContentDialog Dialog;Controls::ComboBox Groups,Action;Controls::ListView Processors;
             Controls::TextBox Value;Controls::TextBlock Summary,Result;Controls::Button Refresh,Assign,Unassign;
             Json Inventory=Json::object();std::function<Json(Json const&)> Execute;std::function<void(std::optional<std::string>)> Select;
-            bool Busy=false,Closed=false,Chinese=false,MutationUnverified=false;
+            bool Busy=false,Closed=false,Chinese=false,MutationUnverified=false,InventoryFresh=false;
             std::wstring Text(wchar_t const* english,wchar_t const* chinese)const{return Chinese?chinese:english;}
             std::string Operation()const{return winrt::to_string(winrt::unbox_value<winrt::hstring>(Action.SelectedItem().as<Controls::ComboBoxItem>().Tag()));}
             std::optional<Json> Selected()const
@@ -33,10 +34,11 @@ namespace NanaBox
                 auto selection=create?Controls::ListViewSelectionMode::Multiple:Controls::ListViewSelectionMode::None;
                 if(Processors.SelectionMode()!=selection)Processors.SelectionMode(selection);
                 Value.Visibility(create||remove||inspect?Xaml::Visibility::Collapsed:Xaml::Visibility::Visible);
-                Dialog.IsPrimaryButtonEnabled(!Busy&&!inspect&&!MutationUnverified&&(create?Processors.SelectedItems().Size()>0:Selected().has_value()));
+                Dialog.IsPrimaryButtonEnabled(!inspect&&CpuGroupInventoryActionAvailable(Busy,Closed,InventoryFresh,MutationUnverified,
+                    create?Processors.SelectedItems().Size()>0:Selected().has_value()));
                 Dialog.PrimaryButtonText(inspect?std::wstring():create?Text(L"Create CPU group",L"创建 CPU 组"):remove?Text(L"Delete selected CPU group",L"删除所选 CPU 组"):Text(L"Apply group property",L"应用 CPU 组属性"));
                 Action.IsEnabled(!Busy);Groups.IsEnabled(!Busy);Processors.IsEnabled(!Busy);Value.IsEnabled(!Busy);Refresh.IsEnabled(!Busy);
-                Assign.IsEnabled(!Busy&&bool(Select)&&Selected().has_value());Unassign.IsEnabled(!Busy&&bool(Select));
+                Assign.IsEnabled(CpuGroupInventoryActionAvailable(Busy,Closed,InventoryFresh,MutationUnverified,bool(Select)&&Selected().has_value()));Unassign.IsEnabled(CpuGroupUnassignAvailable(Busy,Closed,bool(Select)));
             }
             void Fill(Json inventory)
             {
@@ -72,7 +74,8 @@ namespace NanaBox
             }
             winrt::Windows::Foundation::IAsyncAction Run(bool refresh)
             {
-                if(Busy||Closed||(!refresh&&Operation()=="CpuGroupInspectTopology"))co_return;Busy=true;Form();auto ui=winrt::apartment_context();winrt::hstring failure;bool accepted=false;
+                if(Busy||Closed||(!refresh&&!Dialog.IsPrimaryButtonEnabled()))co_return;
+                Busy=true;InventoryFresh=false;Form();auto ui=winrt::apartment_context();winrt::hstring failure;bool accepted=false;
                 try
                 {
                     auto action=refresh?std::string("CpuGroupInventory"):Operation();Json request={{"Action",action}};
@@ -94,7 +97,9 @@ namespace NanaBox
                     auto inventory=refresh?result:Execute({{"Action","CpuGroupInventory"}});co_await ui;
                     if(!Closed)
                     {
-                        MutationUnverified=!refresh&&!result.value("ReadbackVerified",false);Fill(std::move(inventory));if(!refresh)Result.Text(result.value("ReadbackVerified",false)?Text(L"HCS accepted the change; host state was refreshed.",L"HCS 已接受变更，并刷新宿主状态。"):
+                        MutationUnverified=!refresh&&!result.value("ReadbackVerified",false);Fill(std::move(inventory));InventoryFresh=true;
+                        if(refresh)Result.Text(L"");
+                        else Result.Text(result.value("ReadbackVerified",false)?Text(L"HCS accepted the change; host state was refreshed.",L"HCS 已接受变更，并刷新宿主状态。"):
                             Text(L"HCS accepted the change, but its immediate readback was unavailable. Inspect the refreshed state before another modification.",L"HCS 已接受变更，但即时回读不可用。再次修改前请检查刷新后的状态。"));
                     }
                 }
@@ -106,6 +111,9 @@ namespace NanaBox
                         if(accepted){MutationUnverified=true;Result.Text(Text(L"HCS accepted the modification, but refreshing host state failed. Refresh and review before making another change.\n",L"HCS 已接受修改，但刷新宿主状态失败。再次修改前请刷新并审查。\n")+std::wstring(failure.c_str()));}
                         else Result.Text(failure);
                     }
+                    if(!InventoryFresh)
+                        Summary.Text(Text(L"Last known inventory. Refresh before using a listed CPU group.",
+                            L"当前显示的是上次清单。使用所列 CPU 组前请先刷新。"));
                     Form();
                 }
             }
@@ -130,9 +138,10 @@ namespace NanaBox
         Controls::ScrollViewer scroll;scroll.MaxHeight(680);scroll.Content(content);state->Dialog.Content(scroll);
         state->Action.SelectionChanged([weak](auto const&,auto const&){if(auto current=weak.lock())current->Form();});state->Groups.SelectionChanged([weak](auto const&,auto const&){if(auto current=weak.lock())current->Form();});
         state->Processors.SelectionChanged([weak](auto const&,auto const&){if(auto current=weak.lock())current->Form();});state->Refresh.Click([weak](auto const&,auto const&)->winrt::fire_and_forget{if(auto current=weak.lock())co_await current->Run(true);});
-        state->Assign.Click([weak](auto const&,auto const&){if(auto current=weak.lock())if(auto group=current->Selected())
+        state->Assign.Click([weak](auto const&,auto const&){if(auto current=weak.lock();current&&CpuGroupInventoryActionAvailable(current->Busy,current->Closed,
+            current->InventoryFresh,current->MutationUnverified,bool(current->Select)))if(auto group=current->Selected())
         {current->Select(group->at("GroupId").get<std::string>());current->Result.Text(current->Text(L"CPU group selected. Save settings to request it at the next full VM startup.",L"已选择 CPU 组。保存设置后将在下次完全启动时请求使用该组。"));}});
-        state->Unassign.Click([weak](auto const&,auto const&){if(auto current=weak.lock()){current->Select({});current->Result.Text(current->Text(L"No custom CPU group selected. Save settings to remove the request at the next full startup.",L"已取消自定义 CPU 组。保存设置后，下次完全启动时不再请求自定义组。"));}});
+        state->Unassign.Click([weak](auto const&,auto const&){if(auto current=weak.lock();current&&CpuGroupUnassignAvailable(current->Busy,current->Closed,bool(current->Select))){current->Select({});current->Result.Text(current->Text(L"No custom CPU group selected. Save settings to remove the request at the next full startup.",L"已取消自定义 CPU 组。保存设置后，下次完全启动时不再请求自定义组。"));}});
         state->Dialog.PrimaryButtonClick([weak](auto const&,Controls::ContentDialogButtonClickEventArgs args)->winrt::fire_and_forget
         {args.Cancel(true);auto deferral=args.GetDeferral();if(auto current=weak.lock())co_await current->Run(false);deferral.Complete();});
         auto unloaded=anchor.Unloaded(winrt::auto_revoke,[weak](auto const&,auto const&){if(auto current=weak.lock()){current->Closed=true;current->Dialog.Hide();}});

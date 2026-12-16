@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "DynamicMemoryDisplay.h"
 #include "VirtualMachineSettingsPage.h"
 #if __has_include("VirtualMachineSettingsPage.g.cpp")
 #include "VirtualMachineSettingsPage.g.cpp"
@@ -2621,8 +2622,34 @@ namespace winrt::NanaBox::implementation
                 Append(Label, std::to_wstring(Value->get<std::uint64_t>() / UnitsPerMiB) + L" MiB");
         };
         constexpr std::uint64_t BytesPerMiB = 1024 * 1024;
-        AppendMiB("AssignedMiB", L"DynamicMemoryAssigned", 1);
-        AppendMiB("TargetMiB", L"DynamicMemoryTarget", 1);
+        auto const readback = ::NanaBox::ReadDynamicMemoryDisplay(Snapshot);
+        using Evidence = ::NanaBox::DynamicMemoryDisplayedEvidence;
+        bool const chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+        auto const localized = [chinese](wchar_t const* en,wchar_t const* zh) { return chinese ? zh : en; };
+        auto const line = [&](wchar_t const* label,std::wstring const& value)
+        {
+            if (!Text.empty()) Text += L"\n";
+            Text += label;
+            Text += L" ";
+            Text += value;
+        };
+        if (readback.AssignedMiB)
+        {
+            auto amount=std::to_wstring(*readback.AssignedMiB)+L" MiB";
+            if(readback.AgeSeconds)
+                amount+=L" ("+std::to_wstring(*readback.AgeSeconds)+localized(L" s since readback)",L" 秒前读回）");
+            line(readback.Evidence==Evidence::Legacy?
+                localized(L"Reported assignment (freshness unknown):",L"报告的分配量（时效未知）："):
+                localized(L"Last observed assignment:",L"上次读回的分配量："),amount);
+        }
+        else if (readback.Evidence!=Evidence::Legacy || Snapshot.contains("AssignedMiB"))
+            line(localized(L"Assignment readback:",L"分配量读回："),localized(L"Unavailable",L"不可用"));
+        if (readback.PendingTargetMiB)
+            line(localized(L"Resize target (not confirmed):",L"调整目标（尚未确认）："),
+                std::to_wstring(*readback.PendingTargetMiB)+L" MiB");
+        if(readback.RequestedTargetMiB)
+            line(localized(L"Last requested target:",L"上次请求的目标："),
+                std::to_wstring(*readback.RequestedTargetMiB)+L" MiB");
         AppendMiB("GuestTotalBytes", L"DynamicMemoryGuestTotal", BytesPerMiB);
         AppendMiB("GuestAvailableBytes", L"DynamicMemoryGuestAvailable", BytesPerMiB);
         auto Error = Snapshot.find("LastError");

@@ -14,34 +14,33 @@ does not close its relay connections.
 SYSTEM workers default to SYSTEM and elevated administrators; there is no
 default grant to the current interactive account. To authorize the medium
 integrity desktop token of the **same account** as the registering admin,
-stop the managed VM and run the following service action from that account's
-elevated terminal (using an administrator account distinct from the desktop
-account would authorize the administrator, not that desktop account):
-
-```powershell
-& .\NanaBox.exe --runtime-service-action .\register-serial.json .\serial-result.json
-```
-
-Example `register-serial.json`; replace the paths and service name with the
-existing registration's values. When setting this on an existing registration,
-copy its current Policy into this request: Register also updates that policy,
-and omitting it resets the policy to defaults.
+stop the managed VM, finish pending actions, and create `serial-grant.json`:
 
 ```json
 {
-  "Action": "Register",
+  "Action": "SerialDesktopGrant",
   "Root": "C:\\ProgramData\\Example\\Runtime",
   "ServiceName": "ExampleHcsRuntime",
-  "ConfigurationPath": "C:\\VMs\\example\\Example.7b",
-  "Policy": {},
-  "AuthorizeRegistrarSerialConsole": true
+  "Id": "<registered VM GUID>",
+  "Allow": true
 }
 ```
 
-No SID is accepted from request data. The grant only applies after the next
-worker starts; set the field to `false` in an otherwise equivalent stopped
-registration request to revoke. Omitting the field preserves an existing
-grant. No UI is provided to change this grant. Local administrators retain
+Use the ID, service name and root from the same registration. Run from that
+account's elevated terminal:
+
+```powershell
+& .\NanaBox.exe --runtime-service-action .\serial-grant.json .\serial-result.json
+```
+
+Set `Allow` to `false` to revoke your account's grant. No SID is accepted
+from request data. The action does not change the VM policy, configuration
+or power state. It refuses to replace or revoke another account's grant;
+use the existing administrator Register workflow for that deliberate change,
+copying the current Policy to avoid resetting it. The result records the
+catalog decision, not a relay connection. The next worker reads the grant
+when it records that startup is beginning. No GUI is provided to change
+this grant. Local administrators retain
 elevated access; remote pipe clients are rejected. This grant is separate
 from guest filesystem access. Desktop relay clients should request specific
 data and attribute read/write rights (not generic write, which also grants

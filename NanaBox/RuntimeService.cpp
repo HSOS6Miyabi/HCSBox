@@ -700,17 +700,18 @@ namespace
         auto Command = ::QuoteCommandLineArgument(Image) + L" --runtime-worker " +
             ::QuoteCommandLineArgument(winrt::to_hstring(Profile.at("SnapshotPath").get<std::string>()).c_str()) + L" " +
             ::QuoteCommandLineArgument(Directory.c_str()) + L" " + ::QuoteCommandLineArgument(ReadyName);
-        auto desktopSid = Profile.value("SerialDesktopSid", std::string());
-        if (!desktopSid.empty() || !DelegatedTicket.empty()) Command += L" " + ::QuoteCommandLineArgument(
-            winrt::to_hstring(desktopSid).c_str());
-        if (!DelegatedTicket.empty()) Command += L" " + ::QuoteCommandLineArgument(winrt::to_hstring(DelegatedTicket).c_str());
+        std::string desktopSid;
         // Persist the unique readiness identity before spawning. A supervisor
         // crash between CreateProcess and PID publication is still recoverable.
         Store.Patch(Profile.at("Id").get<std::string>(), [&](Json& Entry)
         {
+            desktopSid = Entry.value("SerialDesktopSid", std::string());
             Entry["ReadyEvent"] = winrt::to_string(ReadyName); Entry["Phase"] = "Starting"; Entry["ProcessId"] = 0;
             if (delegated) Entry["DelegatedLaunch"] = ColdLaunchRecord(*delegated);
         });
+        if (!desktopSid.empty() || !DelegatedTicket.empty()) Command += L" " + ::QuoteCommandLineArgument(
+            winrt::to_hstring(desktopSid).c_str());
+        if (!DelegatedTicket.empty()) Command += L" " + ::QuoteCommandLineArgument(winrt::to_hstring(DelegatedTicket).c_str());
         SECURITY_ATTRIBUTES Inheritable{sizeof(Inheritable), nullptr, TRUE};
         auto LogPath = Store.Root / (L"worker-" + std::wstring(winrt::to_hstring(Profile.at("Id").get<std::string>())) + L".log");
         CheckNoReparse(LogPath);
@@ -2305,6 +2306,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
         {"UnavailableServices", std::move(failures)}, {"Diagnostics", std::move(diagnostics)}};
 }
 
+#include "SerialDesktopGrant.h"
 #include "RuntimeService.Clone.h"
 #include "RuntimeService.OfflineMigration.inl"
 #include "RuntimeService.Hosted.h"
@@ -2402,6 +2404,43 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             (*profile)["ManagedPowerDelegation"] = result;
         }, false);
         return {{"Version", 1}, {"Success", true}, {"Id", id}, {"Policy", std::move(result)}};
+    }
+    if (Action == "SerialDesktopGrant")
+    {
+        auto fields = Request;
+        fields.erase("Root"); fields.erase("ServiceName");
+        NanaBox::ManagedPowerDelegation::Fields(fields, {"Action", "Id", "Allow"});
+        auto id = CanonicalNativeCheckpointId(Request.at("Id").get<std::string>());
+        auto allow = Request.at("Allow").get<bool>();
+        auto sid = HcsContainers::CallerSid();
+        if (!IsGuestFilesystemAccountSid(sid)) throw winrt::hresult_access_denied();
+        if (allow) (void)ResolveGuestFilesystemUserSid(sid);
+        auto service = OpenService(Store, SERVICE_QUERY_CONFIG);
+        Store.Edit([&](Json& data)
+        {
+            Json* profile = nullptr;
+            for (auto& row : data.at("Machines")) if (row.at("Id") == id)
+            {
+                if (profile) throw winrt::hresult_access_denied();
+                profile = &row;
+            }
+            if (!profile || profile->contains("RuntimeRole"))
+                throw winrt::hresult_invalid_argument(L"Select a registered managed virtual machine.");
+            RequireNoPersistedDelegatedColdStart(*profile);
+            using Decision = NanaBox::SerialDesktopGrant::Decision;
+            switch (NanaBox::SerialDesktopGrant::Decide(*profile, sid, allow))
+            {
+            case Decision::Keep: break;
+            case Decision::Set: (*profile)["SerialDesktopSid"] = sid; break;
+            case Decision::Clear: profile->erase("SerialDesktopSid"); break;
+            case Decision::OtherAccount:
+                throw winrt::hresult_access_denied(L"This VM has a grant for a different account. Use the existing administrator registration workflow to replace it explicitly.");
+            default:
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),
+                    L"Stop the registered VM and finish pending actions before changing serial console authorization.");
+            }
+        }, false);
+        return {{"Version", 1}, {"Success", true}, {"Id", id}, {"Allowed", allow}};
     }
     if(Action=="HcsHostedParentResolve")
     {

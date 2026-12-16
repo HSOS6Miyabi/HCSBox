@@ -6,6 +6,7 @@
 #include "CheckpointVisualSequence.h"
 #include "NativeCheckpointRequest.h"
 #include "NativeCheckpointRecoveryView.h"
+#include "NativeCheckpointStateCapability.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
@@ -293,9 +294,9 @@ namespace NanaBox
                     auto children=layout.Children.find(layout.CurrentParentId);
                     if(children==layout.Children.end()||children->second.empty())CurrentLeaf=layout.CurrentParentId;
                 }
-                std::map<std::string,bool> stateRecorded;
+                std::map<std::string,NativeCheckpointStateRecord> stateRecorded;
                 for(auto const& item:Catalog.at("Checkpoints"))
-                    stateRecorded.emplace(NormalizeCheckpointTreeId(item.at("Id").get<std::string>()),item.value("StateCaptureStatus",std::string())=="Recorded"||item.contains("StateCapture"));
+                    stateRecorded.emplace(NormalizeCheckpointTreeId(item.at("Id").get<std::string>()),ReadNativeCheckpointDisplayStateRecord(item));
                 std::map<std::string,Controls::TreeViewNode> nodes;
                 for(auto const& [id,entry]:layout.Entries)
                 {
@@ -304,7 +305,11 @@ namespace NanaBox
                     if(id==layout.CurrentParentId)label=label+(Chinese?L" · 当前位置":L" · Current");
                     Controls::TextBlock name;name.Text(label);
                     Controls::TextBlock detail;detail.FontSize(12);detail.Opacity(0.7);detail.Text(winrt::to_hstring(entry.CreatedUtc)+L" · "+winrt::to_hstring(entry.Mode));
-                    if(!stateRecorded[id])detail.Text(detail.Text()+Text(L" · State capture: Unknown",L" · 状态捕获：未知"));
+                    auto const state=stateRecorded.at(id);
+                    if(state==NativeCheckpointStateRecord::Malformed)
+                        detail.Text(detail.Text()+Text(L" · State capture record: Invalid",L" · 状态捕获记录：无效"));
+                    else if(state==NativeCheckpointStateRecord::Unknown)
+                        detail.Text(detail.Text()+Text(L" · State capture: Unknown",L" · 状态捕获：未知"));
                     panel.Children().Append(name);panel.Children().Append(detail);node.Content(panel);nodes.emplace(id,node);
                 }
                 for(auto const& [id,children]:layout.Children)for(auto const& child:children)nodes.at(id).Children().Append(nodes.at(child));

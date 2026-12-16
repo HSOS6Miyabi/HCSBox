@@ -44,6 +44,44 @@ namespace NanaBox
             throw std::invalid_argument(NativeOnlineProductionStateLimitation);
     }
 
+    enum class NativeCheckpointStateRecord { Unknown, Recorded, Malformed };
+
+    // For listing only: validate the bounded witness vocabulary without
+    // comparing against saved configuration or opening any state file.
+    inline NativeCheckpointStateRecord InspectNativeCheckpointStateRecord(nlohmann::json const& record)
+    {
+        auto witness=record.find("StateCapture");
+        if(witness==record.end())return NativeCheckpointStateRecord::Unknown;
+        if(!witness->is_object()||witness->size()!=4)return NativeCheckpointStateRecord::Malformed;
+        auto version=witness->find("Version");
+        if(version==witness->end()||!version->is_number_integer()||*version!=1)
+            return NativeCheckpointStateRecord::Malformed;
+        auto valid=[&](char const* key,char const* empty)
+        {
+            auto value=witness->find(key);
+            return value!=witness->end()&&(*value==empty||*value=="Captured");
+        };
+        return valid("GuestState","Transient")&&valid("RuntimeState","Transient")&&valid("MemoryState","Absent")?
+            NativeCheckpointStateRecord::Recorded:NativeCheckpointStateRecord::Malformed;
+    }
+
+    inline NativeCheckpointStateRecord ReadNativeCheckpointDisplayStateRecord(nlohmann::json const& record)
+    {
+        // Raw data, when present, wins over any projected label.
+        if(record.contains("StateCapture"))return InspectNativeCheckpointStateRecord(record);
+        auto status=record.find("StateCaptureStatus");
+        if(status!=record.end()&&*status=="Recorded")return NativeCheckpointStateRecord::Recorded;
+        if(status!=record.end()&&*status=="Malformed")return NativeCheckpointStateRecord::Malformed;
+        return NativeCheckpointStateRecord::Unknown;
+    }
+
+    inline char const* NativeCheckpointStateRecordName(NativeCheckpointStateRecord state) noexcept
+    {
+        if(state==NativeCheckpointStateRecord::Recorded)return "Recorded";
+        if(state==NativeCheckpointStateRecord::Malformed)return "Malformed";
+        return "Unknown";
+    }
+
     template<typename Configuration>
     nlohmann::json NativeCheckpointStateCaptureWitness(Configuration const& configuration)
     {

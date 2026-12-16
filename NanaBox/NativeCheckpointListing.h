@@ -3,6 +3,7 @@
 #include "CheckpointTree.h"
 #include "CheckpointPolicy.h"
 #include "NativeCheckpointRecoveryView.h"
+#include "NativeCheckpointStateCapability.h"
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -46,7 +47,7 @@ namespace NanaBox
             auto const& entry=entries.at(next);Json item;
             for(auto key:{"Id","ParentId","Name","CreatedUtc","Mode"})item[key]=entry.at(key);
             for(auto key:{"Automatic","Consistency"})if(entry.contains(key))item[key]=entry.at(key);
-            item["StateCaptureStatus"]=entry.contains("StateCapture")?"Recorded":"Unknown";
+            item["StateCaptureStatus"]=NativeCheckpointStateRecordName(InspectNativeCheckpointStateRecord(entry));
             result["Catalog"]["Checkpoints"].push_back(std::move(item));result["NextOffset"]=next+1;
             result["Complete"]=next+1==entries.size();
             if(result.dump().size()>48*1024)

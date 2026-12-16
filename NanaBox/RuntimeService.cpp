@@ -28,6 +28,7 @@
 #include "ConfigurationManager.h"
 #include "Utils.h"
 #include "GuestFilesystemApproval.h"
+#include "ScopedGuestFilesystemSharePreview.h"
 #include "HostDhcpLifecycle.h"
 #include "HcsContainerManagement.h"
 #include "WcowUtilityVmConfiguration.h"
@@ -2724,6 +2725,49 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         {
             NanaBox::RuntimeErrors::Rethrow("Register", winrt::to_string(registrationStage).c_str());
         }
+    }
+    if (Action == "PreviewScopedGuestFilesystemShare")
+    {
+        using namespace NanaBox::ScopedGuestFilesystemShare;
+        for (auto const& [key, value] : Request.items())
+        {
+            (void)value;
+            if (key != "Action" && key != "Root" && key != "ServiceName" && key != "Share")
+                throw winrt::hresult_invalid_argument(L"Unexpected scoped share preview argument.");
+        }
+        auto const& share = Request.at("Share");
+        if (!share.is_object() || (share.contains("Enabled") && !share.at("Enabled").is_boolean()))
+            throw winrt::hresult_invalid_argument(L"Invalid scoped share preview.");
+        if (!share.value("Enabled",false))
+        {
+            auto result=Preview(share,ExistingApproval{}, {});
+            result["Success"]=true;
+            return result;
+        }
+        auto id=CanonicalNativeCheckpointId(share.at("VmId").get<std::string>());
+        auto registration=OpenService(Store,SERVICE_QUERY_CONFIG);
+        std::set<std::string> local;
+        for(auto const& choice:LocalGuestFilesystemUsers())local.emplace(choice.Sid);
+        Json result;
+        Store.Edit([&](Json const& catalog)
+        {
+            Json const* profile=nullptr;
+            for(auto const& row:catalog.at("Machines"))if(row.at("Id")==id)
+            {
+                if(profile)throw winrt::hresult_access_denied();
+                profile=&row;
+            }
+            if(!profile||profile->contains("RuntimeRole"))throw winrt::hresult_access_denied();
+            auto const& approval=profile->at("GuestFilesystemApproval");
+            if(!approval.is_object()||approval.size()!=2)throw winrt::hresult_access_denied();
+            auto const revision=GuestFilesystemApprovalRevision(approval.at("Revision"));
+            auto access=ToGuestFilesystemAccess(approval.at("Access"));
+            NanaBox::ValidateGuestFilesystemAliasReservation(catalog.at("Machines"),id,access);
+            result=Preview(share,ExistingApproval{id,access.Alias,revision,access.Enabled,access.ReadOnly,
+                std::move(access.AuthorizedUserSids)},local);
+        },false);
+        result["Success"]=true;
+        return result;
     }
     if (Action == "ApproveGuestFilesystemAccess" || Action == "RevokeGuestFilesystemAccess")
     {

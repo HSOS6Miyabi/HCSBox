@@ -31,3 +31,5 @@ delete, disconnect or HNS restart during queue overflow, old-relay retirement
 and correct epoch, and successful recovery after a failed rebind or full
 reconciliation. Verify that unrelated HCN resources, endpoints and routes
 are untouched, and that no callback-thread network mutation occurs.
+
+The HCN Settings picker has a separate, read-only refresh path. It rejects an in-flight list when a new notification or selection revision supersedes it. A failed or malformed list clears the current selection and inspection snapshots rather than retaining stale controls. List retries use bounded backoff while the page remains open. If the callback reports a transport failure, stale choices are cleared and manual refresh is still available. These UI checks do not replace the backend's ownership checks.

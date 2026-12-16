@@ -40,6 +40,7 @@
 #include "HcnDiagnosticView.h"
 #include "HcnNamespaceContainerView.h"
 #include "HcnLoadBalancerSettings.h"
+#include "HcnLiveInventoryEvidence.h"
 #include "HcnResourceModification.h"
 #include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointPolicyView.h"
@@ -1463,13 +1464,17 @@ namespace winrt::NanaBox::implementation
         ::NanaBox::HcnServiceCallbackApi Api;
         std::uintptr_t Token = 0;
         std::atomic<ULONGLONG> LatestChange{0};
+        std::atomic<std::uint64_t> NotificationSerial{0};
         std::atomic<bool> Disconnected{false};
+        unsigned FailedReads=0; // UI thread only, reset after an authoritative list.
 
-        static void CALLBACK Notify(DWORD Type, void* Context, HRESULT, PCWSTR) noexcept
+        static void CALLBACK Notify(DWORD Type, void* Context, HRESULT Status, PCWSTR) noexcept
         {
+            Type &= ~static_cast<DWORD>(HcnNotificationFlagsReserved);
             switch (Type)
             {
             case HcnNotificationNetworkCreate:
+            case HcnNotificationNetworkPreDelete:
             case HcnNotificationNetworkDelete:
             case HcnNotificationNamespaceCreate:
             case HcnNotificationNamespaceDelete:
@@ -1478,18 +1483,23 @@ namespace winrt::NanaBox::implementation
             case HcnNotificationServiceDisconnect:
                 break;
             default:
-                return;
+                if (SUCCEEDED(Status)) return;
+                break;
             }
             auto& Table = Callbacks();
             std::lock_guard Guard(Table.Lock);
             auto Entry = Table.Entries.find(reinterpret_cast<std::uintptr_t>(Context));
             if (Entry == Table.Entries.end()) return;
-            if (Type == HcnNotificationServiceDisconnect)
+            if (Type == HcnNotificationServiceDisconnect || FAILED(Status))
                 Entry->second->Disconnected.store(true);
             Entry->second->Invalidate();
         }
 
-        void Invalidate() noexcept { LatestChange.store(::GetTickCount64()); }
+        void Invalidate() noexcept
+        {
+            ++NotificationSerial;
+            LatestChange.store(::GetTickCount64());
+        }
 
         void Start(::NanaBox::HcnServiceCallbackApi Exports)
         {
@@ -5572,6 +5582,19 @@ namespace winrt::NanaBox::implementation
         this->m_HcnLiveSubscription.reset();
     }
 
+    void VirtualMachineSettingsPage::InvalidateHcnInventory()
+    {
+        ++this->m_HcnInventoryRevision;
+        this->HcnResourceSelectionChanged(nullptr,nullptr);
+        this->m_HcnLoadBalancerId.clear();
+        this->m_HcnLoadBalancerProperties.clear();
+        auto Box=this->HcnResourceComboBox();
+        Box.Items().Clear();
+        Box.PlaceholderText(::GetSettingsString(L"HcnResourcesNotLoaded"));
+        this->HcnParentNetworkComboBox().Items().Clear();
+        this->HcnEndpointReferencesList().Items().Clear();
+    }
+
     void VirtualMachineSettingsPage::PollHcnLiveRefresh()
     {
         auto Subscription = this->m_HcnLiveSubscription.get();
@@ -5579,14 +5602,16 @@ namespace winrt::NanaBox::implementation
         if (Subscription->Disconnected.load())
         {
             this->StopHcnLiveRefresh();
+            this->InvalidateHcnInventory();
             this->HcnLiveStatus().Text(::GetSettingsString(L"HcnLiveUnavailable"));
             return;
         }
         if (this->m_HcnLiveReadRunning || this->m_HcnCommandPending || this->m_HcnResourceRunning ||
             this->HcnResourceComboBox().IsDropDownOpen() || this->HcnKindComboBox().IsDropDownOpen())
             return;
+        auto Notification=Subscription->NotificationSerial.load();
         auto Latest = Subscription->LatestChange.load();
-        if (!Latest || ::GetTickCount64() - Latest < 300 ||
+        if (!Latest || ::GetTickCount64() - Latest < ::NanaBox::HcnLiveInventoryEvidence::ReadDelayMilliseconds(Subscription->FailedReads) ||
             !Subscription->LatestChange.compare_exchange_strong(Latest, 0))
             return;
         using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
@@ -5595,13 +5620,13 @@ namespace winrt::NanaBox::implementation
         this->m_HcnLiveReadRunning = true;
         this->ReadHcnLiveInventory(this->get_weak(), this->m_HostOperations,
             winrt::to_string(winrt::unbox_value<winrt::hstring>(Choice.Tag())),
-            this->m_HcnLiveGeneration, this->m_HcnInventoryRevision);
+            this->m_HcnLiveGeneration, this->m_HcnInventoryRevision, Notification);
     }
 
     winrt::fire_and_forget VirtualMachineSettingsPage::ReadHcnLiveInventory(
         winrt::weak_ref<VirtualMachineSettingsPage> Weak,
         std::shared_ptr<::NanaBox::SettingsHostOperations> Operations,
-        std::string Kind, std::uint64_t Generation, std::uint64_t Revision)
+        std::string Kind, std::uint64_t Generation, std::uint64_t Revision, std::uint64_t Notification)
     {
         winrt::apartment_context Foreground;
         using Json = nlohmann::json;
@@ -5620,14 +5645,39 @@ namespace winrt::NanaBox::implementation
             auto Page = Weak.get();
             if (!Page || Page->m_HcnLiveGeneration != Generation || !Page->m_HcnLiveSubscription) co_return;
             Page->m_HcnLiveReadRunning = false;
-            if (Page->m_HcnInventoryRevision != Revision || Page->m_HcnCommandPending || Page->m_HcnResourceRunning ||
-                Page->HcnResourceComboBox().IsDropDownOpen() || Page->HcnKindComboBox().IsDropDownOpen())
+            auto& Subscription=*Page->m_HcnLiveSubscription;
+            namespace Evidence=::NanaBox::HcnLiveInventoryEvidence;
+            const auto decision=Evidence::Evaluate({Generation,Revision,Notification},
+                {Page->m_HcnLiveGeneration,Page->m_HcnInventoryRevision,Subscription.NotificationSerial.load()},
+                !Subscription.Disconnected.load(),Page->m_HcnCommandPending||Page->m_HcnResourceRunning||
+                Page->HcnResourceComboBox().IsDropDownOpen()||Page->HcnKindComboBox().IsDropDownOpen(),
+                Items.is_array());
+            switch(decision)
             {
-                Page->m_HcnLiveSubscription->Invalidate();
+            case Evidence::Result::RetiredSubscription:co_return;
+            case Evidence::Result::RetryRead:Subscription.Invalidate();co_return;
+            case Evidence::Result::InvalidateTransport:
+                Page->StopHcnLiveRefresh();
+                Page->InvalidateHcnInventory();
+                Page->HcnLiveStatus().Text(::GetSettingsString(L"HcnLiveUnavailable"));
+                co_return;
+            case Evidence::Result::ApplyInventory:
+                try
+                {
+                    Page->UpdateHcnResourcePicker(Items, {}, true);
+                    Subscription.FailedReads=0;
+                    Page->HcnLiveStatus().Text(::GetSettingsString(L"HcnLiveActive"));
+                    co_return;
+                }
+                catch(...){} // A malformed list must not leave a partially refreshed cache.
+                [[fallthrough]];
+            case Evidence::Result::InvalidateInventory:
+                Page->InvalidateHcnInventory();
+                if(Subscription.FailedReads<6)++Subscription.FailedReads;
+                Subscription.Invalidate();
+                Page->HcnLiveStatus().Text(::GetSettingsString(L"HcnLiveReadFailed"));
                 co_return;
             }
-            if (Items.is_array()) Page->UpdateHcnResourcePicker(Items, {}, true);
-            Page->HcnLiveStatus().Text(::GetSettingsString(Items.is_array() ? L"HcnLiveActive" : L"HcnLiveReadFailed"));
         }
         catch (...) {}
     }
@@ -5641,6 +5691,8 @@ namespace winrt::NanaBox::implementation
         this->m_HcnModifyProperties.clear();
         this->m_HcnAdoptionId.clear();
         this->m_HcnAdoptionProperties.clear();
+        this->m_HcnLoadBalancerId.clear();
+        this->m_HcnLoadBalancerProperties.clear();
         if (auto Panel = this->HcnAdoptionPanel()) Panel.Visibility(winrt::Visibility::Collapsed);
     }
 

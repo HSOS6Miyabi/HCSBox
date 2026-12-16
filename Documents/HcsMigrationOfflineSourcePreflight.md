@@ -37,6 +37,13 @@ all leaf, parent and state files exactly, with no unexpected files,
 missing parents, stale identities or aliases. The mounted guest or
 host configuration is not modified when evidence fails.
 
+The `OfflineStageExpectation` portion lists the enrolled session and target,
+the historical enrolled runtime ID (not an active owner), the inspected
+configuration digest, and the complete configured SCSI slot/depth and
+separate state roles. Report-local backing groups distinguish shared parents
+from distinct backing objects without publishing file IDs or filesystem
+paths. They are not transferable storage identity or copy permission.
+
 This report is only a point-in-time source observation. It does not
 retain those holds after return, attest a storage cut, authenticate a
 peer, create or transfer files, or authorize destination start or source

@@ -19,6 +19,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 SINGLE = {"Configuration", "Vmgs", "RuntimeState"}
 IDS = {"SessionId", "SourceRuntimeId", "TargetNamespaceId", "TargetKernelId"}
 LIMIT = 256
+MAX_SOURCE_EXPECTATION = 256 * 1024
 
 
 def require(condition, message):
@@ -68,7 +69,68 @@ def verify_closed_set(directory, expected_names):
     require(not remaining, "missing staging entry")
 
 
-def verify(root, expected, *, expected_ids=None):
+def compare_source_expectation(data, expectation_bytes, expected_digest):
+    require(type(expectation_bytes) is bytes and 0 < len(expectation_bytes) <= MAX_SOURCE_EXPECTATION,
+            "invalid source expectation size")
+    require(SHA256.fullmatch(expected_digest) and hashlib.sha256(expectation_bytes).hexdigest() == expected_digest,
+            "source expectation digest mismatch")
+    source = json.loads(expectation_bytes, object_pairs_hook=unique_object)
+    require(type(source) is dict and
+            source.keys() == IDS | {"Version", "SourceRuntimeScope", "ConfigurationSha256", "Members"} and
+            type(source["Version"]) is int and source["Version"] == 1 and
+            source["SourceRuntimeScope"] == "EnrolledHistorical",
+            "invalid source expectation schema")
+    require(all(source[key] == data[key] for key in IDS), "native source expectation identity mismatch")
+    require(type(source["ConfigurationSha256"]) is str and SHA256.fullmatch(source["ConfigurationSha256"]),
+            "invalid source configuration digest")
+
+    def key(member):
+        role = member["Role"]
+        if role == "Scsi":
+            return role, member["ControllerId"], member["Lun"], member["Depth"]
+        return role,
+
+    staged = {key(member): member for member in data["Members"]}
+    require(staged[("Configuration",)]["Sha256"] == source["ConfigurationSha256"],
+            "staged configuration bytes differ from inspected source configuration")
+    members = source["Members"]
+    require(type(members) is list and len(members) == len(staged), "native source member count mismatch")
+    seen, groups, chain_groups = set(), {}, set()
+    for member in members:
+        require(type(member) is dict and type(member.get("Role")) is str, "invalid native source member")
+        fields = {"Role", "BackingGroup"}
+        if member["Role"] == "Scsi":
+            require(member.keys() == fields | {"ControllerId", "Lun", "Depth"}, "invalid native source slot")
+            controller = member["ControllerId"]
+            parsed = uuid.UUID(controller)
+            require(parsed.int and str(parsed) == controller, "unmapped native source controller")
+            lun, depth = member["Lun"], member["Depth"]
+            require(type(lun) is int and 0 <= lun < 64 and type(depth) is int and 0 <= depth < 32,
+                    "invalid native source slot or depth")
+        else:
+            require(member["Role"] in SINGLE and member.keys() == fields, "invalid native source role")
+        member_key = key(member)
+        require(member_key in staged and member_key not in seen, "native source slot or role mismatch")
+        seen.add(member_key)
+        group = member["BackingGroup"]
+        require(type(group) is int and 0 <= group < len(members), "invalid report-local backing group")
+        leaf = member["Role"] != "Scsi" or member["Depth"] == 0
+        if not leaf:
+            chain_group = (member["ControllerId"], member["Lun"], group)
+            require(chain_group not in chain_groups, "repeated parent group in one chain")
+            chain_groups.add(chain_group)
+        target = staged[member_key]
+        content = target["Size"], target["Sha256"]
+        if group in groups:
+            first_leaf, first_content = groups[group]
+            require(not leaf and not first_leaf and content == first_content,
+                    "source backing group does not match staged parent byte receipts")
+        else:
+            groups[group] = leaf, content
+    require(seen == staged.keys(), "missing native source member")
+
+
+def verify(root, expected, *, expected_ids=None, source_expectation=None):
     require(sys.platform == "linux" and hasattr(os, "O_PATH"), "Linux descriptor pinning required")
     require(SHA256.fullmatch(expected), "invalid expected manifest digest")
     if expected_ids is not None:
@@ -130,6 +192,8 @@ def verify(root, expected, *, expected_ids=None):
             planned.append((name, size, digest))
         require(roles == SINGLE and chains and all(v == set(range(len(v))) for v in chains.values()),
                 "required member or parent depth missing")
+        if source_expectation is not None:
+            compare_source_expectation(data, *source_expectation)
         verify_closed_set(directory, expected_names)
         for name, size, digest in planned:
             fd, state = regular(stack, directory, name)
@@ -158,6 +222,7 @@ def verify(root, expected, *, expected_ids=None):
         require(identity(os.fstat(named_directory)) == directory_state, "staging path changed")
         return dict({key: data[key] for key in sorted(IDS)}, OfflineBytesVerified=True, ClosedStageVerified=True,
                     SelectedIdentitiesVerified=expected_ids is not None,
+                    NativeSourceExpectationVerified=source_expectation is not None,
                     ManifestSha256=expected, Members=len(members), StorageConsistencyVerified=False,
                     ForwardMigrationEligible=False, WriterAuthorized=False)
 
@@ -166,6 +231,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("stage")
     cli.add_argument("expected_manifest_sha256")
+    cli.add_argument("--expected-source-expectation-sha256",
+                     help="independent SHA-256 of exact native OfflineStageExpectation JSON on stdin")
     identity_options = {
         "SessionId": "session_id", "SourceRuntimeId": "source_runtime_id",
         "TargetNamespaceId": "target_namespace_id", "TargetKernelId": "target_kernel_id",
@@ -178,7 +245,16 @@ def main():
     if all(value is None for value in expected_ids.values()):
         expected_ids = None
     try:
-        print(json.dumps(verify(arguments.stage, arguments.expected_manifest_sha256, expected_ids=expected_ids), sort_keys=True))
+        source_expectation = None
+        digest = arguments.expected_source_expectation_sha256
+        if digest is not None:
+            require(SHA256.fullmatch(digest), "invalid source expectation digest")
+            source_expectation = (sys.stdin.buffer.read(MAX_SOURCE_EXPECTATION + 1), digest)
+        report = verify(arguments.stage, arguments.expected_manifest_sha256,
+                        expected_ids=expected_ids, source_expectation=source_expectation)
+        if source_expectation is not None:
+            report["NativeSourceExpectationSha256"] = digest
+        print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         print("Offline staging verification failed; no writer or migration is authorized.", file=sys.stderr)
         return 1

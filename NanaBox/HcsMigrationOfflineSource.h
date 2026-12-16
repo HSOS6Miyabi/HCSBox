@@ -17,17 +17,22 @@ namespace NanaBox::HcsMigration::OfflineSource
         (void)plan.Describe();
         Require(enrolled.is_array()&&!enrolled.empty()&&enrolled.size()<=64);
         std::map<std::string,std::string> files, identities;
+        std::map<std::string,std::uint64_t> creation;
         auto enter=[&](File const& file) {
             auto path=files.emplace(file.Path,file.Identity);
             auto id=identities.emplace(file.Identity,file.Path);
-            Require(path.first->second==file.Identity&&id.first->second==file.Path);
+            auto stamp=creation.emplace(file.Identity,file.Created);
+            Require(path.first->second==file.Identity&&id.first->second==file.Path&&stamp.first->second==file.Created);
         };
-        enter(plan.Vmgs);enter(plan.RuntimeState);
+        enter(plan.Configuration);enter(plan.Vmgs);enter(plan.RuntimeState);
         for(auto const& [slot,disk]:plan.Disks)
         {
             (void)slot;
             for(auto const& file:disk.Chain)enter(file);
         }
+        // The configuration is bound by the protected enrollment's separate path.
+        // Keep it in the bijection above so no data/state role can alias that path.
+        files.erase(plan.Configuration.Path);
         Require(files.size()==enrolled.size());
         for(auto const& item:enrolled)
         {
@@ -40,7 +45,36 @@ namespace NanaBox::HcsMigration::OfflineSource
         }
         Require(files.empty());
     }
-    inline Json Observation(Plan const& plan)
+    struct StageScope
+    {
+        std::string Session, TargetNamespace, TargetKernel;
+    };
+
+    // A read-only, path-free expectation of the shape seen during this probe.
+    // BackingGroup identifies equal backing objects only within this report.
+    // The source runtime ID belongs to the enrollment, not a running VM.
+    inline Json StageExpectation(Plan const& plan, StageScope const& scope)
+    {
+        (void)plan.Describe();
+        using StorageGroup::Guid;
+        Require(Guid(scope.Session)&&Guid(scope.TargetNamespace)&&Guid(scope.TargetKernel)&&
+            scope.TargetKernel!=plan.Source.Kernel);
+        std::map<std::string,std::size_t> groups;
+        auto group=[&](File const& f) {return groups.emplace(f.Identity,groups.size()).first->second;};
+        Json members=Json::array({
+            Json{{"Role","Configuration"},{"BackingGroup",group(plan.Configuration)}},
+            Json{{"Role","Vmgs"},{"BackingGroup",group(plan.Vmgs)}},
+            Json{{"Role","RuntimeState"},{"BackingGroup",group(plan.RuntimeState)}}});
+        for(auto const& [slot,disk]:plan.Disks)
+            for(std::size_t depth=0;depth<disk.Chain.size();++depth)
+                members.push_back({{"Role","Scsi"},{"ControllerId",slot.first},{"Lun",slot.second},
+                    {"Depth",depth},{"BackingGroup",group(disk.Chain.at(depth))}});
+        return {{"Version",1},{"SessionId",scope.Session},{"SourceRuntimeId",plan.Source.Runtime},
+            {"SourceRuntimeScope","EnrolledHistorical"},{"TargetNamespaceId",scope.TargetNamespace},
+            {"TargetKernelId",scope.TargetKernel},{"ConfigurationSha256",plan.ConfigurationDigest},
+            {"Members",std::move(members)}};
+    }
+    inline Json Observation(Plan const& plan, StageScope const& scope)
     {
         auto report=plan.Diagnostic();
         report["Status"]="ObservedStoppedSourceAndExactEnrolledFiles";
@@ -50,6 +84,7 @@ namespace NanaBox::HcsMigration::OfflineSource
         report["DurableWriterFence"]=false;
         report["PeerContacted"]=false;
         report["PeerAuthenticated"]=false;
+        report["OfflineStageExpectation"]=StageExpectation(plan,scope);
         report["CopyAuthorized"]=false;
         report["DestinationStartAuthorized"]=false;
         return report;

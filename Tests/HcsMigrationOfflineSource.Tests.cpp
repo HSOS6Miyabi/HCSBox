@@ -38,7 +38,33 @@ int main(int argc,char** argv)
     check(Reject([&]{RequireExactEnrolledFiles(plan,bad);}),"unexpected enrolled file rejected; config independently bound");
     auto alias=plan;alias.Disks.at({"scsi0",1}).Chain[1].Path="D:/alias/parent.vhdx";
     check(Reject([&]{RequireExactEnrolledFiles(alias,enrolled);}),"source parent identity aliases cannot be represented ambiguously");
-    auto report=Observation(plan);
+    alias=plan;alias.Vmgs.Path=alias.Configuration.Path;
+    check(Reject([&]{RequireExactEnrolledFiles(alias,enrolled);}),"config/state path alias rejected even with incompatible recorded identities");
+    alias=plan;alias.Disks.at({"scsi0",1}).Chain[1].Created=2;
+    check(Reject([&]{RequireExactEnrolledFiles(alias,enrolled);}),"shared parent must have one creation witness");
+    alias=plan;alias.RuntimeState.Identity=alias.Vmgs.Identity;
+    check(Reject([&]{RequireExactEnrolledFiles(alias,enrolled);}),"state roles cannot reuse one backing object");
+    StageScope scope{id('f'),id('4'),id('5')};
+    check(Reject([&]{StageExpectation(plan,{scope.Session,scope.TargetNamespace,plan.Source.Kernel});}),
+        "same source and target kernel must not appear in a stage expectation");
+    auto report=Observation(plan,scope);
+    auto const& shape=report.at("OfflineStageExpectation");
+    auto const& expected=shape.at("Members");
+    check(shape.at("SessionId")==scope.Session&&shape.at("TargetNamespaceId")==scope.TargetNamespace&&
+        shape.at("TargetKernelId")==scope.TargetKernel&&shape.at("SourceRuntimeId")==plan.Source.Runtime&&
+        shape.at("SourceRuntimeScope")=="EnrolledHistorical"&&shape.at("ConfigurationSha256")==plan.ConfigurationDigest,
+        "exact enrolled identities and inspected configuration digest are bound without claiming current runtime");
+    check(expected.size()==7&&expected.at(0).at("Role")=="Configuration"&&expected.at(1).at("Role")=="Vmgs"&&
+        expected.at(2).at("Role")=="RuntimeState"&&expected.at(0).at("BackingGroup")!=expected.at(1).at("BackingGroup")&&
+        expected.at(1).at("BackingGroup")!=expected.at(2).at("BackingGroup"),"distinct singleton state and config roles");
+    check(expected.at(3).at("ControllerId")=="scsi0"&&expected.at(3).at("Lun")==0&&expected.at(3).at("Depth")==0&&
+        expected.at(4).at("Lun")==0&&expected.at(4).at("Depth")==1&&expected.at(5).at("Lun")==1&&
+        expected.at(5).at("Depth")==0&&expected.at(6).at("Lun")==1&&expected.at(6).at("Depth")==1,
+        "normalized native controller/LUN depths retained in deterministic order");
+    check(expected.at(4).at("BackingGroup")==expected.at(6).at("BackingGroup")&&
+        expected.at(3).at("BackingGroup")!=expected.at(5).at("BackingGroup")&&
+        shape.dump().find("diskA")==std::string::npos&&shape.dump().find("parent")==std::string::npos,
+        "shared parent equivalence without leaking backing identifiers or paths");
     check(report.at("CopyAuthorized")==false&&report.at("DestinationStartAuthorized")==false&&
         report.at("DurableWriterFence")==false&&report.at("PeerContacted")==false&&
         report.at("StorageConsistencyVerified")==false&&report.at("ForwardMigrationEligible")==false&&
@@ -52,7 +78,7 @@ int main(int argc,char** argv)
         "offline broker contains no peer connection, target creation, or start operation");
     auto hcs=code.find("owner.VerifyAbsent()");
     auto pins=code.find("probe.VerifyOfflinePins()");
-    auto receipt=code.find("Offline::Observation(plan)");
+    auto receipt=code.find("Offline::Observation(plan,{binding.SessionId,binding.TargetNamespaceId,binding.TargetKernelId})");
     check(code.find("HcsStoppedOwnership owner(config)")<code.find("LocalProbe probe(true)")&&
         code.find("RequireExactEnrolledFiles(plan,enrolled)")<hcs&&hcs<pins&&pins<receipt,
         "actual broker verifies ownership and exact enrollment and file pins before issuing observation");

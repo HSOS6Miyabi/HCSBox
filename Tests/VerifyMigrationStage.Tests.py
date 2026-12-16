@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import importlib.util
 import json
@@ -23,15 +24,22 @@ with tempfile.TemporaryDirectory() as temporary:
             row.update(ControllerId=uid, Lun=0, Depth=int(name == "base"))
         data["Members"].append(row)
 
-    def check(accept, expected=None, flags=(), selected=False):
+    def check(accept, expected=None, flags=(), selected=False, native=None, native_digest=None):
         raw = json.dumps(data).encode()
         (root / "stage.json").write_bytes(raw)
+        extra = []
+        stdin = None
+        if native is not None:
+            stdin = native if isinstance(native, str) else json.dumps(native)
+            extra = ["--expected-source-expectation-sha256",
+                     native_digest or hashlib.sha256(stdin.encode()).hexdigest()]
         run = subprocess.run([sys.executable, str(tool), str(root),
-                              expected or hashlib.sha256(raw).hexdigest(), *flags], capture_output=True, text=True, timeout=10)
+                              expected or hashlib.sha256(raw).hexdigest(), *flags, *extra], input=stdin, capture_output=True, text=True, timeout=10)
         assert (run.returncode == 0) == accept, run
         if accept:
             reply = json.loads(run.stdout)
             assert reply["ClosedStageVerified"] and reply["SelectedIdentitiesVerified"] is selected
+            assert reply["NativeSourceExpectationVerified"] is (native is not None)
             assert reply["OfflineBytesVerified"] and not reply["WriterAuthorized"] and not reply["ForwardMigrationEligible"]
         else:
             assert not run.stdout
@@ -85,6 +93,52 @@ with tempfile.TemporaryDirectory() as temporary:
         different[index] = "ba4990c9-8907-4bee-819b-e0c9cd00615a"
         check(False, flags=different)
     check(False, flags=flags[:-1] + ["00000000-0000-0000-0000-000000000000"])
+    expectation = {key: data[key] for key in ("SessionId", "SourceRuntimeId", "TargetNamespaceId", "TargetKernelId")}
+    expectation.update(Version=1, SourceRuntimeScope="EnrolledHistorical",
+                       ConfigurationSha256=data["Members"][0]["Sha256"], Members=[])
+    for index, row in enumerate(data["Members"]):
+        item = {k: row[k] for k in ("Role", "ControllerId", "Lun", "Depth") if k in row}
+        expectation["Members"].append(dict(item, BackingGroup=index))
+    check(True, native=expectation, flags=flags, selected=True)
+    check(False, native=expectation, native_digest="0" * 64)
+    check(False, native="x" * (256 * 1024 + 1))
+    for field, replacement in [("SourceRuntimeScope", "Current"), ("ConfigurationSha256", "f" * 64),
+                               ("SourceRuntimeId", data["TargetKernelId"])]:
+        bad = copy.deepcopy(expectation)
+        bad[field] = replacement
+        check(False, native=bad)
+    for field, replacement in [("ControllerId", "scsi0"), ("Lun", 1), ("Depth", 2), ("BackingGroup", True)]:
+        bad = copy.deepcopy(expectation)
+        bad["Members"][-1][field] = replacement
+        check(False, native=bad)
+    bad = copy.deepcopy(expectation)
+    bad["Members"][-1] = bad["Members"][-2]
+    check(False, native=bad)
+    bad = copy.deepcopy(expectation)
+    bad["Members"][-1]["BackingGroup"] = bad["Members"][-2]["BackingGroup"]
+    check(False, native=bad)
+    duplicate = json.dumps(expectation).replace('"Version": 1', '"Version": 1, "Version": 1')
+    check(False, native=duplicate)
+    # One parent copied as two separate files may represent a shared source
+    # group, but only when both separately pinned destination bytes match.
+    extra = []
+    for original in data["Members"][-2:]:
+        leaf = original["File"] + "2"
+        payload = (root / original["File"]).read_bytes()
+        (root / leaf).write_bytes(payload)
+        extra.append(dict(original, File=leaf, Lun=1))
+    data["Members"].extend(extra)
+    shared = copy.deepcopy(expectation)
+    shared["Members"].extend([dict(expectation["Members"][-2], Lun=1, BackingGroup=5),
+                              dict(expectation["Members"][-1], Lun=1)])
+    check(True, native=shared)
+    different_parent = b"oops"
+    (root / "base2").write_bytes(different_parent)
+    data["Members"][-1]["Sha256"] = hashlib.sha256(different_parent).hexdigest()
+    check(False, native=shared)
+    del data["Members"][-2:]
+    (root / "disk2").unlink()
+    (root / "base2").unlink()
     data["Members"][-1]["Depth"] = 2
     check(False)
     data["Members"][-1]["Depth"] = 1
@@ -109,4 +163,4 @@ with tempfile.TemporaryDirectory() as temporary:
     (root / "disk").write_bytes(b"disk")
     data["Members"].pop(0)
     check(False)
-print("21 offline destination CLI cases and 1 concurrent inventory fixture passed")
+print("36 offline destination CLI cases and 1 concurrent inventory fixture passed")

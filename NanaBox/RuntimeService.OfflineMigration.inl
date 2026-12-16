@@ -58,7 +58,7 @@
             binding.TargetId!=target||binding.SourceNamespaceId!=nameSpace||binding.SourceKernelId!=kernel)
             throw winrt::hresult_access_denied(L"The protected source enrollment is not for this exact stopped registration.");
         // This is an enrollment's historical runtime ID, not a current-epoch
-        // source proof. The offline report does not echo it or certify a cut.
+        // source proof. The stage expectation labels it historical and never certifies a cut.
         Migration::StorageGroup::Owner enrolledScope{binding.SourceRuntimeId,nameSpace,kernel};
         Migration::StorageGroup::LocalProbe probe(true);
         auto plan=probe.Read(std::move(enrolledScope),config,snapshot.wstring(),sourceContent,working.c_str());
@@ -77,7 +77,7 @@
         fences();
         owner.VerifyAbsent();
         probe.VerifyOfflinePins();
-        auto report=Offline::Observation(plan);
+        auto report=Offline::Observation(plan,{binding.SessionId,binding.TargetNamespaceId,binding.TargetKernelId});
         report["Success"]=true;report["Id"]=id;report["TargetId"]=target;
         return report;
     }

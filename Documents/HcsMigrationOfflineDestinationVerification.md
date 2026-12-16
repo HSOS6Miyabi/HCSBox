@@ -41,6 +41,30 @@ comparison (`SelectedIdentitiesVerified`) from a byte-only check. The directory
 must remain quiescent. This does not fence later writes or prove completeness
 against the original HCS storage inventory.
 
+## Reconcile with native offline source preflight
+
+If the trusted native source preflight returned an `OfflineStageExpectation`
+object, extract that object to a separate JSON file outside the stage. Obtain
+its exact file SHA-256 independently over a trusted channel, in addition to
+the trusted manifest digest. Verify those bytes without reformatting either
+document:
+
+```sh
+python3 -B Tools/VerifyMigrationStage.py /absolute/staging/root EXPECTED_MANIFEST_SHA256 \
+  --expected-source-expectation-sha256 EXPECTED_SOURCE_JSON_SHA256 < source-expectation.json
+```
+
+This compares the enrollment identities, configuration bytes, both state
+roles and the exact SCSI slot/parent depth set. The config digest covers the raw
+source configuration, so a reserialized or destination-rewritten config does
+not match. Repeated source parent groups must resolve to equal staged byte
+receipts; this does not establish physical file identity or VHDX parent metadata.
+The expectation identifies the historical enrolled source runtime, not a live
+runtime. Both formats must carry the same canonical GUID controller spelling.
+Non-GUID native labels such as `scsi0` are refused; there is no guessed mapping.
+A passing expectation comparison still authorizes neither a migration nor a
+writer or destination start.
+
 ## Generate the destination manifest from an offline source export
 
 `Tools/GenerateMigrationStageManifest.py` accepts a canonical absolute

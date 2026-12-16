@@ -11,12 +11,23 @@ fixture = r'''
 using namespace NanaBox::GuestMediaReview;
 int main()
 {
+    assert(RouteFromMedia("windows-arm64",true)==InstallerRoute::WindowsArm64Native);
+    assert(RouteFromMedia("windows-arm64",false)==InstallerRoute::Unknown);
+    assert(RouteFromMedia("windows-x64",true)==InstallerRoute::WindowsX64Native);
+    assert(RouteFromMedia("windows-x64",false)==InstallerRoute::WindowsX64Script);
+    assert(RouteFromMedia("linux-amd64",false)==InstallerRoute::Linux);
+    assert(RouteFromMedia("linux-arm64",false)==InstallerRoute::Linux);
+    assert(!MayOfferContinuation(InstallerRoute::Unknown, Operation::None,true,true,true));
     for (auto pending : {0, 1, 2})
         for (auto exactRuntime : {false, true})
             for (auto ownerRecord : {false, true})
                 for (auto exactStage : {false, true})
+                {
                     assert(CanResolve(static_cast<Operation>(pending), exactRuntime, ownerRecord, exactStage)
                         == (pending == 1 && exactRuntime && ownerRecord && exactStage));
+                    assert(MayOfferContinuation(InstallerRoute::WindowsX64Native,static_cast<Operation>(pending),
+                        exactRuntime,ownerRecord,exactStage)==(pending==0 && exactRuntime && ownerRecord && exactStage));
+                }
 }
 '''
 with tempfile.TemporaryDirectory(prefix="guest-media-review-") as directory:
@@ -33,14 +44,18 @@ host, view, worker, protocol = map(read, ("GuestPackageManage.h", "GuestPackageV
 inspect = host.split("        if (inspectMedia)\n", 1)[1].split('        if (action=="Eject")', 1)[0]
 assert inspect.index("MediaInstance != current") < inspect.index("media(request)")
 assert inspect.index("current==Resolve()") < inspect.index("CanResolve")
-assert "PendingMediaStage" in inspect and "ManageGuestPackage" not in inspect
+assert 'if (canIdentify) request["Stage"]=MediaStage' in inspect and "ManageGuestPackage" not in inspect
+assert inspect.index("PendingMedia != GuestMediaReview::Operation::None) return mediaUnknown()") < inspect.index("MayOfferContinuation")
+assert inspect.index("MayOfferContinuation") < inspect.index("return status")
+assert "MediaInstance==current" in inspect
+assert "continueMedia()" in inspect and "RouteFromMedia(platform,launcher)" in host
 assert "MountGuestToolMedia(" not in inspect and "EjectGuestToolMedia(" not in inspect
 assert 'action != "Query" && !inspectMedia' in host
 assert 'GuestSetupMediaOnly(platform) && !ssh && !inspectMedia' in host
 assert host.count("media(mount)") == 1
 mount = host.split('        if(action=="Install")', 1)[1]
 assert mount.index("PendingMedia=GuestMediaReview::Operation::Mount") < mount.index("iso.clear()") < mount.index("media(mount)")
-assert mount.index("media(mount)") < mount.index("current!=Resolve()") < mount.index("clearMedia()")
+assert mount.index("media(mount)") < mount.index("current!=Resolve()") < mount.index("return continueMedia()")
 native = worker.split('    if (request.at("Action") == "Inspect")', 1)[1].split('    if (request.at("Action") == "Eject"', 1)[0]
 assert 'm_GuestToolStage->Iso == requested' in native and 'm_GuestToolStage->Mounted' in native
 assert '{"NativeAttachmentVerified", false}' in native

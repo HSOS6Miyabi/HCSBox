@@ -78,7 +78,10 @@ write does not trigger an automatic retry or fallback to SSH. If a mount
 reply is lost, choose **Check installer DVD** (also available in ARM64
 DVD-only mode). A matching record from the original runtime owner restores
 only the mount acknowledgement; it does not verify the HCS slot or guest
-visibility. Check inside the guest before explicitly choosing Eject. Missing
+visibility. While the same controls remain open, checking the exact same
+DVD also repeats the setup steps for that package (native setup, manual
+Windows setup, or Linux). A different DVD or runtime never inherits those
+steps. Check inside the guest before explicitly choosing Eject. Missing
 records and unconfirmed eject requests do not trigger retries or remove the
 staged image. Verify an uncertain request in the original guest before
 reopening the controls; the UI guard is not durable across restarts.

@@ -22,7 +22,8 @@ struct GuestPackageBinding
     Json UnconfirmedInstance=nullptr, ReceiptInstance=nullptr;
     std::string Id, ReceiptId, ReceiptOperation;
     Json MediaInstance=nullptr;
-    std::string PendingMediaStage;
+    std::string MediaStage;
+    GuestMediaReview::InstallerRoute MediaRoute = GuestMediaReview::InstallerRoute::Unknown;
     GuestMediaReview::Operation PendingMedia = GuestMediaReview::Operation::None;
 
     Json Resolve()
@@ -150,8 +151,31 @@ struct GuestPackageBinding
         auto clearMedia=[&]()
         {
             PendingMedia=GuestMediaReview::Operation::None;
-            PendingMediaStage.clear();
+            MediaStage.clear();
+            MediaRoute=GuestMediaReview::InstallerRoute::Unknown;
             MediaInstance=nullptr;
+        };
+        auto continueMedia=[&]()
+        {
+            using GuestMediaReview::InstallerRoute;
+            switch (MediaRoute)
+            {
+            case InstallerRoute::WindowsArm64Native:
+                return message("The owner acknowledged this DVD. Check that it appears in the Windows ARM64 guest, then open HCSBoxGuestToolSetup.exe on it.",
+                    L"所有者已确认此光盘。请在 Windows ARM64 客体中确认光盘可见，再打开其中的 HCSBoxGuestToolSetup.exe。");
+            case InstallerRoute::WindowsX64Native:
+                return message("The owner acknowledged this DVD. Check that it appears in the Windows guest, then open HCSBoxGuestToolSetup.exe on it. If the launcher declines, use the DVD README for manual setup.",
+                    L"所有者已确认此光盘。请在 Windows 客体中确认光盘可见，再打开其中的 HCSBoxGuestToolSetup.exe；若安装器拒绝，请按光盘 README 手动安装。");
+            case InstallerRoute::WindowsX64Script:
+                return message("The owner acknowledged this DVD. Check that it appears in the guest, then run install.cmd from it with PowerShell 7 x64 installed.",
+                    L"所有者已确认此光盘。请在客体中确认光盘可见并安装 PowerShell 7 x64，再运行光盘中的 install.cmd。");
+            case InstallerRoute::Linux:
+                return message("The owner acknowledged this DVD. Check that it appears in the Linux guest, then open Install HCSBox Guest Tool. If the desktop blocks it, run sudo sh install.sh from the DVD.",
+                    L"所有者已确认此光盘。请在 Linux 客体中确认光盘可见，再打开“安装 HCSBox 客体工具”；若桌面阻止运行，请在光盘目录执行 sudo sh install.sh。");
+            default:
+                return message("The owner acknowledged a DVD. The guest must verify it is visible. Consult its README.",
+                    L"所有者已确认光盘。请在客体中核实光盘可见，并查看其 README。");
+            }
         };
         if (inspectMedia)
         {
@@ -160,7 +184,9 @@ struct GuestPackageBinding
             try
             {
                 Json request={{"Action","Inspect"}};
-                if (PendingMedia == GuestMediaReview::Operation::Mount) request["Stage"]=PendingMediaStage;
+                auto const canIdentify = PendingMedia!=GuestMediaReview::Operation::Eject &&
+                    MediaInstance==current && !MediaStage.empty();
+                if (canIdentify) request["Stage"]=MediaStage;
                 auto const reply=media(request);
                 auto const sameRuntime=winrt::guid(winrt::to_hstring(reply.at("RuntimeId").get<std::string>()))==runtime
                     && current==Resolve();
@@ -168,8 +194,16 @@ struct GuestPackageBinding
                 auto const exact=reply.at("ExactStageAcknowledged").get<bool>();
                 if (!sameRuntime || reply.at("NativeAttachmentVerified").get<bool>() || (exact && !record))
                     throw winrt::hresult_error(E_CHANGED_STATE);
-                if (GuestMediaReview::CanResolve(PendingMedia,sameRuntime,record,exact)) clearMedia();
+                if (canIdentify && GuestMediaReview::CanResolve(PendingMedia,sameRuntime,record,exact))
+                    PendingMedia=GuestMediaReview::Operation::None;
                 if (PendingMedia != GuestMediaReview::Operation::None) return mediaUnknown();
+                if (GuestMediaReview::MayOfferContinuation(MediaRoute,PendingMedia,canIdentify && sameRuntime,record,exact))
+                {
+                    auto status=continueMedia();
+                    status["MediaUnconfirmed"]=false;
+                    return status;
+                }
+                clearMedia(); // Local review metadata only; never release or delete the image here.
                 auto status=record ?
                     message("The owner recorded an installer DVD. The native slot and guest visibility are unverified. Check the original guest; you can explicitly eject the recorded DVD when finished.",
                         L"所有者记录了安装光盘，但未核实原生插槽和客体可见性。请在原客体中检查；使用完毕后可手动弹出已记录的光盘。") :
@@ -291,7 +325,8 @@ struct GuestPackageBinding
             // After dispatch, even a lost reply may mean the DVD is in use.
             // Let the runtime release it at eject/stop, never delete on timeout.
             MediaInstance=current;
-            PendingMediaStage=mount.at("Stage").get<std::string>();
+            MediaStage=mount.at("Stage").get<std::string>();
+            MediaRoute=GuestMediaReview::RouteFromMedia(platform,launcher);
             PendingMedia=GuestMediaReview::Operation::Mount;
             iso.clear();
             try
@@ -300,20 +335,8 @@ struct GuestPackageBinding
                 if (current!=Resolve()) return mediaUnknown();
             }
             catch (...) { return mediaUnknown(); }
-            clearMedia();
-            if (GuestSetupMediaOnly(platform))
-                return message("The owner acknowledged the DVD mount. Verify it inside the guest. Open HCSBoxGuestToolSetup.exe inside the Windows ARM64 guest. Remote maintenance was not used.",
-                    L"所有者已确认 ARM64 安装光盘挂载，请在客体内核实。请在 Windows ARM64 客体中打开 HCSBoxGuestToolSetup.exe。未使用远程维护。");
-            if (platform == "windows-x64")
-            {
-                if (launcher)
-                    return message("The owner acknowledged the DVD mount. Verify it inside the guest. Open HCSBoxGuestToolSetup.exe in the guest for a new install. An update-capable launcher can also update an eligible default installation. If the launcher declines, use install.cmd with PowerShell 7 x64.",
-                        L"所有者已确认挂载安装光盘，请在客体内核实。首次安装请在客体中打开 HCSBoxGuestToolSetup.exe。支持更新的新版安装器也能更新符合条件的默认安装；若安装器拒绝，请使用 install.cmd（需 PowerShell 7 x64）。");
-                return message("The owner acknowledged the DVD mount. Verify it inside the guest. Run install.cmd in the guest to install or preserve existing settings. PowerShell 7 x64 is required.",
-                    L"所有者已确认挂载安装光盘，请在客体内核实。请在客体中运行 install.cmd 安装或保留现有设置，需要 PowerShell 7 x64。");
-            }
-            return message("The owner acknowledged the DVD mount. Verify it inside the guest. In the guest, open Install HCSBox Guest Tool if your desktop allows it. Otherwise run sudo sh install.sh from the DVD.",
-                L"所有者已确认挂载安装光盘，请在客体内核实。请在客体中打开“安装 HCSBox 客体工具”。如果桌面不允许运行，请在光盘目录执行 sudo sh install.sh。");
+            PendingMedia=GuestMediaReview::Operation::None;
+            return continueMedia();
         }
         if (action!="Upgrade" && action!="Uninstall") throw winrt::hresult_invalid_argument();
         // From this point a failure is not proof that the guest did not accept.

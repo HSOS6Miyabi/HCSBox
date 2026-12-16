@@ -43,10 +43,13 @@ class Catalog
         auto const& phase = layer.at("Phase");
         auto const& refs = layer.at("References");
         bool const pending = phase == "Pending" || phase == "Uncertain";
+        // Completion of the final detach clears its filter owner. Once Ready,
+        // DetachStorageFilter is historical; later references are runtime
+        // consumers and must survive validation and publication.
         if (layer.at("Kind") != "Writable" || !refs.is_array() ||
             (pending && refs.size() != 1) ||
             (!pending && (phase != "Ready" ||
-                ((op == "AttachStorageFilter") != !refs.empty()))))
+                (op == "AttachStorageFilter" && refs.empty()))))
             throw winrt::hresult_invalid_argument(L"Storage filter evidence does not identify its exact owner.");
     }
 public:
@@ -267,7 +270,8 @@ public:
         {
             if (phase != "Ready") throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
             if (!refs.empty() && operation != "AttachStorageFilter")
-                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),
+                    L"A runtime consumer still references this layer; it has no active filter lease.");
             if (acquire && found != refs.end()) return {false, layer.at("OperationId").get<std::string>()};
             if (!acquire && found == refs.end())
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), L"The selected consumer does not own a filter lease.");

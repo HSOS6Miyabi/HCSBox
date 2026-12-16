@@ -77,7 +77,10 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
                     if(Action()=="HcsLayerRecoverStorageFilter")return
                         (entry.at("Phase")=="Pending"||entry.at("Phase")=="Uncertain")&&entry.at("References").size()==1&&
                         (entry.at("Operation")=="AttachStorageFilter"||entry.at("Operation")=="DetachStorageFilter");
-                    if(Action()=="HcsLayerDetachStorageFilter"&&entry.at("References").empty())return false;
+                    bool const activeFilter=entry.at("Operation")=="AttachStorageFilter";
+                    bool const referenced=!entry.at("References").empty();
+                    return entry.at("Phase")=="Ready"&&(Action()=="HcsLayerDetachStorageFilter"?
+                        activeFilter&&referenced:activeFilter||!referenced);
                 }
                 return Action()=="HcsLayerDiscardVirtualDisk"?
                     (entry.at("Phase")=="Pending"||entry.at("Phase")=="Uncertain"):entry.at("Phase")=="Ready";
@@ -231,11 +234,15 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHcsLayerManager(
     {
         if (auto s = weak.lock())
         {
-            if(s->FilterAction()&&s->Layers.SelectedIndex()>=0&&s->Action()!="HcsLayerAttachStorageFilter")
+            if(s->FilterAction()&&s->Action()!="HcsLayerAttachStorageFilter")
             {
-                auto id=winrt::to_string(winrt::unbox_value<winrt::hstring>(s->Layers.SelectedItem().as<Controls::ComboBoxItem>().Tag()));
-                for(auto const& layer:s->Catalog.at("Layers"))if(layer.at("Id")==id&&!layer.at("References").empty())
-                    s->Consumer.Text(winrt::to_hstring(layer.at("References").at(0).get<std::string>()));
+                s->Consumer.Text(L"");
+                if(s->SelectedReady())
+                {
+                    auto id=winrt::to_string(winrt::unbox_value<winrt::hstring>(s->Layers.SelectedItem().as<Controls::ComboBoxItem>().Tag()));
+                    for(auto const& layer:s->Catalog.at("Layers"))if(layer.at("Id")==id&&!layer.at("References").empty())
+                        s->Consumer.Text(winrt::to_hstring(layer.at("References").at(0).get<std::string>()));
+                }
             }
             s->Form();
         }

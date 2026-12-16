@@ -44,7 +44,9 @@ int main() {
     assert(pass("AttachStorageFilter","Ready","Writable",2));
     assert(!pass("AttachStorageFilter","Ready","Writable",0));
     assert(pass("DetachStorageFilter","Ready","Writable",0));
-    assert(!pass("DetachStorageFilter","Ready","Writable",2));
+    // Ready + Detach means any subsequent references are runtime owners.
+    assert(pass("DetachStorageFilter","Ready","Writable",1));
+    assert(pass("DetachStorageFilter","Ready","Writable",2));
     assert(pass("ImportOCI","Ready","ReadOnly",0));
 }
 """
@@ -62,4 +64,4 @@ with tempfile.TemporaryDirectory() as temp:
         command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", f"-I{include}", str(cpp), "-o", str(exe)]
     subprocess.run(command, cwd=work, check=True)
     subprocess.run([exe], cwd=work, check=True)
-print("23 filter evidence cases and 2 production wiring checks passed")
+print("24 filter evidence cases and 2 production wiring checks passed")

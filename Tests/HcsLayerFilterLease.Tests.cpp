@@ -124,6 +124,50 @@ namespace
             "successful uncertain recovery did not release owner");
     }
 
+    void DetachedFilterHandsLayerBackToRuntime()
+    {
+        auto catalog = Fresh();
+        auto attach = catalog.BeginFilter(LayerId, OwnerA, true, false, "", 7);
+        catalog.CompleteFilter(LayerId, attach.OperationId, S_OK, 8);
+        auto detach = catalog.BeginFilter(LayerId, OwnerA, false, false, "", 9);
+
+        // The logical filter owner is still held until native detach settles.
+        Check(Rejects([&] { catalog.Reference(LayerId, OwnerB, true, 10); }),
+            "pending detach let a runtime use the layer");
+        catalog.CompleteFilter(LayerId, detach.OperationId, E_FAIL, 10);
+        Check(Rejects([&] { catalog.Reference(LayerId, OwnerB, true, 11); }),
+            "failed detach let a runtime use the layer");
+
+        auto recovery = catalog.BeginFilter(LayerId, OwnerA, false, true, detach.OperationId, 11);
+        catalog.CompleteFilter(LayerId, recovery.OperationId, S_OK, 12);
+        // Match container registration: take a regular reference, then pass
+        // Store::Publish's validation and read the serialized catalog back.
+        catalog.Reference(LayerId, OwnerB, true, 13);
+        Catalog::Validate(catalog.Snapshot());
+        Catalog reloaded(Json::parse(catalog.Snapshot().dump()));
+        auto const& row = reloaded.Snapshot().at("Layers").at(0);
+        Check(row.at("Phase") == "Ready" && row.at("Operation") == "DetachStorageFilter" &&
+            row.at("OperationId") == recovery.OperationId && row.at("LastHResult") == 0 &&
+            row.at("References") == Json::array({OwnerB}),
+            "runtime reference or detached filter receipt was lost at publication");
+
+        auto before = reloaded.Snapshot();
+        Check(Rejects([&] { (void)reloaded.BeginFilter(LayerId, OwnerB, true, false, "", 14); }),
+            "filter acquire treated a runtime reference as an active filter");
+        Check(Rejects([&] { (void)reloaded.BeginFilter(LayerId, OwnerB, false, false, "", 14); }),
+            "filter detach tried to release a runtime reference");
+        Check(Rejects([&] { (void)reloaded.BeginFilter(LayerId, OwnerB, false, true, recovery.OperationId, 14); }),
+            "filter recovery tried to consume a runtime reference");
+        Check(Rejects([&] { (void)reloaded.Begin(LayerId, "Destroy", 14); }),
+            "runtime layer reference did not prevent deletion");
+        reloaded.Reference(LayerId, OwnerA, false, 14);
+        Check(reloaded.Snapshot() == before, "guarded operations changed the runtime reference");
+        reloaded.Reference(LayerId, OwnerB, false, 14);
+        Catalog::Validate(reloaded.Snapshot());
+        Check(reloaded.BeginFilter(LayerId, OwnerA, true, false, "", 15).Native,
+            "layer did not return to normal filter acquisition after runtime release");
+    }
+
     void GenericReferencesCannotTouchActiveFilterOwner()
     {
         auto catalog = Fresh(Layer(Json::array({OwnerA}), "Ready", "AttachStorageFilter", WrongNonce));
@@ -144,7 +188,8 @@ int main()
         RejectForeignOwnerStaleRevisionAndWrongNonce();
         PendingAndUncertainRecoverWithDetachOnly();
         GenericReferencesCannotTouchActiveFilterOwner();
-        std::cout << "HCS layer filter lease catalog tests passed (4 focused cases).\n";
+        DetachedFilterHandsLayerBackToRuntime();
+        std::cout << "HCS layer filter lease catalog tests passed (5 focused cases).\n";
         return 0;
     }
     catch (std::exception const& error)

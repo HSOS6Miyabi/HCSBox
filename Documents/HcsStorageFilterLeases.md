@@ -35,6 +35,13 @@ reference until native success. A foreign release is refused. Active references
 block ordinary layer mutation and deletion. Live layer dependencies continue
 to retain their read-only antecedents.
 
+After successful final detach, the catalog retains the last detach operation
+and its result but clears the filter owner. A subsequent container registration
+can acquire a normal reference without erasing that receipt. Those references
+are not filter leases: the filter dialog will not offer detach for them, and
+the backend rejects filter acquisition, detach and recovery while any runtime
+reference remains.
+
 The store's exclusive lock serializes catalog publication and native calls.
 Every request verifies and pins the owned layer directory and all antecedent
 directory identities before publication. The native API receives only these

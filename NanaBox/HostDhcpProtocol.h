@@ -2,6 +2,7 @@
 #include "HostNatDhcpSettings.h"
 #include "HostDhcpLeaseEvidence.h"
 #include <array>
+#include <limits>
 #include <map>
 
 namespace NanaBox::HostNatDhcp
@@ -11,6 +12,30 @@ namespace NanaBox::HostNatDhcp
     { return (uint32_t(bytes.at(offset)) << 24) | (uint32_t(bytes.at(offset + 1)) << 16) | (uint32_t(bytes.at(offset + 2)) << 8) | bytes.at(offset + 3); }
     inline void Put32(std::vector<uint8_t>& bytes, size_t offset, uint32_t value)
     { for (unsigned i = 0; i < 4; ++i) bytes.at(offset + i) = static_cast<uint8_t>(value >> (24 - i * 8)); }
+    inline uint64_t RetainedExpiry(Json const& lease, uint64_t proposed)
+    {
+        return (std::max)(LeaseEvidence::Unsigned(lease.at("Expires"),
+            (std::numeric_limits<uint64_t>::max)()), proposed);
+    }
+
+    inline void QuarantineLease(Json& lease, uint64_t until)
+    {
+        lease["Expires"] = RetainedExpiry(lease, until);
+        lease["State"] = "declined";
+    }
+
+    // Called only when the host's existing probe reports an address conflict.
+    // The offer may reoffer an already bound address with a longer expiry.
+    inline void QuarantineOfferConflict(Reply& reply, uint32_t address, uint64_t until)
+    {
+        auto tracked = std::find_if(reply.Leases.begin(), reply.Leases.end(), [&](auto const& lease)
+        { return lease.at("Address") == address && lease.at("State") != "declined"; });
+        if (tracked == reply.Leases.end())
+            throw std::invalid_argument("Conflicting DHCP offer has no tracked lease");
+        QuarantineLease(*tracked, until);
+        reply.Bytes.clear();
+    }
+
     // The transport serializes calls, validates ingress interface, persists Leases
     // atomically before sending Bytes, and broadcasts replies only on that interface.
     inline Reply Handle(Settings const& s, std::vector<uint8_t> const& request, Json snapshot, uint64_t now)
@@ -75,8 +100,7 @@ namespace NanaBox::HostNatDhcp
                 for(auto& lease : result.Leases)
                 {
                     if(lease.at("Mac")!=mac || lease.at("Address")!=requested || lease.at("State")=="declined") continue;
-                    lease["Expires"]=(std::max)(lease.at("Expires").get<uint64_t>(),now+s.LeaseSeconds);
-                    lease["State"]="declined";
+                    QuarantineLease(lease, now + s.LeaseSeconds);
                     break;
                 }
             }
@@ -98,12 +122,26 @@ namespace NanaBox::HostNatDhcp
             if(candidate!=wanted||!available(wanted))responseType=6;else responseType=5;
         }
         else return result;
-        // DISCOVER may reoffer an already-bound address, but is not a release
-        // or renewal. Keep the original lease until an actual REQUEST succeeds.
-        const bool reoffersBoundLease = responseType == 2 &&
-            std::any_of(result.Leases.begin(), result.Leases.end(), [&](auto const& lease)
+        if (responseType != 6)
+        {
+            auto bound = std::find_if(result.Leases.begin(), result.Leases.end(), [&](auto const& lease)
             { return lease.at("Mac") == mac && lease.at("Address") == candidate && lease.at("State") == "bound"; });
-        if(responseType!=6 && !reoffersBoundLease){eraseMine();result.Leases.push_back({{"Mac",mac},{"Address",candidate},{"Expires",now+(responseType==2?60:s.LeaseSeconds)},{"State",responseType==2?"offer":"bound"}});}
+            if (bound == result.Leases.end())
+            {
+                eraseMine();
+                result.Leases.push_back({{"Mac", mac}, {"Address", candidate},
+                    {"Expires", now + (responseType == 2 ? 60 : s.LeaseSeconds)},
+                    {"State", responseType == 2 ? "offer" : "bound"}});
+            }
+            else if (responseType == 5)
+            {
+                // The new ACK still advertises the configured duration. If
+                // that ACK is lost, the client can keep using the prior lease.
+                // Keep the later expiry in the persisted address hold.
+                (*bound)["Expires"] = RetainedExpiry(*bound, now + s.LeaseSeconds);
+            }
+            // A DISCOVER may reoffer a bound address without changing its hold.
+        }
         result.Bytes.assign(240,0);auto& out=result.Bytes;
         out[0]=2;out[1]=1;out[2]=6;std::copy(request.begin()+4,request.begin()+8,out.begin()+4);
         out[10]=0x80;std::copy(request.begin()+28,request.begin()+44,out.begin()+28);

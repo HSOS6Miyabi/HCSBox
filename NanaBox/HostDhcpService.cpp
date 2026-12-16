@@ -341,11 +341,7 @@ void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
                     bool same = neighbor.PhysicalAddressLength == 6;
                     for (unsigned i = 0; same && i != 6; ++i) same = neighbor.PhysicalAddress[i] == static_cast<uint8_t>(packet[28 + i]);
                     if (!same)
-                    {
-                        for (auto& lease : reply.Leases) if (lease.at("Address") == candidate)
-                        { lease["State"] = "declined"; lease["Expires"] = Now() + b.Configuration.LeaseSeconds; }
-                        reply.Bytes.clear();
-                    }
+                        QuarantineOfferConflict(reply, candidate, Now() + b.Configuration.LeaseSeconds);
                 }
                 else if (status != ERROR_BAD_NET_NAME && status != ERROR_NOT_FOUND && status != ERROR_TIMEOUT)
                     NativeCheck(status, L"ResolveIpNetEntry2(offer conflict probe)");

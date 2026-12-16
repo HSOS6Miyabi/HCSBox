@@ -9,9 +9,10 @@ using namespace NanaBox::HostNatDhcp;
 
 namespace
 {
-    unsigned failures = 0;
+    unsigned checks = 0, failures = 0;
     void Check(bool condition, char const* name)
     {
+        ++checks;
         if (!condition) { ++failures; std::cerr << "FAIL: " << name << '\n'; }
     }
     template<class F> bool Throws(F&& action)
@@ -155,16 +156,21 @@ namespace
         packet.push_back(255);
         return packet;
     }
-    uint8_t ReplyType(std::vector<uint8_t> const& packet)
+    std::vector<uint8_t> ReplyOption(std::vector<uint8_t> const& packet, uint8_t wanted)
     {
         for (size_t i = 240; i + 2 <= packet.size();)
         {
             auto code = packet[i++]; if (code == 255) break; if (!code) continue;
-            auto size = packet[i++]; if (i + size > packet.size()) return 0;
-            if (code == 53 && size == 1) return packet[i];
+            auto size = packet[i++]; if (i + size > packet.size()) return {};
+            if (code == wanted) return {packet.begin() + i, packet.begin() + i + size};
             i += size;
         }
-        return 0;
+        return {};
+    }
+    uint8_t ReplyType(std::vector<uint8_t> const& packet)
+    {
+        auto value = ReplyOption(packet, 53);
+        return value.size() == 1 ? value[0] : 0;
     }
     Json Lease(std::string mac, std::string address, uint64_t expiry, std::string state)
     { return {{"Mac", std::move(mac)}, {"Address", Address(std::move(address))}, {"Expires", expiry}, {"State", std::move(state)}}; }
@@ -284,8 +290,7 @@ namespace
         invalid=strict;invalid["Mac"]="000000000000";
         RejectLeaseStore(settings, Json::array({invalid}), "zero lease identity rejected");
         RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.50.100", now + 500, "bogus")}), "unknown lease state rejected");
-        // A shorter configured duration applies to new leases and renewals.
-        // Existing leases retain their expiry up to the protocol-wide limit.
+        // Advertise the new duration without forgetting an outstanding claim.
         constexpr uint64_t historicalExpiry = now + 604800;
         auto historical = Json::array({Lease("021122334455", "192.168.50.100", historicalExpiry, "bound")});
         auto afterReconfiguration = Handle(settings, Request(1), historical, now);
@@ -303,8 +308,43 @@ namespace
         auto renewed = Handle(settings, Request(3, "021122334455", 1, 0xc0a83264), historical, now);
         Check(ReplyType(renewed.Bytes) == 5 && renewed.Leases.size() == 1 &&
             renewed.Leases[0].at("State") == "bound" &&
-            renewed.Leases[0].at("Expires") == now + settings.LeaseSeconds,
-            "renewing a historical lease applies the configured duration");
+            renewed.Leases[0].at("Expires") == historicalExpiry &&
+            ReplyOption(renewed.Bytes, 51) == IpBytes(settings.LeaseSeconds),
+            "shorter renewal advertises the configured duration but retains the outstanding expiry");
+
+        // Discard the ACK to model loss. Only its persisted state survives.
+        auto persisted = Json::parse(renewed.Leases.dump());
+        auto nextClient = Handle(settings, Request(1), persisted, now + settings.LeaseSeconds + 1);
+        Check(ReplyType(nextClient.Bytes) == 2 && Read32(nextClient.Bytes, 16) == 0xc0a83265,
+            "lost shorter renewal ACK cannot make an outstanding address reusable after restart");
+        auto atExpiry = Handle(settings, Request(1), persisted, historicalExpiry);
+        Check(ReplyType(atExpiry.Bytes) == 2 && Read32(atExpiry.Bytes, 16) == 0xc0a83264,
+            "the address can be offered once the original entitlement ends");
+        auto explicitlyReleased = Handle(settings, Request(7, "021122334455", 1, 0xc0a83264), persisted, now + 2);
+        Check(explicitlyReleased.Bytes.empty() && explicitlyReleased.Leases.empty(),
+            "the matching release can still end a retained entitlement early");
+
+        auto earlierExpiry = Json::array({Lease("021122334455", "192.168.50.100", now + 100, "bound")});
+        auto extended = Handle(settings, Request(3, "021122334455", 1, 0xc0a83264), earlierExpiry, now);
+        Check(ReplyType(extended.Bytes) == 5 && extended.Leases[0].at("Expires") == now + settings.LeaseSeconds,
+            "a longer renewal advances the persisted expiry");
+
+        auto offeredConflict = rediscover;
+        QuarantineOfferConflict(offeredConflict, 0xc0a83264, now + settings.LeaseSeconds);
+        Check(offeredConflict.Bytes.empty() && offeredConflict.Leases[0].at("State") == "declined" &&
+            offeredConflict.Leases[0].at("Expires") == historicalExpiry,
+            "host-side conflict suppresses a reoffer and cannot shorten its bound quarantine");
+        auto blockedByConflict = Handle(settings, Request(1), Json::parse(offeredConflict.Leases.dump()), now + settings.LeaseSeconds + 1);
+        Check(ReplyType(blockedByConflict.Bytes) == 2 && Read32(blockedByConflict.Bytes, 16) == 0xc0a83265,
+            "a persisted conflict quarantine retains the original expiry after restart");
+        auto newConflict = offer;
+        QuarantineOfferConflict(newConflict, 0xc0a83264, now + settings.LeaseSeconds);
+        Check(newConflict.Bytes.empty() && newConflict.Leases[0].at("State") == "declined" &&
+            newConflict.Leases[0].at("Expires") == now + settings.LeaseSeconds,
+            "host conflict still extends a fresh offer to the configured quarantine");
+        auto missingConflict = offer;
+        Check(Throws([&] { QuarantineOfferConflict(missingConflict, 0xc0a83265, now + settings.LeaseSeconds); }) &&
+            missingConflict.Leases == offer.Leases, "unknown conflicting address cannot change another lease");
         RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.50.100", historicalExpiry + 1, "bound")}),
             "lease beyond the protocol maximum duration rejected");
         RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.51.100", now + 500, "bound")}), "lease outside subnet rejected");
@@ -326,6 +366,6 @@ int main()
 {
     TestSettings();
     TestDhcp();
-    std::cout << "HostNatDhcp pure helper tests: " << failures << " failures\n";
+    std::cout << "HostNatDhcp pure helper tests: " << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

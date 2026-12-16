@@ -59,7 +59,21 @@ Configuration revisions reload without restarting the VM or the runtime
 service. Leases are written before replies. Changing the pool, exclusions or a
 reservation never immediately frees an address that a guest may still use:
 incompatible unexpired leases remain quarantined until their original expiry.
-Reducing the configured duration does not shorten an outstanding lease. At startup and when reusing in-memory leases, both paths reject malformed address, expiry, or client identity fields instead of coercing or truncating them. A rejected lease store is not replaced with an empty pool.
+Reducing the configured duration does not shorten the server's existing hold.
+A renewal ACK still offers the new duration, but the journal keeps the later
+of the old expiry and the new expiry: if the ACK is lost, the guest may still
+use its original lease ([RFC 2131 §4.4.5](https://www.rfc-editor.org/rfc/rfc2131#section-4.4.5)).
+A conflict found by the existing host probe when reoffering a bound address
+also keeps the later expiry while quarantining the address. A matching release
+can still end an active bound lease. At startup and when reusing in-memory
+leases, both paths reject malformed address, expiry, or client identity
+fields instead of coercing or truncating them. A rejected lease store is not
+replaced with an empty pool.
+
+The portable DHCP protocol fixture checks the shorter ACK and retained journal
+expiry independently, serializes the journal to model a restart, and checks
+reallocation only after expiry. This does not exercise Winsock, the native
+conflict probe, or a live guest renewal.
 
 The service validates the interface GUID/LUID, gateway and scope revision using
 native Windows APIs and the machine journal. DHCP startup and packet processing

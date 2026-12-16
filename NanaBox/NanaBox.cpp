@@ -41,6 +41,7 @@
 #include "GuestFilesystemHost.h"
 #include "GuestFilesystemDesktopLaunch.h"
 #include "GuestFilesystemInventoryRpc.h"
+#include "ManagedShutdownReview.h"
 #include "GuestFilesystemHostRegistration.h"
 #include "GuestFilesystemMaintenanceRpc.h"
 #include "../GuestTool/GuestFilesystemSessionSupport.h"
@@ -621,6 +622,46 @@ int WINAPI wWinMain(
             }
             return ERROR_NOT_SUPPORTED; // No registered cold-start transport.
         }
+        if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--authorized-shutdown-status"))
+        {
+            if (Count != 3) return ERROR_INVALID_PARAMETER;
+            bool const Chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+            auto Text = [Chinese](wchar_t const* en, wchar_t const* zh) { return Chinese ? zh : en; };
+            auto title = Text(L"HCSBox · Managed shutdown availability", L"HCSBox · 受管客体正常关机可用性");
+            try
+            {
+                auto const snapshot = NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(Arguments[2]);
+                std::wstring summary(Text(
+                    L"Normal shutdown was available to your Windows account at the time of this check. Nothing was sent to the guest.",
+                    L"检查时，当前 Windows 帐户可请求正常关机。未向客体发送关机请求。"));
+                summary += Text(L"\n\nRegistered VM: ", L"\n\n已注册虚拟机：");
+                summary += winrt::to_hstring(snapshot.at("VmId").get<std::string>()).c_str();
+                summary += Text(L"\nRunning instance: ", L"\n运行实例：");
+                summary += winrt::to_hstring(snapshot.at("RuntimeId").get<std::string>()).c_str();
+                summary += Text(L"\nInstance generation: ", L"\n实例代次：");
+                summary += std::to_wstring(snapshot.at("Generation").get<std::uint64_t>());
+                summary += Text(L"\n\nTo request shutdown, run --authorized-shutdown with the same VM ID. It checks again.",
+                    L"\n\n如需请求关机，请用同一虚拟机 ID 运行 --authorized-shutdown。届时将重新检查。");
+                ::MessageBoxW(nullptr, summary.c_str(), title, MB_OK | MB_ICONINFORMATION);
+                return ERROR_SUCCESS;
+            }
+            catch (...)
+            {
+                auto const error = Mile::WinRT::ToHResultError();
+                auto const code = static_cast<HRESULT>(error.code());
+                auto message = Text(
+                    L"Availability could not be confirmed for this registration. Check the VM ID, that the guest is running, and that your Windows account has a current shutdown grant. Nothing was sent to the guest.",
+                    L"无法确认此注册的关机可用性。请检查虚拟机 ID、客体是否正在运行，以及当前 Windows 帐户的关机授权是否有效。未向客体发送关机请求。");
+                if (code == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) ||
+                    code == HRESULT_FROM_WIN32(ERROR_SERVICE_DOES_NOT_EXIST) ||
+                    code == HRESULT_FROM_WIN32(RPC_S_UNKNOWN_IF))
+                    message = Text(
+                        L"Could not reach the managed shutdown broker. Check that the HCSBox runtime service is installed, current and running. Nothing was sent to the guest.",
+                        L"无法连接受管关机代理。请确认 HCSBox 运行时服务已安装、已更新且正在运行。未向客体发送关机请求。");
+                ::MessageBoxW(nullptr, message, title, MB_OK | MB_ICONWARNING);
+                return static_cast<int>(error.code());
+            }
+        }
         if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--authorized-shutdown"))
         {
             if (Count != 3) return ERROR_INVALID_PARAMETER;
@@ -630,12 +671,27 @@ int WINAPI wWinMain(
             bool submitting = false;
             try
             {
-                auto exact = NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(Arguments[2]);
+                auto const exact = NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(Arguments[2]);
+                auto const reviewedAt = ::GetTickCount64();
                 std::wstring confirmation(Text(L"Request a normal guest shutdown for this registered VM?\n",
                     L"要请求以下已注册虚拟机正常关机吗？\n"));
+                confirmation += Text(L"Registered VM: ", L"已注册虚拟机：");
                 confirmation += winrt::to_hstring(exact.at("VmId").get<std::string>()).c_str();
+                confirmation += Text(L"\nRunning instance: ", L"\n运行实例：");
+                confirmation += winrt::to_hstring(exact.at("RuntimeId").get<std::string>()).c_str();
+                confirmation += Text(L"\nInstance generation: ", L"\n实例代次：");
+                confirmation += std::to_wstring(exact.at("Generation").get<std::uint64_t>());
+                confirmation += Text(L"\n\nConfirm within one minute.", L"\n\n请在一分钟内确认。");
                 if (::MessageBoxW(nullptr, confirmation.c_str(), title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
                     return ERROR_CANCELLED;
+                if (!NanaBox::ManagedShutdownReview::Fresh(reviewedAt, ::GetTickCount64()))
+                {
+                    ::MessageBoxW(nullptr, Text(
+                        L"The confirmation expired. No shutdown request was sent. Reopen it to check availability again.",
+                        L"确认已过期，未发送关机请求。请重新打开以检查可用性。"),
+                        title, MB_OK | MB_ICONWARNING);
+                    return ERROR_TIMEOUT;
+                }
                 submitting = true;
                 NanaBox::GuestFilesystemInventoryRpc::SubmitManagedShutdown(exact);
                 ::MessageBoxW(nullptr, Text(L"Shutdown was requested. The guest may still be shutting down.",
@@ -646,12 +702,11 @@ int WINAPI wWinMain(
             {
                 auto error = Mile::WinRT::ToHResultError();
                 auto hint = submitting ?
-                    Text(L"Shutdown was not confirmed. Check the guest before any retry.\n\n",
-                        L"关机请求结果未确认。重试前请先检查客体。\n\n") :
-                    Text(L"No accessible running guest was found for this registration. Check its state and your shutdown grant.\n\n",
-                        L"找不到可访问的运行中客体。请检查客体状态及关机授权。\n\n");
-                auto summary = std::wstring(hint) + error.message().c_str();
-                ::MessageBoxW(nullptr, summary.c_str(), title, MB_OK | MB_ICONWARNING);
+                    Text(L"Shutdown was not confirmed. Check the guest before any retry.",
+                        L"关机请求结果未确认。重试前请先检查客体。") :
+                    Text(L"No accessible running guest was found for this registration. Check its state and your shutdown grant.",
+                        L"找不到可访问的运行中客体。请检查客体状态及关机授权。");
+                ::MessageBoxW(nullptr, hint, title, MB_OK | MB_ICONWARNING);
                 return static_cast<int>(error.code());
             }
         }

@@ -46,3 +46,13 @@ If another administrator edits the policy between the read and a change, the
 service refuses the stale revision; review the new policy before retrying.
 A successful grant only records policy. Delegated operations still require a
 supported, authenticated broker route in the running service.
+
+## Check availability without sending a shutdown request
+
+From an ordinary (non-elevated) Windows terminal, use the registered VM ID supplied by your HCSBox administrator:
+
+```powershell
+.\NanaBox.exe --authorized-shutdown-status '<machine GUID>'
+```
+
+This checks the current Windows account's graceful-shutdown authorization and the exact running instance through the existing HCSBox service. It does not list other VMs or submit a power request. A positive result describes only that check, not future permission. If you want to request shutdown, run `--authorized-shutdown '<machine GUID>'` instead. It checks again, requires confirmation within one minute, and the service revalidates the exact runtime and grant before submission. Neither command opens the elevated manager.

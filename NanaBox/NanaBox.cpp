@@ -42,6 +42,7 @@
 #include "GuestFilesystemDesktopLaunch.h"
 #include "GuestFilesystemInventoryRpc.h"
 #include "ManagedShutdownReview.h"
+#include "ManagedShutdownReport.h"
 #include "GuestFilesystemHostRegistration.h"
 #include "GuestFilesystemMaintenanceRpc.h"
 #include "../GuestTool/GuestFilesystemSessionSupport.h"
@@ -624,6 +625,38 @@ int WINAPI wWinMain(
         }
         if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--authorized-shutdown-status"))
         {
+            if (Count == 4 && 0 == ::_wcsicmp(Arguments[3], L"--json"))
+            {
+                // This GUI executable doesn't acquire a console or open a path:
+                // the caller must supply a redirected standard-output handle.
+                auto output = ::GetStdHandle(STD_OUTPUT_HANDLE);
+                if (!output || output == INVALID_HANDLE_VALUE) return ERROR_INVALID_HANDLE;
+                auto kind = ::GetFileType(output);
+                if (kind != FILE_TYPE_PIPE && kind != FILE_TYPE_DISK) return ERROR_INVALID_HANDLE;
+                namespace Report = NanaBox::ManagedShutdownReport;
+                nlohmann::json report;
+                int exitCode = ERROR_SUCCESS;
+                try
+                {
+                    report = Report::Available(NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(Arguments[2]));
+                }
+                catch (...)
+                {
+                    auto code = static_cast<HRESULT>(Mile::WinRT::ToHResultError().code());
+                    auto broker = code == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) ||
+                        code == HRESULT_FROM_WIN32(ERROR_SERVICE_DOES_NOT_EXIST) ||
+                        code == HRESULT_FROM_WIN32(RPC_S_UNKNOWN_IF);
+                    report = Report::Unknown<nlohmann::json>(broker ?
+                        Report::Unconfirmed::Broker : Report::Unconfirmed::Availability);
+                    exitCode = ERROR_NOT_READY; // No identity/grant distinction in the output or exit status.
+                }
+                auto line = report.dump() + "\n";
+                auto bytes = static_cast<DWORD>(line.size());
+                DWORD written = 0;
+                if (!::WriteFile(output, line.data(), bytes, &written, nullptr) || written != bytes)
+                    return ERROR_WRITE_FAULT;
+                return exitCode;
+            }
             if (Count != 3) return ERROR_INVALID_PARAMETER;
             bool const Chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
             auto Text = [Chinese](wchar_t const* en, wchar_t const* zh) { return Chinese ? zh : en; };

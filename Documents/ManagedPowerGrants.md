@@ -56,3 +56,20 @@ From an ordinary (non-elevated) Windows terminal, use the registered VM ID suppl
 ```
 
 This checks the current Windows account's graceful-shutdown authorization and the exact running instance through the existing HCSBox service. It does not list other VMs or submit a power request. A positive result describes only that check, not future permission. If you want to request shutdown, run `--authorized-shutdown '<machine GUID>'` instead. It checks again, requires confirmation within one minute, and the service revalidates the exact runtime and grant before submission. Neither command opens the elevated manager.
+
+For tools that capture standard output, append `--json` and redirect stdout.
+This emits one JSON line without opening a dialog. For example, from
+PowerShell in the installation directory:
+
+```powershell
+.\NanaBox.exe --authorized-shutdown-status '<machine GUID>' --json | ConvertFrom-Json
+```
+
+`Status` is `Available`, `Unconfirmed`, or `BrokerUnavailable`. Only
+`Available` includes the registration ID, runtime ID, and generation.
+`Unconfirmed` deliberately does not distinguish an unknown registration,
+a stopped guest, or missing authorization. `RequestSent` is always false:
+this is not a power request or a reusable grant. This reports only the default
+runtime broker and does not enumerate guests; the separate authorized-guest
+view lists file grants, not shutdown permissions. Cold Start and ordinary-user
+console access are not implemented by these commands.

@@ -61,6 +61,25 @@ int main()
     info.erase("LastResult");
     Check(PlanGuestSetup("linux-amd64", &info).Action == GuestSetupAction::Mount,
         "a legacy service retains the media workflow");
+    info["MaintenanceUploadActive"] = true;
+    Check(Rejected(info), "an active upload without Busy cannot select installer media");
+    info["CanManage"] = true;
+    Check(Rejected(info), "an active upload cannot authorize a duplicate upgrade");
+    info["CanManage"] = false;
+    info["CannotManageReason"] = "Busy";
+    Check(PlanGuestSetup("linux-amd64", &info).Action == GuestSetupAction::Pending,
+        "a coherent upload observation waits without choosing either transport");
+    info["Installed"] = false;
+    Check(Rejected(info), "an active upload cannot belong to an uninstalled agent");
+    info["Installed"] = true;
+    info["MaintenanceUploadActive"] = false;
+    Check(PlanGuestSetup("linux-amd64", &info).Action == GuestSetupAction::Pending,
+        "explicit inactive marker leaves an independent Busy reason intact");
+    info["MaintenanceUploadActive"] = "true";
+    Check(Rejected(info), "an untyped upload observation is not actionable");
+    info.erase("MaintenanceUploadActive");
+    Check(PlanGuestSetup("linux-amd64", &info).Action == GuestSetupAction::Pending,
+        "older Busy reports still wait");
     info["Platform"] = "windows-arm64";
     Check(Rejected(info), "no Windows ARM64 VSOCK package is implied by the installer bundle");
     Check(Rejected(nullptr), "a malformed null reply is not a refused listener");

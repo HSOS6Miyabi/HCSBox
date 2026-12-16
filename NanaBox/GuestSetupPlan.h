@@ -72,6 +72,11 @@ namespace NanaBox
         bool installed = probe->at("Installed").get<bool>();
         bool capable = probe->at("CanManage").get<bool>();
         auto reason = probe->value("CannotManageReason", std::string());
+        if (auto upload = probe->find("MaintenanceUploadActive"); upload != probe->end())
+        {
+            if (!upload->is_boolean() || (upload->get<bool>() && (!installed || capable || reason != "Busy")))
+                throw std::invalid_argument("Inconsistent Guest Tool upload status.");
+        }
         if (capable && (!installed || !reason.empty()))
             throw std::invalid_argument("Inconsistent Guest Tool capability response.");
         auto result = probe->value("LastResult", std::string());

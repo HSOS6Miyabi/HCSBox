@@ -157,7 +157,7 @@ class GuestPackageView
             co_await winrt::resume_background();
             winrt::hstring message, version, detected;
             bool installed = false, managed = false, success = false, pending = false, unconfirmed = false;
-            bool pendingReceipt = false, mediaStatusReturned = false, mediaUnconfirmed = false;
+            bool pendingReceipt = false, mediaStatusReturned = false, mediaUnconfirmed = false, uploadActive = false;
             std::string reason, lastResult, receiptState;
             try
             {
@@ -172,6 +172,7 @@ class GuestPackageView
                     installed = result.at("Installed").get<bool>();
                     managed = installed && result.at("CanManage").get<bool>();
                     reason = result.value("CannotManageReason", std::string());
+                    uploadActive = reason == "Busy" && result.value("MaintenanceUploadActive", false);
                     lastResult = result.value("LastResult", std::string());
                     receiptState = result.value("MaintenanceReceiptState", std::string());
                     pendingReceipt = receiptState == "Unknown";
@@ -231,6 +232,9 @@ class GuestPackageView
                     : view->MaintenanceReceiptPending
                     ? view->Text(L"The acknowledged maintenance job has no verified result yet. Check again or verify in the original guest.",
                                  L"已受理的维护任务尚无可核实的结果。请再次查询，或在原客体内核实。")
+                    : uploadActive
+                    ? view->Text(L"A Guest Tool package upload is active. Check again after the upload finishes or expires.",
+                                 L"Guest Tool 安装包正在上传。请在上传完成或超时后重新查询。")
                     : pending
                     ? view->Text(L"Maintenance in progress. Check again after the service restarts.",
                                  L"维护正在进行中，请在服务重启后再次查询。")

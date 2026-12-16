@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GuestPackageReceipt.h"
+#include "GuestPackageUploadStatus.h"
 
 // Serve serializes requests and calls Reap even while the listener is idle.
 class GuestPackageProtocol
@@ -261,11 +262,14 @@ public:
         bool available = parentSocket && !platform.empty() && Privileged();
         std::string result, version, reason;
         if (!available) reason = "NotPrivileged";
+        const bool uploadActive = available &&
+            NanaBox::GuestPackageUploadActive(Current.get(),Mono::now());
         try
         {
             static const auto digest = ExecutableVersion();
             version = digest;
-            if (available)
+            if (uploadActive) reason = "Busy";
+            else if (available)
             {
                 result = LastResult(false);
 #ifdef _WIN32
@@ -279,6 +283,7 @@ public:
         available = available && reason.empty();
         Json info={{"Installed", true}, {"Version", version}, {"Platform", platform},
             {"CanManage", available}, {"CannotManageReason", reason}, {"LastResult", result}};
+        if(uploadActive)info["MaintenanceUploadActive"]=true;
 #ifdef _WIN32
         // The read-only probe does not require PowerShell or upload admission.
         if (parentSocket && platform=="windows-x64" && Privileged())

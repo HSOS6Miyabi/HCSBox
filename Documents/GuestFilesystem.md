@@ -681,6 +681,32 @@ do not substitute for these checks. Windows ACL modification is currently
 reported as unsupported by the native backend; its volume security descriptor
 controls host access rather than claiming to reproduce guest Windows ACLs.
 
+### Write completion review and acceptance
+
+A standard 9P write can report a positive byte count even if a later flush or
+metadata read fails. A short acknowledgement identifies only the written
+prefix; it is not a durability proof. If the write reply itself is lost, bytes
+written by that request are unknown. Do not automatically replay a write or
+append in a new session. Inspect affected content before an application-level
+retry. Native diagnostics can distinguish a positive acknowledgement followed
+by an unavailable metadata read; WinFsp still receives the original error
+because successful callbacks require authoritative file information.
+
+Any future single-response write-metadata extension remains disabled until:
+- The reviewed, pinned 9P dependency handles a distinct versioned request
+  explicitly enabled on the serving attachment. Old attachments retain the
+  standard write frame and never opt in by inference.
+- The guest obtains metadata from the same opened file, not a cached name.
+  Verify handle lifetime, rename followed by external replacement, partial
+  writes, metadata unavailable after acknowledgement, and disconnect before
+  acknowledgement. The host never resends the original mutation.
+- Ordinary exact-frame tests cover both directions against older peers and an
+  in-memory endpoint. Native brokered WinFsp acceptance separately verifies
+  read-back, fixed-offset write, append, flush, rename, and readonly denial
+  in a disposable approved export; verify error/count metadata propagation
+  and no duplicate append after a lost reply. Passing the ordinary tests
+  does not demonstrate these Windows callbacks end to end.
+
 The desktop session agent reports Ready only after sampling an initialized, non-completed Launcher bootstrap before and after its directory probe. These are advisory observations of the selected mapping, not proof of a unique native epoch. A user-suppressed mount retains its graceful stop result (including Busy) and the agent does not probe or open it until the user explicitly mounts it again.
 
 The Windows Guest Tool's own managed WinFsp 9P client uses a shared twelve-second startup deadline. If the owned client is still running and has never been observed ready, the manager sends the existing graceful stop request once and reports cancellation pending. It retains the share and target reservation until that process is confirmed exited. Open handles may still refuse unmount; there is no timeout-based forced stop or replacement. Automatic retry retains its existing backoff after observed exit.

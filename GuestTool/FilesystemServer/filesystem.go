@@ -398,6 +398,16 @@ func (n *node) ReadAt(p []byte, offset int64) (int, error) {
 	}
 	return n.file.ReadAt(p, offset)
 }
+
+// A 9P reply carries a count OR an error. Preserve any acknowledged prefix
+// as a short Rwrite instead of losing it in the server's Rlerror conversion.
+func acknowledgeWrite(n int, err error) (int, error) {
+	if n > 0 {
+		return n, nil
+	}
+	return n, err
+}
+
 func (n *node) WriteAt(p []byte, offset int64) (int, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -417,16 +427,9 @@ func (n *node) WriteAt(p []byte, offset int64) (int, error) {
 		// The open descriptor carries O_APPEND. Let the kernel choose EOF for
 		// this write atomically, ignoring the request's positional offset.
 		// WriteAt rejects O_APPEND; Seek+Write would race other guest writers.
-		// A 9P reply can carry a count OR an error. p9 discards n when err
-		// is non-nil, so acknowledge bytes already appended as a short Rwrite
-		// instead of inviting a client to replay them after a bare Rerror.
-		written, err := n.file.Write(p)
-		if written > 0 {
-			return written, nil
-		}
-		return written, err
+		return acknowledgeWrite(n.file.Write(p))
 	}
-	return n.file.WriteAt(p, offset)
+	return acknowledgeWrite(n.file.WriteAt(p, offset))
 }
 func (n *node) FSync() error {
 	n.mu.Lock()

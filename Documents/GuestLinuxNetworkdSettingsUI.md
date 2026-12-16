@@ -20,6 +20,16 @@ guest maintenance.
 original capabilities. Selecting DHCP in the next-reload editor cannot enable
 the immediate Linux DHCP operation.
 
+## Copy an initial draft
+
+If inspection reports an unmanaged Ethernet interface, choose DHCP or static
+settings, choose **Render initial profile draft**, then select **Copy draft to
+clipboard**. This copies the verified profile text, without adding the filename
+or applying it. The app excludes the copy from Windows clipboard history and
+sync. A changed interface or edit clears the preview; render again before
+copying. A guest administrator must independently verify other network managers
+and installation prerequisites. Copying does not save a file, activate the
+profile, or change the guest.
 
 For reference, the canonical DHCP profile for the **example** MAC
 `02:11:22:33:44:55` has the basename

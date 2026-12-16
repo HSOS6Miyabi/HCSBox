@@ -52,7 +52,19 @@ int main()
         {"Prepared",true},{"Written",false},{"RuntimeChanged",false},{"OtherManagerOwnershipVerified",false},
         {"AdminInstallAuthorized",false},{"Filename","05-hcsbox-ipv4-"+mac+".network"},
         {"Contents","# HCSBox Guest Tool managed IPv4; version=1; mac=00155d123456\n[Match]\nMACAddress=00:15:5d:12:34:56\n\n[Network]\nDHCP=ipv4\n"}};
-    assert(RequirePreparedProfile(draft,prepare).first=="05-hcsbox-ipv4-"+mac+".network");
+    auto verifiedDraft=RequirePreparedProfile(draft,prepare);
+    assert(verifiedDraft.first=="05-hcsbox-ipv4-"+mac+".network");
+    InitialDraftCopy copy;
+    assert(copy.Contents().empty());
+    auto requested=copy.Revision();
+    assert(copy.SetVerified(requested,verifiedDraft.second));
+    assert(copy.Contents()==verifiedDraft.second&&copy.Contents().back()=='\n');
+    copy.Clear();
+    assert(copy.Contents().empty());
+    assert(!copy.SetVerified(requested,verifiedDraft.second));
+    assert(!copy.SetVerified(copy.Revision(),""));
+    assert(copy.Contents().empty());
+    assert(copy.SetVerified(copy.Revision(),verifiedDraft.second));
     auto badDraft=draft;badDraft["Filename"]="../foreign.network";
     Reject([&]{ (void)RequirePreparedProfile(badDraft,prepare); });
     badDraft=draft;badDraft["Contents"]=draft.at("Contents").get<std::string>()+"DNS=8.8.8.8\n";

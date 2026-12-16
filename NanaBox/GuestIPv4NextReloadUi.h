@@ -10,6 +10,24 @@
 
 namespace NanaBox::GuestIPv4NextReloadUi
 {
+    // The preview can normalize line endings. Copy the verified response,
+    // and never accept a completion from before an edit or target change.
+    class InitialDraftCopy
+    {
+        std::uint64_t m_Revision = 0;
+        std::string m_Contents;
+    public:
+        std::uint64_t Revision() const noexcept { return m_Revision; }
+        void Clear() noexcept { ++m_Revision; m_Contents.clear(); }
+        bool SetVerified(std::uint64_t revision, std::string contents)
+        {
+            if (revision != m_Revision || contents.empty()) return false;
+            m_Contents = std::move(contents);
+            return true;
+        }
+        std::string const& Contents() const noexcept { return m_Contents; }
+    };
+
     template<class Json>
     unsigned Index(Json const& value)
     {

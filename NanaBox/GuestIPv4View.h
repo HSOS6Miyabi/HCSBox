@@ -10,6 +10,7 @@
 #include <mutex>
 #include <sstream>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
@@ -73,8 +74,9 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
     ComboBoxItem StaticItem,DhcpItem;
     CheckBox Acknowledge;
     StackPanel PersistentPanel;
-    TextBlock PersistentStatus,PersistentObservation;
-    Button PersistentInspect,PersistentSave,PersistentPrepare;
+    TextBlock PersistentStatus,PersistentObservation,PersistentCopyStatus;
+    Button PersistentInspect,PersistentSave,PersistentPrepare,PersistentCopy;
+    GuestIPv4NextReloadUi::InitialDraftCopy DraftCopy;
     ComboBox PersistentMode;
     TextBox PersistentAddress,PersistentPrefix,PersistentGateway,PersistentDns,PersistentCandidate;
     CheckBox PersistentConsent;
@@ -103,10 +105,35 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
     }
     bool Static() const{return Mode.SelectedIndex()==0;}
     std::string Target() const{return winrt::to_string(TargetMac.Text());}
+    void ClearPersistentDraft()
+    {
+        DraftCopy.Clear();
+        PersistentCandidate.Text(L"");
+        PersistentCopyStatus.Text(L"");
+    }
+    void CopyPersistentDraft()
+    {
+        if(Closed||Busy||!PersistentCopy.IsEnabled()||DraftCopy.Contents().empty())return;
+        bool copied=false;
+        try
+        {
+            using namespace winrt::Windows::ApplicationModel::DataTransfer;
+            DataPackage data;
+            data.SetText(winrt::to_hstring(DraftCopy.Contents()));
+            ClipboardContentOptions options;
+            options.IsAllowedInHistory(false);
+            options.IsRoamable(false);
+            copied=Clipboard::SetContentWithOptions(data,options);
+        }
+        catch(...){}
+        PersistentCopyStatus.Text(copied?
+            Text(L"Draft copied. No settings were written or activated.",L"已复制草稿。未写入或激活设置。"):
+            Text(L"Could not copy the draft. You can select it manually.",L"无法复制草稿，可手动选择草稿文本。"));
+    }
     void ClearPersistentInspection()
     {
         InspectedRevision.clear();InitialRevision.clear();
-        PersistentObservation.Text(L"");PersistentCandidate.Text(L"");
+        PersistentObservation.Text(L"");ClearPersistentDraft();
         PersistentConsent.IsChecked(false);
     }
     void ClearPersistentTarget()
@@ -145,7 +172,10 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         PersistentAddress.IsEnabled(!Busy&&(inspected||initial)&&persistentStatic);
         PersistentPrepare.IsEnabled(!Busy&&initial&&chosen);
         PersistentPrepare.Visibility(initial?winrt::Windows::UI::Xaml::Visibility::Visible:winrt::Windows::UI::Xaml::Visibility::Collapsed);
-        PersistentCandidate.Visibility(PersistentCandidate.Text().empty()?winrt::Windows::UI::Xaml::Visibility::Collapsed:winrt::Windows::UI::Xaml::Visibility::Visible);
+        bool draftReady=initial&&!DraftCopy.Contents().empty();
+        PersistentCandidate.Visibility(draftReady?winrt::Windows::UI::Xaml::Visibility::Visible:winrt::Windows::UI::Xaml::Visibility::Collapsed);
+        PersistentCopy.Visibility(PersistentCandidate.Visibility());
+        PersistentCopy.IsEnabled(!Busy&&draftReady);
         PersistentPrefix.IsEnabled(PersistentAddress.IsEnabled());PersistentGateway.IsEnabled(PersistentAddress.IsEnabled());
         PersistentDns.IsEnabled(PersistentAddress.IsEnabled());
         PersistentConsent.IsEnabled(!Busy&&inspected&&chosen);
@@ -257,6 +287,7 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         auto target=self->QueriedMac;
         auto inspected=prepare?self->InitialRevision:self->InspectedRevision;
         self->ClearPersistentInspection(); // Never replay a receipt after an attempted save.
+        auto draftRevision=self->DraftCopy.Revision();
         bool dispatched=false;
         winrt::hstring error;
         try
@@ -304,12 +335,18 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
                 if(prepare)
                 {
                     self->InitialRevision=std::move(inspected);
-                    self->PersistentCandidate.Text(winrt::to_hstring(draft.second));
-                    std::wstring status=self->Text(
-                        L"Draft only. Nothing was written or activated. Another manager may control this link; a guest administrator must review any installation. Candidate filename: ",
-                        L"仅为草稿。未写入或激活任何设置。此接口可能由其他服务管理；安装前须由客体管理员检查。候选文件名：").c_str();
-                    status+=winrt::to_hstring(draft.first).c_str();
-                    self->PersistentStatus.Text(winrt::hstring(status));
+                    if(self->DraftCopy.SetVerified(draftRevision,std::move(draft.second)))
+                    {
+                        self->PersistentCandidate.Text(winrt::to_hstring(self->DraftCopy.Contents()));
+                        std::wstring status=self->Text(
+                            L"Draft only. Nothing was written or activated. Another manager may control this link; a guest administrator must review any installation. Candidate filename: ",
+                            L"仅为草稿。未写入或激活任何设置。此接口可能由其他服务管理；安装前须由客体管理员检查。候选文件名：").c_str();
+                        status+=winrt::to_hstring(draft.first).c_str();
+                        self->PersistentStatus.Text(winrt::hstring(status));
+                    }
+                    else self->PersistentStatus.Text(self->Text(
+                        L"Settings changed while rendering. Render a new draft before copying.",
+                        L"生成期间设置已更改。请重新生成草稿再复制。"));
                 }
                 else if(!save)
                 {
@@ -495,6 +532,10 @@ public:
         self->PersistentCandidate.IsReadOnly(true);self->PersistentCandidate.AcceptsReturn(true);
         self->PersistentCandidate.Header(winrt::box_value(self->Text(L"Candidate content (not installed)",L"候选内容（未安装）")));
         self->PersistentPanel.Children().Append(self->PersistentCandidate);
+        self->PersistentCopy.Content(winrt::box_value(self->Text(L"Copy draft to clipboard",L"复制草稿到剪贴板")));
+        self->PersistentPanel.Children().Append(self->PersistentCopy);
+        self->PersistentCopyStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+        self->PersistentPanel.Children().Append(self->PersistentCopyStatus);
         self->PersistentStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
         self->PersistentStatus.IsTextSelectionEnabled(true);self->PersistentPanel.Children().Append(self->PersistentStatus);
         self->PersistentObservation.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
@@ -507,15 +548,20 @@ public:
         self->PersistentInspect.Click([weak](auto const&,auto const&){if(auto view=weak.lock())StartPersistent(view,false);});
         self->PersistentSave.Click([weak](auto const&,auto const&){if(auto view=weak.lock())StartPersistent(view,true);});
         self->PersistentPrepare.Click([weak](auto const&,auto const&){if(auto view=weak.lock())StartPersistent(view,false,true);});
+        self->PersistentCopy.Click([weak](auto const&,auto const&){if(auto view=weak.lock())view->CopyPersistentDraft();});
         auto refresh=[weak](auto const&,auto const&){if(auto view=weak.lock())view->Buttons();};
         self->TargetMac.TextChanged([weak](auto const&,auto const&){if(auto view=weak.lock())view->InvalidateTarget();});
         self->Mode.SelectionChanged(refresh);self->Acknowledge.Checked(refresh);self->Acknowledge.Unchecked(refresh);
         self->PersistentConsent.Checked(refresh);self->PersistentConsent.Unchecked(refresh);
         auto draftChanged=[weak](auto const&,auto const&){if(auto view=weak.lock()){
-            view->PersistentCandidate.Text(L"");view->PersistentConsent.IsChecked(false);view->Buttons();}};
+            const bool hadDraft=!view->DraftCopy.Contents().empty();
+            view->ClearPersistentDraft();
+            if(hadDraft)view->PersistentStatus.Text(view->Text(
+                L"Settings changed. Render a new draft before copying.",L"设置已更改。请重新生成草稿再复制。"));
+            view->PersistentConsent.IsChecked(false);view->Buttons();}};
         self->PersistentMode.SelectionChanged(draftChanged);self->PersistentAddress.TextChanged(draftChanged);
         self->PersistentPrefix.TextChanged(draftChanged);self->PersistentGateway.TextChanged(draftChanged);self->PersistentDns.TextChanged(draftChanged);
-        self->Panel.Unloaded([weak](auto const&,auto const&){if(auto view=weak.lock()){view->Closed=true;++view->Revision;}});
+        self->Panel.Unloaded([weak](auto const&,auto const&){if(auto view=weak.lock()){view->Closed=true;++view->Revision;view->DraftCopy.Clear();}});
         self->Panel.Loaded([weak](auto const&,auto const&){if(auto view=weak.lock()){view->Closed=false;view->Busy=false;view->QueriedMac.clear();view->ClearPersistentTarget();view->Buttons();}});
         self->Buttons();parent.Children().Append(group);return self;
     }

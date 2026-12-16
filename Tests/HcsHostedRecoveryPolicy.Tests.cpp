@@ -1,6 +1,8 @@
 // Compile anywhere: g++ -std=c++17 -Wall -Wextra -Werror Tests/HcsHostedRecoveryPolicy.Tests.cpp
 #include "../NanaBox/HcsHostedRecoveryPolicy.h"
 #include <iostream>
+#include <map>
+#include <vector>
 
 using namespace NanaBox::HostedSystems;
 
@@ -62,6 +64,53 @@ int main()
     check(PreviewHostedStart("Running","",true,"ChildAbsentReleaseUnproven")==P::Unverified,"absent running child is not running");
     check(PreviewHostedStart("Created","Created",false,"BindingUnverified")==P::Unverified,"exact state alone is insufficient");
     check(PreviewHostedStart("Pending","",true,"CreationOutcomeUnverified")==P::Unverified,"uncertain creation must not retry");
+    // Mirror the protected container journal, including Begin(Delete) before
+    // DeleteNative and Begin(Recover) before an interrupted delete is resumed.
+    using Entry = std::map<std::string,std::string>;
+    std::vector<Entry> journal;
+    auto record = [&](char const* operation, char const* phase, char const* epoch = "child-1")
+    { journal.push_back({{"Action",operation},{"Phase",phase},{"Epoch",epoch}}); };
+    auto rebound = [&](char const* action = "Stop", char const* phase = "Released", bool cleared = true)
+    { return CanReadReboundRelease(action,phase,cleared,"child-1",journal); };
+    check(!rebound(),"no parent transition recorded");
+    record("Stop","Complete");
+    check(!rebound(),"stopping is not a rebind");
+    record("Rebind","Complete");
+    check(rebound(),"stopped registration keeps its old release after a confirmed rebind");
+    check(!rebound("Stop","Cleaning"),"cleanup is tied to the original parent");
+    check(!rebound("Stop","Absent"),"absence is not a released mount");
+    check(!rebound("Start","Live"),"a live dependency must match the running parent");
+    check(!rebound("Create","Released"),"creation is never a release receipt");
+    check(!rebound("Stop","Released",false),"a mount receipt must not cross to the new parent");
+    check(!CanReadReboundRelease("Stop","Released",true,"child-2",journal),"rebind cannot cross child epochs");
+    record("Rebind","Complete");
+    check(rebound(),"a second confirmed rebind can retain the same release");
+    record("Delete","Pending");
+    check(rebound(),"delete preflight sees the completed rebind");
+    journal.back()["Phase"]="Uncertain";
+    record("Recover","Pending");
+    check(rebound(),"interrupted delete may re-check proof without repeating provider effects");
+    record("Create","Pending");
+    check(!rebound(),"a later creation invalidates earlier transition evidence");
+    journal.clear();
+    record("Rebind","Pending");
+    check(!rebound(),"unconfirmed publication is insufficient");
+    record("Recover","Uncertain");
+    check(!rebound(),"failed recovery is insufficient");
+    record("Recover","Complete");
+    check(rebound(),"completed recovery reconciles the already published parent selection");
+    record("Delete","Pending");
+    check(rebound(),"a reconciled rebind survives delete preflight");
+    journal.clear();
+    record("Rebind","Pending");
+    record("Delete","Uncertain");
+    record("Recover","Complete");
+    check(!rebound(),"recovering Delete cannot certify an earlier incomplete rebind");
+    journal.clear();
+    record("Rebind","Complete","old-child");
+    record("Recover","Complete");
+    check(!rebound(),"recovery cannot adopt a different child epoch");
+
     std::cout << "Hosted dependency recovery: " << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

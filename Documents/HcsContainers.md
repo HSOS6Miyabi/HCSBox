@@ -68,6 +68,28 @@ contradictory readback. Each provider still refuses an ambiguous native result. 
 no recovery submits another native create/start/stop. Absent observation alone
 does not clear an unacknowledged Create or release its resource references.
 
+## Rebinding an inactive hosted container
+
+`HcsContainerRebindParent` requires the same confirmed revision, ID and epoch
+as Delete, plus a `Parent` selection (`ManagedId` and `ExpectedInstance`).
+The new running WCOW utility VM must be another verified instance of the same
+managed parent, owner, namespace and creator configuration. A stopped child
+requires an exact release record; a registration that never attached does not.
+
+Rebind preserves the old release record and does not open the old parent. Status,
+re-creation and deletion can read that historical release only after verifying
+the child epoch, retained rebind journal, resources and both protected parent
+archives. A live or unfinished attachment cannot transfer to another instance.
+The child must still be absent from the scoped inventory. A subsequent Create
+uses a fresh child epoch; no old cleanup is replayed.
+
+`Tests/HcsHostedRecoveryPolicy.Tests.cpp` covers the journal transitions. On
+a compatible Windows test host, stop a hosted child, restart its parent,
+rebind the stopped registration and check for `ReleaseRecorded`. Verify
+separately that Start in the hosted dialog creates a new child epoch and that
+Delete after a rebind removes only the registration references. These native
+checks remain pending.
+
 ## Container processes
 
 For a long-lived in-process management host, `HcsContainerProcessBind` takes `Version`, `Action`, `Id`, `ExpectedEpoch` and returns a `ControlSessionId`, HCS `RuntimeId` and catalog revision. `HcsContainerProcess` additionally requires `ExpectedRevision`, `ExpectedControlSession` and a typed `Request` from the existing [guest process contract](HcsGuestProcesses.md). The nested `ExpectedRuntimeId` must equal this container's HCS runtime. Bind and each command verify the running owned container first. Stream reads, writes, EOF, signals, resize, termination and release reuse `OwnedProcessManager`; they never launch on the host or target another VM.

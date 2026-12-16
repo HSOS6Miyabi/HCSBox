@@ -1,5 +1,6 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include <string>
 #include <string_view>
 
 namespace NanaBox::HostedSystems
@@ -12,6 +13,40 @@ namespace NanaBox::HostedSystems
     inline bool CanResumeHostedRelease(std::string_view action, std::string_view phase) noexcept
     { return IsHostedReleaseAction(action) &&
         (phase == "Pending" || phase == "Uncertain" || phase == "Cleaning"); }
+
+    // A rebind changes the selected parent, not the child epoch or the old
+    // release receipt. A receipt from a different parent runtime is historical
+    // evidence only. The caller must also verify both protected creator archives
+    // and exact child absence. No active provider can use this exception.
+    template<class Journal>
+    bool CanReadReboundRelease(std::string_view action, std::string_view phase,
+        bool receiptCleared, std::string const& epoch, Journal const& journal)
+    {
+        if (!IsHostedReleaseAction(action) || phase != "Released" || !receiptCleared || epoch.empty())
+            return false;
+        bool recovered = false;
+        for (auto entry = journal.rbegin(); entry != journal.rend(); ++entry)
+        {
+            if (entry->at("Epoch") != epoch) return false;
+            auto const& operation = entry->at("Action");
+            auto const& state = entry->at("Phase");
+            if (operation == "Recover")
+            {
+                if (state == "Complete") recovered = true;
+                continue;
+            }
+            // Delete publishes its own intent before checking the old receipt.
+            // Recovering that Delete cannot certify an earlier pending rebind.
+            if (operation == "Delete" && (state == "Pending" || state == "Uncertain"))
+            {
+                recovered = false;
+                continue;
+            }
+            return operation == "Rebind" &&
+                (state == "Complete" || (state == "Pending" && recovered));
+        }
+        return false;
+    }
 
     struct HostedAttachmentStatus
     {

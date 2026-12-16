@@ -3,6 +3,7 @@
 #include "HcsHostedContainerLifecycle.h"
 #include "HcsHostedParentRebindPolicy.h"
 #include "RuntimeService.h"
+#include <optional>
 namespace NanaBox::HostedSystems
 {
 inline Json ReadSelectionArchive(HcsLayers::Store& store,Selection const& selected)
@@ -61,8 +62,10 @@ template<class Native> Json ControlNative(HcsLayers::Store& store,HcsContainers:
     NativeChildEffects<Native> effects(store,config,item,unused,lease,storage,native,false,[&](){return ReadParentCreation(store,lease.Get());},{},action!="Start");ChildLifecycle flow(dependencies,disk,effects);
     return flow.Control(parent,item.at("Id"),item.at("Epoch"),action);
 }
-inline ParentIdentity RequireHostedDependencyBinding(HcsContainers::HcsContainerConfiguration const& config,
-    Json const& item,Json const& dependency)
+// A verified Released record returns no parent: it can never select a VM
+// for provider cleanup, even after the registration has been rebound.
+inline std::optional<ParentIdentity> RequireHostedDependencyBinding(HcsLayers::Store& store,
+    HcsContainers::HcsContainerConfiguration const& config,Json const& item,Json const& dependency)
 {
     if (!config.IsHosted() || !config.Hosting || dependency.at("ChildId") != item.at("Id") ||
         dependency.at("ChildEpoch") != item.at("Epoch"))
@@ -71,8 +74,28 @@ inline ParentIdentity RequireHostedDependencyBinding(HcsContainers::HcsContainer
     if (parent.ManagedId != config.Hosting->ManagedId || parent.OwnerSid != item.at("OwnerSid").get<std::string>() ||
         parent.NamespaceId != config.NamespaceId)
         throw winrt::hresult_access_denied(L"The retained dependency belongs to another hosted parent or owner.");
-    RuntimeControlDetail::RequireInstance(config.Hosting->Instance,parent.Instance);
-    return parent;
+    if (dependency.at("Phase")!="Released")
+    {
+        RuntimeControlDetail::RequireInstance(config.Hosting->Instance,parent.Instance);
+        return parent;
+    }
+    auto resources=config.Resources();resources.push_back(config.SandboxId);
+    if (dependency.at("Resources")!=Json(resources)) throw winrt::hresult_access_denied();
+    auto selected=RuntimeControlDetail::ValidateInstance(config.Hosting->Instance);
+    auto recorded=RuntimeControlDetail::ValidateInstance(parent.Instance);
+    if (::_stricmp(selected.c_str(),recorded.c_str())==0)
+    {
+        RuntimeControlDetail::RequireInstance(config.Hosting->Instance,parent.Instance);
+        return std::nullopt;
+    }
+    if (!CanReadReboundRelease(dependency.at("Action").get<std::string>(),dependency.at("Phase").get<std::string>(),
+        dependency.at("MountReceiptId")=="",item.at("Epoch").get<std::string>(),item.at("Journal")))
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    Selection prior{parent.ManagedId,parent.Instance};
+    auto archives=RequireCompatibleParentArchives(prior,*config.Hosting,parent.OwnerSid,
+        ReadSelectionArchive(store,prior),ReadSelectionArchive(store,*config.Hosting));
+    if (!archives.first.Same(parent)) throw winrt::hresult_access_denied();
+    return std::nullopt;
 }
 
 // Owned catalog selection and exact native observation are supplied by Status.
@@ -92,7 +115,7 @@ inline Json ReadAttachmentStatus(HcsLayers::Store& store, HcsContainers::HcsCont
                     break; // receipt belongs to a previous incarnation
                 return {{"Evidence","BindingUnverified"},{"NeedsAttention",true}};
             }
-            (void)RequireHostedDependencyBinding(config,item,child);
+            (void)RequireHostedDependencyBinding(store,config,item,child);
             auto action=child.at("Action").get<std::string>(), phase=child.at("Phase").get<std::string>();
             auto diagnosis=DescribeHostedAttachment(action,phase,exactChildAbsent);
             return {{"Evidence",diagnosis.Evidence},{"NeedsAttention",diagnosis.NeedsAttention},
@@ -114,7 +137,14 @@ template<class Native> void DeleteNative(HcsLayers::Store& store,HcsContainers::
     auto dependencies=Dependencies::Read(store);
     bool hasDependency=false;for(auto const& child:dependencies.Snapshot().at("Children"))
         hasDependency=hasDependency||child.at("ChildId")==item.at("Id");
-    if(!hasDependency){if(!native.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));return;}
+    if(!hasDependency)
+    {
+        // Never mistake a missing dependency catalog for a stopped runtime's
+        // release. Only a registration that never reached Attach may lack it.
+        if(item.at("RuntimeId")!="")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        if(!native.Observe(item,false).is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        return;
+    }
     auto const dependency=dependencies.Child(item.at("Id"));
     // A registration can have a new epoch that never reached Attach. Its old
     // released row is not cleanup authority for the fresh incarnation.
@@ -124,14 +154,14 @@ template<class Native> void DeleteNative(HcsLayers::Store& store,HcsContainers::
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         return;
     }
-    auto expected=RequireHostedDependencyBinding(config,item,dependency);
-    if (dependency.at("Phase")=="Released")
+    auto expected=RequireHostedDependencyBinding(store,config,item,dependency);
+    if (!expected)
     {
         if(!native.Observe(item,item.at("RuntimeId")!="").is_null())
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
         return; // Parent may already have exited after durable cleanup.
     }
-    auto parent=ResolveParent(config);if(!parent.Same(expected))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    auto parent=ResolveParent(config);if(!parent.Same(*expected))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     ParentLease lease(parent,[&](){return ResolveParent(config);});
     WcowGuestStorage::Provider storage(store,lease,[&](){return ReadParentCreation(store,lease.Get());});
     StoreDependencyPersistence disk(store);Json unused=Json::object();
@@ -163,14 +193,14 @@ template<class Native> Json RecoverNative(HcsLayers::Store& store,HcsContainers:
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         return nullptr; // fresh epoch never replaced the released dependency
     }
-    auto expected=RequireHostedDependencyBinding(config,item,child);
-    if (child.at("Phase")=="Released")
+    auto expected=RequireHostedDependencyBinding(store,config,item,child);
+    if (!expected)
     {
         if(!native.Observe(item,item.at("RuntimeId")!="").is_null())
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
         return nullptr; // Reconcile outer metadata, not released providers.
     }
-    auto parent=ResolveParent(config);if(!parent.Same(expected))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    auto parent=ResolveParent(config);if(!parent.Same(*expected))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     ParentLease lease(parent,[&](){return ResolveParent(config);});
     WcowGuestStorage::Provider storage(store,lease,[&](){return ReadParentCreation(store,lease.Get());});
     StoreDependencyPersistence disk(store);Json unused=Json::object();
@@ -201,8 +231,20 @@ template<class Native,class Catalog> Json RebindParent(HcsLayers::Store& store,C
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
     if(!native.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
     auto dependencies=Dependencies::Read(store);
-    for(auto const& child:dependencies.Snapshot().at("Children"))if(child.at("ChildId")==item.at("Id")&&child.at("Phase")!="Released")
-        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+    bool released=false;
+    for(auto const& child:dependencies.Snapshot().at("Children"))if(child.at("ChildId")==item.at("Id"))
+    {
+        if(child.at("Phase")!="Released")throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+        if(child.at("ChildEpoch")==item.at("Epoch"))
+        {
+            (void)RequireHostedDependencyBinding(store,config,item,child);
+            released=true;
+        }
+    }
+    // A fresh registration may never have reached Attach. A stopped runtime
+    // must have a release for this exact epoch before changing its parent.
+    if(!released&&(item.at("Phase")=="Stopped"||item.at("RuntimeId")!=""))
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     auto selected=Selection::Parse(input.at("Parent"));
     if(selected.ManagedId!=config.Hosting->ManagedId)throw winrt::hresult_access_denied();
     auto original=ReadSelectionArchive(store,*config.Hosting);

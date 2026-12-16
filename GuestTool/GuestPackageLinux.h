@@ -1,6 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cerrno>
+#include <fcntl.h>
+#include <string_view>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -28,6 +31,42 @@ inline std::string GuestMaintenanceRead(const char* path)
     return line;
 }
 
+inline constexpr std::string_view GuestMaintenanceTemplate = R"UNIT(# Managed by NanaBox Guest Services v1
+[Unit]
+Description=NanaBox guest package maintenance (%i)
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /var/lib/nanabox-gns/NanaBoxMaintenance-%i/maintenance.py
+User=root
+UMask=0077
+TimeoutStartSec=infinity
+)UNIT";
+
+inline bool GuestMaintenanceTemplateMatches(const char* path)
+{
+    // Use one bounded, non-following handle. Do not open a FIFO for a
+    // blocking read or treat a matching first-line owner marker as a unit.
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct Close { int fd; ~Close() { close(fd); } } closeFile{fd};
+    struct stat info{};
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != 0 ||
+        info.st_nlink != 1 || (info.st_mode & 0022) ||
+        info.st_size != static_cast<off_t>(GuestMaintenanceTemplate.size())) return false;
+    std::array<char, GuestMaintenanceTemplate.size() + 1> bytes{};
+    std::size_t readBytes = 0;
+    while (readBytes < bytes.size())
+    {
+        auto count = read(fd, bytes.data() + readBytes, bytes.size() - readBytes);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) return false;
+        if (!count) break;
+        readBytes += static_cast<std::size_t>(count);
+    }
+    return std::string_view(bytes.data(), readBytes) == GuestMaintenanceTemplate;
+}
+
 inline const char* GuestPackageMaintenanceUnavailable()
 {
     if (GuestMaintenanceRead("/etc/nanabox-guest/owner") != "NanaBox.GuestServices.v1" ||
@@ -41,7 +80,7 @@ inline const char* GuestPackageMaintenanceUnavailable()
         lstat("/run/systemd/private", &manager) != 0 || !S_ISSOCK(manager.st_mode) ||
         manager.st_uid != 0)
         return "ManagerUnavailable";
-    if (GuestMaintenanceRead(GuestMaintenanceUnit) != "# Managed by NanaBox Guest Services v1")
+    if (!GuestMaintenanceTemplateMatches(GuestMaintenanceUnit))
         return "MaintenanceUnitMissing";
     if (!GuestMaintenanceTrustedFile("/etc/nanabox-guest/services.json") ||
         !GuestMaintenanceTrustedFile("/opt/nanabox-gns/uninstall-guest-package", true))

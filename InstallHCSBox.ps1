@@ -232,7 +232,9 @@ function Set-HcsActivation([string]$Journal, [string]$Scope, [Collections.IDicti
     Repair-HcsActivation $Journal $Scope $keys $Read $Write
     $slots = @(
         foreach ($key in $keys) {
-            [pscustomobject]@{ Key=$key; Before=(& $Read $key); Desired=$Desired[$key] }
+            # Only a new activation may adopt metadata. Recovery uses exact
+            # before/desired bytes even if an older version adopted a custom link.
+            [pscustomobject]@{ Key=$key; Before=(& $Read $key $true); Desired=$Desired[$key] }
         }
     )
     $receipt = [pscustomobject]@{ Version=1; Scope=$Scope; Phase='Prepared'; Attempted=-1; Slots=$slots }
@@ -369,17 +371,56 @@ function Test-HcsOwnedLocation([string]$Location,[string]$Root) {
         $Location.Substring($prefix.Length) -cmatch '^[0-9a-f]{64}$'
 }
 
-function New-HcsShortcutBytes([string]$Root,[string]$Release,[bool]$Authorized,$Shell) {
+function Get-HcsShortcutArguments([string]$Key) {
+    switch -CaseSensitive ($Key) {
+        'L:Desktop' { return '' }
+        'L:Programs' { return '' }
+        'L:Authorized' { return '--authorized-guests' }
+        default { throw 'Unknown HCSBox shortcut slot.' }
+    }
+}
+
+function Test-HcsShortcutOwnership($Shortcut,[string]$Root,[string]$Key) {
+    $target = [string]$Shortcut.TargetPath
+    if (-not $target -or [IO.Path]::GetFileName($target) -ine 'NanaBox.exe') { return $false }
+    $location = [IO.Path]::GetDirectoryName($target)
+    return (Test-HcsOwnedLocation $location $Root) -and
+        ([string]$Shortcut.Arguments -ceq (Get-HcsShortcutArguments $Key)) -and
+        ([string]$Shortcut.WorkingDirectory -ieq $location)
+}
+
+function Get-HcsShortcutState([string]$Path,[string]$Root,[string]$Key,$Shell,[bool]$Adopt) {
+    if (-not (Get-HcsNode $Path $false)) { return $null }
+    if (-not $Adopt) {
+        # A protected receipt, not today's ownership rules, authorizes rolling
+        # back exactly the old state. A differing byte snapshot never qualifies.
+        return 'B:'+[Convert]::ToBase64String((Get-HcsBytes $Path 131072))
+    }
+    # Hold read sharing through both the shortcut inspection and the snapshot.
+    # The path must refer to the same ordinary file for both operations.
+    $pin = [IO.File]::Open($Path,'Open','Read','Read')
+    try {
+        if ($pin.Length -gt 131072) { throw "Shortcut exceeds its permitted length: $Path" }
+        if (-not (Test-HcsShortcutOwnership ($Shell.CreateShortcut($Path)) $Root $Key)) {
+            throw "A customized or unrelated shortcut named HCSBox was left alone: $Path"
+        }
+        return 'B:'+[Convert]::ToBase64String((Get-HcsBytes $Path 131072))
+    } finally { $pin.Dispose() }
+}
+
+function New-HcsShortcutBytes([string]$Root,[string]$Release,[string]$Key,$Shell) {
     $tmp = Join-Path $Root ('.render-' + [Guid]::NewGuid().ToString('N') + '.lnk')
     try {
         $exe = Join-Path $Release 'NanaBox.exe'
         $link = $Shell.CreateShortcut($tmp)
         $link.TargetPath=$exe; $link.WorkingDirectory=$Release; $link.IconLocation=$exe+',0'
-        $link.Arguments=if ($Authorized) { '--authorized-guests' } else { '' }
-        $link.Description=if ($Authorized) { 'View approved running HCSBox guests without elevation' } else { 'HCSBox virtual machine manager' }
+        $arguments = [string](Get-HcsShortcutArguments $Key)
+        $link.Arguments=$arguments
+        $link.Description=if ($Key -ceq 'L:Authorized') { 'View approved running HCSBox guests without elevation' } else { 'HCSBox virtual machine manager' }
         $link.Save()
         $reopened = $Shell.CreateShortcut($tmp)
-        if ($reopened.TargetPath -ine $exe -or $reopened.Arguments -cne $link.Arguments) {
+        if ($reopened.TargetPath -ine $exe -or $reopened.WorkingDirectory -ine $Release -or
+            [string]$reopened.Arguments -cne $arguments) {
             throw 'The generated shortcut did not verify.'
         }
         return [Convert]::ToBase64String((Get-HcsBytes $tmp 131072))
@@ -509,16 +550,9 @@ try {
     $shell=New-Object -ComObject WScript.Shell
     $scope=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value + '|' + (@($shortcutPaths.Values) -join '|')
     $read = {
-        param([string]$Key)
+        param([string]$Key,[bool]$Adopt=$false)
         if ($shortcutPaths.Contains($Key)) {
-            $path=$shortcutPaths[$Key]
-            if (-not (Get-HcsNode $path $false)) { return $null }
-            $target=$shell.CreateShortcut($path).TargetPath
-            if (-not $target -or [IO.Path]::GetFileName($target) -ine 'NanaBox.exe' -or
-                -not (Test-HcsOwnedLocation ([IO.Path]::GetDirectoryName($target)) $root)) {
-                throw "An unrelated shortcut named HCSBox was left alone: $path"
-            }
-            return 'B:'+[Convert]::ToBase64String((Get-HcsBytes $path 131072))
+            return (Get-HcsShortcutState $shortcutPaths[$Key] $root $Key $shell $Adopt)
         }
         $name=$Key.Substring(2)
         $keyHandle=$registry.OpenSubKey($subkey)
@@ -596,10 +630,10 @@ try {
     $uninstallPath=Join-Path $release 'Uninstall-HCSBox.ps1'
     $powerShell=Join-Path ([Environment]::GetFolderPath('Windows')) 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $desired=[ordered]@{}
-    $normal='B:'+(New-HcsShortcutBytes $root $release $false $shell)
+    $normal='B:'+(New-HcsShortcutBytes $root $release 'L:Desktop' $shell)
     $desired['L:Desktop']=$normal
     $desired['L:Programs']=$normal
-    $desired['L:Authorized']='B:'+(New-HcsShortcutBytes $root $release $true $shell)
+    $desired['L:Authorized']='B:'+(New-HcsShortcutBytes $root $release 'L:Authorized' $shell)
     $desired['R:Key']='K:Present'
     $desired['R:DisplayName']='S:HCSBox'
     $desired['R:DisplayVersion']='S:'+$version

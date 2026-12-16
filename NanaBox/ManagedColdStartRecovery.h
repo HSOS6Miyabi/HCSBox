@@ -25,6 +25,13 @@ namespace NanaBox::ManagedColdStartRecovery
             expected.Sequence == current.Sequence && expected.Ready == current.Ready;
     }
 
+    inline bool SameUnspawnedEvidence(Witness const& expected, Witness const& current) noexcept
+    {
+        return DefinitelyNotSpawned(expected.Phase) && current.Phase == expected.Phase &&
+            !expected.Pid && !expected.Creation && !current.Pid && !current.Creation &&
+            SameOperation(expected, current);
+    }
+
     inline Resolution ResolveFailure(Witness const& exact, Witness const& current) noexcept
     {
         if (!SameOperation(exact, current)) return Resolution::Preserve;

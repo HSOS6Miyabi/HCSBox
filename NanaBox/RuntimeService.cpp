@@ -1219,7 +1219,7 @@ namespace
                     {
                         if (row.at("Phase") == "Starting" && row.at("ProcessId") == 0 &&
                             row.at("RequestSequence") == evidence.Sequence && row.at("PendingAction") == "DelegatedStart" &&
-                            NanaBox::ManagedColdStartRecovery::SameOperation(evidence, ReadColdLaunchRecord(row)))
+                            NanaBox::ManagedColdStartRecovery::SameUnspawnedEvidence(evidence, ReadColdLaunchRecord(row)))
                         {
                             ClearKnownUnspawnedColdLaunch(row);
                             cleared = true;

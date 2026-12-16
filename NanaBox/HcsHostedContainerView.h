@@ -43,6 +43,43 @@ inline std::string HcsHostedContainerViewLabel(std::string const& value)
 
 struct ParentChoice {std::string Name,NamespaceId;Selection Parent;};
 struct SandboxChoice {std::string Id;std::vector<std::string> Layers;};
+// Status evidence is guidance only. Keep this message allowlisted rather
+// than displaying protected receipts, arbitrary text, or provider errors.
+inline wchar_t const* HostedAttachmentGuidance(Json const& response)
+{
+    if (response.value("Success",false) && response.contains("HostedAttachment"))
+    {
+        auto const& attachment=response.at("HostedAttachment");
+        auto const evidence=attachment.at("Evidence").get<std::string>();
+        if (evidence=="CreationOutcomeUnverified") return HcsHostedContainerViewText(
+            L"Create may still finish. Do not submit Create again. Inspect this container again before deciding what to do.",
+            L"创建操作仍可能完成。请勿再次提交创建，先重新检查此容器。");
+        if (evidence=="CleanupIncomplete") return HcsHostedContainerViewText(
+            L"Guest storage cleanup is not verified. Keep the parent VM and storage in place. Review the retained operation before choosing Recover.",
+            L"来宾存储清理尚未验证。请保留父虚拟机与存储，检查保留的操作后再决定是否恢复。");
+        if (evidence=="ChildAbsentReleaseUnproven") return HcsHostedContainerViewText(
+            L"The container was not found, but that does not prove guest storage was released. Do not remove its storage.",
+            L"未找到容器，但这并不证明来宾存储已释放。请勿移除其存储。");
+        if (evidence=="IntentUnsettled") return HcsHostedContainerViewText(
+            L"A retained operation is unresolved. Inspect it before submitting another action.",
+            L"仍有未解决的操作。提交其他操作前，请先检查保留的操作。");
+        if (evidence=="ObservationConflict" || evidence=="BindingUnverified") return HcsHostedContainerViewText(
+            L"The retained attachment could not be verified against the selected container. Do not remove storage or retry the operation based on this result.",
+            L"无法核实保留的挂载记录与所选容器相符。请勿依据此结果移除存储或重试操作。");
+        if (evidence=="ReleaseRecorded") return HcsHostedContainerViewText(
+            L"A release is recorded for this container. This check made no changes.",
+            L"已记录此容器的释放结果。此次检查未作任何更改。");
+        if (evidence=="ChildPresent") return HcsHostedContainerViewText(
+            L"The exact container was found. This check did not release storage.",
+            L"已找到匹配的容器。此次检查未释放存储。");
+        if (evidence=="NoCurrentAttachmentRecorded") return HcsHostedContainerViewText(
+            L"No attachment is recorded for this container instance. This is not proof of release.",
+            L"此容器实例没有挂载记录。这并不证明存储已释放。");
+    }
+    return HcsHostedContainerViewText(
+        L"Hosted attachment evidence is unavailable. No release was verified by this check.",
+        L"无法读取托管挂载证据。此次检查未验证任何释放结果。");
+}
 struct HostedView
 {
     std::uint64_t Revision=0;
@@ -93,7 +130,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHostedContainers(winrt::Wind
     struct State
     {
         C::ContentDialog Dialog;C::StackPanel Panel;C::ComboBox Actions,Parents,Sandboxes,Containers;
-        C::TextBox Memory;C::TextBlock Status;C::Button Run;HostedView Data;bool Busy=false,Closed=false;
+        C::TextBox Memory;C::TextBlock Status,AttachmentStatus;C::Button Run,Inspect;HostedView Data;bool Busy=false,Closed=false;
         static void Add(C::ComboBox const& box,std::string const& label)
         {C::ComboBoxItem item;item.Content(winrt::box_value(winrt::to_hstring(label)));box.Items().Append(item);}
         void Render()
@@ -117,10 +154,54 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHostedContainers(winrt::Wind
     state->Sandboxes.Header(winrt::box_value(HcsHostedContainerViewText(L"Prepared unoccupied WCOW sandbox", L"已准备且未占用的 WCOW 沙盒")));state->Panel.Children().Append(state->Sandboxes);
     state->Memory.Header(winrt::box_value(HcsHostedContainerViewText(L"Container memory (MiB)", L"容器内存（MiB）")));state->Memory.Text(L"1024");state->Panel.Children().Append(state->Memory);
     state->Containers.Header(winrt::box_value(HcsHostedContainerViewText(L"Owned hosted container", L"受管的托管容器")));state->Panel.Children().Append(state->Containers);
+    state->Inspect.Content(winrt::box_value(HcsHostedContainerViewText(L"Inspect selected container storage", L"检查所选容器的存储")));
+    state->Panel.Children().Append(state->Inspect);
+    state->AttachmentStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+    state->Panel.Children().Append(state->AttachmentStatus);
     state->Run.Content(winrt::box_value(HcsHostedContainerViewText(L"Apply selected action", L"应用所选操作")));state->Panel.Children().Append(state->Run);
     state->Status.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);state->Panel.Children().Append(state->Status);
     C::ScrollViewer scroll;scroll.Content(state->Panel);state->Dialog.Content(scroll);state->Dialog.Title(winrt::box_value(HcsHostedContainerViewText(L"Hosted Windows containers", L"托管 Windows 容器")));
     state->Dialog.CloseButtonText(HcsHostedContainerViewText(L"Close", L"关闭"));state->Dialog.XamlRoot(anchor.XamlRoot());std::weak_ptr<State> weak=state;
+    state->Containers.SelectionChanged([weak](auto&&,auto&&)
+    {if(auto s=weak.lock())s->AttachmentStatus.Text(L"");});
+    auto inspect=[weak]() -> winrt::fire_and_forget
+    {
+        auto s=weak.lock();if(!s||s->Busy||s->Closed)co_return;
+        auto index=s->Containers.SelectedIndex();
+        if(index<0||static_cast<std::size_t>(index)>=s->Data.Containers.size())
+        {
+            s->AttachmentStatus.Text(HcsHostedContainerViewText(L"Select a hosted container to inspect.", L"请选择要检查的托管容器。"));
+            co_return;
+        }
+        auto const& item=s->Data.Containers.at(index);
+        Json request={{"Version",1},{"Action","HcsContainerStatus"},{"Id",item.at("Id")},{"ExpectedEpoch",item.at("Epoch")}};
+        s->Busy=true;s->Enable(false);
+        s->AttachmentStatus.Text(HcsHostedContainerViewText(L"Checking the selected container…", L"正在检查所选容器…"));
+        winrt::apartment_context ui;co_await winrt::resume_background();
+        auto text=HostedAttachmentGuidance(Json::object());
+        try
+        {
+            auto result=HcsContainers::Execute(request);
+            if(result.at("Container").at("Id")==request.at("Id")&&
+                result.at("Container").at("Epoch")==request.at("ExpectedEpoch"))
+                text=HostedAttachmentGuidance(result);
+        }
+        catch(...){}
+        co_await ui;
+        if(!s->Closed)
+        {
+            auto selected=s->Containers.SelectedIndex();
+            if(selected>=0&&static_cast<std::size_t>(selected)<s->Data.Containers.size())
+            {
+                auto const& current=s->Data.Containers.at(selected);
+                if(current.at("Id")==request.at("Id")&&current.at("Epoch")==request.at("ExpectedEpoch"))
+                    s->AttachmentStatus.Text(text);
+            }
+            s->Enable(true);
+        }
+        s->Busy=false;
+    };
+    state->Inspect.Click([inspect](auto&&,auto&&){inspect();});
     auto apply=[weak]() -> winrt::fire_and_forget
     {
         auto s=weak.lock();if(!s||s->Busy||s->Closed)co_return;auto action=s->Actions.SelectedIndex();auto data=s->Data;Json request;
@@ -156,7 +237,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHostedContainers(winrt::Wind
             else if(action!=0)throw winrt::hresult_invalid_argument();
         }
         catch(...){s->Status.Text(HcsHostedContainerViewText(L"Select an available parent, sandbox or container and review the memory value.", L"请选择可用的父虚拟机、沙盒或容器，并检查内存值。"));co_return;}
-        s->Busy=true;s->Enable(false);winrt::apartment_context ui;
+        s->Busy=true;s->Enable(false);s->AttachmentStatus.Text(L"");winrt::apartment_context ui;
         if(action)
         {
             auto description=HcsHostedContainerViewText("Apply ", L"应用 ")+request.at("Action").get<std::string>()+HcsHostedContainerViewText(" at catalog revision ", L"，目录修订版本：")+std::to_string(data.Revision);
@@ -177,7 +258,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHostedContainers(winrt::Wind
         }
         catch(...){success=false;}
         try{refreshed=ReadHostedView();}catch(...){success=false;}
-        co_await ui;if(!s->Closed){if(refreshed){s->Data=std::move(*refreshed);s->Render();}if(!success)s->Status.Text(HcsHostedContainerViewText(L"The action is not fully verified. Inspect the retained operation and explicitly recover before retrying.", L"操作尚未完全验证。请检查保留的操作并显式恢复，然后重试。"));s->Enable(true);}s->Busy=false;
+        co_await ui;if(!s->Closed){if(refreshed){s->Data=std::move(*refreshed);s->Render();}if(!success)s->Status.Text(HcsHostedContainerViewText(L"The action is not fully verified. Inspect the selected container storage before retrying or choosing Recover.", L"操作尚未完全验证。请先检查所选容器的存储，再决定是否重试或恢复。"));s->Enable(true);}s->Busy=false;
     };
     state->Run.Click([apply](auto&&,auto&&){apply();});
     state->Dialog.Closing([weak](auto&&,C::ContentDialogClosingEventArgs const& e){if(auto s=weak.lock())if(s->Busy)e.Cancel(true);});

@@ -41,6 +41,7 @@
 #include "GuestFilesystemHost.h"
 #include "GuestFilesystemDesktopLaunch.h"
 #include "GuestFilesystemInventoryRpc.h"
+#include "AuthorizedGuestApprovalPage.h"
 #include "ManagedShutdownReview.h"
 #include "ManagedShutdownReport.h"
 #include "ManagedStatusDialog.h"
@@ -772,25 +773,37 @@ int WINAPI wWinMain(
                 auto const& Items = Inventory.at("Items");
                 if (!Inventory.at("Success").get<bool>() || !Items.is_array())
                     throw winrt::hresult_error(E_UNEXPECTED);
-                std::wstring Summary(Text(
-                    L"Only running guests with file access approved for this Windows user are listed. This view cannot control virtual machines.",
-                    L"这里只显示已批准当前 Windows 用户访问文件的运行中客体。此视图不能控制虚拟机。"));
-                if (Items.empty())
-                    Summary += Text(L"\n\nNo matching guests are available.", L"\n\n没有符合条件的客体。");
-                std::size_t shown = 0;
-                for (auto const& Item : Items)
+                std::size_t offset=0;
+                for (;;)
                 {
-                    if (shown++ == 12)
+                    auto const page=NanaBox::ReadAuthorizedGuestApprovalPage(Items,offset);
+                    std::wstring Summary(Text(
+                        L"Only running guests with file access approved for this Windows user are listed. The mode is the host approval. It does not confirm a mount or effective guest permissions.",
+                        L"这里只显示已批准当前 Windows 用户访问文件的运行中客体。显示的模式是主机批准的权限，不代表已挂载或来宾系统中的实际权限。"));
+                    if (page.Rows.empty())
+                        Summary += Text(L"\n\nNo matching guests are available.", L"\n\n没有符合条件的客体。");
+                    else
                     {
-                        Summary += Text(L"\n… More approved guests are available.", L"\n… 还有其他已授权客体。");
+                        Summary += L"\n\n"+std::to_wstring(page.Offset+1)+L"–"+std::to_wstring(page.NextOffset)+
+                            L" / "+std::to_wstring(page.Total);
+                        for (auto const& row : page.Rows)
+                        {
+                            Summary += L"\n\n";
+                            Summary += winrt::to_hstring(row.Alias).c_str();
+                            Summary += row.ApprovedReadOnly ? Text(L" (host-approved: read only)", L"（主机批准：只读）") :
+                                Text(L" (host-approved: read and write)", L"（主机批准：读写）");
+                        }
+                    }
+                    if (!page.HasNext())
+                    {
+                        ::MessageBoxW(nullptr, Summary.c_str(), Title, MB_OK | MB_ICONINFORMATION);
                         break;
                     }
-                    Summary += L"\n\n";
-                    Summary += winrt::to_hstring(Item.at("Alias").get<std::string>()).c_str();
-                    Summary += Item.at("ReadOnly").get<bool>() ? Text(L" (read only)", L"（只读）") :
-                        Text(L" (read and write)", L"（读写）");
+                    Summary += Text(L"\n\nSelect OK for the next page, or Cancel to close.", L"\n\n选择“确定”查看下一页，或选择“取消”关闭。");
+                    if (::MessageBoxW(nullptr, Summary.c_str(), Title, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK)
+                        break;
+                    offset=page.NextOffset;
                 }
-                ::MessageBoxW(nullptr, Summary.c_str(), Title, MB_OK | MB_ICONINFORMATION);
                 return ERROR_SUCCESS;
             }
             catch (...)

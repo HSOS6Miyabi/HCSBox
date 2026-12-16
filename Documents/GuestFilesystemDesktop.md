@@ -127,3 +127,10 @@ guest transport and its decoder capability requirements remain unchanged.
 Label results as native filesystem/server checks over loopback TCP. They do not
 establish installed COM activation, protected broker/inventory integration or
 Hyper-V socket acceptance.
+
+For a read-only check from a standard user window, run
+`NanaBox.exe --authorized-guests`. It lists running guests already
+approved for that Windows account. The dialog pages through one collected
+list of aliases without querying the service again. Host-approved read-only
+or read/write mode is not evidence that the folder is mounted or of actual
+guest permissions. The dialog cannot mount files or change access.

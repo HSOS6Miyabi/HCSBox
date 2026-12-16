@@ -2,6 +2,9 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <poll.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <string_view>
 #include <filesystem>
@@ -86,6 +89,101 @@ inline const char* GuestPackageMaintenanceUnavailable()
         !GuestMaintenanceTrustedFile("/opt/nanabox-gns/uninstall-guest-package", true))
         return "InstalledFilesInvalid";
     return nullptr;
+}
+
+inline bool GuestMaintenanceEffectiveProperties(std::string_view output)
+{
+    unsigned seen = 0;
+    while (!output.empty())
+    {
+        const auto end = output.find('\n');
+        if (end == std::string_view::npos) return false;
+        const auto line = output.substr(0, end);
+        output.remove_prefix(end + 1);
+        unsigned flag = 0;
+        if (line == "LoadState=loaded") flag = 1;
+        else if (line == "FragmentPath=/etc/systemd/system/nanabox-guest-maintenance@.service") flag = 2;
+        else if (line == "DropInPaths=") flag = 4;
+        else if (line == "NeedDaemonReload=no") flag = 8;
+        if (!flag || (seen & flag)) return false;
+        seen |= flag;
+    }
+    return seen == 15;
+}
+
+inline bool GuestMaintenanceEffectiveUnit(std::string const& unit)
+{
+    int pipeEnds[2]{};
+    if (pipe2(pipeEnds, O_CLOEXEC) != 0) return false;
+    char const* arguments[]{"systemctl", "--system", "--no-pager", "--all",
+        "--property=LoadState,FragmentPath,DropInPaths,NeedDaemonReload", "show", "--", unit.c_str(), nullptr};
+    char const* environment[]{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", nullptr};
+    const auto child = fork();
+    if (child == 0)
+    {
+        close(pipeEnds[0]);
+        if (pipeEnds[1] == STDOUT_FILENO)
+        {
+            if (fcntl(STDOUT_FILENO, F_SETFD, 0) < 0) _exit(127);
+        }
+        else
+        {
+            if (dup2(pipeEnds[1], STDOUT_FILENO) < 0) _exit(127);
+            close(pipeEnds[1]);
+        }
+        close(STDERR_FILENO);
+        execve("/usr/bin/systemctl", const_cast<char* const*>(arguments), const_cast<char* const*>(environment));
+        if (errno == ENOENT)
+            execve("/bin/systemctl", const_cast<char* const*>(arguments), const_cast<char* const*>(environment));
+        _exit(127);
+    }
+    close(pipeEnds[1]);
+    struct Reader { int fd; ~Reader() { close(fd); } } reader{pipeEnds[0]};
+    if (child < 0) return false;
+    struct Process
+    {
+        pid_t id;
+        ~Process()
+        {
+            if (id <= 0) return;
+            kill(id, SIGKILL);
+            while (waitpid(id, nullptr, 0) < 0 && errno == EINTR) {}
+        }
+    } process{child};
+    using Clock=std::chrono::steady_clock;
+    const auto deadline=Clock::now()+std::chrono::seconds(3);
+    std::array<char,1024> buffer{};
+    std::size_t count=0;
+    bool complete=false;
+    while (Clock::now()<deadline)
+    {
+        if (complete)
+        {
+            int status=0;
+            auto ret=waitpid(child,&status,WNOHANG);
+            if (ret==child)
+            {
+                process.id=0;
+                return WIFEXITED(status) && WEXITSTATUS(status)==0 &&
+                    GuestMaintenanceEffectiveProperties(std::string_view(buffer.data(),count));
+            }
+            if (ret<0 && errno!=EINTR) { process.id=0; return false; }
+            poll(nullptr,0,10);
+            continue;
+        }
+        pollfd item{reader.fd,POLLIN,0};
+        auto ret=poll(&item,1,100);
+        if (ret<0 && errno!=EINTR) return false;
+        if (ret<=0) continue;
+        if (!(item.revents & (POLLIN|POLLHUP))) return false;
+        auto got=read(reader.fd,buffer.data()+count,buffer.size()-count);
+        if (got<0 && errno==EINTR) continue;
+        if (got<0) return false;
+        if (!got) complete=true;
+        else count+=static_cast<std::size_t>(got);
+        if (count==buffer.size()) return false;
+    }
+    return false;
 }
 
 // The caller owns a fresh root-only staging directory outside the bundle.
@@ -314,6 +412,8 @@ finally:
 )PY";
         file.close();
 
+        if (!GuestMaintenanceEffectiveUnit(unit))
+            throw std::runtime_error("Cannot verify the running systemd maintenance definition.");
         const auto child = fork();
         if (child == 0)
         {

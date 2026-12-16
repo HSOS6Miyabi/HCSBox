@@ -304,10 +304,17 @@ def unpack():
     require(not files)
 
 def install_options():
-    services = json.loads(trusted(config / 'services.json').read_text(encoding='utf8'))
-    require(services['Version'] == 1 and services['Core']['Enabled'] is True)
-    options = ['--backend', 'systemd']
-    for section, key, flag in (
+    # Do not rewrite an installation with settings we cannot represent.
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError('Duplicate installed guest service setting')
+            fields[key] = value
+        return fields
+    services = json.loads(trusted(config / 'services.json').read_text(encoding='utf8'),
+                          object_pairs_hook=unique_fields)
+    fields = (
         ('Core', 'FileExchange', '--enable-file-exchange'),
         ('Core', 'AllowClockSet', '--allow-clock-set'),
         ('Core', 'CheckpointQuiesce', '--allow-checkpoint-quiesce'),
@@ -317,10 +324,23 @@ def install_options():
         ('Network', 'Enabled', '--enable-network'),
         ('Filesystem', 'Enabled', '--enable-guest-filesystem'),
         ('Filesystem', 'AllowWrite', '--allow-guest-filesystem-write'),
-        ('Plan9', 'Enabled', '--enable-plan9')):
-        value = services[section].get(key, False)
-        require(type(value) is bool)
-        if value:
+        ('Plan9', 'Enabled', '--enable-plan9'))
+    allowed = {'Core': {'Enabled'}, 'Network': set(), 'Filesystem': set(), 'Plan9': set()}
+    for section, key, _ in fields:
+        allowed[section].add(key)
+    if (type(services) is not dict or set(services) != {'Version', *allowed}
+            or type(services['Version']) is not int or services['Version'] != 1):
+        raise ValueError('Unsupported installed guest service settings')
+    for section, keys in allowed.items():
+        values = services[section]
+        if type(values) is not dict or set(values) - keys or any(type(x) is not bool for x in values.values()):
+            raise ValueError('Unsupported installed guest service settings')
+    if (services['Core'].get('Enabled') is not True or
+            (services['Filesystem'].get('AllowWrite', False) and not services['Filesystem'].get('Enabled', False))):
+        raise ValueError('Inconsistent installed guest service settings')
+    options = ['--backend', 'systemd']
+    for section, key, flag in fields:
+        if services[section].get(key, False):
             options.append(flag)
     return options
 

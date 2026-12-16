@@ -39,6 +39,7 @@
 #include "HcsStoppedOwnership.h"
 #include "HcnDiagnosticView.h"
 #include "HcnNamespaceContainerView.h"
+#include "HcnNamespaceEndpointMembership.h"
 #include "HcnLoadBalancerSettings.h"
 #include "HcnLiveInventoryEvidence.h"
 #include "HcnInventoryRowEvidence.h"
@@ -5616,21 +5617,23 @@ namespace winrt::NanaBox::implementation
         using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
         auto Choice = this->HcnKindComboBox().SelectedItem().try_as<Item>();
         if (!Choice) return;
+        auto Kind = winrt::to_string(winrt::unbox_value<winrt::hstring>(Choice.Tag()));
+        auto InspectedId = Kind == "LoadBalancer" ? this->m_HcnLoadBalancerEdit.Id() :
+            this->m_HcnModifyKind == "Namespace" ? this->m_HcnModifyId : std::string{};
         this->m_HcnLiveReadRunning = true;
-        this->ReadHcnLiveInventory(this->get_weak(), this->m_HostOperations,
-            winrt::to_string(winrt::unbox_value<winrt::hstring>(Choice.Tag())),
-            this->m_HcnLiveGeneration, this->m_HcnInventoryRevision, Notification, this->m_HcnLoadBalancerEdit.Id());
+        this->ReadHcnLiveInventory(this->get_weak(), this->m_HostOperations, std::move(Kind),
+            this->m_HcnLiveGeneration, this->m_HcnInventoryRevision, Notification, std::move(InspectedId));
     }
 
     winrt::fire_and_forget VirtualMachineSettingsPage::ReadHcnLiveInventory(
         winrt::weak_ref<VirtualMachineSettingsPage> Weak,
         std::shared_ptr<::NanaBox::SettingsHostOperations> Operations,
         std::string Kind, std::uint64_t Generation, std::uint64_t Revision, std::uint64_t Notification,
-        std::string InspectedLoadBalancer)
+        std::string InspectedId)
     {
         winrt::apartment_context Foreground;
         using Json = nlohmann::json;
-        Json Items,Parents,Endpoints,LoadBalancer;
+        Json Items,Parents,Endpoints,Inspection;
         try
         {
             co_await winrt::resume_background();
@@ -5645,12 +5648,12 @@ namespace winrt::NanaBox::implementation
             Items=Read(Kind);
             if(Kind=="Endpoint")Parents=Read("Network");
             if(Kind=="Namespace"||Kind=="LoadBalancer"||Kind=="Route")Endpoints=Read("Endpoint");
-            if (Kind == "LoadBalancer" && !InspectedLoadBalancer.empty())
+            if (!InspectedId.empty())
             {
                 try
                 {
-                    auto request = Json{{"Kind", Kind}, {"Id", InspectedLoadBalancer}};
-                    LoadBalancer = Json::parse(winrt::to_string(Operations->Manage(L"HcnInspect", winrt::to_hstring(request.dump()))));
+                    auto request = Json{{"Kind", Kind}, {"Id", InspectedId}};
+                    Inspection = Json::parse(winrt::to_string(Operations->Manage(L"HcnInspect", winrt::to_hstring(request.dump()))));
                 }
                 catch (...) {} // Preserve the list, but discard an unverified edit below.
             }
@@ -5684,8 +5687,18 @@ namespace winrt::NanaBox::implementation
                     Page->UpdateHcnDependentPickers(Parents,Endpoints);
                     Page->UpdateHcnResourcePicker(Items, {}, true);
                     Subscription.FailedReads=0;
-                    auto Valid = Page->m_HcnLoadBalancerEdit.Refresh(LoadBalancer);
-                    Page->HcnLiveStatus().Text(::GetSettingsString(Valid ? L"HcnLiveActive" : L"HcnLoadBalancerInspectFirst"));
+                    auto StatusKey = L"HcnLiveActive";
+                    if (Kind == "LoadBalancer" && !Page->m_HcnLoadBalancerEdit.Refresh(Inspection))
+                        StatusKey = L"HcnLoadBalancerInspectFirst";
+                    if (Kind == "Namespace" && Page->m_HcnModifyKind == "Namespace" &&
+                        Page->m_HcnModifyId == InspectedId &&
+                        (!::NanaBox::HcnNamespaceEndpointMembership::VerifiedInspection(InspectedId, Inspection) ||
+                            Inspection.at("Properties").dump() != Page->m_HcnModifyProperties))
+                    {
+                        Page->HcnResourceSelectionChanged(nullptr, nullptr);
+                        StatusKey = L"HcnNamespaceInspectFirst";
+                    }
+                    Page->HcnLiveStatus().Text(::GetSettingsString(StatusKey));
                     co_return;
                 }
                 catch(...){} // A malformed list must not leave a partially refreshed cache.
@@ -5792,11 +5805,15 @@ namespace winrt::NanaBox::implementation
                 Data["Confirmed"] = true;
                 Data["LegacyOwnershipConfirmed"] = true;
             }
-            if (Action == L"HcnModify" && (Data.at("Kind") == "Network" || Data.at("Kind") == "Endpoint"))
+            if (Action == L"HcnModify" && (Data.at("Kind") == "Network" || Data.at("Kind") == "Endpoint" || Data.at("Kind") == "Namespace"))
             {
                 if (this->m_HcnModifyId != Data.at("Id").get<std::string>() ||
                     this->m_HcnModifyKind != Data.at("Kind").get<std::string>() || this->m_HcnModifyProperties.empty())
+                {
+                    if (Data.at("Kind") == "Namespace")
+                        throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnNamespaceInspectFirst"));
                     throw winrt::hresult_invalid_argument(L"Inspect the managed resource before modifying it.");
+                }
                 Data["ExpectedProperties"] = Json::parse(this->m_HcnModifyProperties);
             }
             if (Action == L"HcnDelete" && Data.at("Kind") == "Route")
@@ -5956,9 +5973,11 @@ namespace winrt::NanaBox::implementation
                 !(Action == L"HcnModify" && Data.at("Kind") == "LoadBalancer") &&
                 (co_await ::ShowModernMessageBoxAsync(this->m_WindowHandle, ::GetSettingsString(L"HostManagementConfirm").c_str(),
                     L"NanaBox", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2)) != IDYES) co_return;
-            if (Action == L"HcnModify" && Data.at("Kind") == "LoadBalancer" &&
-                (Selected(this->HcnKindComboBox()) != "LoadBalancer" || Selected(this->HcnResourceComboBox()) != Data.at("Id").get<std::string>()))
-                throw winrt::hresult_invalid_argument(::GetSettingsString(L"HcnLoadBalancerInspectFirst"));
+            if (Action == L"HcnModify" && (Data.at("Kind") == "LoadBalancer" || Data.at("Kind") == "Namespace") &&
+                (Selected(this->HcnKindComboBox()) != Data.at("Kind").get<std::string>() ||
+                    Selected(this->HcnResourceComboBox()) != Data.at("Id").get<std::string>()))
+                throw winrt::hresult_invalid_argument(::GetSettingsString(
+                    Data.at("Kind") == "Namespace" ? L"HcnNamespaceInspectFirst" : L"HcnLoadBalancerInspectFirst"));
             this->m_HcnResourceRunning = true;
             this->HcnKindComboBox().IsEnabled(false);
             this->HcnResourceComboBox().IsEnabled(false);
@@ -6201,6 +6220,13 @@ namespace winrt::NanaBox::implementation
                 {
                     this->m_HcnModifyId = Result.at("Id").get<std::string>();
                     this->m_HcnModifyKind = Result.at("Kind").get<std::string>();
+                    this->m_HcnModifyProperties = Result.at("Properties").dump();
+                }
+                if (Action == L"HcnInspect" && Result.value("Kind", std::string()) == "Namespace" &&
+                    ::NanaBox::HcnNamespaceEndpointMembership::VerifiedInspection(Json::parse(Arguments).at("Id").get<std::string>(), Result))
+                {
+                    this->m_HcnModifyId = Result.at("Id").get<std::string>();
+                    this->m_HcnModifyKind = "Namespace";
                     this->m_HcnModifyProperties = Result.at("Properties").dump();
                 }
                 if (Action == L"HcnInspect" && Result.value("Kind", std::string()) == "Network" &&

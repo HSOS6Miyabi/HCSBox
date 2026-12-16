@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "VirtualMachineSettingsPage.h"
+#include "HcnNamespaceEndpointMembership.h"
 #include "CheckpointArtifactRequest.h"
 #include "NativeCheckpointListing.h"
 #include "NativeCheckpointRequest.h"
@@ -9,6 +10,7 @@
 #include "VmmsNicState.h"
 #include "../GuestTool/GuestLinuxInstallationOptions.h"
 #include <Mile.Json.h>
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <filesystem>
@@ -495,9 +497,15 @@ namespace NanaBox
                     auto ResourceName = Kind == "Network" ? Text("Name") : Kind;
                     Objects.push_back({{"Id", Id}, {"Kind", Kind}, {"Name", ResourceName + " [managed]"},
                         {"Managed", true}, {"Properties", A.at("Settings")}});
+                    auto& Properties = Objects.back().at("Properties");
+                    if (Kind == "Namespace" || Kind == "Endpoint" || Kind == "LoadBalancer") Properties["ID"] = Id;
+                    if (Kind == "Endpoint")
+                    {
+                        Properties["Owner"] = "NanaBox.ResourceManager";
+                        Properties["HostComputeNetwork"] = A.at("NetworkId");
+                    }
                     if (Kind == "LoadBalancer")
                     {
-                        Objects.back()["Properties"]["ID"] = Id;
                         Objects.back()["ModificationCapability"] = {{"Supported", true}};
                     }
                     Result = {{"Id", Id}, {"Kind", Kind}};
@@ -523,6 +531,43 @@ namespace NanaBox
                             Result["ReadbackSucceeded"] = true;
                             Result["RequestedSettingsReadback"] = HcnLoadBalancerSettings::Readback(
                                 Text("Id"), A.at("ExpectedSettings"), A.at("Settings"), Properties, true);
+                        }
+                        else if (Action == "HcnModify" && Kind == "Namespace")
+                        {
+                            namespace Membership = HcnNamespaceEndpointMembership;
+                            auto request = Membership::Parse(A.at("Settings"));
+                            auto& endpoints = Data->HcnObjects["Endpoint"];
+                            auto endpoint = std::find_if(endpoints.begin(), endpoints.end(), [&](Json const& row)
+                            { return Membership::Guid(row.at("Id")) == request.Endpoint; });
+                            auto queryNamespace = [&]() -> Membership::Observation { return {Object->at("Properties"), true}; };
+                            Result = Membership::Execute(Text("Id"), A.at("ExpectedProperties"), request,
+                                [&](std::string const&) -> Membership::Observation
+                                {
+                                    if (endpoint == endpoints.end()) return {};
+                                    return {endpoint->at("Properties"), endpoint->value("Managed", false)};
+                                },
+                                [&](Json const& payload, auto preflight)
+                                {
+                                    preflight(queryNamespace());
+                                    auto& members = Object->at("Properties")["Resources"];
+                                    if (members.is_null()) members = Json::array();
+                                    auto const& id = payload.at("Settings").at("EndpointId");
+                                    auto& ep = endpoint->at("Properties");
+                                    if (payload.at("RequestType") == "Add")
+                                    {
+                                        members.push_back({{"Type", "Endpoint"}, {"Data", {{"ID", id}}}});
+                                        ep["HostComputeNamespace"] = Text("Id");
+                                    }
+                                    else
+                                    {
+                                        auto member = std::find_if(members.begin(), members.end(), [&](Json const& row)
+                                        { return row.at("Type") == "Endpoint" && Membership::Guid(row.at("Data").at("ID")) == request.Endpoint; });
+                                        members.erase(member);
+                                        ep.erase("HostComputeNamespace");
+                                    }
+                                }, queryNamespace);
+                            Result["Id"] = Text("Id");
+                            Result["Kind"] = Kind;
                         }
                         else if (Action == "HcnModify" && Kind != "Route") (*Object)["Properties"] = A.at("Settings");
                         else throw winrt::hresult_invalid_argument();

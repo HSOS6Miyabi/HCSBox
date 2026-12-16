@@ -2270,9 +2270,41 @@ try {
         Select-Choice 'HcnKindComboBox' 'HcnKindNamespace'
         Select-Choice 'HcnNamespaceTypeComboBox' 'HcnNamespaceGuest'
         Invoke-Control 'HcnCreate'
-        $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnCreate' -and $v.Kind -eq 'Namespace'}
+        $guidedNamespace = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnCreate' -and $v.Kind -eq 'Namespace'}
+        Invoke-Control 'HcnList'
+        $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnList' -and $v.Items[0].Kind -eq 'Namespace'}
+        $null = Select-ByGuidSuffix 'HcnResourceComboBox' $guidedNamespace.Id
+        (Pattern (Find-Control 'HcnEndpointReference') ([System.Windows.Automation.SelectionItemPattern]::Pattern)).Select()
         Invoke-Control 'HcnInspect'
         $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.Type -eq 'Guest'}
+        Confirm-Change 'HcnModify'
+        $null = Wait-Result 'HcnResultTextBox' {
+            param($v)
+            $v.Operation -eq 'HcnModify' -and $v.Applied -and $v.ReadbackSucceeded -and $v.MembershipVerified -and
+                [guid]$v.Properties.Resources[0].Data.ID -eq [guid]$guidedEndpoint.Id
+        }
+        Set-Check 'HcnExpertCheckBox' $true
+        Set-StructuredProperties 'HcnSettingsEditor' (@{
+            ResourceType = 'Endpoint'
+            RequestType = 'Remove'
+            Settings = @{ EndpointId = $guidedEndpoint.Id }
+        } | ConvertTo-Json -Depth 4 -Compress)
+        # The verified result above cannot authorize the next edit. Inspect again.
+        Invoke-Control 'HcnModify'
+        $null = Wait-Result 'HcnResultTextBox' -RawReport -predicate {
+            param($text)
+            $text -like '*Inspect the managed namespace before editing endpoint membership.*' -or
+                $text -like '*修改端点成员关系前，请先检查受管命名空间。*'
+        }
+        Invoke-Control 'HcnInspect'
+        $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Operation -eq 'HcnInspect' -and $v.Id -eq $guidedNamespace.Id}
+        Confirm-Change 'HcnModify'
+        $null = Wait-Result 'HcnResultTextBox' {
+            param($v)
+            $v.Operation -eq 'HcnModify' -and $v.Applied -and $v.ReadbackSucceeded -and $v.MembershipVerified -and
+                @($v.Properties.Resources).Count -eq 0
+        }
+        Set-Check 'HcnExpertCheckBox' $false
         Confirm-Change 'HcnDelete'
         $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnDelete'}
         Select-Choice 'HcnKindComboBox' 'HcnKindLoadBalancer'
@@ -2374,9 +2406,8 @@ try {
             $created = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnCreate'}
             Invoke-Control 'HcnInspect'
             $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Managed -and $v.Id -eq $created.Id}
-            if ($kind -ne 'Route') {
+            if ($kind -notin @('Route', 'Namespace')) {
                 $modification = switch ($kind) {
-                    'Namespace' { '{"ResourceType":"Endpoint","RequestType":"Add","Settings":{"EndpointId":"85c8668e-36fe-447f-aae0-ba159a0142a7"}}' }
                     'LoadBalancer' { '{"HostComputeEndpoints":["85c8668e-36fe-447f-aae0-ba159a0142a7"],"FrontendVIPs":["192.0.2.101"],"PortMappings":[{"Protocol":6,"InternalPort":80,"ExternalPort":80}],"SchemaVersion":{"Major":2,"Minor":0}}' }
                     # The Network and Endpoint controls supply Policy and Update around the editor fields.
                     default { '{"Policies":[]}' }
@@ -2396,10 +2427,6 @@ try {
                     $properties = $v.Properties
                     switch ($kind) {
                         'LoadBalancer' { $properties.FrontendVIPs[0] -eq '192.0.2.101' }
-                        'Namespace' {
-                            $properties.ResourceType -eq 'Endpoint' -and $properties.RequestType -eq 'Add' -and
-                                $properties.Settings.EndpointId -eq '85c8668e-36fe-447f-aae0-ba159a0142a7'
-                        }
                         default {
                             $properties.ResourceType -eq 'Policy' -and $properties.RequestType -eq 'Update' -and
                                 $properties.Settings.Policies -is [array] -and $properties.Settings.Policies.Count -eq 0 -and
@@ -2407,7 +2434,7 @@ try {
                         }
                     }
                 }
-            } elseif ((Find-Control 'HcnModify').Current.IsEnabled) { throw 'SDN route modification must be disabled' }
+            } elseif ($kind -eq 'Route' -and (Find-Control 'HcnModify').Current.IsEnabled) { throw 'SDN route modification must be disabled' }
             Confirm-Change 'HcnDelete'
             $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnDelete'}
             Invoke-Control 'HcnList'

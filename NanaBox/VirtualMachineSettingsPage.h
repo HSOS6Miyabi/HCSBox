@@ -313,7 +313,7 @@ namespace winrt::NanaBox::implementation
             winrt::weak_ref<VirtualMachineSettingsPage> Weak,
             std::shared_ptr<::NanaBox::SettingsHostOperations> Operations,
             std::string Kind, std::uint64_t Generation, std::uint64_t Revision, std::uint64_t Notification,
-            std::string InspectedLoadBalancer);
+            std::string InspectedId);
         void InvalidateHcnInventory();
         void UpdateHcnDependentPickers(nlohmann::json const& Parents, nlohmann::json const& Endpoints);
         void UpdateHcnResourcePicker(nlohmann::json const& Items, std::string const& Preferred, bool PreserveSelection);

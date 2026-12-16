@@ -39,6 +39,7 @@
 #include "HcsLayerManagement.h"
 #include "HcsContainerManagement.h"
 #include "HcnNamespaceContainerService.h"
+#include "HcnNamespaceEndpointMembership.h"
 #include "HcsContainerOptionsNative.h"
 #include "WcowSandboxManagement.h"
 #include "ProtectedMachineMutex.h"
@@ -3295,21 +3296,23 @@ namespace
             return Values;
         }
 
-        HcnJson Properties(winrt::guid const& Id) const
+        HcnJson Properties(winrt::guid const& Id, std::size_t Bound = 0) const
         {
             Handle Object{Import<Close>("HcnClose" + Suffix)};
             winrt::cotaskmem_string Error;
             auto Status = Import<Open>("HcnOpen" + Suffix)(Id, &Object.Value, Error.put());
             ::CheckHcnCall(Status, Error);
-            return Properties(Id, Object);
+            return Properties(Id, Object, Bound);
         }
 
-        HcnJson Properties(winrt::guid const& Id, Handle const& Object) const
+        HcnJson Properties(winrt::guid const& Id, Handle const& Object, std::size_t Bound = 0) const
         {
             winrt::cotaskmem_string Result, Error;
             auto Status = Import<Query>("HcnQuery" + Suffix + "Properties")(Object.Value, nullptr, Result.put(), Error.put());
             ::CheckHcnCall(Status, Error);
             if (!Result) throw winrt::hresult_error(E_UNEXPECTED);
+            if (Bound && ::wcsnlen_s(Result.get(), Bound + 1) > Bound)
+                throw winrt::hresult_error(E_UNEXPECTED, L"HCN properties exceed the inspection bound.");
             auto Values = HcnJson::parse(winrt::to_string(winrt::hstring(Result.get())));
             if (Suffix == "LoadBalancer" &&
                 !NanaBox::HcnLoadBalancerSettings::SameId(winrt::to_string(winrt::hstring(HcnGuidName(Id))), Values))
@@ -3710,28 +3713,39 @@ namespace
                 Result["Id"] = IdText; Result["Kind"] = Kind; Result["Managed"] = true;
                 return Result;
             }
-            else
+            else if (Kind == "Namespace")
             {
-                auto Resource = Data.at("ResourceType").get<std::string>();
-                auto Request = Data.at("RequestType").get<std::string>();
-                if ((Request != "Add" && Request != "Remove" && Request != "Update") ||
-                    (Kind == "Namespace" ? Resource != "Endpoint" : Resource != "Policy"))
-                    throw winrt::hresult_invalid_argument(L"Use Policy or Endpoint modification requests for this resource type.");
-                if (Kind == "Namespace")
-                {
-                    if (Request == "Update") throw winrt::hresult_invalid_argument(L"Use Add or Remove for namespace membership.");
-                    auto Endpoint = ResourceId(Data.at("Settings").at("EndpointId"));
-                    if(containerLeases)containerLeases->Check("Endpoint",winrt::to_string(winrt::to_hstring(Endpoint)));
-                    if (!RegisteredResource("Endpoint", Endpoint))
-                        throw winrt::hresult_error(E_ACCESSDENIED, L"Select an endpoint created by the resource manager.");
-                    Data = {{"ResourceType", Resource}, {"RequestType", Request},
-                        {"Settings", {{"EndpointId", winrt::to_string(winrt::hstring(HcnGuidName(Endpoint)))}}}};
-                }
-                else if (!Data.at("Settings").is_object() || !Data.at("Settings").contains("Policies") ||
-                    !Data.at("Settings").at("Policies").is_array())
-                    throw winrt::hresult_invalid_argument(L"Settings.Policies must be an array.");
+                namespace Membership = NanaBox::HcnNamespaceEndpointMembership;
+                if (!Arguments.contains("ExpectedProperties"))
+                    throw winrt::hresult_invalid_argument(L"Inspect the managed namespace before editing endpoint membership.");
+                auto Request = Membership::Parse(Data);
+                auto Endpoint = winrt::guid(Request.Endpoint);
+                if (containerLeases) containerLeases->Check("Endpoint", winrt::to_string(winrt::to_hstring(Endpoint)));
+                HcnResourceApi Endpoints("Endpoint");
+                auto Result = Membership::Execute(IdText, Arguments.at("ExpectedProperties"), Request,
+                    [&](std::string const&) -> Membership::Observation
+                    {
+                        if (!RegisteredResource("Endpoint", Endpoint)) return {};
+                        auto Properties = Endpoints.Properties(Endpoint, Membership::MaximumProperties);
+                        return {std::move(Properties), RegisteredResource("Endpoint", Endpoint)};
+                    },
+                    [&](HcnJson const& Payload, auto Preflight)
+                    {
+                        Api.Apply(Id, Payload, [&](HcnResourceApi::Handle const& Object)
+                        {
+                            auto Properties = Api.Properties(Id, Object, Membership::MaximumProperties);
+                            Preflight({std::move(Properties), RegisteredResource(Kind, Id)});
+                        });
+                    },
+                    [&]() -> Membership::Observation
+                    {
+                        auto Properties = Api.Properties(Id, Membership::MaximumProperties);
+                        return {std::move(Properties), RegisteredResource(Kind, Id)};
+                    });
+                Result["Id"] = IdText; Result["Kind"] = Kind;
+                return Result;
             }
-            Api.Apply(Id, Data);
+            else throw winrt::hresult_invalid_argument();
         }
         else throw winrt::hresult_invalid_argument();
         return {{"Id", IdText}, {"Kind", Kind}};

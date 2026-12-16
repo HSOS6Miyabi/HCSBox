@@ -140,6 +140,31 @@ int main()
         "preview has a separate strictly revision-bound read-only operation");
     request["FilePath"]=parent.Path;
     Check(Throws([&]{(void)ParseCheckpointArtifactRequest(request);}),"preview does not accept a path");
+    CheckpointArtifactBatch batch;
+    batch.Retained.push_back({Id(200),"RetainedArtifactDependency",false,0});
+    batch.Order={Id(201),Id(202),Id(203),Id(204)};
+    std::vector<std::string> attempted;
+    unsigned budgetProbes=0;
+    auto failure=[](std::string const& id)
+    {return nlohmann::json{{"Id",id},{"Outcome","PendingOrRetained"}};};
+    auto results=ExecuteCheckpointArtifactBatch(batch,[&]{return ++budgetProbes<=2;},
+        [&](std::string const& id)->nlohmann::json
+        {
+            attempted.push_back(id);
+            if(id==Id(202))throw std::runtime_error("simulated failure after an attempt");
+            return {{"Id",id},{"Outcome","Deleted"}};
+        },failure);
+    Check(attempted==std::vector<std::string>{Id(201),Id(202)}&&budgetProbes==3,
+        "deadline latches once and never calls native attempt for the suffix");
+    Check(results.size()==5&&results.at(0).at("Outcome")=="RetainedArtifactDependency"&&results.at(1).at("Outcome")=="Deleted"&&
+        results.at(2).at("Outcome")=="PendingOrRetained","batch preserves dependency retention, success and ambiguous failed attempt");
+    Check(results.at(3)==nlohmann::json{{"Id",Id(203)},{"Outcome","NotAttemptedDeadline"}}&&
+        results.at(4)==nlohmann::json{{"Id",Id(204)},{"Outcome","NotAttemptedDeadline"}},"remaining IDs are reported explicitly without inference");
+    attempted.clear();
+    results=ExecuteCheckpointArtifactBatch(batch,[]{return false;},
+        [&](std::string const& id){attempted.push_back(id);return failure(id);},failure);
+    Check(attempted.empty()&&results.size()==5&&results.at(4).at("Outcome")=="NotAttemptedDeadline",
+        "deadline before first attempt still produces one outcome per admitted ID");
     std::cout<<"Checkpoint artifact graph tests: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

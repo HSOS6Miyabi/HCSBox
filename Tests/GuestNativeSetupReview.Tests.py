@@ -23,7 +23,7 @@ int main()
     J reply=RegistrationReadback<J>(PairCompatibility(R::DefaultShape,R::DefaultShape));
     int calls=0, checkpoints=0;
     auto identity=[&]{return info;};
-    auto status=[&]{++calls;return reply;};
+    auto status=[&](bool withServiceAcl){assert(!withServiceAcl);++calls;return reply;};
     auto current=[&]{++checkpoints;return true;};
     auto noCall=[&](Outcome outcome)
     {
@@ -50,8 +50,24 @@ int main()
     assert(Inspect(identity,status,[&]{return ++checkpoints==1;})==Outcome::RuntimeChanged && calls==2);
     auto timeout=[]()->J{throw std::runtime_error("no reply");};
     assert(Inspect(timeout,status,current)==Outcome::GuestNotVerified && calls==2);
-    assert(Inspect(identity,timeout,current)==Outcome::StatusNotVerified);
+    assert(Inspect(identity,[&](bool){return timeout();},current)==Outcome::StatusNotVerified);
     assert(Read(reply)==Outcome::DefaultRegistrationShape);
+    auto extended=RegistrationReadback<J>("DefaultRegistrationShape",true,
+        NanaBox::GuestToolSetup::ServiceAcl::RestrictedConfigWriters);
+    info["GuestPackage"]["NativeSetupStatusMaxVersion"]=2;
+    assert(Inspect(identity,[&](bool withServiceAcl){assert(withServiceAcl);return extended;},current)
+        ==Outcome::DefaultServiceAclRestricted);
+    assert(Read(extended)==Outcome::StatusNotVerified);
+    assert(Read(reply,true)==Outcome::StatusNotVerified);
+    extended["ServiceAclEvidence"]="Unverified";
+    assert(Read(extended,true)==Outcome::DefaultServiceAclUnverified);
+    extended["ServiceAclEvidence"]="NonDefault";
+    assert(Read(extended,true)==Outcome::DefaultServiceAclNonDefault);
+    extended["ServiceAclEvidence"]="trust-me";
+    assert(Read(extended,true)==Outcome::StatusNotVerified);
+    extended["ServiceAclEvidence"]="RestrictedConfigWriters";
+    extended["OwnershipVerified"]=true;
+    assert(Read(extended,true)==Outcome::StatusNotVerified);
     assert(Read(RegistrationReadback<J>(PairCompatibility(R::DefaultShape,R::Disabled)))==Outcome::Disabled);
     assert(Read(RegistrationReadback<J>(PairCompatibility(R::NonDefault,R::DefaultShape)))==Outcome::Customized);
     assert(Read(RegistrationReadback<J>(PairCompatibility(R::Missing,R::DefaultShape)))==Outcome::Partial);
@@ -98,5 +114,7 @@ assert 'InspectNativeSetup.IsEnabled(!Busy && Platform.SelectedIndex()==GuestPla
 print("Host native installer readback: platform, exact runtime, bounded response and no dispatch verified")
 
 protocol = (root / "GuestTool/GuestPackageProtocol.h").read_text()
-assert 'if (parentSocket && platform=="windows-x64" && Privileged()) info["NativeSetupStatusVersion"]=1;' in protocol
+assert 'if (parentSocket && platform=="windows-x64" && Privileged())' in protocol
+assert 'info["NativeSetupStatusVersion"]=1' in protocol and 'info["NativeSetupStatusMaxVersion"]=2' in protocol
+assert 'withServiceAcl?Json{{"Version",2}}:Json::object()' in transport
 assert 'action == "NativeSetupStatus"' in protocol and "RegistrationReadback<Json>" in protocol

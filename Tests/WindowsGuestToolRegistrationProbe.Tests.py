@@ -34,6 +34,20 @@ int main()
     assert(std::string_view(PairCompatibility(R::DefaultShape,R::Disabled))=="Disabled");
     assert(std::string_view(PairCompatibility(R::Settling,R::DefaultShape))=="Unsettled");
     assert(std::string_view(PairCompatibility(R::DefaultShape,R::DefaultShape))=="DefaultRegistrationShape");
+    using A=ServiceAcl;
+    using K=AceKind;
+    assert(BeginServiceAcl(true,true)==A::RestrictedConfigWriters);
+    assert(BeginServiceAcl(false,true)==A::NonDefault);
+    assert(BeginServiceAcl(true,false)==A::NonDefault);
+    assert(ObserveServiceAce(A::RestrictedConfigWriters,K::Allow,true,true)==A::RestrictedConfigWriters);
+    assert(ObserveServiceAce(A::RestrictedConfigWriters,K::Allow,false,false)==A::RestrictedConfigWriters);
+    assert(ObserveServiceAce(A::RestrictedConfigWriters,K::Allow,false,true)==A::NonDefault);
+    assert(ObserveServiceAce(A::RestrictedConfigWriters,K::Deny,false,true)==A::RestrictedConfigWriters);
+    assert(ObserveServiceAce(A::RestrictedConfigWriters,K::Other,true,false)==A::Unverified);
+    assert(ObserveServiceAce(A::Unverified,K::Allow,false,true)==A::NonDefault);
+    assert(PairServiceAcl(A::RestrictedConfigWriters,A::Unverified)==A::Unverified);
+    assert(PairServiceAcl(A::NonDefault,A::Unverified)==A::NonDefault);
+    assert(PairServiceAcl(A::RestrictedConfigWriters,A::RestrictedConfigWriters)==A::RestrictedConfigWriters);
 }
 '''
 with tempfile.TemporaryDirectory(prefix="guest-registration-probe-") as td:
@@ -51,13 +65,15 @@ engine = read("WindowsGuestToolOwnedUpdate.h")
 assert wire.index("!Privileged()") < wire.index('action == "NativeSetupStatus"') < wire.index("Reap();")
 assert wire.index('action == "NativeSetupStatus"') < wire.index("GuestPackageMaintenanceUnavailable()")
 scope = wire.split('action == "NativeSetupStatus"', 1)[1].split("#endif", 1)[0]
-assert "Fields(settings, {});" in scope and "InspectDefaultRegistrationPair()" in scope
+assert "Fields(settings,{})" in scope and "InspectDefaultRegistrationPair(withServiceAcl,acl)" in scope
+assert "IsValidSecurityDescriptor" in probe and "needed>8192" in probe
+assert "if (exact && canReadAcl) acl=InspectServiceConfigAcl(service.value)" in probe
 assert "RegistrationReadback<Json>" in scope
 model = read("WindowsGuestToolRegistrationModel.h")
 assert '{"NativeUpdateEnabled",false}' in model and '{"OwnershipVerified",false}' in model
 assert "SERVICE_QUERY_CONFIG|SERVICE_QUERY_STATUS" in probe
 for forbidden in ("LockNativeSetup", "RequireMissingLegacyTask", "CreateProcessW", "CreateFileW",
-                  "StartServiceW", "ControlService", "SERVICE_CHANGE_CONFIG", "SERVICE_STOP", "SERVICE_START"):
+                  "StartServiceW", "ControlService", "SERVICE_STOP", "SERVICE_START"):
     assert not re.search(r'\b' + forbidden + r'\b', probe), forbidden
 assert "ExactDefaultRegistration" in probe and "ExactDefaultRegistration" in engine
 assert "GetSecurityInfo(service.value" in engine and "RequireMissingLegacyTask();" in engine

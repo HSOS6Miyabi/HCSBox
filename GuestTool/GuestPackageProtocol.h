@@ -277,7 +277,11 @@ public:
             {"CanManage", available}, {"CannotManageReason", reason}, {"LastResult", result}};
 #ifdef _WIN32
         // The read-only probe does not require PowerShell or upload admission.
-        if (parentSocket && platform=="windows-x64" && Privileged()) info["NativeSetupStatusVersion"]=1;
+        if (parentSocket && platform=="windows-x64" && Privileged())
+        {
+            info["NativeSetupStatusVersion"]=1;
+            info["NativeSetupStatusMaxVersion"]=2;
+        }
 #endif
         return info;
     }
@@ -294,9 +298,15 @@ public:
 #ifdef _WIN32
         if (action == "NativeSetupStatus")
         {
-            Fields(settings, {});
-            return NanaBox::GuestToolSetup::RegistrationReadback<Json>(
-                NanaBox::GuestToolSetup::InspectDefaultRegistrationPair());
+            using namespace NanaBox::GuestToolSetup;
+            bool const withServiceAcl=settings.contains("Version");
+            if (withServiceAcl) Fields(settings,{"Version"});
+            else Fields(settings,{});
+            if (withServiceAcl && (!settings.at("Version").is_number_integer() || settings.at("Version")!=2))
+                GuestFail("Unsupported native setup status version");
+            auto acl=ServiceAcl::Unverified;
+            auto const registration=InspectDefaultRegistrationPair(withServiceAcl,acl);
+            return RegistrationReadback<Json>(registration,withServiceAcl,acl);
         }
 #endif
         Reap();

@@ -85,6 +85,15 @@ struct GuestPackageBinding
             case Outcome::Unsettled:
                 return message("At least one Guest Tool service is changing state. Check again after it settles.",
                     L"至少一个客体工具服务正在切换状态。请等状态稳定后再查。");
+            case Outcome::DefaultServiceAclRestricted:
+                return message("Both service registrations match the default, and their observed ACLs restrict service configuration changes. Installed files, payload and update eligibility were not verified.",
+                    L"两个服务均符合默认注册配置，观测到的服务 ACL 限制了配置更改。未核实安装文件、更新包或更新资格。");
+            case Outcome::DefaultServiceAclNonDefault:
+                return message("Both registrations look default, but at least one service has a nondefault owner or permits another account to change its configuration. Inspect inside the guest.",
+                    L"两个服务的注册配置符合默认值，但至少一个服务的所有者不是默认帐户，或允许其他帐户更改配置。请在客体内检查。");
+            case Outcome::DefaultServiceAclUnverified:
+                return message("Both registrations look default, but service ownership or configuration permissions could not be verified. No update was started.",
+                    L"两个服务的注册配置符合默认值，但无法核实服务所有者或配置权限。未启动更新。");
             case Outcome::DefaultRegistrationShape:
                 return message("Both services have the default registration shape. File ownership and installer eligibility were not verified. No update was started.",
                     L"两个服务均符合默认注册配置。文件所有权和安装资格尚未核实，未启动更新。");

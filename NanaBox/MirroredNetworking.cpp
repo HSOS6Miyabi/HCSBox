@@ -2392,8 +2392,9 @@ NanaBox::GuestNativeSetupReview::Outcome NanaBox::ReadNativeGuestSetupStatus(
     std::atomic<bool> stop{false};
     return Inspect([&]{return GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestInformation"},
         {"RequestType","Query"},{"Settings",Json::object()}},stop,5,GuestToolServiceId,64*1024);},
-        [&]{return GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestPackage"},
-            {"RequestType","NativeSetupStatus"},{"Settings",Json::object()}},stop,5,GuestToolServiceId,1024);},
+        [&](bool withServiceAcl){return GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestPackage"},
+            {"RequestType","NativeSetupStatus"},{"Settings",withServiceAcl?Json{{"Version",2}}:Json::object()}},
+            stop,5,GuestToolServiceId,1024);},
         stillCurrent);
 }
 

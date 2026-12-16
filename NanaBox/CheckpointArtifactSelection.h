@@ -83,6 +83,30 @@ namespace NanaBox
         return result;
     }
 
+    // Once the shared deadline is reached, account for every remaining
+    // admitted ID without starting it. A thrown attempt might have reached
+    // the write-ahead log; the caller classifies it without guessing.
+    template<class WithinBudget,class Attempt,class Failure>
+    nlohmann::json ExecuteCheckpointArtifactBatch(CheckpointArtifactBatch const& batch,
+        WithinBudget withinBudget,Attempt attempt,Failure failure)
+    {
+        auto results=nlohmann::json::array();
+        for(auto const& item:batch.Retained)results.push_back({{"Id",item.Id},{"Outcome",item.Reason}});
+        bool expired=false;
+        for(auto const& id:batch.Order)
+        {
+            expired=expired||!withinBudget();
+            if(expired)
+            {
+                results.push_back({{"Id",id},{"Outcome","NotAttemptedDeadline"}});
+                continue;
+            }
+            try{results.push_back(attempt(id));}
+            catch(...){results.push_back(failure(id));}
+        }
+        return results;
+    }
+
     inline nlohmann::json DescribeCheckpointArtifactSelection(std::vector<CheckpointArtifact> const& artifacts,
         CheckpointArtifactCensus const& census,std::uint64_t actualRevision,std::uint64_t expectedRevision,
         std::vector<std::string> const& ids)

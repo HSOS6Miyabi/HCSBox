@@ -160,27 +160,23 @@ nlohmann::json NanaBox::CheckpointArtifactRegistry::Reclaim(std::vector<std::str
         auto proof=BuildCheckpointArtifactCensus(snapshot.Value,{},Budget(deadline));auto artifacts=Ledger::Artifacts(snapshot.Value);
         selection=SelectCheckpointArtifactBatch(artifacts,PlanCheckpointArtifactReclamation(artifacts,Revision(snapshot),proof.Census),proof.Census,requested);proof.Verify();
     }
-    Json results=Json::array();for(auto const& retained:selection.Retained)results.push_back({{"Id",retained.Id},{"Outcome",retained.Reason}});
-    for(auto const& id:selection.Order)
-    {
-        try{(void)Budget(deadline);results.push_back(ReclaimOne(Store,guard,snapshot,id,deadline));}
-        catch(...){results.push_back(Failure(id));}
-        if(::GetTickCount64()>=deadline)break;
-    }
+    auto results=ExecuteCheckpointArtifactBatch(selection,[&]{return ::GetTickCount64()<deadline;},
+        [&](auto const& id){(void)Budget(deadline);return ReclaimOne(Store,guard,snapshot,id,deadline);},Failure);
     return {{"Version",1},{"LedgerRevision",Revision(snapshot)},{"Results",std::move(results)},{"RefreshRequired",true}};
 }
 nlohmann::json NanaBox::CheckpointArtifactRegistry::Recover()
 {
-    Ledger::Guard guard;auto snapshot=Store.Read(guard);auto deadline=::GetTickCount64()+30000;Json results=Json::array();
-    std::vector<std::string> pending;
-    for(auto const& artifact:Ledger::Artifacts(snapshot.Value))if(artifact.State==CheckpointArtifactState::PendingDelete&&pending.size()<64)pending.push_back(artifact.Id);
+    Ledger::Guard guard;auto snapshot=Store.Read(guard);auto deadline=::GetTickCount64()+30000;
+    CheckpointArtifactBatch pending;std::size_t pendingOutsideBatch=0;
+    for(auto const& artifact:Ledger::Artifacts(snapshot.Value))if(artifact.State==CheckpointArtifactState::PendingDelete)
+    {
+        if(pending.Order.size()<64)pending.Order.push_back(artifact.Id);
+        else ++pendingOutsideBatch;
+    }
     // Recovery authorizes one identity at a time against a fresh full census.
     // A retained child blocks its parent until a later successful recovery.
-    for(auto const& id:pending)
-    {
-        try{(void)Budget(deadline);results.push_back(ReclaimOne(Store,guard,snapshot,id,deadline));}
-        catch(...){results.push_back(Failure(id));}
-        if(::GetTickCount64()>=deadline)break;
-    }
-    return {{"Version",1},{"LedgerRevision",Revision(snapshot)},{"Results",std::move(results)},{"RefreshRequired",true}};
+    auto results=ExecuteCheckpointArtifactBatch(pending,[&]{return ::GetTickCount64()<deadline;},
+        [&](auto const& id){(void)Budget(deadline);return ReclaimOne(Store,guard,snapshot,id,deadline);},Failure);
+    return {{"Version",1},{"LedgerRevision",Revision(snapshot)},{"Results",std::move(results)},
+        {"PendingOutsideBatch",pendingOutsideBatch},{"RefreshRequired",true}};
 }

@@ -38,10 +38,37 @@ namespace NanaBox::GuestToolSetup
         return "DefaultRegistrationShape";
     }
 
-    template<class Json>
-    Json RegistrationReadback(char const* pairedRegistration)
+    enum class ServiceAcl { Unverified, NonDefault, RestrictedConfigWriters };
+    enum class AceKind { Allow, Deny, Other };
+
+    constexpr ServiceAcl BeginServiceAcl(bool trustedOwner, bool explicitDacl) noexcept
     {
-        return {{"Version",1},{"Registration",pairedRegistration},
+        return trustedOwner && explicitDacl ? ServiceAcl::RestrictedConfigWriters : ServiceAcl::NonDefault;
+    }
+
+    constexpr ServiceAcl ObserveServiceAce(ServiceAcl prior, AceKind kind,
+        bool trusteeTrusted, bool grantsConfigWrite) noexcept
+    {
+        if (prior==ServiceAcl::NonDefault) return prior;
+        if (kind==AceKind::Allow && !trusteeTrusted && grantsConfigWrite) return ServiceAcl::NonDefault;
+        if (kind==AceKind::Other) return ServiceAcl::Unverified;
+        return prior;
+    }
+
+    constexpr ServiceAcl PairServiceAcl(ServiceAcl core, ServiceAcl network) noexcept
+    {
+        if (core==ServiceAcl::NonDefault || network==ServiceAcl::NonDefault) return ServiceAcl::NonDefault;
+        return core==network ? core : ServiceAcl::Unverified;
+    }
+
+    template<class Json>
+    Json RegistrationReadback(char const* pairedRegistration, bool withServiceAcl=false,
+        ServiceAcl acl=ServiceAcl::Unverified)
+    {
+        Json reply={{"Version",withServiceAcl?2:1},{"Registration",pairedRegistration},
             {"OwnershipVerified",false},{"PayloadVerified",false},{"NativeUpdateEnabled",false}};
+        if (withServiceAcl) reply["ServiceAclEvidence"]=acl==ServiceAcl::RestrictedConfigWriters
+            ? "RestrictedConfigWriters" : acl==ServiceAcl::NonDefault ? "NonDefault" : "Unverified";
+        return reply;
     }
 }

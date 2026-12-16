@@ -122,8 +122,15 @@ namespace NanaBox
                         Fill(std::move(analysis));
                         if(action!="AnalyzeArtifacts")
                         {
-                            std::size_t deleted=0,pending=0;for(auto const& item:result.at("Results"))
-                            {auto outcome=item.at("Outcome").get<std::string>();if(outcome=="Deleted"||outcome=="RecoveredAbsent")++deleted;else if(outcome!="AlreadyDeleted")++pending;}
+                            std::size_t deleted=0,pending=0,notStarted=0;
+                            for(auto const& item:result.at("Results"))
+                            {
+                                auto outcome=item.at("Outcome").get<std::string>();
+                                if(outcome=="Deleted"||outcome=="RecoveredAbsent")++deleted;
+                                else if(outcome=="NotAttemptedDeadline")++notStarted;
+                                else if(outcome!="AlreadyDeleted")++pending;
+                            }
+                            auto outside=result.value("PendingOutsideBatch",std::size_t{});
                             std::size_t released=0,journalHeld=0;
                             if(result.contains("ReferenceRecovery"))for(auto const& item:result.at("ReferenceRecovery").at("Results"))
                             {
@@ -131,7 +138,10 @@ namespace NanaBox
                                 else if(item.at("Outcome")=="CheckpointJournalRetained")++journalHeld;
                             }
                             Result.Text(Text(L"Files confirmed absent: ",L"已确认移除的文件：")+std::to_wstring(deleted)+Text(L". Retained or pending: ",L"。保留或待恢复：")+std::to_wstring(pending)+
-                                Text(L". Stopped-owner references released: ",L"。已释放的停止所有者引用：")+std::to_wstring(released)+L"."+ (journalHeld?
+                                Text(L". Stopped-owner references released: ",L"。已释放的停止所有者引用：")+std::to_wstring(released)+L"."+
+                                (notStarted?Text(L" Not started before the deadline: ",L" 截止前未开始：")+std::to_wstring(notStarted)+L".":std::wstring())+
+                                (outside?Text(L" Pending deletion journals outside this batch: ",L" 此批次之外的待删除日志：")+std::to_wstring(outside)+L".":std::wstring())+
+                                (journalHeld?
                                     Text(L" References retained by unresolved checkpoint journals: ",L"。未解决检查点日志保留的引用：")+std::to_wstring(journalHeld)+
                                     Text(L". Resolve the checkpoint operation first.",L"。请先解决未完成的检查点操作。"):std::wstring()));
                         }

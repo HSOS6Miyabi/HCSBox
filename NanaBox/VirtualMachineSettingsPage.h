@@ -5,6 +5,7 @@
 #include "NanaBox.Configuration.Specification.h"
 #include "RdpClient.h"
 #include "HostCompute.h"
+#include "HcnLoadBalancerSettings.h"
 #include "GuestFilesystemManagement.h"
 
 #include <string>
@@ -299,7 +300,7 @@ namespace winrt::NanaBox::implementation
         std::string m_HcnAdoptionId, m_HcnAdoptionProperties;
         std::string m_HcnModifyId, m_HcnModifyKind, m_HcnModifyProperties;
         bool m_HcnResourceRunning = false;
-        std::string m_HcnLoadBalancerId, m_HcnLoadBalancerProperties;
+        ::NanaBox::HcnLoadBalancerSettings::EditSession m_HcnLoadBalancerEdit;
         struct HcnLiveSubscription;
         std::unique_ptr<HcnLiveSubscription> m_HcnLiveSubscription;
         winrt::Windows::UI::Xaml::DispatcherTimer m_HcnLiveTimer{nullptr};
@@ -311,7 +312,8 @@ namespace winrt::NanaBox::implementation
         static winrt::fire_and_forget ReadHcnLiveInventory(
             winrt::weak_ref<VirtualMachineSettingsPage> Weak,
             std::shared_ptr<::NanaBox::SettingsHostOperations> Operations,
-            std::string Kind, std::uint64_t Generation, std::uint64_t Revision, std::uint64_t Notification);
+            std::string Kind, std::uint64_t Generation, std::uint64_t Revision, std::uint64_t Notification,
+            std::string InspectedLoadBalancer);
         void InvalidateHcnInventory();
         void UpdateHcnDependentPickers(nlohmann::json const& Parents, nlohmann::json const& Endpoints);
         void UpdateHcnResourcePicker(nlohmann::json const& Items, std::string const& Preferred, bool PreserveSelection);

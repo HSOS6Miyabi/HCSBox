@@ -2286,6 +2286,14 @@ try {
         $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnCreate' -and $v.Kind -eq 'LoadBalancer'}
         Invoke-Control 'HcnInspect'
         $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnInspect' -and $v.Properties.PortMappings[0].ExternalPort -eq 8080}
+        Set-Text 'HcnExternalPortTextBox' '8081'
+        Confirm-Change 'HcnModify'
+        $null = Wait-Result 'HcnResultTextBox' {
+            param($v)
+            $v.Success -and $v.Operation -eq 'HcnModify' -and $v.Applied -and $v.ReadbackSucceeded -and
+                $v.RequestedSettingsReadback.Status -eq 'Matches' -and $v.Properties.PortMappings[0].ExternalPort -eq 8081 -and
+                $v.Properties.PortMappings[0].InternalPort -eq 80 -and $v.Properties.HostComputeEndpoints[0] -eq $guidedEndpoint.Id
+        }
         Confirm-Change 'HcnDelete'
         $null = Wait-Result 'HcnResultTextBox' {param($v) $v.Success -and $v.Operation -eq 'HcnDelete'}
         Select-Choice 'HcnKindComboBox' 'HcnKindRoute'

@@ -30,18 +30,38 @@ replaces membership. A missing managed member or unsupported first mapping
 prevents guided editing. Expert mode can edit the complete writable object.
 The confirmation explains replacement semantics.
 
-Guided submissions carry the inspected writable settings as `ExpectedSettings`.
-Immediately before modification, the backend compares them with fresh writable
-properties under NanaBox's existing host-network mutation mutex. A mismatch
-requires another Inspect. This prevents overwriting changes made through
-NanaBox since inspection; HCN has no conditional update in this interface, so
-external tools can still race the final native call.
+Both guided and expert edits require a fresh **Inspect**. A single attempt
+takes the snapshot before the form resets. Canceling, changing selection or
+using manual Refresh also consumes it. The inspected `ExpectedSettings` include
+the writable fields, canonical target GUID and the provider's `Owner` and
+`Version` when present. These identity fields are not sent as native settings.
+Older requests without this snapshot must inspect again.
 
-Owned LB and endpoint registration checks remain mandatory. Successful modify
-is followed by a properties query. Actual properties are displayed and refill
-the form. If querying fails after modify succeeds, the result records
-`Applied: true`, `ReadbackSucceeded: false` and `ReadbackError`; the UI clears
-the previous editing baseline and requires a fresh Inspect, without retrying.
+A live notification triggers a background inventory read and, when an edit
+is active, a fresh inspection of that load balancer. An unchanged inspection
+preserves the draft, including when notifications repeat. A failed or changed
+inspection invalidates the edit; no notification can authorize a write.
+Without callback support, use manual Refresh and Inspect.
 
-`Tests/HcnLoadBalancerSettings.Tests.cpp` tests only the production pure JSON
-helpers. It does not call HCN, query the host, or create networking resources.
+Under the host-network mutation mutex, each requested endpoint must be
+distinct, registered and freshly queried with its exact GUID and the
+`NanaBox.ResourceManager` owner assigned at creation. The backend rechecks
+the load balancer registration and compares the snapshot on the very handle
+passed to `HcnModifyLoadBalancer`. Health and telemetry alone do not invalidate
+an edit. This is still optimistic concurrency: HCN provides no conditional
+update here. The registration proves a kind and GUID, not a unique incarnation
+if an external client reuses all observed identity and settings.
+
+After successful modification the backend queries by GUID again. An unavailable
+query, lost registration or changed identity returns `Applied: true`,
+`ReadbackSucceeded: false` and `ReadbackError`, without publishing unverified
+properties or replaying the change. Verified properties refill the form.
+`RequestedSettingsReadback.Status` separately reports `Matches`, `Differs`
+or `Unavailable` for explicitly supplied fields. Backend GUID case and braces
+are normalized; list order and mapping objects are compared as returned.
+No status establishes actual traffic delivery. Inspect again before another edit.
+
+`Tests/HcnLoadBalancerSettings.Tests.cpp` covers the production JSON helpers and
+edit lifecycle without HCN. The mock-only portion of `Tests/SettingsUI.ps1`
+also exercises guided Inspect → Modify and checks the resulting port and
+membership. Neither is native host acceptance.

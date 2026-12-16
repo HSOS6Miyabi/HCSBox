@@ -495,6 +495,11 @@ namespace NanaBox
                     auto ResourceName = Kind == "Network" ? Text("Name") : Kind;
                     Objects.push_back({{"Id", Id}, {"Kind", Kind}, {"Name", ResourceName + " [managed]"},
                         {"Managed", true}, {"Properties", A.at("Settings")}});
+                    if (Kind == "LoadBalancer")
+                    {
+                        Objects.back()["Properties"]["ID"] = Id;
+                        Objects.back()["ModificationCapability"] = {{"Supported", true}};
+                    }
                     Result = {{"Id", Id}, {"Kind", Kind}};
                 }
                 else
@@ -504,10 +509,23 @@ namespace NanaBox
                     else
                     {
                         if (!Object->value("Managed", false)) throw winrt::hresult_error(E_ACCESSDENIED, L"Resource is read-only.");
+                        Result = {{"Id", Text("Id")}, {"Kind", Kind}};
                         if (Action == "HcnDelete") Objects.erase(Object);
+                        else if (Action == "HcnModify" && Kind == "LoadBalancer")
+                        {
+                            auto& Properties = Object->at("Properties");
+                            if (!HcnLoadBalancerSettings::MatchesSnapshot(Text("Id"), A.at("ExpectedSettings"), Properties))
+                                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                            Properties = A.at("Settings");
+                            Properties["ID"] = Text("Id");
+                            Result = *Object;
+                            Result["Applied"] = true;
+                            Result["ReadbackSucceeded"] = true;
+                            Result["RequestedSettingsReadback"] = HcnLoadBalancerSettings::Readback(
+                                Text("Id"), A.at("ExpectedSettings"), A.at("Settings"), Properties, true);
+                        }
                         else if (Action == "HcnModify" && Kind != "Route") (*Object)["Properties"] = A.at("Settings");
                         else throw winrt::hresult_invalid_argument();
-                        Result = {{"Id", Text("Id")}, {"Kind", Kind}};
                     }
                 }
             }

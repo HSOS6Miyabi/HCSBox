@@ -3298,23 +3298,39 @@ namespace
         HcnJson Properties(winrt::guid const& Id) const
         {
             Handle Object{Import<Close>("HcnClose" + Suffix)};
-            winrt::cotaskmem_string Result, Error;
+            winrt::cotaskmem_string Error;
             auto Status = Import<Open>("HcnOpen" + Suffix)(Id, &Object.Value, Error.put());
             ::CheckHcnCall(Status, Error);
-            Error.close();
-            Status = Import<Query>("HcnQuery" + Suffix + "Properties")(Object.Value, nullptr, Result.put(), Error.put());
+            return Properties(Id, Object);
+        }
+
+        HcnJson Properties(winrt::guid const& Id, Handle const& Object) const
+        {
+            winrt::cotaskmem_string Result, Error;
+            auto Status = Import<Query>("HcnQuery" + Suffix + "Properties")(Object.Value, nullptr, Result.put(), Error.put());
             ::CheckHcnCall(Status, Error);
             if (!Result) throw winrt::hresult_error(E_UNEXPECTED);
-            return HcnJson::parse(winrt::to_string(winrt::hstring(Result.get())));
+            auto Values = HcnJson::parse(winrt::to_string(winrt::hstring(Result.get())));
+            if (Suffix == "LoadBalancer" &&
+                !NanaBox::HcnLoadBalancerSettings::SameId(winrt::to_string(winrt::hstring(HcnGuidName(Id))), Values))
+                throw winrt::hresult_error(E_UNEXPECTED, L"HCN returned a different load balancer identity.");
+            return Values;
         }
 
         void Apply(winrt::guid const& Id, HcnJson const& Data) const
+        {
+            Apply(Id, Data, [](Handle const&) {});
+        }
+
+        template<class Verify>
+        void Apply(winrt::guid const& Id, HcnJson const& Data, Verify verify) const
         {
             Handle Object{Import<Close>("HcnClose" + Suffix)};
             winrt::cotaskmem_string Error;
             auto Status = Import<Open>("HcnOpen" + Suffix)(Id, &Object.Value, Error.put());
             ::CheckHcnCall(Status, Error);
             Error.close();
+            verify(Object); // Query the very handle about to be modified, not a second open by GUID.
             Status = Import<Modify>("HcnModify" + Suffix)(Object.Value, winrt::to_hstring(Data.dump()).c_str(), Error.put());
             ::CheckHcnCall(Status, Error);
         }
@@ -3623,24 +3639,43 @@ namespace
             CheckResourceSettings(Data);
             if (Kind == "LoadBalancer")
             {
-                CheckEndpointReferences(Data);
+                namespace LoadBalancer = NanaBox::HcnLoadBalancerSettings;
+                if (!Arguments.contains("ExpectedSettings") || !Arguments.at("ExpectedSettings").is_object())
+                    throw winrt::hresult_invalid_argument(L"Inspect this managed load balancer before modifying it.");
+                auto const& Expected = Arguments.at("ExpectedSettings");
                 auto Capability = NanaBox::QueryHcnLoadBalancerModificationCapability();
                 if (!Capability.at("Supported").get<bool>())
                     throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
                         winrt::to_hstring("Load balancer modification requires verified HNS 15.4 or newer. " + Capability.dump()));
-                if (Arguments.contains("ExpectedSettings") &&
-                    NanaBox::HcnLoadBalancerSettings::Writable(Api.Properties(Id)) !=
-                        NanaBox::HcnLoadBalancerSettings::Writable(Arguments.at("ExpectedSettings")))
-                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
-                        L"The load balancer changed after inspection. Inspect again before modifying it.");
-                Api.Apply(Id, Data);
-                HcnJson Result = {{"Id", IdText}, {"Kind", Kind}, {"Managed", true},
-                    {"Applied", true}, {"ReadbackSucceeded", false}, {"ModificationCapability", std::move(Capability)}};
+                HcnResourceApi Endpoints("Endpoint");
+                if (!LoadBalancer::VerifyEndpoints(Data, [&](std::string const& Key) -> HcnJson
+                {
+                    auto Endpoint = winrt::guid(Key);
+                    if (!RegisteredResource("Endpoint", Endpoint)) return nullptr;
+                    return Endpoints.Properties(Endpoint);
+                }))
+                    throw winrt::hresult_error(E_ACCESSDENIED, L"Refresh and select distinct, verified managed endpoints.");
+                Api.Apply(Id, Data, [&](HcnResourceApi::Handle const& Object)
+                {
+                    auto Current = Api.Properties(Id, Object);
+                    if (!RegisteredResource(Kind, Id) || !LoadBalancer::MatchesSnapshot(IdText, Expected, Current))
+                        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                            L"The load balancer changed after inspection. Inspect again before modifying it.");
+                });
+                HcnJson Result = {{"Id", IdText}, {"Kind", Kind},
+                    {"Applied", true}, {"ReadbackSucceeded", false}, {"ModificationCapability", std::move(Capability)},
+                    {"RequestedSettingsReadback", {{"Scope", "ExplicitLoadBalancerFields"}, {"Status", "Unavailable"}}}};
                 // A query failure after a successful modify is not a failed
                 // mutation and must not invite an automatic repeat submission.
                 try
                 {
-                    Result["Properties"] = Api.Properties(Id);
+                    auto Properties = Api.Properties(Id);
+                    auto Evidence = LoadBalancer::Readback(IdText, Expected, Data, Properties, RegisteredResource(Kind, Id));
+                    if (Evidence.is_null())
+                        throw winrt::hresult_error(E_ACCESSDENIED, L"Load balancer identity or ownership changed after modification.");
+                    Result["RequestedSettingsReadback"] = std::move(Evidence);
+                    Result["Properties"] = std::move(Properties);
+                    Result["Managed"] = true;
                     Result["ReadbackSucceeded"] = true;
                 }
                 catch (winrt::hresult_error const& Error)

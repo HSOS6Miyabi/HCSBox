@@ -22,6 +22,7 @@
 #include "Utils.h"
 #include "HcnGuestNetworkNotificationRelay.h"
 #include "HcnPortReservationOutcome.h"
+#include "MirroredBindScope.h"
 #include "HcnGnsNotificationRecovery.h"
 #include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointRequest.h"
@@ -1324,23 +1325,12 @@ struct NanaBox::MirroredNetworking::Impl
     // 0: accepted, 1: conflict, 2: unavailable or malformed request.
     unsigned char ReserveBind(std::array<unsigned char, 20> const& Request)
     {
-        if (std::all_of(Request.begin(), Request.end(), [](auto Byte) { return Byte == 0; })) return 0;
-        unsigned Protocol = Request[0], Family = Request[1];
-        unsigned Port = (static_cast<unsigned>(Request[2]) << 8) | Request[3];
-        if ((Protocol != IPPROTO_TCP && Protocol != IPPROTO_UDP) || (Family != 4 && Family != 6) || !Port) return 2;
-        if (Family == 4)
-        {
-            if (!std::all_of(Request.begin() + 8, Request.end(), [](auto Byte) { return Byte == 0; })) return 2;
-            if (Request[4] == 127 &&
-                (!Configuration.MirroredLoopback || Request[5] != 0 || Request[6] != 0 || Request[7] != 1)) return 0;
-            if (Request[4] >= 224 || (Request[4] == 169 && Request[5] == 254)) return 0;
-        }
-        else
-        {
-            IN6_ADDR Address{};
-            memcpy(&Address, Request.data() + 4, sizeof(Address));
-            if (IN6_IS_ADDR_LOOPBACK(&Address) || IN6_IS_ADDR_LINKLOCAL(&Address) || IN6_IS_ADDR_MULTICAST(&Address)) return 0;
-        }
+        namespace BindScope=NanaBox::MirroredBindScope;
+        static_assert(BindScope::Tcp==static_cast<unsigned>(IPPROTO_TCP)&&BindScope::Udp==static_cast<unsigned>(IPPROTO_UDP));
+        auto const binding=BindScope::Classify(Request,Configuration.MirroredLoopback);
+        if(binding.Kind==BindScope::Scope::Invalid)return 2;
+        if(binding.Kind==BindScope::Scope::NoReservation)return 0;
+        auto const Protocol=binding.Protocol,Port=binding.Port;
         std::lock_guard Lock(PortMutex);
         if (!Service || ServiceDisconnected || Stop || ReservationOwnershipUnverified.load()) return 2;
         if (IgnoredPorts.count(Port) || (Port >= Range.startingPort && Port <= Range.endingPort)) return 0;

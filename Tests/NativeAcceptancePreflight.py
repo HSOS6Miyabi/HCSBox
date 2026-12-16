@@ -280,7 +280,7 @@ def checked_plan(root, expected_source=None):
     cases = {}
     for gate, (requires, evidence) in GATES.items():
         missing = sorted(set(("host_binary", *requires)) - inputs.keys())
-        if gate == HOST_CASE and expected_source is None:
+        if expected_source is None:
             missing.append("independent_source_pin")
         cases[gate] = {
             "status": "skip-missing-prerequisites" if missing else "staged-not-run",
@@ -288,7 +288,8 @@ def checked_plan(root, expected_source=None):
             "evidence_required": evidence,
         }
     return {"lab_id": token, "source_commit": spec["source_commit"], "mode": "read-only-preflight",
-            "live_checks_run": 0, "verified_hash_inputs": sorted(
+            "live_checks_run": 0, "independent_source_pin_verified": expected_source is not None,
+            "verified_hash_inputs": sorted(
                 role for role, item in inputs.items() if isinstance(item, dict)),
             "verified_host_packages": packages, "cases": cases}
 
@@ -296,7 +297,7 @@ def checked_plan(root, expected_source=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", required=True, type=Path, help="absolute path of newly created lab directory")
-    p.add_argument("--source-commit", help="independently pinned 40-character source SHA (required to stage the host installer case)")
+    p.add_argument("--source-commit", help="independently pinned 40-character source SHA (required to stage any case)")
     args = p.parse_args()
     try:
         print(json.dumps(checked_plan(args.root, args.source_commit), indent=2))

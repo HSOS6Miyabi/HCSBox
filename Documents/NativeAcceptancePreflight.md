@@ -55,7 +55,9 @@ python -B Tests/NativeAcceptancePreflight.py --root <absolute-scratch-root> --so
 python -B Tests/NativeAcceptancePreflight.Tests.py
 ```
 
-Without an independent source pin, the desktop-install case is not staged.
+Without an independent source pin, no case is marked staged. The report can still
+list planned checks and validated asset hashes, but `independent_source_pin_verified`
+is false and each case lists `independent_source_pin` among its missing prerequisites.
 The archive verifier reads and hashes members in place; it never extracts or
 runs them.
 

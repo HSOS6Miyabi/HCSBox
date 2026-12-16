@@ -65,6 +65,7 @@ class Preflight(unittest.TestCase):
             self.spec["inputs"][role] = f"lab-{self.lab}-{role}".replace("_", "-")
         plan = self.plan(self.spec["source_commit"])
         self.assertEqual(plan["live_checks_run"], 0)
+        self.assertTrue(plan["independent_source_pin_verified"])
         self.assertTrue(all(x["status"] == "staged-not-run" for x in plan["cases"].values()))
         self.assertEqual(len(plan["verified_hash_inputs"]), 9)
         self.assertEqual(plan["verified_host_packages"]["host_update_package"]["binary_sha256"],
@@ -109,7 +110,13 @@ class Preflight(unittest.TestCase):
         checkpoint = self.plan()["cases"]["stopped-checkpoint-recovery"]
         self.assertEqual(checkpoint["status"], "skip-missing-prerequisites")
         self.spec["inputs"]["checkpoint_storage_lab"] = f"lab-{self.lab}-checkpoint-storage"
-        self.assertEqual(self.plan()["cases"]["stopped-checkpoint-recovery"]["status"], "staged-not-run")
+        unpinned = self.plan()
+        self.assertFalse(unpinned["independent_source_pin_verified"])
+        self.assertTrue(all(row["status"] != "staged-not-run" and "independent_source_pin" in row["missing"]
+                            for row in unpinned["cases"].values()))
+        pinned = self.plan(self.spec["source_commit"])
+        self.assertTrue(pinned["independent_source_pin_verified"])
+        self.assertEqual(pinned["cases"]["stopped-checkpoint-recovery"]["status"], "staged-not-run")
 
     def test_vm_is_not_arbitrary(self):
         self.spec["inputs"]["windows_vm"] = "production"

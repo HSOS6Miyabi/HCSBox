@@ -71,3 +71,4 @@
 - [离线迁移源预检](HcsMigrationOfflineSourcePreflight.md)在精确已停机且无 worker 的源上核对磁盘链、VMGS、运行状态与登记。结果不是租约或最终切点，不联系目标，也不提供复制、启动或在线迁移授权。
 - 对网络管理器报告为未托管的精确 Ethernet 网卡，可生成只读的初始 DHCP 或静态 IPv4 配置草稿。草稿不是管理员安装授权，不排除其他网络管理器，也不会写入文件或改变运行状态；首次配置仍需在隔离环境中单独验证。
 - **宿主 CPU 组 → 查看宿主处理器拓扑** 复用只读 HCS ProcessorTopology 查询，无需选择创建操作。NUMA 节点、封装和核心分别显示；HCS 未报告或返回无效值时显示“未报告”，不会填 0。虚拟机设置中的 CPU 组只表示启动请求，宿主拓扑不能证明客体的实际拓扑或 CPU 绑定。字段定义见 [Microsoft 的 HCS Schema](https://learn.microsoft.com/en-us/virtualization/api/hcs/schemareference#logicalprocessor)。
+- Linux Guest Tool 的[系统信息](GuestLinuxCpuTopology.md)可独立报告客体在线 CPU 和 NUMA 节点成员；观察值不代替启动配置，也不证明宿主绑定。旧代理和 Windows 保持原响应。

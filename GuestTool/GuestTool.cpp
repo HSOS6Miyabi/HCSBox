@@ -80,6 +80,7 @@
 #include "GuestCacheReclaim.h"
 #include "GuestNetworkInventory.h"
 #ifndef _WIN32
+#include "GuestLinuxCpuTopology.h"
 #include "LinuxNetworkdIPv4Protocol.h"
 #include "LinuxNetworkdIPv4DraftStage.h"
 #include "LinuxNetworkdIPv4Promote.h"
@@ -691,13 +692,25 @@ namespace
         if (uname(&info)) GuestFail("Cannot query guest system information");
         name = info.nodename; os = info.sysname; release = info.release; version = info.version; arch = info.machine;
 #endif
-        return {{"HostName", name}, {"OperatingSystem", os}, {"Release", release}, {"Version", version},
+        Json information={{"HostName", name}, {"OperatingSystem", os}, {"Release", release}, {"Version", version},
             {"Architecture", arch}, {"LogicalProcessorCount", processors}, {"UtcTime", Utc()},
             {"Network",NanaBox::GuestNetworkInventory::Query()},
             {"ServiceUptimeSeconds", Uptime()}, {"ProtocolVersion", 1},
             {"QueryCapabilities", {"Heartbeat", "GuestInformation", "TimeSync", "FileExchange"}},
             {"Capabilities", {{"FileExchange", exchange}, {"ClockSet", clock}, {"FileChunkSize", Chunk},
                 {"NativeGuestTool", true}}}};
+#ifndef _WIN32
+        namespace Topology=NanaBox::GuestLinuxCpuTopology;
+        try
+        {
+            information["LinuxCpuTopology"]=Topology::Describe<Json>(Topology::Inspect(Topology::Read));
+        }
+        catch(std::exception const&)
+        {
+            // Optional observations must not break system information.
+        }
+#endif
+        return information;
     }
 
 #include "GuestPackageProtocol.h"

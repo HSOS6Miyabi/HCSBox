@@ -11,6 +11,7 @@ on:
       - 'GuestTool/GuestNetworkInventory.h'
       - 'GuestTool/GuestLinuxPlatform.h'
       - 'GuestTool/GuestLinuxDevices.h'
+      - 'GuestTool/GuestLinuxCpuTopology.h'
       - 'GuestTool/GuestLinuxGpuLibraries.h'
       - 'GuestTool/GuestLinuxGpuDependencyGraph.h'
       - 'GuestTool/GuestLinuxGpuMountedTrust.h'

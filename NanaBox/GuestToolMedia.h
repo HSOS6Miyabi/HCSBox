@@ -131,7 +131,12 @@ try {
         & ($installer[0].FullName)
     }
 } finally {
-    Remove-Item -LiteralPath $dir -Recurse -Force
+    try {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop
+    } catch {
+        # Cleanup cannot change whether the installer itself succeeded.
+        Write-Warning -WarningAction Continue ("Setup staging cleanup failed; review this folder manually: {0}.  安装暂存清理失败，请手动检查此目录。 {1}" -f $dir, $_.Exception.Message)
+    }
 }
 )ps");
         std::wstring instructions;

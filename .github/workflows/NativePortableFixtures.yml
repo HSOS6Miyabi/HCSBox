@@ -8,6 +8,8 @@ on:
       - 'NanaBox/**'
       - 'Tests/LinuxNetworkdIPv4*.Tests.cpp'
       - 'Tests/GuestIPv4NextReloadUi.Tests.cpp'
+      - 'Tests/HostCpuTopologyObservation.Tests.cpp'
+      - 'NanaBox/HostCpuTopologyObservation.h'
       - 'Tests/HcsMigrationStorageGroup.Tests.cpp'
       - 'Tests/NativeDirectBootEditor.Tests.cpp'
       - 'Tests/GuestIPv4ObservationUi.Tests.cpp'
@@ -60,6 +62,8 @@ on:
       - 'NanaBox/**'
       - 'Tests/LinuxNetworkdIPv4*.Tests.cpp'
       - 'Tests/GuestIPv4NextReloadUi.Tests.cpp'
+      - 'Tests/HostCpuTopologyObservation.Tests.cpp'
+      - 'NanaBox/HostCpuTopologyObservation.h'
       - 'Tests/HcsMigrationStorageGroup.Tests.cpp'
       - 'Tests/NativeDirectBootEditor.Tests.cpp'
       - 'Tests/GuestIPv4ObservationUi.Tests.cpp'
@@ -153,6 +157,7 @@ jobs:
             LinuxNetworkdIPv4Promote
             LinuxNetworkdIPv4Protocol
             GuestIPv4NextReloadUi
+            HostCpuTopologyObservation
             HcsMigrationStorageGroup
             NativeDirectBootEditor
             GuestIPv4ObservationUi

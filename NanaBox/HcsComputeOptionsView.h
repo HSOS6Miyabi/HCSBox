@@ -24,6 +24,15 @@ namespace NanaBox
         std::vector<Field> Fields;HcsComputeOptions Original;bool Chinese=false;
         winrt::Windows::UI::Xaml::Controls::TextBlock CpuGroupSummary;
         wchar_t const* Text(wchar_t const* english,wchar_t const* chinese)const{return Chinese?chinese:english;}
+        void ShowCpuGroupRequest()
+        {
+            auto const& processor=Original.Processor;
+            std::wstring summary=Text(L"Requested CPU group: ",L"请求的 CPU 组：");
+            summary+=processor.contains("CpuGroupId")?winrt::to_hstring(processor.at("CpuGroupId").get<std::string>()).c_str():
+                Text(L"none (host policy)",L"无（由宿主策略决定）");
+            summary+=Text(L" · Startup setting, not live readback",L" · 启动配置，并非实时回读");
+            CpuGroupSummary.Text(winrt::hstring(summary));
+        }
         void Row(Panel const& panel,std::string const& group,std::string const& key,wchar_t const* label,std::string const& type,
             std::vector<std::pair<std::string,std::wstring>> const& choices={})
         {
@@ -79,7 +88,7 @@ namespace NanaBox
             (void)ValidateHcsComputeOptions(Original);Root.Spacing(10);
             auto processor=Group(Text(L"Additional processor options",L"更多处理器选项"));
             CpuGroupSummary.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
-            CpuGroupSummary.Text(Original.Processor.contains("CpuGroupId")?winrt::to_hstring(std::string("CPU group: ")+Original.Processor.at("CpuGroupId").get<std::string>()):winrt::hstring(Text(L"CPU group: host default",L"CPU 组：宿主默认")));
+            ShowCpuGroupRequest();
             processor.Children().Append(CpuGroupSummary);
             Row(processor,"Processor","Reservation",Text(L"CPU reservation",L"CPU 预留"),"number");
             Row(processor,"Processor","MaximumFrequencyMHz",Text(L"Maximum frequency (MHz)",L"最高频率 (MHz)"),"number");
@@ -106,7 +115,7 @@ namespace NanaBox
         void SetCpuGroup(std::optional<std::string> const& selected)
         {
             Original=SetConfiguredCpuGroup(Original,selected);
-            CpuGroupSummary.Text(selected?winrt::to_hstring(std::string("CPU group: ")+*selected):winrt::hstring(Text(L"CPU group: host default",L"CPU 组：宿主默认")));
+            ShowCpuGroupRequest();
         }
         HcsComputeOptions Read()const
         {

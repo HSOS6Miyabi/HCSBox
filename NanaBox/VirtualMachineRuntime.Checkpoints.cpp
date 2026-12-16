@@ -14,6 +14,7 @@
 #include "NativeCheckpointRecoveryPolicy.h"
 #include "NativeProductionSavedState.h"
 #include <Mile.Helpers.h>
+#include <algorithm>
 #include <bcrypt.h>
 #include <array>
 #pragma comment(lib,"bcrypt.lib")
@@ -545,6 +546,31 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
     }
     if(request.Action==NativeCheckpointAction::InspectPendingProductionSave)
         return ReconcilePendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision,{}, /*inspectOnly=*/true);
+    if(request.Action==NativeCheckpointAction::InspectRestorePreflight)
+    {
+        CheckpointCatalogStore store(m_ConfigurationFilePath,CheckpointCatalogStore::OpenMode::Existing);
+        auto catalog=store.Read();
+        if(!catalog.Exists||catalog.Value.at("Revision")!=request.ExpectedRevision)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        auto pending=store.ReadOperation();
+        auto currentBytes=::ReadAllTextFromUtf8TextFile(m_ConfigurationFilePath);
+        auto current=DeserializeConfiguration(currentBytes);
+        auto const& entries=catalog.Value.at("Checkpoints");
+        auto record=std::find_if(entries.begin(),entries.end(),[&](nlohmann::json const& entry)
+        {return CanonicalNativeCheckpointId(entry.at("Id").get<std::string>())==request.Id;});
+        if(record==entries.end())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        auto saved=DeserializeConfiguration(record->at("Configuration").dump());
+        auto sameVm=SameHcsNamespaceIdentity(saved.HcsIdentity,current.HcsIdentity)&&
+            saved.HcsIdentity.KernelName(saved.Name)==current.HcsIdentity.KernelName(current.Name);
+        auto result=BuildNativeCheckpointRestorePreflight(request.Id,request.ExpectedRevision,*record,saved,current,
+            sameVm,static_cast<bool>(m_VirtualMachine)||m_VirtualMachineRunning||static_cast<bool>(m_VmMutex)||m_PowerTransitionPending,
+            pending.Exists||(m_PendingProductionState&&m_PendingProductionState->Recovery));
+        auto after=store.ReadOperation();
+        if(after.Exists!=pending.Exists||after.Content!=pending.Content||store.Read().Content!=catalog.Content||
+            ::ReadAllTextFromUtf8TextFile(m_ConfigurationFilePath)!=currentBytes)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        return result;
+    }
     // A stopped service request constructs a fresh runtime without Start().
     // Load persisted identity/devices before the parent mutation guard uses them.
     // Preserve any existing runtime or recovery epoch configuration.

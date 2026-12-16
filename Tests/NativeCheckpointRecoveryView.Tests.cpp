@@ -1,4 +1,5 @@
 #include "NativeCheckpointListing.h"
+#include "NativeCheckpointStateCapability.h"
 #include "CheckpointArtifactRequest.h"
 #include <cstdio>
 #include <iostream>
@@ -283,6 +284,44 @@ namespace
         analysis["Candidates"].push_back(analysis["Candidates"].at(0));
         Check(Rejects([&]{(void)build({first});}),"duplicate census IDs fail closed");
     }
+    void TestRestorePreflight()
+    {
+        struct Configuration { std::string GuestStateFile,RuntimeStateFile,SaveStateFile; };
+        Configuration saved{"","","private-memory-path"}, destination{"private-guest-path","private-runtime-path",""};
+        std::string const id="00000000-0000-4000-8000-000000000001";
+        Json request={{"Version",1},{"Action","RestorePreflight"},{"Id",id},{"ExpectedRevision",18}};
+        auto parsed=NanaBox::ParseNativeCheckpointRequest(request);
+        Check(parsed.Action==NanaBox::NativeCheckpointAction::InspectRestorePreflight&&parsed.Id==id&&parsed.ExpectedRevision==18,
+            "restore preflight is tied to one exact checkpoint and revision");
+        auto invalid=request;invalid.erase("ExpectedRevision");
+        Check(Rejects([&]{(void)NanaBox::ParseNativeCheckpointRequest(invalid);}),"restore preflight rejects missing revision");
+        invalid=request;invalid["Configuration"]="not accepted from caller";
+        Check(Rejects([&]{(void)NanaBox::ParseNativeCheckpointRequest(invalid);}),"restore preflight accepts no supplied configuration");
+
+        auto inspect=[&](Json const& record,bool sameVm=true,bool runtime=false,bool pending=false)
+        {return NanaBox::BuildNativeCheckpointRestorePreflight(id,18,record,saved,destination,sameVm,runtime,pending);};
+        Json witnessed={{"StateCapture",NanaBox::NativeCheckpointStateCaptureWitness(saved)}};
+        auto report=inspect(witnessed);
+        auto evidence=report.at("RestorePreflight");
+        Check(report.at("ReadOnly")==true&&report.at("CatalogRevision")==18&&report.dump().find("private-")==std::string::npos,
+            "preflight is read-only and does not expose checkpoint or destination paths");
+        Check(evidence.at("SavedState").at("MemoryState")=="Captured"&&
+            evidence.at("DestinationConfigurationState").at("GuestState")=="Configured"&&
+            evidence.at("DestinationConfigurationState").at("MemoryState")=="Absent"&&
+            evidence.at("SavedStateWitness")=="MatchesSavedConfiguration"&&evidence.at("KnownBlockers").empty(),
+            "valid witness distinguishes retained saved memory from destination declarations");
+        Check(evidence.at("HostCompatibilityTested")==false&&evidence.at("FileIdentitiesVerified")==false&&
+            evidence.at("StoppedOwnershipVerified")==false&&!evidence.contains("CanRestore"),
+            "configuration preview does not certify restore eligibility");
+        evidence=inspect(Json::object(),false,true,true).at("RestorePreflight");
+        Check(evidence.at("SavedStateWitness")=="LegacyUnrecorded"&&evidence.at("KnownBlockers")==
+            Json::array({"VmIdentityMismatch","LocalRuntimeOrTransitionHeld","PendingCheckpointRecovery","LegacyGuestStateOmitted","LegacyRuntimeStateOmitted"}),
+            "foreign identity, local owner, journal and legacy omissions remain independent blockers");
+        witnessed["StateCapture"]["MemoryState"]="Absent";
+        evidence=inspect(witnessed).at("RestorePreflight");
+        Check(evidence.at("SavedStateWitness")=="Mismatch"&&evidence.at("KnownBlockers")==Json::array({"SavedStateWitnessMismatch"}),
+            "an inconsistent witness is reported, never treated as a legacy checkpoint");
+    }
     Json LostHostThawReceipt()
     {
         return {{"Id","00000000-0000-4000-8000-000000000001"},{"Kind","Create"},
@@ -355,6 +394,7 @@ int main()
         TestSafePreparedRetirementAndBounds();
         TestStateCaptureAndCapabilityListing();
         TestLostHostProductionThawReceipt();
+        TestRestorePreflight();
         TestExplicitArtifactSelection();
         TestRecoveryResultArtifactMaintenance();
     }

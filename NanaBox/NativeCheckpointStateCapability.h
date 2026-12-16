@@ -2,6 +2,9 @@
 #pragma once
 #include <Mile.Json.h>
 #include <stdexcept>
+#include <cstdint>
+#include <string>
+#include <utility>
 
 namespace NanaBox
 {
@@ -56,6 +59,51 @@ namespace NanaBox
         if(!witness.is_object()||!witness.contains("Version")||!witness.at("Version").is_number_integer()||
             witness!=NativeCheckpointStateCaptureWitness(frozen))
             throw std::invalid_argument("The checkpoint persistent-state capture witness does not match its saved configuration.");
+    }
+
+    // Configuration evidence only: no host capability, file identity, or
+    // stopped ownership is established by this result.
+    template<typename Configuration>
+    nlohmann::json BuildNativeCheckpointRestorePreflight(std::string const& selectedId,std::uint64_t catalogRevision,
+        nlohmann::json const& record,Configuration const& saved,Configuration const& destination,
+        bool matchingVm,bool localOwnerHeld,bool pendingJournal)
+    {
+        using Json=nlohmann::json;
+        auto savedState=NativeCheckpointStateCaptureWitness(saved);
+        auto destinationState=NativeCheckpointStateCaptureWitness(destination);
+        auto blockers=Json::array();
+        if(!matchingVm)blockers.push_back("VmIdentityMismatch");
+        if(localOwnerHeld)blockers.push_back("LocalRuntimeOrTransitionHeld");
+        if(pendingJournal)blockers.push_back("PendingCheckpointRecovery");
+        auto witness="LegacyUnrecorded";
+        if(record.contains("StateCapture"))
+        {
+            try
+            {
+                RequireNativeCheckpointStateCaptureWitness(record.at("StateCapture"),saved);
+                witness="MatchesSavedConfiguration";
+            }
+            catch(std::invalid_argument const&)
+            {
+                witness="Mismatch";
+                blockers.push_back("SavedStateWitnessMismatch");
+            }
+        }
+        else
+        {
+            if(saved.GuestStateFile.empty()&&!destination.GuestStateFile.empty())
+                blockers.push_back("LegacyGuestStateOmitted");
+            if(saved.RuntimeStateFile.empty()&&!destination.RuntimeStateFile.empty())
+                blockers.push_back("LegacyRuntimeStateOmitted");
+        }
+        savedState.erase("Version");
+        destinationState.erase("Version");
+        for(auto key:{"GuestState","RuntimeState","MemoryState"})
+            if(destinationState.at(key)=="Captured")destinationState[key]="Configured";
+        return {{"Version",1},{"Success",true},{"ReadOnly",true},{"Id",selectedId},{"CatalogRevision",catalogRevision},
+            {"RestorePreflight",{{"SavedStateWitness",witness},{"SavedState",std::move(savedState)},
+                {"DestinationConfigurationState",std::move(destinationState)},{"KnownBlockers",std::move(blockers)},
+                {"HostCompatibilityTested",false},{"FileIdentitiesVerified",false},{"StoppedOwnershipVerified",false}}}};
     }
 
     // An older online checkpoint may have discarded its state paths. Its

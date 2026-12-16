@@ -12,7 +12,7 @@
 
 namespace NanaBox
 {
-    enum class NativeCheckpointAction { List, Create, Rename, Restore, DeleteCurrentLeaf, DeleteGraph, Recover,InspectPendingProductionSave,ReconcilePendingProductionSave,RetryOnlineThaw,InspectProcessorRequirements };
+    enum class NativeCheckpointAction { List, Create, Rename, Restore, DeleteCurrentLeaf, DeleteGraph, Recover,InspectPendingProductionSave,ReconcilePendingProductionSave,RetryOnlineThaw,InspectProcessorRequirements,InspectRestorePreflight };
     struct NativeCheckpointRequest
     {
         NativeCheckpointAction Action=NativeCheckpointAction::List;
@@ -140,6 +140,11 @@ namespace NanaBox
                 result.ExpectedRuntimeEpoch = CanonicalNativeCheckpointId(value.at("ExpectedRuntimeEpoch").get<std::string>());
             }
             else if(action=="Recover")result.Action=NativeCheckpointAction::Recover;
+            else if(action=="RestorePreflight")
+            {
+                result.Action=NativeCheckpointAction::InspectRestorePreflight;allowed.emplace("Id");
+                result.Id=CanonicalNativeCheckpointId(value.at("Id").get<std::string>());
+            }
             else if(action=="ProcessorRequirements")
             {
                 result.Action=NativeCheckpointAction::InspectProcessorRequirements;allowed.emplace("Id");allowed.emplace("SavedMemory");

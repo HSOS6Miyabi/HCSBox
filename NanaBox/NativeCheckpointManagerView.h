@@ -168,7 +168,7 @@ namespace NanaBox
             }
             void Form()
             {
-                auto action=ActionName();bool create=action=="Create",inspect=action=="ProcessorRequirements"||action=="MemoryProcessorRequirements";
+                auto action=ActionName();bool create=action=="Create",preflight=action=="RestorePreflight",inspect=preflight||action=="ProcessorRequirements"||action=="MemoryProcessorRequirements";
                 bool rename = action == "Rename";
                 Name.Visibility(create ? Xaml::Visibility::Visible : Xaml::Visibility::Collapsed);
                 NewName.Visibility(rename ? Xaml::Visibility::Visible : Xaml::Visibility::Collapsed);
@@ -201,7 +201,7 @@ namespace NanaBox
                     Dialog.IsPrimaryButtonEnabled(false);
                 if (rename && !IsNativeCheckpointRenameLabel(winrt::to_string(NewName.Text())))
                     Dialog.IsPrimaryButtonEnabled(false);
-                if(hasPendingSave&&!pendingSave&&action!="Refresh")Dialog.IsPrimaryButtonEnabled(false);
+                if(hasPendingSave&&!pendingSave&&!preflight&&action!="Refresh")Dialog.IsPrimaryButtonEnabled(false);
                 if (retryOnlineThaw)
                     Dialog.IsPrimaryButtonEnabled(!Busy && onlineFence && recovery.value("CanRetryOnlineThaw", false) &&
                         !recovery.value("SourceRuntimeEpoch", std::string()).empty());
@@ -210,7 +210,7 @@ namespace NanaBox
                 auto label=retryOnlineThaw?Text(L"Retry guest thaw",L"重试客体解冻"):action=="InspectPendingProductionSave"?Text(L"Inspect pending production save",L"检查待完成生产保存"):
                     action=="ReconcilePendingProductionSave"?
                         ((!recovery.is_null()&&recovery.value("StoppedJournalReconcileAvailable",false))?Text(L"Reconcile production journal",L"协调生产检查点日志"):
-                            Text(L"Reconcile pending production save",L"协调待完成生产保存")):inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
+                            Text(L"Reconcile pending production save",L"协调待完成生产保存")):preflight?Text(L"Inspect restore preflight",L"检查还原前置条件"):inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
                     rename?Text(L"Rename selected checkpoint",L"重命名所选检查点"):
                     action=="Delete"?Text(L"Delete selected checkpoint",L"删除所选检查点"):action=="DeleteSubtree"?Text(L"Delete selected subtree",L"删除所选子树"):
                     action=="DeleteCurrentLeaf"?Text(L"Delete current leaf and consolidate",L"删除当前叶并整理"):action=="Recover"?Text(L"Recover operation",L"恢复未完成操作"):Text(L"Refresh",L"刷新");
@@ -224,7 +224,7 @@ namespace NanaBox
                     pendingSave&&!recovery.is_null()&&recovery.value("LiveGuestThawWitnessAvailable",false)?
                     Text(L"With no original recovery process, reconciliation only looks for a receipt from the matching running continuation. It does not issue a new start, resume, or thaw command.",
                         L"若没有原恢复进程，协调仅查找运行中的匹配续接实例的回执，不会重新发送启动、恢复或解冻命令。"):
-                    pendingSave?Text(L"Inspect the exact original recovery context before reconciling. Pending or unknown native results remain fenced. Preserve all journal and disk files.",L"协调前先检查精确的原恢复上下文。原生结果仍待完成或未知时保持隔离。保留全部日志和磁盘文件。"):inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
+                    pendingSave?Text(L"Inspect the exact original recovery context before reconciling. Pending or unknown native results remain fenced. Preserve all journal and disk files.",L"协调前先检查精确的原恢复上下文。原生结果仍待完成或未知时保持隔离。保留全部日志和磁盘文件。"):preflight?Text(L"Compare the selected checkpoint with the saved destination configuration. No restore, file verification, or host compatibility check is performed.",L"比较所选检查点与已保存的目标配置。不会还原、验证文件或检查宿主兼容性。"):inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
                     rename?Text(L"Change the selected checkpoint's display name. Its disk files, branches and VM state are unchanged.",L"只修改所选检查点的显示名称，不改动磁盘文件、分支或虚拟机状态。"):
                     action=="Restore"?Text(L"Shut down the VM first. Restoring replaces its current disk and saved execution state. The VM remains stopped until you start it.",L"请先关闭虚拟机。还原会替换其当前磁盘和保存的执行状态，之后虚拟机保持关闭，直到你主动启动。"):
                     action=="Delete"?Text(L"Shut down the VM first. Remove only the selected restore point and preserve its descendants. Current contents are preserved. Cold disks are copied into independent files; RAM checkpoints retain their exact original bindings. Extra space is required, and original files are retained.",L"请先关闭虚拟机。仅删除所选还原点，其后代和当前内容均保留。冷磁盘复制到独立文件，含内存的检查点保留原有精确绑定。需要额外空间，原文件保留。"):
@@ -333,6 +333,7 @@ namespace NanaBox
             {L"InspectPendingProductionSave",Chinese?L"检查待完成生产保存":L"Inspect pending production save"},
             {L"ReconcilePendingProductionSave",Chinese?L"协调待完成生产保存":L"Reconcile pending production save"},
             {L"Recover",Chinese?L"恢复未完成操作":L"Recover pending operation"},
+            {L"RestorePreflight",Chinese?L"检查还原前置条件":L"Inspect restore preflight"},
             {L"ProcessorRequirements",Chinese?L"检查运行时 CPU 要求":L"Inspect runtime CPU requirements"},
             {L"MemoryProcessorRequirements",Chinese?L"检查保存内存的 CPU 要求":L"Inspect saved-memory CPU requirements"},{L"Refresh",Chinese?L"刷新":L"Refresh"},
             {L"Rename",Chinese?L"重命名检查点":L"Rename checkpoint"},
@@ -440,9 +441,9 @@ namespace NanaBox
                     request["Name"] = winrt::to_string(state->NewName.Text());
                 }
                 else if(action=="DeleteCurrentLeaf")request["Id"]=state->CurrentLeaf;
-                else if(action=="Restore"||action=="Delete"||action=="DeleteSubtree")request["Id"]=state->Selected;
+                else if(action=="RestorePreflight"||action=="Restore"||action=="Delete"||action=="DeleteSubtree")request["Id"]=state->Selected;
                 if(action!="Refresh")(void)ParseNativeCheckpointRequest(request);
-                if(action!="Refresh"&&action!="ProcessorRequirements"&&action!="MemoryProcessorRequirements"&&action!="InspectPendingProductionSave")
+                if(action!="Refresh"&&action!="RestorePreflight"&&action!="ProcessorRequirements"&&action!="MemoryProcessorRequirements"&&action!="InspectPendingProductionSave")
                 {
                     state->Confirmation=Controls::Flyout();
                     bool destructive=action=="Restore"||action=="Delete"||action=="DeleteSubtree"||action=="DeleteCurrentLeaf"||action=="Recover";
@@ -478,6 +479,10 @@ namespace NanaBox
                         state->Text(L"The running guest returned a matching thaw receipt. Inspection did not record it or clear the recovery fence. Reconcile must verify the receipt again.",
                             L"运行中的客体返回了匹配的解冻回执。检查未记录回执，也未解除恢复隔离。协调时必须再次核验回执。"):
                         (action=="InspectPendingProductionSave"||(result.contains("RecoveryContextAvailable")&&!result.value("RecoveryContextAvailable",true)))?state->Text(L"Native save inspection (original execution remains fenced):\n",L"原生保存检查（原执行继续保持隔离）：\n")+std::wstring(winrt::to_hstring(result.dump(2)).c_str()):result.contains("FenceRequired")?state->Text(result.value("FenceRequired",true)?L"Original execution or guest thaw remains unconfirmed. Keep the process open and inspect again.":L"Original guest execution continued and thaw was confirmed. Recovery created no new checkpoint.",result.value("FenceRequired",true)?L"原执行或客体解冻仍未确认。请保持进程运行并再次检查。":L"原客体执行已继续并确认解冻，恢复未创建新检查点。"):
+                        result.contains("RestorePreflight")?state->Text(
+                            L"Restore preflight: configuration evidence only. No files or host compatibility were checked; an empty blocker list is not permission to restore.\n",
+                            L"还原前置检查：仅显示配置证据。未验证文件或宿主兼容性；无已知阻碍不代表可以还原。\n")+
+                            std::wstring(winrt::to_hstring(result.at("RestorePreflight").dump(2)).c_str()):
                         result.contains("Requirements")?state->Text(L"Saved processor requirements (this is not a host compatibility test):\n",L"保存的处理器要求（此项不是宿主兼容性测试）：\n")+std::wstring(winrt::to_hstring(result.at("Requirements").dump(2)).c_str()):
                         result.value("ArtifactMaintenancePending",false)?
                             (action=="RetryOnlineThaw"&&result.value("GuestThawConfirmed",false)?

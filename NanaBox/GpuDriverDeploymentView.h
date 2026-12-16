@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "GpuInspectionSelectionEpoch.h"
 #include "NanaBox.Configuration.Specification.h"
 #include <Mile.Json.h>
 #include <functional>
@@ -28,6 +29,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGpuDriverDeployment(
         Controls::TextBlock Note, Result;
         std::function<Json(Json const &)> Execute;
         std::string Fingerprint;
+        GpuInspectionSelectionEpoch SelectionEpoch;
         Json InspectedSelection = nullptr;
         std::string InspectedTarget;
         bool Chinese = false, Closed = false, Busy = false;
@@ -52,7 +54,10 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGpuDriverDeployment(
         }
         void Invalidate()
         {
+            SelectionEpoch.SelectionChanged();
             Fingerprint.clear();
+            Result.Text(Text(L"Selection changed. Inspect the selected adapters and target again.",
+                L"选择已更改。请重新检查所选显卡和客体目标。"));
             Buttons();
         }
         void Buttons()
@@ -137,6 +142,8 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGpuDriverDeployment(
         state->Busy = true;
         state->Buttons();
         winrt::hstring error;
+        auto const reviewed = state->SelectionEpoch.Capture();
+        if (!exporting) state->Result.Text(state->Text(L"Inspecting installed driver metadata…", L"正在检查已安装驱动程序元数据…"));
         try
         {
             auto selection = state->Selection();
@@ -156,7 +163,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGpuDriverDeployment(
                 throw winrt::hresult_error(
                     E_FAIL, winrt::to_hstring(result.value("Message", std::string("GPU driver action failed"))));
             co_await ui;
-            if (!state->Closed)
+            if (!state->Closed && (exporting || state->SelectionEpoch.Current(reviewed)))
             {
                 if (!exporting)
                 {
@@ -209,7 +216,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGpuDriverDeployment(
         if (!state->Closed)
         {
             state->Busy = false;
-            if (!error.empty())
+            if (!error.empty() && (exporting || state->SelectionEpoch.Current(reviewed)))
             {
                 state->Result.Text(error);
                 state->Fingerprint.clear();

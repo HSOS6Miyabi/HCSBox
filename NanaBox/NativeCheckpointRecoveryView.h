@@ -98,14 +98,20 @@ namespace NanaBox
             result["CanAttemptStoppedRecovery"]=false;
             result["PendingProductionSave"]=true;
             result["SourceRuntimeEpoch"]=text(payload,"SourceRuntimeEpoch",38);
-            bool thawRecorded=HasNativeProductionThawReceipt(operation);
-            auto liveWitness=ReadNativeProductionThawWitness(operation).has_value();
-            result["StoppedJournalReconcileAvailable"]=thawRecorded;
-            result["LiveGuestThawWitnessAvailable"]=liveWitness;
-            result["Status"]=thawRecorded?"ThawRecordedJournalPending":
-                liveWitness?"ExactContinuedGuestWitnessRequired":"OriginalProcessRecoveryRequired";
-            result["Reason"]=thawRecorded?"CommittedCatalogAndGuestThawRecorded":
-                liveWitness?"ThawNotConfirmedByJournal":"OriginalGuestThawCapabilityRequired";
+            try
+            {
+                auto projection=ProjectLostProductionContinuationEvidence(operation,catalog,
+                    catalog?catalog->at("Revision").get<std::uint64_t>():0);
+                for(auto key:{"CatalogPublicationEvidence","GuestThawReceiptRecorded",
+                    "StoppedJournalReconcileAvailable","LiveGuestThawWitnessAvailable","Reason"})
+                    result[key]=projection.at(key);
+                result["Status"]=projection.at("State");
+            }
+            catch(std::exception const&)
+            {
+                result["Status"]="InvalidJournal";
+                result["Reason"]="ProductionContinuationEvidenceMalformed";
+            }
             return result;
         }
         if(!online)

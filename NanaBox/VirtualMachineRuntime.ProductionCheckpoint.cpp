@@ -307,11 +307,9 @@ nlohmann::json NanaBox::VirtualMachineRuntime::InspectPendingProductionSave(std:
         auto epoch=CanonicalNativeCheckpointId(expectedEpoch);
         if(CanonicalNativeCheckpointId(pending.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>())!=epoch)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-        auto result=InspectLostHostProductionSave(pending.Value,
-            pending.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>(),revision);
-        if(!catalog.Exists||!MatchNativeProductionThawCatalog(pending.Value,catalog.Value,revision))
-            result["LiveGuestThawWitnessAvailable"]=false;
-        return result;
+        return InspectLostHostProductionSave(pending.Value,
+            pending.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>(),revision,
+            catalog.Exists?&catalog.Value:nullptr);
     }
     if(CanonicalNativeCheckpointId(save->SourceEpoch())!=CanonicalNativeCheckpointId(expectedEpoch))
         throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
@@ -405,7 +403,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(st
             // journal snapshot; it cannot overwrite another recovery.
             auto advanced=store.AdvanceOperation(pending,NativeProductionThawReceiptPhase,std::move(receipt));
             auto result=InspectLostHostProductionSave(advanced.Value,
-                advanced.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>(),revision);
+                advanced.Value.at("Payload").at("SourceRuntimeEpoch").get<std::string>(),revision,&catalog.Value);
             result["LiveGuestThawWitnessState"]="Recorded";
             result["Started"]=false;
             return result;
@@ -427,7 +425,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(st
             pending.Value.at("Id")!=recorded||catalog.Value.at("LastOperationId")!=recorded)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         auto source=inspection.at("SourceRuntimeEpoch").get<std::string>();
-        auto proof=InspectLostHostProductionSave(pending.Value,source,revision);
+        auto proof=InspectLostHostProductionSave(pending.Value,source,revision,&catalog.Value);
         auto const& receipt=pending.Value.at("Payload");
         auto base=pending.Value.at("BaseRevision").get<std::uint64_t>();
         if(!proof.at("StoppedJournalReconcileAvailable").get<bool>()||

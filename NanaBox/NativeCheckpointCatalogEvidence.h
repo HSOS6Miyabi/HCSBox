@@ -5,6 +5,16 @@
 
 namespace NanaBox
 {
+    enum class ProductionContinuationCatalogEvidence { NotReported, MatchingPublication, Mismatch };
+    enum class LostProductionContinuationAction { Preserve, VerifyCatalog, ObserveReceipt, FinishJournal };
+    constexpr LostProductionContinuationAction ClassifyLostProductionContinuation(
+        bool journalHasThawReceipt,bool journalHasWitness,ProductionContinuationCatalogEvidence catalog) noexcept
+    {
+        using Action=LostProductionContinuationAction;
+        if(!journalHasThawReceipt&&!journalHasWitness)return Action::Preserve;
+        if(catalog!=ProductionContinuationCatalogEvidence::MatchingPublication)return Action::VerifyCatalog;
+        return journalHasThawReceipt?Action::FinishJournal:Action::ObserveReceipt;
+    }
     enum class OnlineCheckpointCatalogEvidence { NotReported, AtBaseRevision, PublishedEntry, Conflict };
 
     // Catalog-only evidence. This never clears a recovery fence or verifies

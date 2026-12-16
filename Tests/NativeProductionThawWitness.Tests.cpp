@@ -59,10 +59,24 @@ int main()
     assert(!MatchNativeProductionThawObservation(bad,*proof));
     bad=reply;bad["Unexpected"]=true;
     assert(!MatchNativeProductionThawObservation(bad,*proof));
-    auto projected=InspectLostHostProductionSave(operation,rawSource,8);
+    auto projected=InspectLostHostProductionSave(operation,rawSource,8,&catalog);
     assert(projected.at("GuestThawConfirmed")==false&&projected.at("FenceRequired")==true&&
         projected.at("LiveGuestThawWitnessAvailable")==true&&projected.at("CleanupAuthorized")==false&&
         projected.dump().find(witnessNonce)==std::string::npos);
+    assert(projected.at("CatalogPublicationEvidence")=="MatchingPublication");
+    auto absent=InspectLostHostProductionSave(operation,rawSource,8);
+    assert(absent.at("State")=="ContinuationCatalogNotVerified"&&
+        absent.at("RequiredAction")=="PreserveJournalAndVerifyCatalog"&&absent.at("LiveGuestThawWitnessAvailable")==false);
+    auto mismatch=catalog;
+    mismatch["LastOperationId"]="different";
+    auto inconsistent=InspectLostHostProductionSave(operation,rawSource,8,&mismatch);
+    assert(inconsistent.at("CatalogPublicationEvidence")=="Mismatch"&&inconsistent.at("FenceRequired")==true&&
+        inconsistent.at("LiveGuestThawWitnessAvailable")==false&&inconsistent.at("StoppedJournalReconcileAvailable")==false);
+    auto original=operation;
+    original["Payload"].erase(NativeProductionThawWitnessKey);
+    auto inFlight=InspectLostHostProductionSave(original,rawSource,8,&catalog);
+    assert(inFlight.at("State")=="OriginalHostContextUnavailable"&&inFlight.at("FenceRequired")==true);
+
     auto recorded=operation;
     recorded["Phase"]=NativeProductionThawReceiptPhase;
     auto& result=recorded["Payload"];
@@ -70,7 +84,10 @@ int main()
     result["GuestThawConfirmed"]=true;
     result["ThawRuntimeEpoch"]=newEpoch;
     result["ThawConfigurationContent"]="exact running bytes";
-    projected=InspectLostHostProductionSave(recorded,rawSource,8);
+    projected=InspectLostHostProductionSave(recorded,rawSource,8,&catalog);
+    auto stray=InspectLostHostProductionSave(recorded,rawSource,8,&mismatch);
+    assert(stray.at("GuestThawReceiptRecorded")==true&&stray.at("GuestThawConfirmed")==false&&
+        stray.at("StoppedJournalReconcileAvailable")==false&&stray.at("Terminal")==false);
     assert(projected.at("GuestThawConfirmed")==true&&projected.at("StoppedJournalReconcileAvailable")==true&&
         projected.at("LiveGuestThawWitnessAvailable")==false&&projected.at("FenceRequired")==true);
 

@@ -2,6 +2,7 @@
 #pragma once
 #include <Mile.Json.h>
 #include "NativeProductionThawWitness.h"
+#include "NativeCheckpointCatalogEvidence.h"
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -25,11 +26,38 @@ namespace NanaBox
             !payload.at("AuthorizedContinuationContent").get_ref<std::string const&>().empty();
     }
 
+    inline nlohmann::json ProjectLostProductionContinuationEvidence(
+        nlohmann::json const& operation,nlohmann::json const* catalog,std::uint64_t revision)
+    {
+        using Evidence=ProductionContinuationCatalogEvidence;
+        using Action=LostProductionContinuationAction;
+        auto const evidence=!catalog?Evidence::NotReported:
+            MatchNativeProductionThawCatalog(operation,*catalog,revision)?Evidence::MatchingPublication:Evidence::Mismatch;
+        bool receipt=HasNativeProductionThawReceipt(operation);
+        bool witness=ReadNativeProductionThawWitness(operation).has_value();
+        auto action=ClassifyLostProductionContinuation(receipt,witness,evidence);
+        bool finish=action==Action::FinishJournal;
+        bool observe=action==Action::ObserveReceipt;
+        bool verify=action==Action::VerifyCatalog;
+        return {
+            {"CatalogPublicationEvidence",evidence==Evidence::MatchingPublication?"MatchingPublication":
+                evidence==Evidence::Mismatch?"Mismatch":"NotReported"},
+            {"GuestThawReceiptRecorded",receipt},{"GuestThawConfirmed",finish},
+            {"StoppedJournalReconcileAvailable",finish},{"LiveGuestThawWitnessAvailable",observe},
+            {"NativeSaveOutcome",finish?"Succeeded":"Unknown"},{"Terminal",finish},
+            {"State",finish?"ThawRecordedJournalPending":observe?"LiveGuestThawWitnessUnconfirmed":
+                verify?"ContinuationCatalogNotVerified":"OriginalHostContextUnavailable"},
+            {"Reason",finish?"CommittedCatalogAndGuestThawRecorded":observe?"ExactContinuedGuestWitnessNotYetObserved":
+                verify?"CatalogPublicationDoesNotMatchOrWasNotReported":"OriginalNativeOperationAndGuestThawCapabilityUnavailable"},
+            {"RequiredAction",finish?"ReconcileAfterNativeOwnerExit":observe?"ObserveThawIfExactContinuedOwnerStillRunning":
+                verify?"PreserveJournalAndVerifyCatalog":"PreserveOriginalExecutionAndProtectedJournalForExplicitRecovery"}};
+    }
+
     // Projection of the existing protected journal, not a new authority. HCS
     // exposes results by HCS_OPERATION handle, with no public reopen-by-id API.
     // An old operation id, source absence, and VMRS existence prove no result.
     inline nlohmann::json InspectLostHostProductionSave(nlohmann::json const& operation,
-        std::string const& expectedEpoch,std::uint64_t revision)
+        std::string const& expectedEpoch,std::uint64_t revision,nlohmann::json const* catalog=nullptr)
     {
         if(!operation.is_object()||!operation.contains("Id")||!operation.at("Id").is_string()||
             operation.at("Id").get<std::string>().empty()||!operation.contains("Phase")||
@@ -52,21 +80,12 @@ namespace NanaBox
                 disk.at("Parent").get<std::string>().empty()||!disk.contains("Child")||
                 !disk.at("Child").is_string()||disk.at("Child").get<std::string>().empty())
                 throw std::invalid_argument("The protected continuation disk journal is malformed");
-        bool thawRecorded=HasNativeProductionThawReceipt(operation);
-        bool liveWitness=ReadNativeProductionThawWitness(operation).has_value();
-        return {{"Version",1},{"Success",true},{"CatalogRevision",revision},
+        auto result=ProjectLostProductionContinuationEvidence(operation,catalog,revision);
+        result.update({{"Version",1},{"Success",true},{"CatalogRevision",revision},
             {"SourceRuntimeEpoch",expectedEpoch},{"OperationId",operation.at("Id")},
-            {"JournalPhase",operation.at("Phase")},{"RecoveryContextAvailable",false},
-            {"State",thawRecorded?"ThawRecordedJournalPending":liveWitness?"LiveGuestThawWitnessUnconfirmed":"OriginalHostContextUnavailable"},
-            {"NativeSaveOutcome",thawRecorded?"Succeeded":"Unknown"},
-            {"Terminal",thawRecorded},{"FenceRequired",true},{"GuestThawConfirmed",thawRecorded},
-            {"StoppedJournalReconcileAvailable",thawRecorded},
-            {"LiveGuestThawWitnessAvailable",liveWitness},
+            {"JournalPhase",operation.at("Phase")},{"RecoveryContextAvailable",false},{"FenceRequired",true},
             {"AutomaticReconcileImplemented",false},{"CleanupAuthorized",false},
-            {"RetainRamAndAllDiskReferences",true},{"JournalCreatedDiskCount",disks.size()},
-            {"Reason",thawRecorded?"CommittedCatalogAndGuestThawRecorded":
-                liveWitness?"ExactContinuedGuestWitnessNotYetObserved":"OriginalNativeOperationAndGuestThawCapabilityUnavailable"},
-            {"RequiredAction",thawRecorded?"ReconcileAfterNativeOwnerExit":
-                liveWitness?"ObserveThawIfExactContinuedOwnerStillRunning":"PreserveOriginalExecutionAndProtectedJournalForExplicitRecovery"}};
+            {"RetainRamAndAllDiskReferences",true},{"JournalCreatedDiskCount",disks.size()}});
+        return result;
     }
 }

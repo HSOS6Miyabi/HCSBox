@@ -84,11 +84,18 @@ namespace NanaBox
                 }
                 if(recovery.value("PendingProductionSave",false))
                 {
+                    auto publication=recovery.value("CatalogPublicationEvidence",std::string());
                     if(recovery.value("LiveGuestThawWitnessAvailable",false))
-                        report+=Text(L"\nIf the original recovery process is unavailable, reconcile can check a recent thaw receipt from the exact already-running continuation. This check does not start, resume or thaw a guest. If that guest or its receipt is gone, the journal remains fenced.",
-                            L"\n如果原恢复进程不可用，协调操作可检查同一运行中续接实例最近的解冻回执。检查不会启动、恢复或解冻客体；如果实例或回执已不存在，日志继续保持隔离。");
-                    report+=Text(L"\nThe accepted native save needs reconciliation in its original host process. Select Inspect pending production save, then Continue original guest execution. Pending or unknown native results keep the guest fenced. Recovery resumes the original execution and confirms guest thaw; it does not create a new checkpoint. Keep this process open. If its original token is lost, automatic recovery is refused.",
-                        L"\n已接受的原生保存需要在原宿主进程中协调。请选择“检查待完成生产保存”，再选择“继续原客体执行”。原生结果仍待完成或未知时，客体继续保持隔离。恢复会继续原执行并确认客体解冻，不会创建新的检查点。请保持此进程运行；原令牌丢失后将拒绝自动恢复。");
+                        report+=Text(L"\nThe protected catalog's revision and operation ID match the continuation journal. If the original recovery process is unavailable, reconciliation only checks the receipt from the exact already-running continuation. It does not start, resume, or thaw the guest. If the guest or receipt is gone, the journal remains fenced.",
+                            L"\n受保护目录的修订号和操作 ID 与续接日志一致。若原恢复进程不可用，协调只检查已在运行的同一续接实例所提供的回执，不会启动、恢复或解冻客体。若实例或回执已不存在，日志继续保持隔离。");
+                    else if(recovery.value("Status",std::string())=="ContinuationCatalogNotVerified")
+                        report+=Text(L"\nThe journal records continuation evidence, but the matching catalog publication could not be confirmed. Preserve the journal and all files; inspect the original recovery context before doing anything else.",
+                            L"\n日志包含续接证据，但无法确认对应的目录发布。保留日志及全部文件，先检查原恢复上下文再采取其他操作。");
+                    else
+                        report+=Text(L"\nInspect the original production save. Use reconciliation only with the exact original recovery context. Pending or unknown native results remain fenced; do not start or resume the guest manually.",
+                            L"\n请检查原生产保存。协调必须使用精确的原恢复上下文。原生结果仍待完成或未知时保持隔离；请勿手动启动或恢复客体。");
+                    if(publication=="MatchingPublication"&&!recovery.value("LiveGuestThawWitnessAvailable",false))
+                        report+=Text(L"\nThe catalog publication marker matches; the guest thaw receipt is not confirmed.",L"\n目录发布标记匹配，但尚未确认客体解冻回执。");
                     RecoveryDetails.Text(report);return;
                 }
                 report+=L"\nCutConfirmed: "+Text(recovery.value("CutConfirmed",false)?L"recorded":L"not recorded",recovery.value("CutConfirmed",false)?L"已记录":L"未记录");
@@ -203,7 +210,7 @@ namespace NanaBox
                 auto label=retryOnlineThaw?Text(L"Retry guest thaw",L"重试客体解冻"):action=="InspectPendingProductionSave"?Text(L"Inspect pending production save",L"检查待完成生产保存"):
                     action=="ReconcilePendingProductionSave"?
                         ((!recovery.is_null()&&recovery.value("StoppedJournalReconcileAvailable",false))?Text(L"Reconcile production journal",L"协调生产检查点日志"):
-                            Text(L"Continue original guest execution",L"继续原客体执行")):inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
+                            Text(L"Reconcile pending production save",L"协调待完成生产保存")):inspect?Text(L"Read saved CPU requirements",L"读取保存的 CPU 要求"):action=="Create"?Text(L"Create checkpoint",L"创建检查点"):action=="Restore"?Text(L"Restore selected",L"还原所选检查点"):
                     rename?Text(L"Rename selected checkpoint",L"重命名所选检查点"):
                     action=="Delete"?Text(L"Delete selected checkpoint",L"删除所选检查点"):action=="DeleteSubtree"?Text(L"Delete selected subtree",L"删除所选子树"):
                     action=="DeleteCurrentLeaf"?Text(L"Delete current leaf and consolidate",L"删除当前叶并整理"):action=="Recover"?Text(L"Recover operation",L"恢复未完成操作"):Text(L"Refresh",L"刷新");
@@ -213,7 +220,11 @@ namespace NanaBox
                         L"使用原运行实例重试，确认客体解冻后仅完成原日志；此操作不会启动或恢复虚拟机，也不会改变磁盘挂载。"):
                     pendingSave&&!recovery.is_null()&&recovery.value("StoppedJournalReconcileAvailable",false)?
                     Text(L"Finish the recorded production journal after the runtime exits. This action does not start the VM.",
-                        L"运行时退出后完成已记录的生产检查点日志。此操作不会启动虚拟机。"):pendingSave?Text(L"Use the original host process to inspect or reconcile the accepted native save. Continue only the exact original execution and confirm guest thaw. A pending or unknown result keeps the recovery fence. No new checkpoint is created.",L"使用原宿主进程检查或协调已接受的原生保存。仅继续精确的原执行并确认客体解冻。结果待完成或未知时保持恢复隔离，不创建新检查点。"):inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
+                        L"运行时退出后完成已记录的生产检查点日志。此操作不会启动虚拟机。"):
+                    pendingSave&&!recovery.is_null()&&recovery.value("LiveGuestThawWitnessAvailable",false)?
+                    Text(L"With no original recovery process, reconciliation only looks for a receipt from the matching running continuation. It does not issue a new start, resume, or thaw command.",
+                        L"若没有原恢复进程，协调仅查找运行中的匹配续接实例的回执，不会重新发送启动、恢复或解冻命令。"):
+                    pendingSave?Text(L"Inspect the exact original recovery context before reconciling. Pending or unknown native results remain fenced. Preserve all journal and disk files.",L"协调前先检查精确的原恢复上下文。原生结果仍待完成或未知时保持隔离。保留全部日志和磁盘文件。"):inspect?Text(L"Read CPU requirements from the selected immutable saved-state file. This does not test the current host, restore memory, start or migrate the VM.",L"读取所选不可变保存状态文件中的 CPU 要求。此项不测试当前宿主，也不会还原内存、启动或迁移虚拟机。"):
                     rename?Text(L"Change the selected checkpoint's display name. Its disk files, branches and VM state are unchanged.",L"只修改所选检查点的显示名称，不改动磁盘文件、分支或虚拟机状态。"):
                     action=="Restore"?Text(L"Shut down the VM first. Restoring replaces its current disk and saved execution state. The VM remains stopped until you start it.",L"请先关闭虚拟机。还原会替换其当前磁盘和保存的执行状态，之后虚拟机保持关闭，直到你主动启动。"):
                     action=="Delete"?Text(L"Shut down the VM first. Remove only the selected restore point and preserve its descendants. Current contents are preserved. Cold disks are copied into independent files; RAM checkpoints retain their exact original bindings. Extra space is required, and original files are retained.",L"请先关闭虚拟机。仅删除所选还原点，其后代和当前内容均保留。冷磁盘复制到独立文件，含内存的检查点保留原有精确绑定。需要额外空间，原文件保留。"):
@@ -320,7 +331,7 @@ namespace NanaBox
             {L"DeleteCurrentLeaf",Chinese?L"删除当前叶并整理":L"Delete current leaf and consolidate"},
             {L"DeleteSubtree",Chinese?L"删除所选检查点及全部后代":L"Delete selected checkpoint and all descendants"},
             {L"InspectPendingProductionSave",Chinese?L"检查待完成生产保存":L"Inspect pending production save"},
-            {L"ReconcilePendingProductionSave",Chinese?L"继续原客体执行":L"Continue original guest execution"},
+            {L"ReconcilePendingProductionSave",Chinese?L"协调待完成生产保存":L"Reconcile pending production save"},
             {L"Recover",Chinese?L"恢复未完成操作":L"Recover pending operation"},
             {L"ProcessorRequirements",Chinese?L"检查运行时 CPU 要求":L"Inspect runtime CPU requirements"},
             {L"MemoryProcessorRequirements",Chinese?L"检查保存内存的 CPU 要求":L"Inspect saved-memory CPU requirements"},{L"Refresh",Chinese?L"刷新":L"Refresh"},

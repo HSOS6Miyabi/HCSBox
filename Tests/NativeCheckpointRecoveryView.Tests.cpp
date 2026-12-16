@@ -251,7 +251,15 @@ namespace
     void TestLostHostProductionThawReceipt()
     {
         auto valid=LostHostThawReceipt();
-        auto report=NanaBox::InspectLostHostProductionSave(valid,"source-epoch",13);
+        Json catalog={{"Revision",13},{"LastOperationId",valid.at("Id")}};
+        auto report=NanaBox::InspectLostHostProductionSave(valid,"source-epoch",13,&catalog);
+        auto view=NanaBox::BuildNativeCheckpointPendingRecovery(valid,&catalog);
+        Check(view.at("CatalogPublicationEvidence")=="MatchingPublication"&&
+            view.at("StoppedJournalReconcileAvailable")==true,"listing shares the exact continuation evidence classifier");
+        auto foreign=catalog;foreign["LastOperationId"]="different";
+        auto conflict=NanaBox::BuildNativeCheckpointPendingRecovery(valid,&foreign);
+        Check(conflict.at("GuestThawReceiptRecorded")==true&&conflict.at("StoppedJournalReconcileAvailable")==false&&
+            conflict.at("Status")=="ContinuationCatalogNotVerified","a stray thaw receipt does not suggest stopped reconciliation");
         Check(report.at("NativeSaveOutcome")=="Succeeded"&&report.at("Terminal")==true&&
             report.at("GuestThawConfirmed")==true&&report.at("StoppedJournalReconcileAvailable")==true,
             "complete committed thaw receipt enables stopped journal reconciliation");

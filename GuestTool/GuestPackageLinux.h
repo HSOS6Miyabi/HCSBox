@@ -386,6 +386,32 @@ def upgrade(command):
     else:
         shutil.rmtree(saved, ignore_errors=True)
 
+def publish_result(work, result):
+    # The receipt reader also requires these two immutable identity markers.
+    for name in ('owner', 'receipt-v1'):
+        with trusted(work / name).open('rb') as marker:
+            os.fsync(marker.fileno())
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=work, prefix='.result-', delete=False) as output:
+            temporary = Path(output.name)
+            output.write(result.encode('ascii'))
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.replace(work / 'result.txt')
+        for directory in (work, work.parent):
+            descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+
 result = 'Failed'
 try:
     lock = os.open('/run/nanabox-guest-maintenance.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -410,15 +436,14 @@ try:
         subprocess.check_call(command)
     result = 'Success'
 finally:
+    # Leave diagnostic inputs in place if the exact result cannot be recorded.
+    publish_result(work, result)
     shutil.rmtree(str(package), ignore_errors=True)
     for item in (archive, operation, Path(__file__)):
         try:
             item.unlink()
         except OSError:
             pass
-    temporary = work / 'result.tmp'
-    temporary.write_text(result, encoding='ascii')
-    temporary.replace(work / 'result.txt')
 )PY";
         file.close();
 

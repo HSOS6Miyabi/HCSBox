@@ -11,8 +11,9 @@ import unittest
 import uuid
 
 sys.dont_write_bytecode = True
-from NativeAcceptancePreflight import FILES, VMS, RESERVATIONS
-from NativeAcceptanceResult import ASSERTIONS
+from NativeAcceptanceHostFixtures import add_host_assets, mock_worker_captures
+from NativeAcceptancePreflight import FILES, HOST_CASE, HOST_PACKAGES, VMS, RESERVATIONS
+from NativeAcceptanceResult import ASSERTIONS, WORKER_CONTINUITY
 
 CLI = Path(__file__).with_name("NativeAcceptanceReadiness.py")
 
@@ -34,14 +35,16 @@ class Readiness(unittest.TestCase):
         inputs = self.root / "inputs"
         inputs.mkdir()
         assets = {}
-        for name in FILES | {"host_binary"}:
+        for name in FILES - HOST_PACKAGES - {"host_installer"}:
             data = name.encode("ascii")
             (inputs / name).write_bytes(data)
             assets[name] = {"path": "inputs/" + name, "sha256": hashlib.sha256(data).hexdigest()}
+        add_host_assets(self.root, assets)
         for name in VMS:
             assets[name] = f"HCSBoxAcceptance-{lab}-{name}"
         for name in RESERVATIONS:
             assets[name] = f"lab-{lab}-{name.replace('_', '-')}"
+        self.assets = assets
         self.binding = {"schema": 1, "source_commit": "bc" * 20, "lab_id": lab}
         self.binding["manifest_sha256"] = put(self.root / "acceptance.json", dict(self.binding, inputs=assets))
         self.at = (datetime.now(timezone.utc) - timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -51,8 +54,11 @@ class Readiness(unittest.TestCase):
         values = {}
         for key in ASSERTIONS[case]:
             child = self.root / "evidence" / case / (key + ".json")
-            values[key] = put(child, dict(self.binding, case=case, assertion=key,
-                              observed=key != failure, measured_at=self.at, measurement="Synthetic"))
+            evidence = dict(self.binding, case=case, assertion=key,
+                            observed=key != failure, measured_at=self.at, measurement="Synthetic")
+            if case == HOST_CASE and key == WORKER_CONTINUITY:
+                evidence["worker_status_sha256"] = mock_worker_captures(self.root, self.binding, self.at)
+            values[key] = put(child, evidence)
         self.receipt["cases"][case] = {"assertions": values}
 
     def check(self, code, *, save=True):
@@ -67,7 +73,17 @@ class Readiness(unittest.TestCase):
     def test_no_receipt_fails_completeness(self):
         self.assertEqual(set(self.check(1, save=False)["blocking_cases"].values()), {"NOT_RUN"})
 
-    def test_old_six_case_pack_is_not_release_ready(self):
+    def test_old_manifest_and_receipt_without_host_case_stays_incomplete(self):
+        for key in HOST_PACKAGES | {"host_installer", "host_install_lab"}:
+            self.assets.pop(key)
+        spec = {k: v for k, v in self.binding.items() if k != "manifest_sha256"}
+        self.binding["manifest_sha256"] = put(self.root / "acceptance.json", dict(spec, inputs=self.assets))
+        self.receipt["manifest_sha256"] = self.binding["manifest_sha256"]
+        for case in ASSERTIONS.keys() - {HOST_CASE}:
+            self.measure(case)
+        self.assertEqual(self.check(1)["blocking_cases"], {HOST_CASE: "NOT_RUN"})
+
+    def test_pack_without_checkpoint_is_not_release_ready(self):
         checkpoint = "stopped-checkpoint-recovery"
         for case in ASSERTIONS.keys() - {checkpoint}:
             self.measure(case)

@@ -39,6 +39,27 @@ The case and assertion names are listed in `ASSERTIONS` in the Python source.
   **QUALIFIED**, meaning only that the complete operator record is internally
   consistent. Unsupported cutover must not be attempted for a plan/inspect build.
 
+### Worker continuity at desktop cutover
+
+For the `windows-host-install` assertion `old-worker-identity-retained`,
+add `worker_status_sha256` to its assertion record, exactly
+`{"before":"<sha256>","after":"<sha256>"}`. Bind the exact JSON bytes in
+`evidence/windows-host-install/worker-before.json` and
+`evidence/windows-host-install/worker-after.json`. Each has exactly
+`schema` (1), `source_commit`, `lab_id`, `manifest_sha256`, `capture`
+(`before` or `after`), `captured_at` (UTC seconds) and `response` (the native
+`Status` JSON object). Obtain both replies from the intended owned lab worker,
+using the before instance to bind the after query, rather than copying a
+previous reply. Each capture must be fresh, before the assertion time, and
+ordered before/after; use distinct seconds.
+
+A positive receipt requires both replies to report the minted lab VM running
+with the same runtime ID, PID, process creation time and generation. A changed
+or failed readback cannot qualify even when the operator marks the assertion
+true. Keep originals private. The verifier checks their bindings and identity
+consistency; it cannot authenticate the process that produced a JSON file or
+prove timing or authority from timestamps alone.
+
 The verifier rejects stale or future records (seven-day window), wrong/missing
 bindings, unrecognized fields and cases, manually asserted status strings, and
 evidence reused under a different assertion. Hardware cases require the lab

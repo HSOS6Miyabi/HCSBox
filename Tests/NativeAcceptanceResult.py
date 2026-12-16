@@ -7,13 +7,19 @@ import json
 from pathlib import Path
 import re
 import sys
+import uuid
 
 # Status-only invocations must not populate a checkout or lab with bytecode.
 sys.dont_write_bytecode = True
 
-from NativeAcceptancePreflight import checked_plan, GATES, need, physical, unique_pairs
+from NativeAcceptancePreflight import checked_plan, GATES, HOST_CASE, need, physical, unique_pairs
 
+WORKER_CONTINUITY = "old-worker-identity-retained"
 ASSERTIONS = {
+    HOST_CASE: (
+        "trusted-package-and-installer-readback", "owned-disposable-scm-scope",
+        "new-shortcuts-and-registration-readback", WORKER_CONTINUITY,
+        "failed-cutover-kept-prior-activation", "owned-cleanup"),
     "windows-guest-tool": (
         "owned-runtime-matched", "installed-services-and-version", "authenticated-query",
         "new-version-and-pairing-after-update", "uninstall-readback", "owned-cleanup"),
@@ -67,12 +73,62 @@ def when(text):
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def worker_identity(response, lab):
+    need(isinstance(response, dict) and type(response.get("Success")) is bool,
+         "invalid native worker response")
+    if not response["Success"]:
+        return None
+    need(response.get("Name") == f"HCSBoxAcceptance-{lab}-windows_vm",
+         "worker readback does not name the minted lab VM")
+    state = response.get("State")
+    need(isinstance(state, str) and state in {"Running", "Paused", "Stopping", "Stopped", "TemplateTransition"},
+         "invalid native worker state")
+    if state != "Running":
+        return None
+    identity = response.get("RuntimeId")
+    need(isinstance(identity, str), "invalid native runtime ID")
+    if identity.startswith("{") and identity.endswith("}"):
+        identity = identity[1:-1]
+    need(re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", identity)
+         and uuid.UUID(identity).int != 0, "invalid native runtime ID")
+    instance = [identity.lower()]
+    for key, limit in (("ProcessId", (1 << 32) - 1), ("ProcessCreationTime", (1 << 64) - 1),
+                       ("Generation", (1 << 64) - 1)):
+        value = response.get(key)
+        need(type(value) is int and 0 < value <= limit, "invalid native runtime identity readback")
+        instance.append(value)
+    return tuple(instance)
+
+
+def verify_worker_continuity(root, references, expected_source, lab, manifest_hash, now, measured):
+    need(isinstance(references, dict) and references.keys() == {"before", "after"},
+         "expected exact paired worker readback digests")
+    times, instances = [], []
+    for capture in ("before", "after"):
+        expected = references[capture]
+        need(isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected),
+             "expected an exact worker readback SHA-256")
+        readback, actual = read_json(root / "evidence" / HOST_CASE / f"worker-{capture}.json", limit=262144)
+        need(actual == expected, "native worker readback digest mismatch")
+        schema(readback, "schema source_commit lab_id manifest_sha256 capture captured_at response")
+        need(type(readback["schema"]) is int and readback["schema"] == 1
+             and readback["source_commit"] == expected_source and readback["lab_id"] == lab
+             and readback["manifest_sha256"] == manifest_hash and readback["capture"] == capture,
+             "worker readback does not bind this source, lab, manifest and stage")
+        stamp = when(readback["captured_at"])
+        need(now - MAX_AGE <= stamp <= measured, "stale or post-measurement worker readback")
+        times.append(stamp)
+        instances.append(worker_identity(readback["response"], lab))
+    need(times[0] < times[1], "worker readbacks must be ordered before and after cutover")
+    return instances[0] is not None and instances[0] == instances[1]
+
+
 def verify(root, expected_source, now):
     need(bool(re.fullmatch(r"[0-9a-f]{40}", expected_source)), "pin the exact expected source SHA")
     need(".." not in root.parts, "parent traversal in root")
     manifest = root / "acceptance.json"
     _, manifest_hash = read_json(manifest)
-    plan = checked_plan(root)
+    plan = checked_plan(root, expected_source)
     _, current_hash = read_json(manifest)
     need(current_hash == manifest_hash, "prerequisite manifest changed during preflight")
     need(plan["source_commit"] == expected_source, "prerequisites belong to a different source commit")
@@ -127,7 +183,9 @@ def verify(root, expected_source, now):
             observation, actual = read_json(root / "evidence" / case / (name + ".json"), limit=8192)
             need(actual == expected and actual not in used, "changed or reused observation")
             used.add(actual)
-            schema(observation, "schema source_commit lab_id manifest_sha256 case assertion observed measured_at measurement")
+            worker_continuity = case == HOST_CASE and name == WORKER_CONTINUITY
+            schema(observation, "schema source_commit lab_id manifest_sha256 case assertion observed measured_at measurement"
+                   + (" worker_status_sha256" if worker_continuity else ""))
             need(type(observation["schema"]) is int and observation["schema"] == 1
                  and observation["source_commit"] == expected_source and observation["lab_id"] == lab
                  and observation["manifest_sha256"] == manifest_hash
@@ -139,7 +197,9 @@ def verify(root, expected_source, now):
             need(isinstance(detail, str) and 0 < len(detail.strip()) <= 1024
                  and detail.isprintable(), "missing or invalid operator measurement text")
             need(type(observation["observed"]) is bool, "observed must be a JSON boolean")
-            if not observation["observed"]:
+            consistent = not worker_continuity or verify_worker_continuity(
+                root, observation["worker_status_sha256"], expected_source, lab, manifest_hash, now, measured)
+            if not observation["observed"] or not consistent:
                 failed.append(name)
         cases[case] = {"status": "FAIL" if failed else "QUALIFIED",
                        "failed_assertions": sorted(failed), "measured_assertions": len(assertions)}

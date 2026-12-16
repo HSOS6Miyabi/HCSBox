@@ -20,25 +20,44 @@ UUIDv4 (32 hex digits without hyphens) for **each** lab session. Write schema 1:
 ```
 
 Copy approved, independently verified assets into the tree. The accepted file roles
-are `host_binary`, `windows_boot`, `windows_setup`, `windows_update`, `linux_boot`,
-and `linux_guest_tool`. Each is an object with `path` (like `inputs/NanaBox.exe`)
+are `host_binary`, `host_installer`, `host_previous_package`, `host_update_package`,
+`windows_boot`, `windows_setup`, `windows_update`, `linux_boot`, and `linux_guest_tool`. Each is an object with `path` (like `inputs/NanaBox.exe`)
 and a lowercase 64-hex `sha256` obtained from a trusted source or a reviewed build
 receipt. The hash check does not establish provenance, signatures, version or compatibility.
 
 Add `windows_vm` or `linux_vm` as a string in the form
 `HCSBoxAcceptance-<lab_id>-windows_vm` or `HCSBoxAcceptance-<lab_id>-linux_vm`
 respectively. They are labels for VMs **to be created**, never selectors for existing
-resources. Add `networkd_lab`, `vss_test_volume`, `gpu_pv_lab`, `gpu_dda_lab` or
-`dual_host_lab` or `checkpoint_storage_lab` only when there is a distinct reviewed reservation reference of the
+resources. Add `networkd_lab`, `vss_test_volume`, `gpu_pv_lab`, `gpu_dda_lab`,
+`dual_host_lab`, `checkpoint_storage_lab`, or `host_install_lab` only when
+there is a distinct reviewed reservation reference of the
 form `lab-<lab_id>-<lowercase-kebab-reference>`. Keep the accompanying scoped
 inventory and approval separate; a string does not verify hardware or host availability.
+
+### Desktop installer and old-worker coexistence
+
+Reserve a disposable Windows HCS host for `host_install_lab`, not the existing
+installation or service. Provide the independently reviewed `InstallHCSBox.ps1`
+as `host_installer`, two distinct, independently verified x64 host ZIPs, and the
+exact `host_binary` built for the pinned commit. The update ZIP must contain
+that binary, the service's desktop helper and resources; each member must match
+the ZIP's package manifest. If the update ZIP ships an installer, it must match
+the pinned script. The previous package must contain a different host
+executable, even when both packages have the same displayed version. Review the
+build receipts or published digests outside this tool; a self-written manifest
+does not authenticate any publisher. Never substitute a preview or CI archive
+for the exact chosen build.
 
 Run as an ordinary user, once all planned code is ready:
 
 ```sh
-python Tests/NativeAcceptancePreflight.py --root <absolute-scratch-root>
-python Tests/NativeAcceptancePreflight.Tests.py
+python -B Tests/NativeAcceptancePreflight.py --root <absolute-scratch-root> --source-commit <independently-pinned-full-commit>
+python -B Tests/NativeAcceptancePreflight.Tests.py
 ```
+
+Without an independent source pin, the desktop-install case is not staged.
+The archive verifier reads and hashes members in place; it never extracts or
+runs them.
 
 Read the JSON output before authorizing anything. `skip-missing-prerequisites` is
 not a test result. `staged-not-run` is not authorization, device ownership, runner
@@ -63,9 +82,32 @@ a point-in-time check and does not pin handles or enforce Windows ACLs at use ti
    dual-host native evidence. For dual-host tests, never proceed to cutover when
    the chosen build supports only preflight/inspection.
 4. For `stopped-checkpoint-recovery`, also reserve a fixed-volume scratch location (`checkpoint_storage_lab`) and record the exact Windows VM and files. Confirm abandoned preparation leaves the configuration bytes unchanged, refuses metadata drift, retains orphan files without replay, and distinguishes an old deletion hold from modern publication readback. Do not manufacture an ambiguous live merge.
-5. Stop and clean only resources with journaled identities and matching ownership;
+5. For `windows-host-install`, keep the previous lab worker running across the
+   desktop-only cutover. Verify the exact old and new package identities, the
+   new shortcut and Installed Apps targets, and failed cutover rollback. Capture
+   native worker status before and after using the same owner-bound query and
+   save the paired [readback evidence](NativeAcceptanceResult.md). The desktop
+   update is not an SCM upgrade; do not run a service-stop operation merely to
+   test coexistence.
+6. Stop and clean only resources with journaled identities and matching ownership;
    verify cleanup and record unresolved state for the operator. Do not report
    success based on fixtures, installer exit alone, staged inputs or skipped gates.
+
+## What the batch can and cannot settle
+
+- **Pending authorized native verification:** desktop install/shortcut/registry
+  cutover and rollback with an older worker; manager permission/reconnect;
+  Classic framebuffer and pointer behavior at real DPI; same-user serial
+  access across reconnect; Windows/Linux Guest Tool install/update/reboot/
+  uninstall; HCN/DHCP, VSS, and reserved device behavior on the chosen platform.
+  A portable fixture or parsed receipt is not native evidence.
+- **Source gaps are not test waivers:** do not attempt dual-host forward
+  migration without the final storage cut point and single-writer handoff.
+  Restricted console connection and safe delegated cold start remain separate
+  capabilities. Windows ARM64 online Guest Tool maintenance is not part of the
+  offline launcher path; x64 online maintenance still needs its existing
+  dependencies. Unproved checkpoint disk bindings remain held, not cleaned or
+  retried as if settlement were known.
 
 ## Continuous integration during development
 

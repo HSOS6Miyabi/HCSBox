@@ -10,7 +10,9 @@ python Tests/NativeAcceptanceReadiness.Tests.py
 ```
 
 A missing, skipped, or failed case blocks completeness, even when all other
-cases qualify. There is no subset switch and no skip waiver. Exit 1 means
+cases qualify. Older records without the Windows desktop-install and old-worker
+coexistence case remain incomplete. The verifier also requires the stopped
+checkpoint case; a valid result from either one cannot stand in for the other. There is no subset switch and no skip waiver. Exit 1 means
 one or more cases block completeness; exit 2 means the source, manifest or
 evidence could not be verified. Exit 0 means **all operator-recorded cases**
 are structurally complete on this exact manifest. It does not prove what

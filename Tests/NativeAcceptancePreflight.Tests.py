@@ -8,6 +8,10 @@ import tempfile
 import unittest
 import uuid
 
+sys.dont_write_bytecode = True
+from NativeAcceptanceHostFixtures import add_asset, add_host_assets, fake_pe, package
+from NativeAcceptancePreflight import HOST_CASE
+
 CLI = Path(__file__).with_name("NativeAcceptancePreflight.py")
 
 
@@ -28,13 +32,14 @@ class Preflight(unittest.TestCase):
         self.spec["inputs"][role] = {"path": "inputs/" + role, "sha256": hashlib.sha256(content).hexdigest()}
         return path
 
-    def invoke(self, raw=None):
+    def invoke(self, raw=None, source=None):
         self.manifest.write_text(raw if raw is not None else json.dumps(self.spec), encoding="utf-8")
-        return subprocess.run([sys.executable, str(CLI), "--root", str(self.root)],
+        pin = ["--source-commit", source] if source is not None else []
+        return subprocess.run([sys.executable, str(CLI), "--root", str(self.root), *pin],
                               text=True, capture_output=True, check=False)
 
-    def plan(self):
-        result = self.invoke()
+    def plan(self, source=None):
+        result = self.invoke(source=source)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -46,21 +51,56 @@ class Preflight(unittest.TestCase):
     def test_empty_is_explicitly_skipped(self):
         plan = self.plan()
         self.assertEqual(plan["live_checks_run"], 0)
-        self.assertEqual(len(plan["cases"]), 7)
+        self.assertEqual(len(plan["cases"]), 8)
         self.assertTrue(all(x["status"] == "skip-missing-prerequisites" for x in plan["cases"].values()))
 
     def test_complete_is_staged_not_pass(self):
-        for role in ("host_binary", "windows_boot", "windows_setup", "windows_update", "linux_boot",
-                     "linux_guest_tool"):
+        add_host_assets(self.root, self.spec["inputs"])
+        for role in ("windows_boot", "windows_setup", "windows_update", "linux_boot", "linux_guest_tool"):
             self.artifact(role)
         for role in ("windows_vm", "linux_vm"):
             self.spec["inputs"][role] = f"HCSBoxAcceptance-{self.lab}-{role}"
-        for role in ("networkd_lab", "vss_test_volume", "gpu_pv_lab", "gpu_dda_lab", "dual_host_lab", "checkpoint_storage_lab"):
+        for role in ("networkd_lab", "vss_test_volume", "gpu_pv_lab", "gpu_dda_lab",
+                     "dual_host_lab", "checkpoint_storage_lab", "host_install_lab"):
             self.spec["inputs"][role] = f"lab-{self.lab}-{role}".replace("_", "-")
-        plan = self.plan()
+        plan = self.plan(self.spec["source_commit"])
         self.assertEqual(plan["live_checks_run"], 0)
         self.assertTrue(all(x["status"] == "staged-not-run" for x in plan["cases"].values()))
-        self.assertEqual(len(plan["verified_hash_inputs"]), 6)
+        self.assertEqual(len(plan["verified_hash_inputs"]), 9)
+        self.assertEqual(plan["verified_host_packages"]["host_update_package"]["binary_sha256"],
+                         self.spec["inputs"]["host_binary"]["sha256"])
+
+    def test_host_case_needs_independent_source_and_reservation(self):
+        add_host_assets(self.root, self.spec["inputs"])
+        self.spec["inputs"]["windows_vm"] = f"HCSBoxAcceptance-{self.lab}-windows_vm"
+        self.assertEqual(set(self.plan()["cases"][HOST_CASE]["missing"]),
+                         {"host_install_lab", "independent_source_pin"})
+        self.spec["inputs"]["host_install_lab"] = f"lab-{self.lab}-dedicated-windows"
+        self.assertEqual(self.plan(self.spec["source_commit"])["cases"][HOST_CASE]["status"], "staged-not-run")
+        self.assertEqual(self.invoke(source="12" * 20).returncode, 2)
+
+    def test_update_archive_must_match_pinned_binary_and_script(self):
+        for role, content, name in (("host_binary", fake_pe("unrelated"), "NanaBox.exe"),
+                                    ("host_installer", b"other script", "InstallHCSBox.ps1")):
+            with self.subTest(role=role):
+                add_host_assets(self.root, self.spec["inputs"])
+                add_asset(self.root, self.spec["inputs"], role, content, name)
+                self.refused()
+
+    def test_package_members_not_just_outer_hash(self):
+        for data in (b"not a zip", package(fake_pe("arm", 0xaa64)), package(fake_pe("ok"), corrupt=True),
+                     package(fake_pe("ok"), extra="../other"), package(fake_pe("ok"), extra="unlisted.dll"),
+                     package(fake_pe("ok"), extra="NANABOX.EXE")):
+            with self.subTest(size=len(data)):
+                add_host_assets(self.root, self.spec["inputs"])
+                add_asset(self.root, self.spec["inputs"], "host_previous_package", data, "previous.zip")
+                self.refused()
+
+    def test_two_names_for_same_build_are_not_an_upgrade(self):
+        add_host_assets(self.root, self.spec["inputs"])
+        duplicate = package(fake_pe("candidate host"), embedded=None)
+        add_asset(self.root, self.spec["inputs"], "host_previous_package", duplicate, "previous.zip")
+        self.refused()
 
     def test_checkpoint_requires_dedicated_storage_reservation(self):
         for role in ("host_binary", "windows_boot"):

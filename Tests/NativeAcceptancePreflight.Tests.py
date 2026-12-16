@@ -26,7 +26,7 @@ class Preflight(unittest.TestCase):
         self.spec = {"schema": 1, "lab_id": self.lab, "source_commit": "ab" * 20, "inputs": {}}
 
     def artifact(self, role, content=None):
-        content = content or role.encode()
+        content = role.encode() if content is None else content
         path = self.root / "inputs" / role
         path.write_bytes(content)
         self.spec["inputs"][role] = {"path": "inputs/" + role, "sha256": hashlib.sha256(content).hexdigest()}
@@ -129,6 +129,17 @@ class Preflight(unittest.TestCase):
             with self.subTest(path=path):
                 self.spec["inputs"]["host_binary"]["path"] = path
                 self.refused()
+
+    def test_empty_installer_is_not_staged_even_with_exact_hash(self):
+        for role in ("windows_setup", "windows_update", "linux_guest_tool"):
+            with self.subTest(role=role):
+                self.artifact(role, b"")
+                result = self.invoke()
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(f"{role}: installer artifact is empty", result.stderr)
+                self.assertNotIn(str(self.root), result.stderr)
+                del self.spec["inputs"][role]
 
     def test_modified_artifact_refused(self):
         self.artifact("host_binary").write_bytes(b"modified")

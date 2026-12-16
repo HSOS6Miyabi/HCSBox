@@ -255,6 +255,8 @@ def checked_plan(root, expected_source=None):
             if role in HOST_PACKAGES:
                 packages[role] = host_package(path, value["sha256"])
             else:
+                if role in {"windows_setup", "windows_update", "linux_guest_tool"}:
+                    need(path.stat().st_size > 0, f"{role}: installer artifact is empty")
                 if role == "host_installer":
                     need(path.name.lower() == "installhcsbox.ps1" and 0 < path.stat().st_size <= 1024 * 1024,
                          "expected the pinned InstallHCSBox.ps1")

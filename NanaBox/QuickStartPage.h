@@ -2,10 +2,10 @@
 
 #include "QuickStartPage.g.h"
 #include "WorkspaceLaunchAdmission.h"
+#include "WorkspaceRefreshPolicy.h"
 
 #include <Windows.h>
 
-#include <atomic>
 #include <memory>
 #include <string>
 #include <functional>
@@ -112,14 +112,14 @@ namespace winrt::NanaBox::implementation
         winrt::Windows::UI::Xaml::DispatcherTimer m_Timer{nullptr};
         winrt::handle m_SettingsThread;
         bool m_Refreshing = false, m_RefreshPending = false;
-        std::shared_ptr<std::atomic_bool> m_WorkspaceRpcCompleted;
+        using WorkspaceActionReceipt = ::NanaBox::WorkspaceRefresh::ActionReceipt<winrt::hstring>;
+        std::shared_ptr<WorkspaceActionReceipt> m_WorkspaceAction;
         bool m_ServiceInventoryComplete = false;
         std::vector<std::wstring> m_ManagedConfigurationPaths;
-        bool m_WorkspaceActionAwaitRefresh = false;
         bool m_WorkspaceActionManaged = true;
         std::string m_WorkspaceActionId;
         std::wstring m_WorkspaceActionServiceName, m_WorkspaceActionServiceRoot;
-        ULONGLONG m_WorkspaceActionStarted = 0, m_WorkspaceActionCompletedAt = 0;
+        ULONGLONG m_WorkspaceActionStarted = 0;
         ULONGLONG m_LastManagedRefresh = 0;
         winrt::fire_and_forget RefreshWorkspaces(bool Force);
         void RenderWorkspaces(std::wstring const& SelectedPath = {});
@@ -128,9 +128,9 @@ namespace winrt::NanaBox::implementation
         std::wstring BrowseWorkspace();
         void LaunchWorkspace(std::wstring const& Path);
         void OpenWorkspaceSettings(std::wstring const& Path);
-        void BeginManagedWorkspaceAction(char const* Action, Workspace const& Entry,
-            std::shared_ptr<std::atomic_bool> RpcCompleted = {});
-        void CompleteWorkspaceAction(HRESULT Result, winrt::hstring const& Message, bool Refresh) noexcept;
+        bool BeginManagedWorkspaceAction(char const* Action, Workspace const& Entry,
+            std::shared_ptr<WorkspaceActionReceipt> Receipt = {});
+        bool CompleteWorkspaceAction() noexcept;
         void ReportWorkspaceActionError(bool Refresh) noexcept;
 
         HWND m_WindowHandle;

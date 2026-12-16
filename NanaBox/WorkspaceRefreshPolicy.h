@@ -1,0 +1,109 @@
+// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+namespace NanaBox::WorkspaceRefresh
+{
+    // Keep the per-worker RPC within the shared discovery budget.
+    constexpr std::uint32_t StatusBudget(std::uint64_t now, std::uint64_t deadline) noexcept
+    {
+        if (now >= deadline) return 0;
+        auto left = deadline - now;
+        return static_cast<std::uint32_t>(left < 200 ? left : 200);
+    }
+
+    // Discovery of foreground windows is independent of reading service catalogs.
+    // Only an unavailable catalog (or failure of enumeration itself) needs a cache.
+    struct ServiceFailures
+    {
+        std::map<std::wstring, std::uint32_t> ByService;
+        std::optional<std::uint32_t> Enumeration;
+
+        std::optional<std::uint32_t> CachedResult(std::wstring const& service) const
+        {
+            auto found = ByService.find(service);
+            if (found != ByService.end()) return found->second;
+            return Enumeration;
+        }
+    };
+
+    // One worker publishes the result once; the page's UI thread claims it.
+    // Publication and delivery are different: a refresh must not discard a
+    // ready but unreported failure, including during a modal dialog's message loop.
+    template <class Message>
+    class ActionReceipt
+    {
+    public:
+        struct Result
+        {
+            std::int32_t HResult = 0;
+            Message Description;
+        };
+
+    private:
+        Result Value{};
+        std::atomic_bool Ready{false}, Delivered{false};
+        bool Claimed = false; // UI thread only
+
+    public:
+        void Publish(Result result) noexcept
+        {
+            static_assert(std::is_nothrow_move_assignable_v<Result>);
+            Value = std::move(result);
+            Ready.store(true, std::memory_order_release);
+        }
+
+        bool ResultReady() const noexcept { return Ready.load(std::memory_order_acquire); }
+
+        Result const* TryTakeResult() noexcept
+        {
+            if (Claimed || !ResultReady()) return nullptr;
+            Claimed = true;
+            return &Value;
+        }
+
+        void MarkDelivered() noexcept
+        {
+            if (Claimed) Delivered.store(true);
+        }
+
+        static std::shared_ptr<std::atomic_bool> CompletionSignal(std::shared_ptr<ActionReceipt> const& receipt) noexcept
+        {
+            if (!receipt) return {};
+            return {receipt, &receipt->Delivered};
+        }
+    };
+
+    // Snapshot the delivered request *before* discovery. An in-flight refresh
+    // cannot consume a later completion, even if both occurred in one clock tick.
+    class Observation
+    {
+        using Receipt = std::shared_ptr<std::atomic_bool>;
+        Receipt Completed;
+
+    public:
+        explicit Observation(Receipt const& current) noexcept :
+            Completed(current && current->load() ? current : nullptr) {}
+
+        bool PresenceDiscovered = false;
+        bool ServiceInventoryComplete = false;
+        bool ManagedTargetKnown = false;
+
+        // Call only after publishing this refresh. A complete catalog fences
+        // both aliases even if its worker is unavailable: the Unknown row
+        // remains disabled, but unrelated VMs need not stay locked.
+        bool MayRetire(Receipt const& current, bool managed) const noexcept
+        {
+            if (!Completed || Completed != current) return false;
+            return managed ? (ServiceInventoryComplete || ManagedTargetKnown) : PresenceDiscovered;
+        }
+    };
+}

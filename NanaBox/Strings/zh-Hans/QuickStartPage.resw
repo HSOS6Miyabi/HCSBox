@@ -186,6 +186,8 @@
   <data name="WorkspaceUseManagedPower" xml:space="preserve"><value>请使用所选虚拟机的连接或电源按钮。</value></data>
   <data name="WorkspaceManagedNotVisible" xml:space="preserve"><value>此文件属于已注册虚拟机。请清除筛选或切换到最近使用以找到对应卡片。</value></data>
   <data name="WorkspaceRuntimePermission" xml:space="preserve"><value>请以管理员身份运行 HCSBox，再刷新已注册虚拟机。</value></data>
+  <data name="WorkspaceActionTimeout" xml:space="preserve"><value>操作超时，请求可能已提交。请先核实虚拟机状态，再决定是否重试。</value></data>
+  <data name="WorkspaceSnapshotUnavailable" xml:space="preserve"><value>无法读取已注册虚拟机的配置副本。</value></data>
   <data name="WorkspaceRuntimeTimeout" xml:space="preserve"><value>运行时状态查询超时，请刷新后重试。</value></data>
   <data name="WorkspaceRuntimeServiceStopped" xml:space="preserve"><value>运行时服务已停止。</value></data>
   <data name="WorkspaceRuntimeWorkerUnavailable" xml:space="preserve"><value>工作进程尚未就绪或无法连接。</value></data>

@@ -12,3 +12,35 @@ assert 'found->RuntimeState == "Stopped" ? L"WorkspaceConnectStopped"' in connec
 assert 'L"WorkspaceConnectTransition" : L"WorkspaceConnectStateUnavailable"' in connect
 assert connect.index("WorkspaceConnectStateUnavailable") < connect.index("return;") < connect.index("this->LaunchWorkspace(path);")
 print("8 workspace unavailable-state source checks passed")
+
+# Exercise the contracts between the portable policy, discovery and the actual page.
+import xml.etree.ElementTree as ET
+root = Path(__file__).resolve().parents[1] / "NanaBox"
+refresh = src.split("QuickStartPage::RefreshWorkspaces(bool Force)", 1)[1].split("void QuickStartPage::ReloadWorkspaceScopes", 1)[0]
+assert refresh.index("WorkspaceActionReceipt::CompletionSignal(this->m_WorkspaceAction)") < refresh.index("co_await winrt::resume_background()")
+assert refresh.index("if (Scope != this->m_ActiveFolder)") < refresh.index("if (Failed)") < refresh.index("this->RenderWorkspaces(SelectedPath)") < refresh.index("Observation.MayRetire(")
+assert "m_WorkspaceActionCompletedAt" not in src and "m_WorkspaceRpcCompleted" not in src
+worker = src.split("winrt::fire_and_forget RunManagedWorkspaceAction(", 1)[1].split("bool QuickStartPage::BeginManagedWorkspaceAction", 1)[0]
+assert "Dispatcher" not in worker and "Receipt->Publish(std::move(Reply))" in worker
+assert "Page->IsLoaded() && Page->CompleteWorkspaceAction()" in src
+complete = src.split("bool QuickStartPage::CompleteWorkspaceAction() noexcept", 1)[1].split("void QuickStartPage::ReportWorkspaceActionError", 1)[0]
+assert complete.index("receipt->TryTakeResult()") < complete.index("ShowErrorMessageDialog") < complete.index("receipt->MarkDelivered()") < complete.index("this->RefreshWorkspaces(true)")
+start = src.split("void QuickStartPage::StartWorkspaceButtonClick", 1)[1].split("void QuickStartPage::RefreshWorkspaceConfigurationClick", 1)[0]
+assert "m_LaunchAdmission.Acquire(identity, WorkspaceActionReceipt::CompletionSignal(receipt))" in start
+assert "if (!this->BeginManagedWorkspaceAction" in start
+assert 'Managed && !Found->PendingAction.empty()' in actions
+assert "ServiceFailures.CachedResult(entry.ServiceName)" in refresh and 'L"CachedState", entry.ServiceName' in refresh
+assert 'diagnostic.at("WorkerHResult")' in refresh and 'L"SnapshotRead", entry.ServiceName' in refresh
+assert 'timeout && stage == L"WorkspaceAction" ? L"WorkspaceActionTimeout"' in src
+assert refresh.index("ManagedConfigurationPaths.push_back(entry.SourcePath)") < refresh.index("!InScope(entry.SourcePath)")
+assert 'entry.RuntimeState = "Unknown";' in refresh and "InventoryDiagnostic.empty()) entry.RuntimeDiagnostic" not in refresh
+launch = src.split("void QuickStartPage::LaunchWorkspace(", 1)[1].split("void QuickStartPage::OpenWorkspaceSettings", 1)[0]
+assert launch.index("this->m_ManagedConfigurationPaths.begin()") < launch.index("!this->m_ServiceInventoryComplete") < launch.index("this->m_LaunchAdmission.Acquire")
+service = (root / "RuntimeService.cpp").read_text(encoding="utf-8-sig").split("NanaBox::DiscoverRuntimeServiceMachines()", 1)[1]
+assert service.index("WorkspaceRefresh::StatusBudget(") < service.index("if (!budget)") < service.index('Control(worker, "Status", budget)') < service.index('row["StateVerified"] = true')
+for language in ("en", "zh-Hans"):
+    resources = ET.parse(root / "Strings" / language / "QuickStartPage.resw")
+    for key in ("WorkspaceActionTimeout", "WorkspaceSnapshotUnavailable"):
+        values = resources.findall(f"./data[@name='{key}']/value")
+        assert len(values) == 1 and values[0].text and values[0].text in src
+print("Workspace refresh, admission and localized diagnostic wiring checks passed")

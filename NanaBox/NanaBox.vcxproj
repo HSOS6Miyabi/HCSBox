@@ -255,6 +255,7 @@
     <ClInclude Include="Utils.h" />
     <ClInclude Include="WorkspaceHistory.h" />
     <ClInclude Include="WorkspaceLaunchAdmission.h" />
+    <ClInclude Include="WorkspaceRefreshPolicy.h" />
     <ClInclude Include="DiskDialogOperationTarget.h" />
     <ClInclude Include="HcsVirtioSerial.h" />
     <ClInclude Include="HcsVirtioSerialView.h" />

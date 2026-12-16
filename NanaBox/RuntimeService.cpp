@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "RuntimeBuildIdentity.h"
+#include "WorkspaceRefreshPolicy.h"
 #include "RuntimeService.h"
 #include "ManagedPowerDelegation.h"
 #include "ManagedColdStartReservation.h"
@@ -2224,17 +2225,12 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                         diagnostic("ServiceStopped", HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE));
                     else if (!pid && profile.value("Phase", std::string()) != "Stopped")
                         diagnostic("WorkerUnavailable", HRESULT_FROM_WIN32(ERROR_NOT_READY));
-                    if (pid && ::GetTickCount64() >= deadline)
-                    {
-                        auto result = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-                        if (serviceState != SERVICE_STOPPED) diagnostic("WorkerStatus", result);
-                        else row["StateDiagnostic"]["WorkerHResult"] = static_cast<std::uint32_t>(result);
-                    }
                     if (!pid && profile.value("Phase", std::string()) == "Stopped") row["State"] = "Stopped";
-                    if (::GetTickCount64() < deadline && pid)
+                    if (pid)
                     {
                         try
                         {
+                            if (::GetTickCount64() >= deadline) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
                             Worker worker; worker.Profile = profile;
                             worker.Process.attach(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
                             if (!worker.Process) winrt::throw_last_error();
@@ -2244,10 +2240,13 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                                 winrt::check_bool(::GetProcessTimes(worker.Process.get(), &created, &exited, &kernel, &user));
                                 auto epoch = (static_cast<std::uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
                                 if (epoch != profile.at("CreationTime").get<std::uint64_t>()) throw winrt::hresult_access_denied();
-                                auto status = Control(worker, "Status", 200);
-                                row["State"] = status.at("State"); row["StateVerified"] = true;
+                                auto budget = WorkspaceRefresh::StatusBudget(::GetTickCount64(), deadline);
+                                if (!budget) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+                                auto status = Control(worker, "Status", budget);
                                 row["RuntimeInstance"] = RuntimeInstanceFromStatus(status);
                                 row["RuntimeBuildIdentity"] = status.value("RuntimeBuildIdentity", Json(nullptr));
+                                row["State"] = status.at("State").get<std::string>();
+                                row["StateVerified"] = true;
                             }
                         }
                         catch (...)

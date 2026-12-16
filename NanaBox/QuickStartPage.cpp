@@ -88,6 +88,8 @@ namespace
         {L"WorkspaceUseManagedPower", L"Use the selected virtual machine’s Connect or Power button.", L"请使用所选虚拟机的连接或电源按钮。"},
         {L"WorkspaceManagedNotVisible", L"This file belongs to a registered virtual machine. Clear the filter or switch to Recent to find its card.", L"此文件属于已注册虚拟机。请清除筛选或切换到最近使用以找到对应卡片。"},
         {L"WorkspaceRuntimePermission", L"Run HCSBox as administrator to refresh registered virtual machines.", L"请以管理员身份运行 HCSBox，再刷新已注册虚拟机。"},
+        {L"WorkspaceActionTimeout", L"The action timed out and may already have been submitted. Check the VM state before retrying.", L"操作超时，请求可能已提交。请先核实虚拟机状态，再决定是否重试。"},
+        {L"WorkspaceSnapshotUnavailable", L"The registered VM configuration could not be read.", L"无法读取已注册虚拟机的配置副本。"},
         {L"WorkspaceRuntimeTimeout", L"The runtime status query timed out. Refresh and try again.", L"运行时状态查询超时，请刷新后重试。"},
         {L"WorkspaceRuntimeServiceStopped", L"The runtime service is stopped.", L"运行时服务已停止。"},
         {L"WorkspaceRuntimeWorkerUnavailable", L"The worker is not ready or could not be contacted.", L"工作进程尚未就绪或无法连接。"},
@@ -340,13 +342,10 @@ namespace winrt::NanaBox::implementation
                     Page->m_Timer.Stop();
                     return;
                 }
-                if (Page->m_WorkspaceRpcCompleted)
-                {
-                    if (Page->m_WorkspaceRpcCompleted->load() && !Page->m_WorkspaceActionCompletedAt)
-                        Page->m_WorkspaceActionCompletedAt = ::GetTickCount64();
-                    if (::GetTickCount64() - Page->m_WorkspaceActionStarted >= 30000 && Page->m_WorkspaceActionAwaitRefresh)
-                        Page->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionPending"));
-                }
+                if (::IsWindowEnabled(Page->m_WindowHandle) && Page->IsLoaded() && Page->CompleteWorkspaceAction()) return;
+                if (Page->m_WorkspaceAction && !Page->m_WorkspaceAction->ResultReady() &&
+                    ::GetTickCount64() - Page->m_WorkspaceActionStarted >= 30000)
+                    Page->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionPending"));
                 if (Page->m_SettingsThread && ::WaitForSingleObject(Page->m_SettingsThread.get(), 0) == WAIT_OBJECT_0)
                 {
                     Page->m_SettingsThread.close();
@@ -371,8 +370,12 @@ namespace winrt::NanaBox::implementation
                 static_cast<unsigned>(result), static_cast<unsigned>(utc.wYear), static_cast<unsigned>(utc.wMonth),
                 static_cast<unsigned>(utc.wDay), static_cast<unsigned>(utc.wHour), static_cast<unsigned>(utc.wMinute),
                 static_cast<unsigned>(utc.wSecond));
+            bool timeout = result == HRESULT_FROM_WIN32(ERROR_TIMEOUT) || result == HRESULT_FROM_WIN32(WAIT_TIMEOUT) ||
+                result == HRESULT_FROM_WIN32(ERROR_SERVICE_REQUEST_TIMEOUT) || result == HRESULT_FROM_WIN32(ERROR_SEM_TIMEOUT);
             auto key = result == E_ACCESSDENIED && !::IsUserAnAdmin() ? L"WorkspaceRuntimePermission" :
-                result == HRESULT_FROM_WIN32(ERROR_TIMEOUT) || result == HRESULT_FROM_WIN32(WAIT_TIMEOUT) ? L"WorkspaceRuntimeTimeout" :
+                timeout && stage == L"WorkspaceAction" ? L"WorkspaceActionTimeout" :
+                stage == L"SnapshotRead" ? L"WorkspaceSnapshotUnavailable" :
+                timeout ? L"WorkspaceRuntimeTimeout" :
                 result == HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE) ? L"WorkspaceRuntimeServiceStopped" :
                 stage == L"WorkerUnavailable" || stage == L"WorkerStatus" ? L"WorkspaceRuntimeWorkerUnavailable" :
                 stage == L"WorkspaceAction" ? L"WorkspaceActionFailed" : L"WorkspaceRuntimeUnavailable";
@@ -388,7 +391,6 @@ namespace winrt::NanaBox::implementation
 
     winrt::fire_and_forget QuickStartPage::RefreshWorkspaces(bool Force)
     {
-        auto RefreshStarted = ::GetTickCount64();
         if (this->m_Refreshing)
         {
             this->m_RefreshPending = this->m_RefreshPending || Force;
@@ -426,10 +428,11 @@ namespace winrt::NanaBox::implementation
         this->m_LastManagedRefresh = ::GetTickCount64();
         this->m_Refreshing = true;
         std::vector<Workspace> Records;
-        bool Failed = false, ManagedUnavailable = false, PresenceDiscovered = false;
+        bool Failed = false, ManagedUnavailable = false;
         std::wstring InventoryDiagnostic;
-        bool ServiceInventoryComplete = false;
-        bool ActionTargetObserved = false, ActionStateKnown = false;
+        ::NanaBox::WorkspaceRefresh::ServiceFailures ServiceFailures;
+        ::NanaBox::WorkspaceRefresh::Observation Observation(
+            WorkspaceActionReceipt::CompletionSignal(this->m_WorkspaceAction));
         auto ActionTargetId = this->m_WorkspaceActionId;
         auto ActionTargetServiceName = this->m_WorkspaceActionServiceName;
         auto ActionTargetRoot = this->m_WorkspaceActionServiceRoot;
@@ -486,7 +489,7 @@ namespace winrt::NanaBox::implementation
                 try
                 {
                 auto live = nlohmann::json::array();
-                try { live = ::NanaBox::RuntimePresence::Discover(); PresenceDiscovered = true; }
+                try { live = ::NanaBox::RuntimePresence::Discover(); Observation.PresenceDiscovered = true; }
                 catch (...)
                 {
                     ManagedUnavailable = true;
@@ -527,9 +530,16 @@ namespace winrt::NanaBox::implementation
                 }
                 auto inventory = ::NanaBox::DiscoverRuntimeServiceMachines();
                 ManagedUnavailable = ManagedUnavailable || !inventory.at("UnavailableServices").empty();
+                for (auto const& name : inventory.at("UnavailableServices"))
+                    ServiceFailures.ByService[winrt::to_hstring(name.get<std::string>()).c_str()] =
+                        static_cast<std::uint32_t>(HRESULT_FROM_WIN32(ERROR_NOT_READY));
                 for (auto const& diagnostic : inventory.value("Diagnostics", nlohmann::json::array()))
-                    AddInventoryDiagnostic(static_cast<HRESULT>(diagnostic.at("HResult").get<std::uint32_t>()),
-                        L"ServiceDiscovery", winrt::to_hstring(diagnostic.at("ServiceName").get<std::string>()).c_str());
+                {
+                    auto service = winrt::to_hstring(diagnostic.at("ServiceName").get<std::string>());
+                    auto result = diagnostic.at("HResult").get<std::uint32_t>();
+                    ServiceFailures.ByService[service.c_str()] = result;
+                    AddInventoryDiagnostic(static_cast<HRESULT>(result), L"ServiceDiscovery", service.c_str());
+                }
                 for (auto const& machine : inventory.at("Machines"))
                 {
                     Workspace entry;
@@ -543,8 +553,7 @@ namespace winrt::NanaBox::implementation
                     if (entry.ManagedId == ActionTargetId && entry.ServiceName == ActionTargetServiceName &&
                         ::NanaBox::WorkspaceHistory::SamePath(entry.ServiceRoot, ActionTargetRoot))
                     {
-                        ActionTargetObserved = true;
-                        ActionStateKnown = entry.RuntimeState != "Unknown";
+                        Observation.ManagedTargetKnown = entry.RuntimeState != "Unknown";
                     }
                     entry.LastError = machine.value("LastError", std::string());
                     if (machine.contains("StateDiagnostic"))
@@ -553,6 +562,10 @@ namespace winrt::NanaBox::implementation
                         entry.RuntimeDiagnostic = DescribeWorkspaceDiagnostic(
                             static_cast<HRESULT>(diagnostic.at("HResult").get<std::uint32_t>()),
                             winrt::to_hstring(diagnostic.at("Stage").get<std::string>()).c_str(), entry.ServiceName);
+                        if (diagnostic.contains("WorkerHResult"))
+                            entry.RuntimeDiagnostic += L"\n" + DescribeWorkspaceDiagnostic(
+                                static_cast<HRESULT>(diagnostic.at("WorkerHResult").get<std::uint32_t>()),
+                                L"WorkerStatus", entry.ServiceName);
                     }
                     entry.PendingAction = machine.value("PendingAction", std::string());
                     entry.RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(machine.value("RuntimeBuildIdentity", nlohmann::json(nullptr)));
@@ -571,25 +584,36 @@ namespace winrt::NanaBox::implementation
                     { return !record.Managed && (::NanaBox::WorkspaceHistory::SamePath(record.Path, source.c_str()) || ::NanaBox::WorkspaceHistory::SamePath(record.Path, entry.Path)); });
                     try
                     {
-                        auto configuration = ::NanaBox::DeserializeConfiguration(::ReadAllTextFromUtf8TextFile(entry.Path));
+                        auto snapshot = ::ReadAllTextFromUtf8TextFile(entry.Path);
+                        entry.Exists = true;
+                        auto configuration = ::NanaBox::DeserializeConfiguration(snapshot);
                         entry.Guest = configuration.GuestType == ::NanaBox::GuestType::Linux ? L"Linux" :
                             configuration.GuestType == ::NanaBox::GuestType::Windows ? L"Windows" : L"";
                         entry.Processors = configuration.ProcessorCount; entry.Memory = configuration.MemorySize;
-                        entry.Exists = true; entry.Valid = true;
+                        entry.Valid = true;
                     }
-                    catch (...) {}
+                    catch (...)
+                    {
+                        auto result = Mile::WinRT::ToHResultError().code();
+                        if (!entry.RuntimeDiagnostic.empty()) entry.RuntimeDiagnostic += L"\n";
+                        entry.RuntimeDiagnostic += DescribeWorkspaceDiagnostic(result, L"SnapshotRead", entry.ServiceName);
+                    }
                     Records.insert(Records.begin(), std::move(entry));
                 }
-                ServiceInventoryComplete = inventory.at("UnavailableServices").empty();
+                Observation.ServiceInventoryComplete = inventory.at("UnavailableServices").empty();
                 }
                 catch (...)
                 {
                     ManagedUnavailable = true;
-                    AddInventoryDiagnostic(Mile::WinRT::ToHResultError().code(), L"ServiceDiscovery");
+                    auto result = Mile::WinRT::ToHResultError().code();
+                    ServiceFailures.Enumeration = static_cast<std::uint32_t>(result);
+                    AddInventoryDiagnostic(result, L"ServiceDiscovery");
                 }
                 if (ManagedUnavailable)
                     for (auto entry : CachedManaged)
                     {
+                        auto cause = ServiceFailures.CachedResult(entry.ServiceName);
+                        if (!cause) continue;
                         if (!Scope.empty() && std::none_of(Paths.begin(), Paths.end(), [&](auto const& member)
                         { return ::NanaBox::WorkspaceHistory::SamePath(member, entry.SourcePath) ||
                             ::NanaBox::WorkspaceHistory::SamePath(member, entry.Path); })) continue;
@@ -601,9 +625,8 @@ namespace winrt::NanaBox::implementation
                             { return !record.Managed && (::NanaBox::WorkspaceHistory::SamePath(record.Path, entry.SourcePath) ||
                                 ::NanaBox::WorkspaceHistory::SamePath(record.Path, entry.Path)); });
                             entry.RuntimeState = "Unknown";
-                            entry.RuntimeDiagnostic = DescribeWorkspaceDiagnostic(HRESULT_FROM_WIN32(ERROR_NOT_READY),
+                            entry.RuntimeDiagnostic = DescribeWorkspaceDiagnostic(static_cast<HRESULT>(*cause),
                                 L"CachedState", entry.ServiceName);
-                            if (!InventoryDiagnostic.empty()) entry.RuntimeDiagnostic += L"\n" + InventoryDiagnostic;
                             entry.RuntimeBuildDiagnostic = ::NanaBox::RuntimeBuild::Describe(nullptr);
                             Records.push_back(std::move(entry));
                         }
@@ -616,14 +639,6 @@ namespace winrt::NanaBox::implementation
             co_await Foreground;
             if (!::IsWindow(this->m_WindowHandle)) co_return;
             this->m_Refreshing = false;
-            if (this->m_WorkspaceRpcCompleted && this->m_WorkspaceRpcCompleted->load() &&
-                this->m_WorkspaceActionCompletedAt && RefreshStarted > this->m_WorkspaceActionCompletedAt &&
-                DiscoverManaged && !Failed && (this->m_WorkspaceActionManaged ?
-                    ActionStateKnown || (ServiceInventoryComplete && !ActionTargetObserved) : PresenceDiscovered))
-            {
-                this->m_WorkspaceActionAwaitRefresh = false;
-                this->m_WorkspaceRpcCompleted.reset();
-            }
             if (Scope != this->m_ActiveFolder)
             {
                 this->RefreshWorkspaces(true);
@@ -684,10 +699,13 @@ namespace winrt::NanaBox::implementation
                 if (LeftPriority != RightPriority) return LeftPriority < RightPriority;
                 return PreviousPosition(Left) < PreviousPosition(Right);
             });
-            this->m_ServiceInventoryComplete = ServiceInventoryComplete;
+            this->m_ServiceInventoryComplete = Observation.ServiceInventoryComplete;
             this->m_ManagedConfigurationPaths = std::move(ManagedConfigurationPaths);
             this->m_Workspaces = std::move(Records);
             this->RenderWorkspaces(SelectedPath);
+            if (DiscoverManaged && Observation.MayRetire(
+                WorkspaceActionReceipt::CompletionSignal(this->m_WorkspaceAction), this->m_WorkspaceActionManaged))
+                this->m_WorkspaceAction.reset();
             if (Discovery.Unavailable) this->WorkspaceEmptyText().Text(::WelcomeText(L"WorkspaceFolderUnavailable"));
             auto Heading = Scope.empty() ? std::wstring(::WelcomeText(L"WorkspaceRecent").c_str()) :
                 std::filesystem::path(Scope).filename().wstring();
@@ -903,8 +921,7 @@ namespace winrt::NanaBox::implementation
         bool Managed = Selected && Found->Managed;
         bool Stopped = Managed && Found->RuntimeState == "Stopped";
         bool Connect = Selected && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused");
-        bool Busy = this->m_WorkspaceRpcCompleted &&
-            (!this->m_WorkspaceRpcCompleted->load() || this->m_WorkspaceActionAwaitRefresh);
+        bool Busy = this->m_WorkspaceAction || (Managed && !Found->PendingAction.empty());
         this->WorkspaceStartButtonText().Text(::WelcomeText(Connect ? L"WorkspaceStop" : L"WorkspaceStart"));
         this->WorkspacePowerIcon().Glyph(Connect ? L"\uE71A" : L"\uE768");
         winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(this->WorkspaceStartButton(), ::WelcomeText(Connect ? L"WorkspaceStop" : L"WorkspaceStart"));
@@ -1104,111 +1121,91 @@ namespace winrt::NanaBox::implementation
 
     namespace
     {
-        winrt::fire_and_forget RunManagedWorkspaceAction(
-            nlohmann::json Request, winrt::Windows::UI::Core::CoreDispatcher Dispatcher,
-            std::function<void(HRESULT, winrt::hstring const&)> Complete,
-            std::shared_ptr<std::atomic_bool> RpcCompleted)
+        winrt::fire_and_forget RunManagedWorkspaceAction(nlohmann::json Request,
+            std::shared_ptr<::NanaBox::WorkspaceRefresh::ActionReceipt<winrt::hstring>> Receipt)
         {
+            decltype(Receipt)::element_type::Result Reply;
             try
             {
-                HRESULT Result = S_OK;
-                winrt::hstring Message;
-                try
-                {
-                    co_await winrt::resume_background();
-                    if (Request.contains("ForegroundShutdownPath"))
-                        ::NanaBox::RuntimePresence::ShutdownForeground(winrt::to_hstring(Request.at("ForegroundShutdownPath").get<std::string>()).c_str(), Request.at("ExpectedRuntimeId").get<std::string>());
-                    else (void)::NanaBox::ExecuteRuntimeServiceAction(Request);
-                }
-                catch (...)
-                {
-                    auto Error = Mile::WinRT::ToHResultError();
-                    Result = Error.code();
-                    auto service = Request.value("ServiceName", std::string());
-                    auto diagnostic = DescribeWorkspaceDiagnostic(Result, L"WorkspaceAction", winrt::to_hstring(service).c_str());
-                    ::OutputDebugStringW((L"NanaBox: " + diagnostic + L"\n").c_str());
-                    Message = winrt::hstring(std::wstring(Error.message().c_str()) + L"\n" + diagnostic);
-                }
-                if (RpcCompleted) RpcCompleted->store(true);
-
-                // Shutdown can reject or discard delivery. Nothing on the
-                // worker owns the page or needs to clean up its UI state.
-                (void)Dispatcher.TryRunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
-                    [Complete = std::move(Complete), Result, Message = std::move(Message)]() noexcept
-                    {
-                        try { Complete(Result, Message); } catch (...) {}
-                    });
+                co_await winrt::resume_background();
+                if (Request.contains("ForegroundShutdownPath"))
+                    ::NanaBox::RuntimePresence::ShutdownForeground(winrt::to_hstring(Request.at("ForegroundShutdownPath").get<std::string>()).c_str(), Request.at("ExpectedRuntimeId").get<std::string>());
+                else (void)::NanaBox::ExecuteRuntimeServiceAction(Request);
             }
             catch (...)
             {
-                if (RpcCompleted) RpcCompleted->store(true);
-                ::OutputDebugStringW(L"NanaBox: could not queue the workspace action result.\n");
+                Reply.HResult = static_cast<std::int32_t>(E_FAIL);
+                // Even if diagnostic formatting fails, publish the actual error
+                // code (or a failure fallback) so the page isn't left busy.
+                try
+                {
+                    auto Error = Mile::WinRT::ToHResultError();
+                    Reply.HResult = static_cast<std::int32_t>(Error.code());
+                    auto service = Request.value("ServiceName", std::string());
+                    auto diagnostic = DescribeWorkspaceDiagnostic(static_cast<HRESULT>(Reply.HResult),
+                        L"WorkspaceAction", winrt::to_hstring(service).c_str());
+                    ::OutputDebugStringW((L"NanaBox: " + diagnostic + L"\n").c_str());
+                    Reply.Description = winrt::hstring(std::wstring(Error.message().c_str()) + L"\n" + diagnostic);
+                }
+                catch (...) {}
             }
+            // The timer consumes the result on the UI thread. No page reference
+            // or dispatcher callback is needed for a finished worker.
+            Receipt->Publish(std::move(Reply));
         }
     }
 
-    void QuickStartPage::BeginManagedWorkspaceAction(char const* Action, Workspace const& Entry,
-        std::shared_ptr<std::atomic_bool> RpcCompleted)
+    bool QuickStartPage::BeginManagedWorkspaceAction(char const* Action, Workspace const& Entry,
+        std::shared_ptr<WorkspaceActionReceipt> Receipt)
     {
-        if (this->m_WorkspaceRpcCompleted && (!this->m_WorkspaceRpcCompleted->load() || this->m_WorkspaceActionAwaitRefresh))
+        if (this->m_WorkspaceAction || (Entry.Managed && !Entry.PendingAction.empty()))
         {
-            if (RpcCompleted) RpcCompleted->store(true);
             this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionPending"));
-            return;
+            return false;
         }
-        if (!RpcCompleted) RpcCompleted = std::make_shared<std::atomic_bool>(false);
+        if (!Receipt) Receipt = std::make_shared<WorkspaceActionReceipt>();
+        auto Request = Entry.Managed ? nlohmann::json{{"Action", Action}, {"Root", winrt::to_string(Entry.ServiceRoot)},
+            {"ServiceName", winrt::to_string(Entry.ServiceName)}, {"Id", Entry.ManagedId}} :
+            nlohmann::json{{"ForegroundShutdownPath", winrt::to_string(Entry.Path)}, {"ExpectedRuntimeId", Entry.ForegroundRuntimeId}};
         bool submitted = false;
         auto resetOnSetupFailure = Mile::ScopeExitTaskHandler([&]()
         {
-            if (submitted) return;
-            RpcCompleted->store(true);
-            this->m_WorkspaceActionAwaitRefresh = false;
-            this->m_WorkspaceRpcCompleted.reset();
+            if (!submitted) this->m_WorkspaceAction.reset();
         });
-        this->m_WorkspaceRpcCompleted = RpcCompleted;
+        this->m_WorkspaceAction = Receipt;
         this->m_WorkspaceActionManaged = Entry.Managed;
         this->m_WorkspaceActionId = Entry.ManagedId;
         this->m_WorkspaceActionServiceName = Entry.ServiceName;
         this->m_WorkspaceActionServiceRoot = Entry.ServiceRoot;
-        this->m_WorkspaceActionAwaitRefresh = true;
         this->m_WorkspaceActionStarted = ::GetTickCount64();
-        this->m_WorkspaceActionCompletedAt = 0;
         this->UpdateWorkspaceActions();
         this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceActionPending"));
-        auto Dispatcher = this->Dispatcher();
-        auto Weak = this->get_weak();
-        auto Request = Entry.Managed ? nlohmann::json{{"Action", Action}, {"Root", winrt::to_string(Entry.ServiceRoot)},
-            {"ServiceName", winrt::to_string(Entry.ServiceName)}, {"Id", Entry.ManagedId}} :
-            nlohmann::json{{"ForegroundShutdownPath", winrt::to_string(Entry.Path)}, {"ExpectedRuntimeId", Entry.ForegroundRuntimeId}};
-        RunManagedWorkspaceAction(std::move(Request),
-            Dispatcher, [Weak](HRESULT Result, winrt::hstring const& Message)
-            {
-                if (auto Page = Weak.get()) Page->CompleteWorkspaceAction(Result, Message, true);
-            }, RpcCompleted);
+        RunManagedWorkspaceAction(std::move(Request), std::move(Receipt));
         submitted = true;
+        return true;
     }
 
-    void QuickStartPage::CompleteWorkspaceAction(HRESULT Result, winrt::hstring const& Message, bool Refresh) noexcept
+    bool QuickStartPage::CompleteWorkspaceAction() noexcept
     {
         try
         {
-            if (!::IsWindow(this->m_WindowHandle) || !this->IsLoaded()) return;
-            if (this->m_WorkspaceRpcCompleted)
+            auto receipt = this->m_WorkspaceAction;
+            auto reply = receipt ? receipt->TryTakeResult() : nullptr;
+            if (!reply) return false;
+            auto result = static_cast<HRESULT>(reply->HResult);
+            if (FAILED(result))
             {
-                this->m_WorkspaceActionCompletedAt = ::GetTickCount64();
-                // The server may have recorded a submission even if waking the
-                // service failed. Wait for fresh discovery on failure as well.
-            }
-            this->UpdateWorkspaceActions();
-            if (FAILED(Result))
-            {
-                try { ::ShowErrorMessageDialog(this->m_WindowHandle, winrt::hresult_error(Result, Message)); }
+                try { ::ShowErrorMessageDialog(this->m_WindowHandle, winrt::hresult_error(result, reply->Description)); }
                 catch (...) {}
             }
-            // An error dialog can pump messages while the page is closing.
-            if (Refresh && ::IsWindow(this->m_WindowHandle) && this->IsLoaded()) this->RefreshWorkspaces(true);
+            // Claim before opening the dialog, deliver before making the
+            // receipt eligible for retirement. The dialog can pump timer ticks.
+            receipt->MarkDelivered();
+            if (::IsWindow(this->m_WindowHandle) && this->IsLoaded() && this->m_WorkspaceAction == receipt)
+                this->RefreshWorkspaces(true);
+            return true;
         }
-        catch (...) {}
+        catch (...) { return false; }
     }
 
     void QuickStartPage::ReportWorkspaceActionError(bool Refresh) noexcept
@@ -1270,13 +1267,14 @@ namespace winrt::NanaBox::implementation
 
             if (!found->Valid || found->RuntimeState != "Stopped" || !found->PendingAction.empty()) return;
             auto identity = ::NanaBox::WorkspaceLaunchAdmission::Identity(path);
-            auto completed = std::make_shared<std::atomic_bool>(false);
-            if (!this->m_LaunchAdmission.Acquire(identity, completed)) return;
+            auto receipt = std::make_shared<WorkspaceActionReceipt>();
+            if (!this->m_LaunchAdmission.Acquire(identity, WorkspaceActionReceipt::CompletionSignal(receipt))) return;
             try
             {
                 RefreshOnError = true;
                 this->WorkspaceStartButton().IsEnabled(false);
-                this->BeginManagedWorkspaceAction("Start", *found, std::move(completed));
+                if (!this->BeginManagedWorkspaceAction("Start", *found, std::move(receipt)))
+                    this->m_LaunchAdmission.Release(identity);
             }
             catch (...)
             {
@@ -1294,7 +1292,7 @@ namespace winrt::NanaBox::implementation
             auto path = this->SelectedWorkspacePath();
             auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
                 [&](auto const& entry) { return entry.Managed && ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
-            if (found == this->m_Workspaces.end()) return;
+            if (found == this->m_Workspaces.end() || !this->WorkspaceApplyConfigurationMenu().IsEnabled()) return;
             this->WorkspaceApplyConfigurationMenu().IsEnabled(false);
             this->BeginManagedWorkspaceAction("RefreshConfiguration", *found);
         }
@@ -1305,7 +1303,7 @@ namespace winrt::NanaBox::implementation
         auto lifetime=this->get_strong();auto path=this->SelectedWorkspacePath();
         auto found=std::find_if(this->m_Workspaces.begin(),this->m_Workspaces.end(),[&](auto const& entry)
         {return entry.Managed&&entry.Valid&&entry.RuntimeState=="Stopped"&&::NanaBox::WorkspaceHistory::SamePath(entry.Path,path);});
-        if(found==this->m_Workspaces.end())co_return;
+        if(found==this->m_Workspaces.end() || !this->WorkspaceCloneMenu().IsEnabled())co_return;
         auto entry=*found;this->WorkspaceCloneMenu().IsEnabled(false);
         try
         {

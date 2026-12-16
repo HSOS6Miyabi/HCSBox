@@ -1,0 +1,95 @@
+// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
+#include "../NanaBox/WorkspaceRefreshPolicy.h"
+
+#include <iostream>
+#include <stdexcept>
+
+namespace
+{
+    unsigned Checks = 0;
+    void Require(bool result, char const* message)
+    {
+        if (!result) throw std::runtime_error(message);
+        ++Checks;
+    }
+}
+
+int main()
+{
+    using namespace NanaBox::WorkspaceRefresh;
+    Require(StatusBudget(0, 3000) == 200, "single-worker cap");
+    Require(StatusBudget(2999, 3000) == 1, "last millisecond");
+    Require(StatusBudget(3000, 3000) == 0, "deadline reached");
+    Require(StatusBudget(3001, 3000) == 0, "deadline passed without wrapping");
+
+    ServiceFailures errors;
+    constexpr auto denied = 0x80070005u, timeout = 0x800705B4u, unavailable = 0x80070015u;
+    Require(!errors.CachedResult(L"B"), "foreground failure does not revive retired VM");
+    errors.ByService[L"A"] = denied;
+    Require(!errors.CachedResult(L"B"), "unrelated broken service does not revive retired VM");
+    errors.ByService[L"B"] = timeout;
+    Require(errors.CachedResult(L"A") == denied, "service A keeps access error");
+    Require(errors.CachedResult(L"B") == timeout, "service B keeps timeout");
+    errors.Enumeration = unavailable;
+    Require(errors.CachedResult(L"C") == unavailable, "enumeration error applies to missing service");
+    Require(errors.CachedResult(L"B") == timeout, "specific error wins over global fallback");
+
+    auto request = std::make_shared<std::atomic_bool>(false);
+    Observation early(request);
+    early.ServiceInventoryComplete = early.PresenceDiscovered = true;
+    Require(!early.MayRetire(request, true), "in-flight request remains locked");
+    request->store(true);
+    Require(!early.MayRetire(request, true), "old discovery cannot acknowledge a later completion");
+    Require(!early.MayRetire(request, false), "old presence cannot acknowledge a later shutdown");
+
+    Observation fresh(request);
+    Require(!fresh.MayRetire(request, true), "partial inventory without target keeps guard");
+    fresh.PresenceDiscovered = true;
+    Require(fresh.MayRetire(request, false), "new foreground discovery releases shutdown");
+    Require(!fresh.MayRetire(request, true), "presence is not service authority");
+    fresh.ManagedTargetKnown = true;
+    Require(fresh.MayRetire(request, true), "known matching target suffices despite unrelated failure");
+
+    Observation complete(request);
+    complete.ServiceInventoryComplete = true;
+    Require(complete.MayRetire(request, true), "fresh rows guard unknown target without locking every VM");
+    Require(!complete.MayRetire(request, false), "service inventory is not foreground authority");
+    auto replacement = std::make_shared<std::atomic_bool>(true);
+    Require(!complete.MayRetire(replacement, true), "old completion cannot release next request");
+    Require(!complete.MayRetire(nullptr, true), "discarded receipt cannot be reused");
+
+    // Interleave worker publication, automatic refresh, and UI result delivery.
+    using Receipt = ActionReceipt<std::wstring>;
+    auto action = std::make_shared<Receipt>();
+    auto completion = Receipt::CompletionSignal(action);
+    Require(!action->TryTakeResult() && !completion->load(), "pending action has no early result");
+    action->MarkDelivered();
+    Require(!completion->load(), "delivery cannot be marked before claiming the result");
+    constexpr std::int32_t accessDenied = -2147024891;
+    action->Publish({accessDenied, L"service action failed"});
+    Require(action->ResultReady() && !completion->load(), "publication is not delivery");
+    Observation between(completion);
+    between.ServiceInventoryComplete = true;
+    Require(!between.MayRetire(completion, true), "timer refresh cannot drop an unreported failure");
+
+    auto failure = action->TryTakeResult();
+    Require(failure && failure->HResult == accessDenied && failure->Description == L"service action failed",
+        "deliver the exact current result and description");
+    Require(!action->TryTakeResult(), "a modal timer tick cannot deliver the same result twice");
+    Observation inDialog(completion);
+    inDialog.ServiceInventoryComplete = true;
+    Require(!inDialog.MayRetire(completion, true), "modal pump cannot retire while showing the error");
+
+    action->MarkDelivered();
+    Require(completion->load(), "delivery releases the result gate");
+    Require(!between.MayRetire(completion, true) && !inDialog.MayRetire(completion, true),
+        "refreshes started before delivery remain stale");
+    Observation delivered(completion);
+    delivered.ServiceInventoryComplete = true;
+    Require(delivered.MayRetire(completion, true), "fresh post-delivery authority retires the request");
+    auto nextAction = std::make_shared<Receipt>();
+    Require(!delivered.MayRetire(Receipt::CompletionSignal(nextAction), true) && !nextAction->TryTakeResult(),
+        "the previous receipt cannot release or deliver into a new request");
+
+    std::cout << Checks << " workspace refresh policy checks passed\n";
+}

@@ -4,6 +4,7 @@
 #include "CheckpointTreePresentation.h"
 #include "CheckpointConfirmation.h"
 #include "CheckpointVisualSequence.h"
+#include "CheckpointManagerReadback.h"
 #include "NativeCheckpointRequest.h"
 #include "NativeCheckpointRecoveryView.h"
 #include "NativeCheckpointStateCapability.h"
@@ -58,12 +59,13 @@ namespace NanaBox
             winrt::handle WindowClosed{::CreateEventW(nullptr,TRUE,FALSE,nullptr)};
             std::string Selected,CurrentLeaf;
             std::uint64_t Revision=0;
+            CheckpointManagerReadback Readback;
             std::wstring Text(wchar_t const* English,wchar_t const* Local)const{return Chinese?Local:English;}
             std::string ActionName()const
             {return winrt::to_string(winrt::unbox_value<winrt::hstring>(Action.SelectedItem().as<Controls::ComboBoxItem>().Tag()));}
             Json Recovery()const
             {
-                if(!Catalog.contains("PendingOperation")||Catalog.at("PendingOperation").is_null())return nullptr;
+                if(!Readback.Fresh()||!Catalog.contains("PendingOperation")||Catalog.at("PendingOperation").is_null())return nullptr;
                 auto const& pending=Catalog.at("PendingOperation");
                 if(pending.contains("Recovery"))return pending.at("Recovery");
                 if(IsNativeStoppedDeletionJournal(pending))return DescribeNativeStoppedDeletionReadback(Catalog,pending);
@@ -203,7 +205,7 @@ namespace NanaBox
                 // Missing fields from older peers are unknown, never an
                 // implicit promise of support or a reason to disable all modes.
                 auto capability=[this](char const* Key)->std::optional<bool>
-                {if(!Catalog.contains(Key)||!Catalog.at(Key).is_boolean())return {};return Catalog.at(Key).get<bool>();};
+                {if(!Readback.Fresh()||!Catalog.contains(Key)||!Catalog.at(Key).is_boolean())return {};return Catalog.at(Key).get<bool>();};
                 auto running=capability("RuntimeRunning"),standard=capability("OnlineStandardStateSupported"),production=capability("OnlineProductionStateSupported");
                 bool onlineRunning=running&&*running;
                 bool standardUnavailable=onlineRunning&&standard&&!*standard;
@@ -231,6 +233,7 @@ namespace NanaBox
                         !recovery.value("SourceRuntimeEpoch", std::string()).empty());
                 if ((onlineFence||(!recovery.is_null()&&recovery.value("StoppedDeletionReadback",false))) &&
                     onlineRunning && action=="Recover") Dialog.IsPrimaryButtonEnabled(false);
+                Dialog.IsPrimaryButtonEnabled(Readback.Allows(action=="Refresh",Busy,Dialog.IsPrimaryButtonEnabled()));
                 RunButton.IsEnabled(Dialog.IsPrimaryButtonEnabled());
                 auto label=retryOnlineThaw?Text(L"Retry guest thaw",L"重试客体解冻"):action=="InspectPendingProductionSave"?Text(L"Inspect pending production save",L"检查待完成生产保存"):
                     action=="ReconcilePendingProductionSave"?
@@ -258,7 +261,10 @@ namespace NanaBox
                     action=="Recover"?Text(L"Shut down the VM first. Continue or safely retire the exact protected operation journal. Disk files are retained when ownership is uncertain.",L"请先关闭虚拟机。继续或安全结束对应的受保护操作日志；无法确认所有权时保留磁盘文件。"):
                     action=="Create"?Text(L"For a running VM, Standard saves RAM when its configuration is eligible. Production capture of a running VM requires guest quiescing and excludes RAM. Standard fallback is available only when Standard state capture is eligible. Eligibility is checked again; guest checks and native HCS requests can still fail.",L"对于运行中的虚拟机，配置符合条件时标准检查点保存内存；生产捕获需要客体静默，且不包含内存。只有标准状态捕获符合条件时才能回退。执行时仍会重新验证；客体检查和原生 HCS 请求仍可能失败。"):
                     Text(L"Refresh the checkpoint tree and protected catalog revision.",L"刷新检查点树和受保护目录的修订版本。"));
-                if(create)
+                if(!Readback.Fresh())
+                    Description.Text(Text(L"The displayed checkpoint list is not current. Select Refresh before any other operation.",
+                        L"当前显示的检查点列表不是最新结果。请先选择“刷新”，再执行其他操作。"));
+                else if(create)
                 {
                     if(standardUnavailable&&productionUnavailable)
                         Description.Text(Description.Text()+Text(L"\nThe current running VM is not eligible for either Standard or Production capture. Shut down and release the VM first; offline checkpoint disk and configuration validation still applies.",L"\n当前运行中的虚拟机不符合标准或生产捕获条件。请先关闭并释放虚拟机；离线检查点仍须通过磁盘和配置验证。"));
@@ -271,7 +277,7 @@ namespace NanaBox
                     if(!running||(onlineRunning&&(!standard||!production)))
                         Description.Text(Description.Text()+Text(L"\nThe peer did not report complete current online eligibility. Missing capabilities are unknown; refresh or let native validation determine whether the requested capture is allowed.",L"\n对端未完整报告当前在线捕获条件。缺失能力视为未知；请刷新，或由执行时的原生验证判断所请求的捕获是否允许。"));
                 }
-                if(action=="Restore")Description.Text(Description.Text()+Text(
+                if(Readback.Fresh()&&action=="Restore")Description.Text(Description.Text()+Text(
                     L"\nOlder points without a state-capture witness show Unknown. Restore is refused when omitted firmware/runtime state cannot be proven safe; checkpoint files are retained.",
                     L"\n没有状态捕获凭据的旧检查点标记为未知。无法确认缺失固件／运行状态可安全还原时会拒绝操作，并保留检查点文件。"));
             }
@@ -313,10 +319,12 @@ namespace NanaBox
                     panel.Children().Append(name);panel.Children().Append(detail);node.Content(panel);nodes.emplace(id,node);
                 }
                 for(auto const& [id,children]:layout.Children)for(auto const& child:children)nodes.at(id).Children().Append(nodes.at(child));
-                for(auto const& root:layout.Roots)Tree.RootNodes().Append(nodes.at(root));Form();
+                for(auto const& root:layout.Roots)Tree.RootNodes().Append(nodes.at(root));
                 const bool empty=layout.Roots.empty();
                 Tree.Visibility(empty?Xaml::Visibility::Collapsed:Xaml::Visibility::Visible);
                 EmptyCard.Visibility(empty?Xaml::Visibility::Visible:Xaml::Visibility::Collapsed);
+                Readback.RecordFresh();
+                Form();
             }
         };
         auto Current=std::make_shared<State>();Current->Chinese=Chinese;Current->Operations=std::move(Operations);
@@ -450,6 +458,7 @@ namespace NanaBox
             state->Name.IsEnabled(false);state->NewName.IsEnabled(false);state->Mode.IsEnabled(false);state->Fallback.IsEnabled(false);
             winrt::hresult failure{S_OK};
             winrt::hstring failureMessage;
+            auto outcome=CheckpointManagerOutcome::NotSent;
             try
             {
                 auto action=state->ActionName();Json request={{"Version",1},{"Action",action},{"ExpectedRevision",state->Revision}};
@@ -491,12 +500,20 @@ namespace NanaBox
                         co_return;
                     }
                 }
+                state->Readback.Invalidate();
                 co_await winrt::resume_background();Json result=Json::object();
                 if(action!="Refresh")
                 {
+                    outcome=CheckpointManagerOutcome::Unconfirmed;
                     result=state->Operations.Execute(request);
-                    if(!result.is_object()||!result.value("Success",false))
+                    if(!result.is_object()||!result.contains("Success")||!result.at("Success").is_boolean())
+                        throw winrt::hresult_error(E_UNEXPECTED,L"Checkpoint operation returned no valid acknowledgement.");
+                    if(!result.at("Success").get<bool>())
+                    {
+                        outcome=CheckpointManagerOutcome::ReportedFailure;
                         throw winrt::hresult_error(E_FAIL,winrt::to_hstring(result.value("Error",std::string("Checkpoint operation failed"))));
+                    }
+                    outcome=CheckpointManagerOutcome::ReportedSuccess;
                 }
                 auto catalog=state->Operations.Read();co_await ui;
                 if(!state->Closed)
@@ -539,8 +556,25 @@ namespace NanaBox
             }
             co_await ui;if(FAILED(failure)&&!state->Closed)
             {
-                if(failedCatalog.is_object()&&failedCatalog.contains("Checkpoints"))state->Fill(std::move(failedCatalog));
-                state->Result.Text(failureMessage.empty()?winrt::hresult_error(failure).message():failureMessage);
+                state->Readback.Invalidate();
+                if(failedCatalog.is_object()&&failedCatalog.contains("Checkpoints"))
+                {
+                    try { state->Fill(std::move(failedCatalog)); }
+                    catch (...) { state->Readback.Invalidate(); }
+                }
+                auto report=std::wstring((failureMessage.empty()?winrt::hresult_error(failure).message():failureMessage).c_str());
+                if(outcome==CheckpointManagerOutcome::ReportedSuccess)
+                    report=state->Text(
+                        L"The operation returned success, but the follow-up failed. Do not submit it again based on this message.\n",
+                        L"操作已返回成功，但后续步骤失败。请勿仅凭此消息重新提交。\n")+report;
+                else if(outcome==CheckpointManagerOutcome::Unconfirmed)
+                    report=state->Text(
+                        L"The operation outcome could not be confirmed. Check the current catalog and journal before considering another request.\n",
+                        L"无法确认操作结果。请先检查最新目录和日志，再考虑是否重新请求。\n")+report;
+                if(!state->Readback.Fresh())
+                    report+=state->Text(L"\nThe displayed list is stale. Use Refresh to check the protected catalog.",
+                        L"\n显示的列表已过时。请使用“刷新”检查受保护目录。");
+                state->Result.Text(winrt::hstring(report));
             }
             state->Busy=false;if(!state->Closed){state->Action.IsEnabled(true);state->Tree.IsEnabled(true);
                 state->Name.IsEnabled(true);state->NewName.IsEnabled(true);state->Mode.IsEnabled(true);state->Fallback.IsEnabled(true);state->Form();}

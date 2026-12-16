@@ -41,6 +41,12 @@ installs services, opens a guest connection or freezes filesystems.
 
 ## Install inside the guest
 
+For a build from a pinned source checkout, run the package manifest check and
+`python3 Tests/LinuxGuestPackageSourceParity.Tests.py --verify SOURCE PACKAGE`.
+The second check compares the copies of installer scripts and documentation with
+that checkout; it does not authenticate the compiled binaries or replace the
+native install and reboot checks.
+
 Verify the artifact's provenance before extracting it. Extract into a root-owned
 directory whose ancestors are root-owned and cannot be modified by other users,
 such as a new directory under `/root`. The hashes detect a damaged package;

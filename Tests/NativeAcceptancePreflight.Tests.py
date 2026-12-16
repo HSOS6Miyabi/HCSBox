@@ -46,7 +46,7 @@ class Preflight(unittest.TestCase):
     def test_empty_is_explicitly_skipped(self):
         plan = self.plan()
         self.assertEqual(plan["live_checks_run"], 0)
-        self.assertEqual(len(plan["cases"]), 6)
+        self.assertEqual(len(plan["cases"]), 7)
         self.assertTrue(all(x["status"] == "skip-missing-prerequisites" for x in plan["cases"].values()))
 
     def test_complete_is_staged_not_pass(self):
@@ -55,12 +55,21 @@ class Preflight(unittest.TestCase):
             self.artifact(role)
         for role in ("windows_vm", "linux_vm"):
             self.spec["inputs"][role] = f"HCSBoxAcceptance-{self.lab}-{role}"
-        for role in ("networkd_lab", "vss_test_volume", "gpu_pv_lab", "gpu_dda_lab", "dual_host_lab"):
+        for role in ("networkd_lab", "vss_test_volume", "gpu_pv_lab", "gpu_dda_lab", "dual_host_lab", "checkpoint_storage_lab"):
             self.spec["inputs"][role] = f"lab-{self.lab}-{role}".replace("_", "-")
         plan = self.plan()
         self.assertEqual(plan["live_checks_run"], 0)
         self.assertTrue(all(x["status"] == "staged-not-run" for x in plan["cases"].values()))
         self.assertEqual(len(plan["verified_hash_inputs"]), 6)
+
+    def test_checkpoint_requires_dedicated_storage_reservation(self):
+        for role in ("host_binary", "windows_boot"):
+            self.artifact(role)
+        self.spec["inputs"]["windows_vm"] = f"HCSBoxAcceptance-{self.lab}-windows_vm"
+        checkpoint = self.plan()["cases"]["stopped-checkpoint-recovery"]
+        self.assertEqual(checkpoint["status"], "skip-missing-prerequisites")
+        self.spec["inputs"]["checkpoint_storage_lab"] = f"lab-{self.lab}-checkpoint-storage"
+        self.assertEqual(self.plan()["cases"]["stopped-checkpoint-recovery"]["status"], "staged-not-run")
 
     def test_vm_is_not_arbitrary(self):
         self.spec["inputs"]["windows_vm"] = "production"

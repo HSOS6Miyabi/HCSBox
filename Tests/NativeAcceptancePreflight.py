@@ -28,6 +28,12 @@ GATES = {
         ("Use a clean owned guest with VSS-capable test volume and active healthy writers.",
          "Perform application-consistent checkpoint under controlled writes, independently verify writer and provider evidence and thaw.",
          "Restore only to another owned disposable instance; verify resulting application data; clean owned resources.")),
+    "stopped-checkpoint-recovery": (
+        ("windows_vm", "windows_boot", "checkpoint_storage_lab"),
+        ("Reserve a disposable, stopped Windows VM and fixed-volume checkpoint scratch space; confirm ownership and no external consumers.",
+         "Use an approved owned incomplete Create/Restore preparation fixture; compare raw configuration bytes before and after metadata-only no-op recovery.",
+         "Record exact catalog settlement, orphan retention and rejection on drift; verify no merge, replay, or external disk changes.",
+         "Inspect stopped-deletion evidence for legacy hold and modern incomplete/config-only/committed states using owned prepared evidence; never create an ambiguous live merge.")),
     "gpu-pv": (
         ("windows_vm", "windows_boot", "gpu_pv_lab"),
         ("Obtain exclusive maintenance approval for the explicitly lab-reserved partitionable GPU allocation.",
@@ -44,7 +50,7 @@ GATES = {
 }
 FILES = {"windows_boot", "windows_setup", "windows_update", "linux_boot", "linux_guest_tool"}
 VMS = {"windows_vm", "linux_vm"}
-RESERVATIONS = {"networkd_lab", "vss_test_volume", "gpu_pv_lab", "gpu_dda_lab", "dual_host_lab"}
+RESERVATIONS = {"networkd_lab", "vss_test_volume", "gpu_pv_lab", "gpu_dda_lab", "dual_host_lab", "checkpoint_storage_lab"}
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 

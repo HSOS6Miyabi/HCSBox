@@ -23,6 +23,10 @@ ASSERTIONS = {
     "windows-vss": (
         "owned-runtime-and-volume-matched", "writers-healthy", "native-checkpoint-and-thaw",
         "isolated-restore-data-verified", "owned-cleanup"),
+    "stopped-checkpoint-recovery": (
+        "stopped-owned-vm-and-storage-matched", "abandoned-preparation-original-bytes-preserved",
+        "exact-catalog-settlement-and-drift-refused", "orphan-retention-without-replay",
+        "legacy-deletion-held-and-modern-readback-distinguished", "owned-cleanup"),
     "gpu-pv": (
         "owned-hardware-reservation-matched", "native-partition-assignment",
         "guest-workload-verified", "owned-cleanup"),

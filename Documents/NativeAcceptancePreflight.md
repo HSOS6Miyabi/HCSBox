@@ -29,7 +29,7 @@ Add `windows_vm` or `linux_vm` as a string in the form
 `HCSBoxAcceptance-<lab_id>-windows_vm` or `HCSBoxAcceptance-<lab_id>-linux_vm`
 respectively. They are labels for VMs **to be created**, never selectors for existing
 resources. Add `networkd_lab`, `vss_test_volume`, `gpu_pv_lab`, `gpu_dda_lab` or
-`dual_host_lab` only when there is a distinct reviewed reservation reference of the
+`dual_host_lab` or `checkpoint_storage_lab` only when there is a distinct reviewed reservation reference of the
 form `lab-<lab_id>-<lowercase-kebab-reference>`. Keep the accompanying scoped
 inventory and approval separate; a string does not verify hardware or host availability.
 
@@ -62,7 +62,8 @@ a point-in-time check and does not pin handles or enforce Windows ACLs at use ti
    post-reload networkd, VSS consistency/restore, GPU workload and cleanup, and
    dual-host native evidence. For dual-host tests, never proceed to cutover when
    the chosen build supports only preflight/inspection.
-4. Stop and clean only resources with journaled identities and matching ownership;
+4. For `stopped-checkpoint-recovery`, also reserve a fixed-volume scratch location (`checkpoint_storage_lab`) and record the exact Windows VM and files. Confirm abandoned preparation leaves the configuration bytes unchanged, refuses metadata drift, retains orphan files without replay, and distinguishes an old deletion hold from modern publication readback. Do not manufacture an ambiguous live merge.
+5. Stop and clean only resources with journaled identities and matching ownership;
    verify cleanup and record unresolved state for the operator. Do not report
    success based on fixtures, installer exit alone, staged inputs or skipped gates.
 

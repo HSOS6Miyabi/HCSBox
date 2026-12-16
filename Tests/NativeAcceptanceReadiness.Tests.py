@@ -67,6 +67,18 @@ class Readiness(unittest.TestCase):
     def test_no_receipt_fails_completeness(self):
         self.assertEqual(set(self.check(1, save=False)["blocking_cases"].values()), {"NOT_RUN"})
 
+    def test_old_six_case_pack_is_not_release_ready(self):
+        checkpoint = "stopped-checkpoint-recovery"
+        for case in ASSERTIONS.keys() - {checkpoint}:
+            self.measure(case)
+        self.assertEqual(self.check(1)["blocking_cases"], {checkpoint: "NOT_RUN"})
+        self.measure(checkpoint, "abandoned-preparation-original-bytes-preserved")
+        self.assertIn(checkpoint, self.check(1)["blocking_cases"])
+        self.measure(checkpoint)
+        report = self.check(0)
+        self.assertFalse(report["native_acceptance_proven"])
+        self.assertFalse(report["release_authorized"])
+
     def test_one_case_does_not_green_batch(self):
         case = next(iter(ASSERTIONS))
         self.measure(case)

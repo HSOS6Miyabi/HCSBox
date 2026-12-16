@@ -5,6 +5,7 @@
 #include "CheckpointConfirmation.h"
 #include "CheckpointVisualSequence.h"
 #include "CheckpointManagerReadback.h"
+#include "CheckpointManagerTreeCandidate.h"
 #include "NativeCheckpointRequest.h"
 #include "NativeCheckpointRecoveryView.h"
 #include "NativeCheckpointStateCapability.h"
@@ -283,26 +284,11 @@ namespace NanaBox
             }
             void Fill(Json value)
             {
-                if(Catalog.empty()&&value.contains("Policy"))
-                {
-                    auto policy=ParseCheckpointPolicy(value.at("Policy"));
-                    Mode.SelectedIndex(policy.Mode==CheckpointMode::Production?0:1);Fallback.IsChecked(policy.FallbackToStandard);
-                }
-                auto layout=BuildCheckpointTree(ParseCheckpointTreeEntries(value.at("Checkpoints")),value.value("CurrentParentId",std::string()));
-                Catalog=std::move(value);Revision=Catalog.at("Revision").get<std::uint64_t>();Tree.RootNodes().Clear();Selected.clear();
-                NewName.Text(L"");
-                // Consolidation targets the catalog's current leaf, never an
-                // unrelated selected restore point. The worker rechecks this
-                // identity and topology against ExpectedRevision.
-                CurrentLeaf.clear();
-                if(!layout.CurrentParentId.empty()&&layout.Entries.count(layout.CurrentParentId))
-                {
-                    auto children=layout.Children.find(layout.CurrentParentId);
-                    if(children==layout.Children.end()||children->second.empty())CurrentLeaf=layout.CurrentParentId;
-                }
-                std::map<std::string,NativeCheckpointStateRecord> stateRecorded;
-                for(auto const& item:Catalog.at("Checkpoints"))
-                    stateRecorded.emplace(NormalizeCheckpointTreeId(item.at("Id").get<std::string>()),ReadNativeCheckpointDisplayStateRecord(item));
+                Readback.Invalidate();
+                auto staged=StageCheckpointManagerTree(value);
+                auto const& layout=staged.Layout;
+                // Construct the replacement off-tree. Input validation and
+                // per-row rendering failures must leave the old tree intact.
                 std::map<std::string,Controls::TreeViewNode> nodes;
                 for(auto const& [id,entry]:layout.Entries)
                 {
@@ -311,7 +297,7 @@ namespace NanaBox
                     if(id==layout.CurrentParentId)label=label+(Chinese?L" · 当前位置":L" · Current");
                     Controls::TextBlock name;name.Text(label);
                     Controls::TextBlock detail;detail.FontSize(12);detail.Opacity(0.7);detail.Text(winrt::to_hstring(entry.CreatedUtc)+L" · "+winrt::to_hstring(entry.Mode));
-                    auto const state=stateRecorded.at(id);
+                    auto const state=staged.StateRecords.at(id);
                     if(state==NativeCheckpointStateRecord::Malformed)
                         detail.Text(detail.Text()+Text(L" · State capture record: Invalid",L" · 状态捕获记录：无效"));
                     else if(state==NativeCheckpointStateRecord::Unknown)
@@ -319,7 +305,22 @@ namespace NanaBox
                     panel.Children().Append(name);panel.Children().Append(detail);node.Content(panel);nodes.emplace(id,node);
                 }
                 for(auto const& [id,children]:layout.Children)for(auto const& child:children)nodes.at(id).Children().Append(nodes.at(child));
-                for(auto const& root:layout.Roots)Tree.RootNodes().Append(nodes.at(root));
+                std::vector<Controls::TreeViewNode> roots;
+                roots.reserve(layout.Roots.size());
+                for(auto const& root:layout.Roots)roots.push_back(nodes.at(root));
+
+                if(Catalog.empty()&&staged.Policy)
+                {
+                    Mode.SelectedIndex(staged.Policy->Mode==CheckpointMode::Production?0:1);
+                    Fallback.IsChecked(staged.Policy->FallbackToStandard);
+                }
+                auto displayedRoots=Tree.RootNodes();
+                displayedRoots.Clear();
+                for(auto const& root:roots)displayedRoots.Append(root);
+                Catalog=std::move(value);Revision=staged.Revision;
+                // Consolidation targets the validated catalog's current leaf,
+                // never an unrelated selected restore point.
+                CurrentLeaf=std::move(staged.CurrentLeaf);Selected.clear();NewName.Text(L"");
                 const bool empty=layout.Roots.empty();
                 Tree.Visibility(empty?Xaml::Visibility::Collapsed:Xaml::Visibility::Visible);
                 EmptyCard.Visibility(empty?Xaml::Visibility::Visible:Xaml::Visibility::Collapsed);

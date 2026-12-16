@@ -1,5 +1,6 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
-#include "CheckpointArtifactGraph.h"
+#include "CheckpointArtifactSelection.h"
+#include "CheckpointArtifactRequest.h"
 #include <iostream>
 
 using namespace NanaBox;
@@ -107,6 +108,38 @@ int main()
         "reference inventory cap enforced");
     Check(Throws([&]{CheckpointArtifactCensus c=Complete();auto& edges=c.Dependencies[FileId(1)];for(unsigned i=0;i<524289;++i)edges.emplace(FileId(i+2));(void)CheckpointReferencedClosure(c);}),
         "dependency edge cap enforced");
+    auto parent=Eligible(101),crossVolumeChild=Eligible(102);
+    crossVolumeChild.BackingIdentity.replace(0,1,"2");
+    auto graph=Complete();
+    graph.Dependencies[crossVolumeChild.BackingIdentity].emplace(parent.BackingIdentity);
+    auto preview=[&](std::vector<std::string> const& ids,std::uint64_t expected=7)
+    {return DescribeCheckpointArtifactSelection({parent,crossVolumeChild},graph,7,expected,ids);};
+    auto report=preview({parent.Id});
+    Check(report.at("ReadOnly")==true&&report.at("LedgerRevision")==7&&report.at("ProposedOrder").empty()&&
+        report.at("Retained").at(0).at("Reason")=="RetainedArtifactDependency",
+        "a cross-volume child outside the selection blocks the parent");
+    report=preview({parent.Id,crossVolumeChild.Id});
+    Check(report.at("ProposedOrder")==nlohmann::json::array({crossVolumeChild.Id,parent.Id})&&report.at("Retained").empty(),
+        "selected cross-volume child is ordered before its parent");
+    Check(report.dump().find("private-fixture")==std::string::npos&&report.dump().find(crossVolumeChild.BackingIdentity)==std::string::npos,
+        "proposed order exposes no paths or backing identities");
+    Check(Throws([&]{(void)preview({parent.Id},6);}),"wrong expected ledger revision is rejected before planning");
+    graph.LedgerRevision=6;
+    Check(preview({parent.Id}).at("ProposedOrder").empty(),"stale census cannot propose deletion");
+    graph.LedgerRevision=7;graph.Complete=false;
+    Check(preview({parent.Id,crossVolumeChild.Id}).at("ProposedOrder").empty(),"incomplete census cannot propose deletion");
+    graph.Complete=true;crossVolumeChild.State=CheckpointArtifactState::PendingDelete;
+    report=preview({parent.Id,crossVolumeChild.Id});
+    Check(report.at("ProposedOrder").empty()&&report.at("Retained").size()==2,"pending-deletion child and its parent stay retained");
+
+    nlohmann::json request={{"Version",1},{"Action","PreviewArtifactSelection"},{"ExpectedLedgerRevision",7},
+        {"ArtifactIds",nlohmann::json::array({parent.Id})}};
+    auto parsed=ParseCheckpointArtifactRequest(request);
+    Check(IsCheckpointArtifactAction("PreviewArtifactSelection")&&parsed.Action==CheckpointArtifactAction::Preview&&
+        parsed.ExpectedLedgerRevision==7&&parsed.Artifacts==std::vector<std::string>{parent.Id},
+        "preview has a separate strictly revision-bound read-only operation");
+    request["FilePath"]=parent.Path;
+    Check(Throws([&]{(void)ParseCheckpointArtifactRequest(request);}),"preview does not accept a path");
     std::cout<<"Checkpoint artifact graph tests: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

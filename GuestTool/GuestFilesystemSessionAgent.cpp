@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include "GuestFilesystemSessionSupport.h"
 #include "GuestFilesystemSessionReadiness.h"
+#include "GuestFilesystemReadyWitness.h"
 #include "GuestFilesystemReconcileGeneration.h"
 #include "../NanaBox/GuestFilesystemInventoryRpc.h"
 #include <atomic>
@@ -13,6 +14,7 @@
 #include <map>
 #include <set>
 #include <chrono>
+#include <vector>
 #pragma comment(lib,"oleaut32.lib")
 #pragma comment(lib,"user32.lib")
 #pragma comment(lib,"shell32.lib")
@@ -92,8 +94,11 @@ namespace
             if(result!=ERROR_SUCCESS){value.Phase=result==ERROR_BUSY?"Busy":"Stopping";return false;}
             value.Phase="Unmounted";return true;
         }
-        Json ObserveInventory(Json const& inventory,std::string const& selected)
+        Json ObserveInventory(Json const& inventory,std::string const& selected,
+            Session::Installation const& installation,std::unique_lock<std::mutex>& lock)
         {
+            struct Witness { std::string Id;Json const* Binding;Session::Mapping Mapping; };
+            std::vector<Witness> ready;
             Json items=Json::array();
             for(auto const& binding:inventory.at("Items"))
             {
@@ -120,6 +125,7 @@ namespace
                         }
                         else RefreshStatus(observed,true);
                         item["Phase"]=observed.Phase;item["Suppressed"]=observed.Suppressed;
+                        if(observed.Phase=="Ready")ready.push_back({id,&binding,*mapping});
                         if(havePrevious&&!current->second.Error.empty()&&observed.Phase!="Ready")
                             item["Error"]=current->second.Error;
                     }
@@ -128,6 +134,34 @@ namespace
                 items.push_back(std::move(item));
             }
             if(!selected.empty()&&items.empty())throw Hosted::Failure("The selected guest is not currently authorized and running",ERROR_NOT_FOUND);
+            // A visible share is not fresh authorization. Revalidate the
+            // observed Ready rows against one complete, authenticated browse.
+            auto confirm=[&]
+            {
+                lock.unlock();
+                auto current=NanaBox::GuestFilesystemInventoryRpc::RequestAll(L"NanaBox.Runtime");
+                lock.lock();
+                return current;
+            };
+            auto matches=[&](Json const& fresh,std::vector<Witness> const& readyRows)
+            {
+                if(!(installation==Session::RequireActiveAgent())||inventory.at("ServiceInstance")!=fresh.at("ServiceInstance"))
+                    return false;
+                std::map<std::string,Json const*> byId;
+                for(auto const& row:fresh.at("Items"))
+                    byId.emplace(row.at("Id").get<std::string>(),&row);
+                for(auto const& expected:readyRows)
+                {
+                    auto found=byId.find(expected.Binding->at("Id").get<std::string>());
+                    auto mapping=Session::FindMapping(Owner,winrt::to_hstring(expected.Id).c_str());
+                    if(!NanaBox::GuestFilesystemReadyWitness::Matches(*expected.Binding,
+                        found==byId.end()?nullptr:found->second,mapping&&mapping->Profile==expected.Mapping.Profile&&
+                        mapping->Instance==expected.Mapping.Instance,Suppressed(expected.Id)))return false;
+                }
+                return true;
+            };
+            if(!NanaBox::GuestFilesystemReadyWitness::Revalidate(ready,confirm,matches))
+                throw Hosted::Failure("Guest filesystem readiness changed during status observation",ERROR_RETRY);
             return {{"Version",1},{"Success",true},{"Items",std::move(items)}};
         }
         void Reconcile(Json const& inventory)
@@ -189,7 +223,7 @@ namespace
         }
         Json Command(Json const& request)
         {
-            Session::OrdinaryDesktop();Session::RequireActiveAgent();
+            Session::OrdinaryDesktop();auto installation=Session::RequireActiveAgent();
             if(!request.is_object()||!request.at("Version").is_number_integer()||request.at("Version")!=1||!request.at("Action").is_string())throw Hosted::Failure("Invalid desktop filesystem request",ERROR_INVALID_PARAMETER);
             auto action=request.at("Action").get<std::string>();
             if(action!="List"&&action!="Status"&&action!="Mount"&&action!="Unmount"&&action!="Open")throw Hosted::Failure("Unsupported desktop filesystem action",ERROR_INVALID_PARAMETER);
@@ -200,8 +234,8 @@ namespace
             auto inventory=NanaBox::GuestFilesystemInventoryRpc::RequestAll(L"NanaBox.Runtime");
             std::string selected;
             if(action!="List")selected=winrt::to_string(Hosted::Guid(winrt::to_hstring(request.at("Id").get<std::string>()).c_str()));
-            std::lock_guard lock(Gate);
-            if(observeOnly)return ObserveInventory(inventory,selected);
+            std::unique_lock lock(Gate);
+            if(observeOnly)return ObserveInventory(inventory,selected,installation,lock);
             if(action=="Unmount")Suppress(selected,true);
             Reconcile(inventory);Json items=Json::array();bool found=false;
             for(auto const& binding:inventory.at("Items"))

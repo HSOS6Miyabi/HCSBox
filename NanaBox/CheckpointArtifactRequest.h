@@ -5,7 +5,7 @@
 
 namespace NanaBox
 {
-    enum class CheckpointArtifactAction { Analyze,Reclaim,Recover };
+    enum class CheckpointArtifactAction { Analyze,Preview,Reclaim,Recover };
     struct CheckpointArtifactRequest
     {
         CheckpointArtifactAction Action=CheckpointArtifactAction::Analyze;
@@ -13,16 +13,16 @@ namespace NanaBox
         std::vector<std::string> Artifacts;
     };
     inline bool IsCheckpointArtifactAction(std::string const& action)
-    {return action=="AnalyzeArtifacts"||action=="ReclaimArtifacts"||action=="RecoverArtifactDeletion";}
+    {return action=="AnalyzeArtifacts"||action=="PreviewArtifactSelection"||action=="ReclaimArtifacts"||action=="RecoverArtifactDeletion";}
     inline CheckpointArtifactRequest ParseCheckpointArtifactRequest(nlohmann::json const& value)
     {
         if(!value.is_object()||!value.at("Version").is_number_integer()||value.at("Version")!=1||!value.at("Action").is_string())throw std::invalid_argument("Invalid checkpoint storage request");
         CheckpointArtifactRequest result;auto action=value.at("Action").get<std::string>();std::set<std::string> allowed{"Version","Action"};
         if(action=="AnalyzeArtifacts")result.Action=CheckpointArtifactAction::Analyze;
         else if(action=="RecoverArtifactDeletion")result.Action=CheckpointArtifactAction::Recover;
-        else if(action=="ReclaimArtifacts")
+        else if(action=="ReclaimArtifacts"||action=="PreviewArtifactSelection")
         {
-            result.Action=CheckpointArtifactAction::Reclaim;allowed.emplace("ExpectedLedgerRevision");allowed.emplace("ArtifactIds");
+            result.Action=action=="ReclaimArtifacts"?CheckpointArtifactAction::Reclaim:CheckpointArtifactAction::Preview;allowed.emplace("ExpectedLedgerRevision");allowed.emplace("ArtifactIds");
             auto const& revision=value.at("ExpectedLedgerRevision");
             if(!revision.is_number_integer()||(!revision.is_number_unsigned()&&revision.get<std::int64_t>()<0))throw std::invalid_argument("An exact artifact ledger revision is required");
             result.ExpectedLedgerRevision=revision.get<std::uint64_t>();auto const& ids=value.at("ArtifactIds");

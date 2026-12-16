@@ -16,6 +16,7 @@
 #include <vector>
 #include <Mile.Json.h>
 #include "MirroredNetworking.h"
+#include "GuestNativeSetupReview.h"
 #include "GuestMemoryTelemetryClient.h"
 #include "GuestCacheReclaimClient.h"
 #include "HostCompute.h"
@@ -194,7 +195,8 @@ namespace
     }
 
     Json GuestRequest(winrt::guid const& RuntimeId, Json const& Request, std::atomic<bool> const& Stop,
-        unsigned TimeoutSeconds = 90, GUID const& ServiceId = GnsServiceId)
+        unsigned TimeoutSeconds = 90, GUID const& ServiceId = GnsServiceId,
+        std::uint32_t MaximumReplyBytes = MaxMessage)
     {
         auto Body = Request.dump();
         if (Body.empty() || Body.size() > MaxMessage) throw winrt::hresult_invalid_argument();
@@ -216,7 +218,7 @@ namespace
         atStage(L"sending request body",[&](){Transfer(Connection.Value, Body.data(), Body.size(), true, End, Stop);});
         atStage(L"receiving reply header",[&](){Transfer(Connection.Value, reinterpret_cast<char*>(&Length), sizeof(Length), false, End, Stop);});
         Length = ::ntohl(Length);
-        if (!Length || Length > MaxMessage) throw winrt::hresult_error(E_UNEXPECTED,L"Guest channel received an invalid reply length.");
+        if (!Length || Length > MaxMessage || Length > MaximumReplyBytes) throw winrt::hresult_error(E_UNEXPECTED,L"Guest channel received an invalid reply length.");
         std::string Response(Length, '\0');
         atStage(L"receiving reply body",[&](){Transfer(Connection.Value, Response.data(), Response.size(), false, End, Stop);});
         Json Reply;
@@ -2375,6 +2377,24 @@ nlohmann::json NanaBox::ManageGuestPackage(winrt::guid const& runtime, std::stri
     auto commit=Json{{"Token",token}};
     token.clear(); // Never retry or abort after an ambiguous commit.
     return send("Commit",commit);
+}
+
+NanaBox::GuestNativeSetupReview::Outcome NanaBox::ReadNativeGuestSetupStatus(
+    winrt::guid const& runtime, std::function<bool()> const& stillCurrent)
+{
+    using namespace GuestNativeSetupReview;
+    if (runtime==winrt::guid{} || !stillCurrent) throw winrt::hresult_invalid_argument();
+    // Read-only: do not create or change the host socket registration.
+    WSADATA data{};
+    auto error=::WSAStartup(MAKEWORD(2,2),&data);
+    if(error) return Outcome::GuestNotVerified;
+    auto cleanup=Mile::ScopeExitTaskHandler([](){::WSACleanup();});
+    std::atomic<bool> stop{false};
+    return Inspect([&]{return GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestInformation"},
+        {"RequestType","Query"},{"Settings",Json::object()}},stop,5,GuestToolServiceId,64*1024);},
+        [&]{return GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestPackage"},
+            {"RequestType","NativeSetupStatus"},{"Settings",Json::object()}},stop,5,GuestToolServiceId,1024);},
+        stillCurrent);
 }
 
 nlohmann::json NanaBox::ReadGuestPackageReceipt(winrt::guid const& runtime,

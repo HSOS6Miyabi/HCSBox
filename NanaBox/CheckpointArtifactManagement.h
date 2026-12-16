@@ -19,6 +19,7 @@ namespace NanaBox
         switch(request.Action)
         {
         case CheckpointArtifactAction::Analyze:result=registry.Analyze();break;
+        case CheckpointArtifactAction::Preview:result=registry.PreviewSelection(request.Artifacts,request.ExpectedLedgerRevision);break;
         case CheckpointArtifactAction::Reclaim:result=registry.Reclaim(request.Artifacts,request.ExpectedLedgerRevision);break;
         case CheckpointArtifactAction::Recover:
         {auto references=RecoverStoppedCheckpointArtifactReferences();result=registry.Recover();result["ReferenceRecovery"]=std::move(references);break;}

@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "WindowsGuestToolSetupUpgrade.h"
+#include "WindowsGuestToolRegistrationModel.h"
 
 namespace NanaBox::GuestToolOwnedUpdate
 {
@@ -237,10 +238,10 @@ namespace NanaBox::GuestToolOwnedUpdate
             std::vector<BYTE> buffer(bytes);
             auto* config=reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer.data());
             if(!QueryServiceConfigW(service.value,config,bytes,&bytes))Fail(L"Could not read the existing Guest Tool registration");
-            if(config->dwServiceType!=SERVICE_WIN32_OWN_PROCESS||!config->lpBinaryPathName||
-                command!=config->lpBinaryPathName||!config->lpServiceStartName||
-                _wcsicmp(config->lpServiceStartName,L"LocalSystem")||
-                (config->lpDependencies&&*config->lpDependencies))
+            if(!GuestToolSetup::ExactDefaultRegistration(config->lpBinaryPathName ? config->lpBinaryPathName : L"",
+                config->lpServiceStartName ? config->lpServiceStartName : L"",
+                config->dwServiceType==SERVICE_WIN32_OWN_PROCESS, config->lpDependencies&&*config->lpDependencies,
+                command))
                 throw Failure{L"GUI update supports only the exact default Guest Tool registrations. Use the administrator CLI for customized installations."};
         }
     

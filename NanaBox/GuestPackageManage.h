@@ -6,6 +6,7 @@
 #include "GuestSetupPlan.h"
 #include "GuestMaintenanceDispatch.h"
 #include "GuestMediaReview.h"
+#include "GuestNativeSetupReview.h"
 #include "GuestPackageView.h"
 #include "GuestIPv4View.h"
 
@@ -46,6 +47,55 @@ struct GuestPackageBinding
         std::lock_guard lock(Gate);
         bool zh=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;
         auto message=[&](char const* en,wchar_t const* cn){return Json{{"Message",zh?winrt::to_string(std::wstring_view(cn)):std::string(en)}};};
+        if (action=="InspectNativeSetup")
+        {
+            using GuestNativeSetupReview::Outcome;
+            if (platform!="windows-x64") throw winrt::hresult_invalid_argument();
+            auto const original=Resolve();
+            auto const id=winrt::guid(winrt::to_hstring(original.at("RuntimeId").get<std::string>()));
+            auto current=[&]() { try { return original==Resolve(); } catch (...) { return false; } };
+            auto result=ReadNativeGuestSetupStatus(id,current);
+            if (!current()) result=Outcome::RuntimeChanged;
+            switch(result)
+            {
+            case Outcome::RuntimeChanged:
+                return message("The selected runtime changed or became unavailable. No earlier installer result is shown.",
+                    L"所选运行实例已更换或不可访问。不显示先前实例的安装器检查结果。");
+            case Outcome::UnsupportedPlatform:
+                return message("The responding guest is not Windows x64. No native setup status request was sent.",
+                    L"响应客体不是 Windows x64。未发送原生安装状态请求。");
+            case Outcome::NotAdvertised:
+                return message("The Windows x64 guest responded but does not advertise this check. Older Guest Tool versions do not support it.",
+                    L"Windows x64 客体已响应，但未声明支持此检查。旧版客体工具不支持此功能。");
+            case Outcome::Unavailable:
+                return message("The guest answered, but could not inspect the service configuration. No update was started.",
+                    L"客体已响应，但无法检查服务配置。未启动更新。");
+            case Outcome::NotInstalled:
+                return message("Neither Guest Tool service is registered. Check inside the guest before a fresh DVD installation.",
+                    L"两个客体工具服务均未注册。请先在客体内核实，再从光盘全新安装。");
+            case Outcome::Partial:
+                return message("Only one Guest Tool service is registered. Inspect the partial installation inside the guest.",
+                    L"只注册了一个客体工具服务。请在客体内检查不完整的安装。");
+            case Outcome::Customized:
+                return message("The services have nondefault settings. Review them inside the guest before using the DVD installer.",
+                    L"服务配置不是默认配置。使用光盘安装器前，请在客体内检查这些设置。");
+            case Outcome::Disabled:
+                return message("At least one Guest Tool service is disabled. Review its startup setting inside the guest.",
+                    L"至少一个客体工具服务已禁用。请在客体内检查其启动设置。");
+            case Outcome::Unsettled:
+                return message("At least one Guest Tool service is changing state. Check again after it settles.",
+                    L"至少一个客体工具服务正在切换状态。请等状态稳定后再查。");
+            case Outcome::DefaultRegistrationShape:
+                return message("Both services have the default registration shape. File ownership and installer eligibility were not verified. No update was started.",
+                    L"两个服务均符合默认注册配置。文件所有权和安装资格尚未核实，未启动更新。");
+            case Outcome::StatusNotVerified:
+                return message("The guest advertised the check, but no valid installer status was received. No update was started.",
+                    L"客体声明支持检查，但未收到有效的安装状态。未启动更新。");
+            default:
+                return message("Could not read the guest's identity. Setup support is unknown.",
+                    L"未能读取客体身份，无法判断是否支持安装检查。");
+            }
+        }
         bool const inspectMedia = action == "InspectMedia";
         bool quick = action == "QuickInstall";
         bool ssh=action=="InstallSsh"||action=="InstallSshArm";

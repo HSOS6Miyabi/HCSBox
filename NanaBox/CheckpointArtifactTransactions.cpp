@@ -142,6 +142,14 @@ nlohmann::json NanaBox::CheckpointArtifactRegistry::Analyze()
         {"IncompleteReasons",proof.Census.IncompleteReasons},{"ReclaimableCount",reclaimable},{"EstimatedBytes",bytes},
         {"Candidates",std::move(rows)},{"Retained",std::move(retained)}};
 }
+nlohmann::json NanaBox::CheckpointArtifactRegistry::PreviewSelection(std::vector<std::string> const& requested,std::uint64_t expected)
+{
+    Ledger::Guard guard;auto snapshot=Store.Read(guard);
+    if(Revision(snapshot)!=expected)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    auto proof=BuildCheckpointArtifactCensus(snapshot.Value);
+    auto preview=DescribeCheckpointArtifactSelection(Ledger::Artifacts(snapshot.Value),proof.Census,Revision(snapshot),expected,requested);
+    proof.Verify();return preview;
+}
 nlohmann::json NanaBox::CheckpointArtifactRegistry::Reclaim(std::vector<std::string> const& requested,std::uint64_t expected)
 {
     if(requested.empty()||requested.size()>64)throw winrt::hresult_invalid_argument();

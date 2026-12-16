@@ -18,6 +18,7 @@
 #include "NetworkPortSettings.h"
 #include "DisconnectedNetworkStore.h"
 #include "HcsConfigurationOptions.h"
+#include "NativeStorageQos.h"
 #include "WslBridgeDirectory.h"
 #include "../GuestTool/WddmMapping.h"
 
@@ -167,14 +168,13 @@ namespace
         // Keep a single source of truth for settings that have dedicated
         // controls, runtime updates or host-side resource provisioning.
         static const std::map<std::string, std::set<std::string>> Managed = {
-            {"virtualmachine", {"gueststate", "restorestate"}},
+            {"virtualmachine", {"gueststate", "restorestate", "storageqos"}},
             {"virtualmachine/chipset", {"baseboardserialnumber", "chassisserialnumber", "chassisassettag", "systeminformation"}},
             {"virtualmachine/chipset/uefi", {"console", "applysecureboottemplate", "secureboottemplateid"}},
             {"virtualmachine/computetopology/memory", {"sizeinmb", "allowovercommit", "enabledeferredcommit"}},
             {"virtualmachine/computetopology/processor", {"count", "limit", "weight", "exposevirtualizationextensions"}},
             {"virtualmachine/computetopology/compatibility", {"guestfeatureset"}},
             {"virtualmachine/securitysettings", {"enabletpm", "isolation"}},
-            {"virtualmachine/storageqos", {"iopsmaximum", "bandwidthmaximum"}},
             {"virtualmachine/devices", {"videomonitor", "enhancedmodevideo", "keyboard", "mouse", "comports",
                 "networkadapters", "scsi", "gpu", "gpupartition", "plan9", "virtualsmb", "virtioserial", "virtualpmem"}}
         };
@@ -486,6 +486,7 @@ std::string NanaBox::MakeHcsConfiguration(
         if(Configuration.AdditionalHcsSettings.size()>1024*1024)throw std::invalid_argument("Additional HCS settings exceed 1 MiB");
         Additional=nlohmann::json::parse(Configuration.AdditionalHcsSettings);
         if(!Additional.is_object())throw std::invalid_argument("Additional HCS settings must be an object");
+        NanaBox::RejectHcsStorageQosExpertSettings(Additional);
         for(auto const& item:Additional.items())if(::_stricmp(item.key().c_str(),"Chipset")==0&&item.value().is_object())
         {
             bool UefiSpecified=false;
@@ -712,10 +713,8 @@ std::string NanaBox::MakeHcsConfiguration(
         }
     }
     VirtualMachine["ComputeTopology"] = ComputeTopology;
-    if (Configuration.StorageIopsMaximum)
-        VirtualMachine["StorageQoS"]["IopsMaximum"] = Configuration.StorageIopsMaximum;
-    if (Configuration.StorageBandwidthMaximum)
-        VirtualMachine["StorageQoS"]["BandwidthMaximum"] = Configuration.StorageBandwidthMaximum;
+    auto storageQos=NanaBox::BuildHcsStorageQos(Configuration.StorageIopsMaximum,Configuration.StorageBandwidthMaximum);
+    if(!storageQos.empty())VirtualMachine["StorageQoS"]=std::move(storageQos);
 
     // Note: Skip Configuration.Gpu because it need to add at runtime.
 

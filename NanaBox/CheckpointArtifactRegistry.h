@@ -56,6 +56,7 @@ namespace NanaBox
         void RegisterExternalDisk(std::wstring const& disk);
         void RegisterDirectoryExposure(std::wstring const& directory);
         nlohmann::json Analyze();
+        nlohmann::json PreviewSelection(std::vector<std::string> const& requested,std::uint64_t expected);
         nlohmann::json Reclaim(std::vector<std::string> const& artifacts,std::uint64_t expectedLedgerRevision);
         nlohmann::json Recover();
     };

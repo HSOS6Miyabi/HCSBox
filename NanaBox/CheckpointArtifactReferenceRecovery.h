@@ -21,7 +21,16 @@ namespace NanaBox
             try
             {
                 HcsSystem system;auto status=HcsNamespaceApi::Instance().Open(target.NamespaceId,target.KernelId,system.put());
-                if(status==HCS_E_SYSTEM_NOT_FOUND){registry.ReleaseStoppedReferences(id);results.push_back({{"Id",id},{"Outcome","StoppedOwnerReferenceReleased"}});}
+                if(status==HCS_E_SYSTEM_NOT_FOUND)
+                {
+                    try{registry.ReleaseStoppedReferences(id);}
+                    catch(winrt::hresult_error const& error)
+                    {
+                        if(error.code()!=HRESULT_FROM_WIN32(ERROR_TRANSACTIONAL_CONFLICT))throw;
+                        results.push_back({{"Id",id},{"Outcome","CheckpointJournalRetained"}});continue;
+                    }
+                    results.push_back({{"Id",id},{"Outcome","StoppedOwnerReferenceReleased"}});
+                }
                 else results.push_back({{"Id",id},{"Outcome",SUCCEEDED(status)?"LiveOwnerRetained":"UnverifiedOwnerRetained"}});
             }
             catch(...){results.push_back({{"Id",id},{"Outcome","UnverifiedOwnerRetained"}});}

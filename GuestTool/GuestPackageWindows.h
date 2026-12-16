@@ -1,5 +1,6 @@
 #pragma once
 #include "GuestMaintenanceShellImage.h"
+#include "WindowsGuestToolRegistrationProbe.h"
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>

@@ -273,8 +273,13 @@ public:
         }
         catch (std::exception const&) { reason = "StateUnavailable"; }
         available = available && reason.empty();
-        return {{"Installed", true}, {"Version", version}, {"Platform", platform},
+        Json info={{"Installed", true}, {"Version", version}, {"Platform", platform},
             {"CanManage", available}, {"CannotManageReason", reason}, {"LastResult", result}};
+#ifdef _WIN32
+        // The read-only probe does not require PowerShell or upload admission.
+        if (parentSocket && platform=="windows-x64" && Privileged()) info["NativeSetupStatusVersion"]=1;
+#endif
+        return info;
     }
 
     void Reap()
@@ -286,6 +291,14 @@ public:
     {
         if (!Privileged() || Platform().empty()) GuestFail("Guest package management is unavailable");
         if (action == "Receipt") return ReadReceipt(settings);
+#ifdef _WIN32
+        if (action == "NativeSetupStatus")
+        {
+            Fields(settings, {});
+            return NanaBox::GuestToolSetup::RegistrationReadback<Json>(
+                NanaBox::GuestToolSetup::InspectDefaultRegistrationPair());
+        }
+#endif
         Reap();
         if (action != "Abort")
             if (auto reason = GuestPackageMaintenanceUnavailable()) GuestFail(reason);

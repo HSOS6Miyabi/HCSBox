@@ -16,7 +16,7 @@ namespace NanaBox
         if(!anchor||!anchor.IsLoaded()||!anchor.XamlRoot()||!execute)co_return;
         struct State : std::enable_shared_from_this<State>
         {
-            Controls::ContentDialog Dialog;Controls::TextBlock Summary,Details,Result;Controls::Button Refresh;
+            Controls::ContentDialog Dialog;Controls::TextBlock Summary,Details,Result,PreviewDetails;Controls::Button Refresh,Preview;
             Controls::StackPanel Rows;
             std::function<Json(Json const&)> Execute;Json Analysis=Json::object();
             std::vector<std::pair<std::string,Controls::CheckBox>> Candidates;
@@ -37,7 +37,8 @@ namespace NanaBox
                 if(Closed)return;Refresh.IsEnabled(!Busy);Dialog.IsSecondaryButtonEnabled(!Busy);
                 auto const complete=Analysis.value("CensusComplete",false);
                 for(auto const& candidate:Candidates)candidate.second.IsEnabled(!Busy&&complete);
-                Dialog.IsPrimaryButtonEnabled(!Busy&&complete&&!Selected().empty());
+                auto const hasSelection=complete&&!Selected().empty();
+                Dialog.IsPrimaryButtonEnabled(!Busy&&hasSelection);Preview.IsEnabled(!Busy&&hasSelection);
             }
             void Fill(Json analysis)
             {
@@ -45,7 +46,7 @@ namespace NanaBox
                     !analysis.at("Candidates").is_array()||analysis.at("Candidates").size()>64||!analysis.at("IncompleteReasons").is_array()||
                     analysis.at("IncompleteReasons").size()>64)throw winrt::hresult_invalid_argument();
                 auto const& revision=analysis.at("LedgerRevision");if(!revision.is_number_integer()||(!revision.is_number_unsigned()&&revision.get<std::int64_t>()<0))throw winrt::hresult_invalid_argument();
-                Candidates.clear();Rows.Children().Clear();std::set<std::string> unique;
+                Candidates.clear();Rows.Children().Clear();PreviewDetails.Text(L"");std::set<std::string> unique;
                 auto weak=weak_from_this();
                 for(auto const& item:analysis.at("Candidates"))
                 {
@@ -58,7 +59,8 @@ namespace NanaBox
                     Controls::TextBlock caption;caption.TextWrapping(Xaml::TextWrapping::Wrap);
                     caption.Text(label+L" · "+std::to_wstring(bytes/1024/1024)+L" MiB\n"+std::wstring(winrt::to_hstring(id).c_str()));
                     row.Content(caption);
-                    auto changed=[weak](auto const&,auto const&){if(auto current=weak.lock())current->Buttons();};
+                    auto changed=[weak](auto const&,auto const&)
+                    {if(auto current=weak.lock()){current->PreviewDetails.Text(L"");current->Buttons();}};
                     row.Checked(changed);row.Unchecked(changed);
                     Candidates.emplace_back(std::move(id),row);Rows.Children().Append(row);
                 }
@@ -77,9 +79,43 @@ namespace NanaBox
                 try
                 {
                     Json request={{"Version",1},{"Action",action}};
-                    if(action=="ReclaimArtifacts")request=BuildReviewedCheckpointArtifactReclaimRequest(Analysis,Selected());
+                    if(action=="ReclaimArtifacts"||action=="PreviewArtifactSelection")
+                    {
+                        request=BuildReviewedCheckpointArtifactReclaimRequest(Analysis,Selected());
+                        request["Action"]=action;
+                    }
                     (void)ParseCheckpointArtifactRequest(request);co_await winrt::resume_background();auto result=Execute(request);
                     if(!result.is_object()||!result.value("Success",false))throw winrt::hresult_error(E_FAIL,L"Checkpoint storage operation failed.");
+                    if(action=="PreviewArtifactSelection")
+                    {
+                        co_await ui;
+                        if(!Closed)
+                        {
+                            if(result.at("ReadOnly")!=true||result.at("LedgerRevision")!=request.at("ExpectedLedgerRevision")||
+                                !result.at("ProposedOrder").is_array()||!result.at("Retained").is_array()||
+                                result.at("ProposedOrder").size()+result.at("Retained").size()!=request.at("ArtifactIds").size())
+                                throw winrt::hresult_error(E_FAIL,L"Checkpoint selection preview did not match the request.");
+                            std::set<std::string> remaining;
+                            for(auto const& id:request.at("ArtifactIds"))remaining.emplace(id.get<std::string>());
+                            auto label=[&](Json const& value)
+                            {
+                                auto id=CanonicalNativeCheckpointId(value.get<std::string>());
+                                if(!remaining.erase(id))throw winrt::hresult_error(E_FAIL,L"Unexpected ID in checkpoint selection preview.");
+                                return std::wstring(winrt::to_hstring(id).c_str());
+                            };
+                            auto text=Text(L"Preview only. Reclaim checks dependencies again before touching files.\nProposed order (children first):",
+                                L"仅预览。实际回收前将再次检查依赖关系。\n建议顺序（子盘优先）：");
+                            if(result.at("ProposedOrder").empty())text+=Text(L" none",L" 无");
+                            for(auto const& item:result.at("ProposedOrder"))text+=L"\n"+label(item);
+                            for(auto const& item:result.at("Retained"))
+                                text+=Text(L"\nRetained: ",L"\n保留：")+label(item.at("Id"))+
+                                    (item.at("Reason")=="RetainedArtifactDependency"?
+                                        Text(L" (another retained file depends on it)",L"（另一个保留文件依赖它）"):
+                                        Text(L" (not eligible under the current census)",L"（当前清查中不符合回收条件）"));
+                            PreviewDetails.Text(text);
+                        }
+                        Busy=false;Buttons();co_return;
+                    }
                     auto analysis=action=="AnalyzeArtifacts"?result:Execute({{"Version",1},{"Action","AnalyzeArtifacts"}});
                     co_await ui;if(!Closed)
                     {
@@ -88,18 +124,23 @@ namespace NanaBox
                         {
                             std::size_t deleted=0,pending=0;for(auto const& item:result.at("Results"))
                             {auto outcome=item.at("Outcome").get<std::string>();if(outcome=="Deleted"||outcome=="RecoveredAbsent")++deleted;else if(outcome!="AlreadyDeleted")++pending;}
-                            std::size_t released=0;
+                            std::size_t released=0,journalHeld=0;
                             if(result.contains("ReferenceRecovery"))for(auto const& item:result.at("ReferenceRecovery").at("Results"))
+                            {
                                 if(item.at("Outcome")=="StoppedOwnerReferenceReleased")++released;
+                                else if(item.at("Outcome")=="CheckpointJournalRetained")++journalHeld;
+                            }
                             Result.Text(Text(L"Files confirmed absent: ",L"已确认移除的文件：")+std::to_wstring(deleted)+Text(L". Retained or pending: ",L"。保留或待恢复：")+std::to_wstring(pending)+
-                                Text(L". Stopped-owner references released: ",L"。已释放的停止所有者引用：")+std::to_wstring(released)+L".");
+                                Text(L". Stopped-owner references released: ",L"。已释放的停止所有者引用：")+std::to_wstring(released)+L"."+ (journalHeld?
+                                    Text(L" References retained by unresolved checkpoint journals: ",L"。未解决检查点日志保留的引用：")+std::to_wstring(journalHeld)+
+                                    Text(L". Resolve the checkpoint operation first.",L"。请先解决未完成的检查点操作。"):std::wstring()));
                         }
                     }
                 }
                 catch(winrt::hresult_error const& error){failure=error.message();}
                 catch(std::exception const& error){failure=winrt::to_hstring(error.what());}
                 catch(...){failure=winrt::hresult_error(winrt::to_hresult()).message();}
-                co_await ui;Busy=false;if(!Closed){if(!failure.empty()){Candidates.clear();Rows.Children().Clear();Result.Text(failure);}Buttons();}
+                co_await ui;Busy=false;if(!Closed){if(!failure.empty()){Candidates.clear();Rows.Children().Clear();PreviewDetails.Text(L"");Result.Text(failure);}Buttons();}
             }
         };
         auto state=std::make_shared<State>();state->Execute=std::move(execute);state->Chinese=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;
@@ -108,15 +149,19 @@ namespace NanaBox
         state->Dialog.PrimaryButtonText(state->Text(L"Reclaim selected files",L"回收选中的文件"));
         state->Dialog.SecondaryButtonText(state->Text(L"Recover references and deletion",L"恢复引用和待完成删除"));state->Dialog.CloseButtonText(state->Text(L"Close",L"关闭"));
         state->Dialog.DefaultButton(Controls::ContentDialogButton::Close);state->Refresh.Content(winrt::box_value(state->Text(L"Refresh analysis",L"刷新分析")));
+        state->Preview.Content(winrt::box_value(state->Text(L"Preview selection",L"预览所选文件")));
         Xaml::Automation::AutomationProperties::SetAutomationId(state->Dialog,L"CheckpointArtifactManager");
         Xaml::Automation::AutomationProperties::SetAutomationId(state->Refresh,L"CheckpointArtifactRefresh");
         Controls::StackPanel content;content.Spacing(12);content.MinWidth(360);content.MaxWidth(660);Controls::TextBlock scope;
         scope.Text(state->Text(L"This manages acknowledged HCSBox checkpoint files across all managed VMs on this computer. Review and select files below before reclaiming. Active, saved-memory, external and uncertain dependencies remain retained. Recovery may complete a previously requested deletion after a new proof.",
             L"这里管理本机所有托管虚拟机中经确认由 HCSBox 创建的检查点文件。请在下方审查并选择要回收的文件。活动、保存内存、外部或不确定的依赖将保留。恢复操作在重新验证后可能完成先前请求的删除。"));scope.TextWrapping(Xaml::TextWrapping::Wrap);
-        for(auto const& text:{scope,state->Summary,state->Details,state->Result})text.TextWrapping(Xaml::TextWrapping::Wrap);
-        content.Children().Append(scope);content.Children().Append(state->Summary);content.Children().Append(state->Details);content.Children().Append(state->Rows);content.Children().Append(state->Refresh);content.Children().Append(state->Result);
+        for(auto const& text:{scope,state->Summary,state->Details,state->Result,state->PreviewDetails})text.TextWrapping(Xaml::TextWrapping::Wrap);
+        content.Children().Append(scope);content.Children().Append(state->Summary);content.Children().Append(state->Details);content.Children().Append(state->Rows);content.Children().Append(state->Preview);content.Children().Append(state->PreviewDetails);
+        content.Children().Append(state->Refresh);content.Children().Append(state->Result);
         Controls::ScrollViewer scroll;scroll.MaxHeight(580);scroll.Content(content);state->Dialog.Content(scroll);
         state->Refresh.Click([weak](auto const&,auto const&)->winrt::fire_and_forget{if(auto current=weak.lock())co_await current->Run("AnalyzeArtifacts");});
+        state->Preview.Click([weak](auto const&,auto const&)->winrt::fire_and_forget
+        {if(auto current=weak.lock())co_await current->Run("PreviewArtifactSelection");});
         state->Dialog.PrimaryButtonClick([weak](auto const&,Controls::ContentDialogButtonClickEventArgs args)->winrt::fire_and_forget
         {args.Cancel(true);auto deferral=args.GetDeferral();if(auto current=weak.lock())co_await current->Run("ReclaimArtifacts");deferral.Complete();});
         state->Dialog.SecondaryButtonClick([weak](auto const&,Controls::ContentDialogButtonClickEventArgs args)->winrt::fire_and_forget

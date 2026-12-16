@@ -10,6 +10,28 @@ namespace NanaBox
 {
     enum class NativePublicationState { Unpublished, Committed, Conflict };
 
+    // Source absence is not a result for an unresolved online pivot or a
+    // retained production continuation. Even a published-looking phase
+    // needs the actual recovery path to settle its journal before release.
+    inline bool PendingCheckpointJournalRetainsRuntimeReferences(nlohmann::json const* operation)
+    {
+        if(!operation)return false; // The protected store proved no journal exists.
+        if(!operation->is_object()||!operation->contains("Payload")||!operation->at("Payload").is_object())return true;
+        auto const& payload=operation->at("Payload");
+        for(auto const* key:{"OnlineCapture","ContinuationCapture"})
+        {
+            if(!payload.contains(key))continue;
+            auto const& flag=payload.at(key);
+            if(!flag.is_boolean()||flag.get<bool>())return true;
+        }
+        if(!operation->contains("Phase")||!operation->at("Phase").is_string())return true;
+        auto const& phase=operation->at("Phase").get_ref<std::string const&>();
+        // Legacy/inconsistent flags cannot turn a recognizable online phase
+        // into an ordinary offline journal.
+        return phase.rfind("Online",0)==0||phase.rfind("Continuation",0)==0||
+            phase=="PivotingOnlineDisk"||phase=="SavingContinuation";
+    }
+
     // A LastOperationId match alone is insufficient: a crash can leave the
     // committed catalog beside a reverted configuration. Never retire the
     // journal in that state, or write a configuration from a stale revision.

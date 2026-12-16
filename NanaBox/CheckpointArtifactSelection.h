@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "CheckpointArtifactGraph.h"
+#include <Mile.Json.h>
 
 namespace NanaBox
 {
@@ -78,6 +79,20 @@ namespace NanaBox
             auto const& identity=records.at(result.Order[cursor])->BackingIdentity;auto found=census.Dependencies.find(identity);if(found==census.Dependencies.end())continue;
             for(auto const& parent:found->second)if(byIdentity.count(parent)&&!--indegree.at(byIdentity.at(parent)))result.Order.push_back(byIdentity.at(parent));
         }
-        if(result.Order.size()!=indegree.size())throw std::invalid_argument("Selected checkpoint artifact graph is cyclic");return result;
+        if(result.Order.size()!=indegree.size())throw std::invalid_argument("Selected checkpoint artifact graph is cyclic");
+        return result;
+    }
+
+    inline nlohmann::json DescribeCheckpointArtifactSelection(std::vector<CheckpointArtifact> const& artifacts,
+        CheckpointArtifactCensus const& census,std::uint64_t actualRevision,std::uint64_t expectedRevision,
+        std::vector<std::string> const& ids)
+    {
+        if(actualRevision!=expectedRevision)throw std::invalid_argument("Checkpoint artifact ledger revision changed");
+        if(ids.empty())throw std::invalid_argument("Select at least one checkpoint artifact");
+        auto batch=SelectCheckpointArtifactBatch(artifacts,PlanCheckpointArtifactReclamation(artifacts,actualRevision,census),census,ids);
+        auto retained=nlohmann::json::array();
+        for(auto const& item:batch.Retained)retained.push_back({{"Id",item.Id},{"Reason",item.Reason}});
+        return {{"Version",1},{"ReadOnly",true},{"LedgerRevision",actualRevision},
+            {"ProposedOrder",std::move(batch.Order)},{"Retained",std::move(retained)}};
     }
 }

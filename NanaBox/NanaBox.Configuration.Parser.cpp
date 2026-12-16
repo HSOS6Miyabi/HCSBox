@@ -12,6 +12,7 @@
 #include "NetworkPortSettings.h"
 #include "GuestFilesystemAccessSettings.h"
 #include "HcsNamespaceConfiguration.h"
+#include "NativeStorageQos.h"
 #include <stdexcept>
 
 nlohmann::json NanaBox::FromGuestType(
@@ -1140,7 +1141,7 @@ nlohmann::json NanaBox::FromVirtualMachineConfiguration(
     if (!Value.AdditionalHcsSettings.empty())
     {
         auto Additional = nlohmann::json::parse(Value.AdditionalHcsSettings);
-        if (!Additional.is_object()) throw std::invalid_argument("AdditionalHcsSettings must be a JSON object");
+        NanaBox::RejectHcsStorageQosExpertSettings(Additional);
         if (!Additional.empty()) Result["AdditionalHcsSettings"] = std::move(Additional);
     }
     if (!Value.MirroredFirewallCreatorId.empty())
@@ -1493,7 +1494,7 @@ NanaBox::VirtualMachineConfiguration NanaBox::ToVirtualMachineConfiguration(
     if (Value.contains("AdditionalHcsSettings"))
     {
         auto const& Additional = Value.at("AdditionalHcsSettings");
-        if (!Additional.is_object()) throw std::invalid_argument("AdditionalHcsSettings must be a JSON object");
+        NanaBox::RejectHcsStorageQosExpertSettings(Additional);
         if (!Additional.empty()) Result.AdditionalHcsSettings = Additional.dump(2);
     }
     Result.MirroredFirewallCreatorId = Mile::Json::ToString(

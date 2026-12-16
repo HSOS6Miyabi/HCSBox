@@ -2,6 +2,7 @@
 #include "pch.h"
 #include "CheckpointArtifactRegistry.h"
 #include "CheckpointCatalog.h"
+#include "NativeCheckpointRecoveryPolicy.h"
 #include "CheckpointArtifactFile.h"
 #include "CheckpointArtifactIdentity.h"
 #include "CheckpointArtifactCensus.h"
@@ -331,14 +332,19 @@ void NanaBox::CheckpointArtifactRegistry::ReleaseStoppedReferences(std::string c
     {
         if(entry->at("Role")=="Runtime")
         {
-            // Source absence cannot settle an accepted save whose original
-            // operation handle died with its host. Preserve the exact existing
-            // lease (RAM and every volume) while its protected journal remains.
-            auto pending=CheckpointCatalogStore(winrt::to_hstring(entry->at("Configuration").get<std::string>()).c_str()).ReadOperation();
-            if(pending.Exists&&pending.Value.at("Payload").value("ContinuationCapture",false))
-                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The original production continuation journal remains unresolved. Source absence cannot authorize releasing RAM or disk references.");
+            CheckpointCatalogStore catalog(winrt::to_hstring(entry->at("Configuration").get<std::string>()).c_str());
+            auto checkJournal=[](CheckpointCatalogSnapshot const& pending)
+            {
+                if(PendingCheckpointJournalRetainsRuntimeReferences(pending.Exists?&pending.Value:nullptr))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TRANSACTIONAL_CONFLICT),
+                        L"An online checkpoint or production continuation journal remains unresolved. Source absence does not authorize releasing its references.");
+            };
+            auto pending=catalog.ReadOperation();checkJournal(pending);
             auto target=HcsNamespaceReferenceTarget::Parse(*entry); HcsSystem system;auto status=HcsNamespaceApi::Instance().Open(target.NamespaceId,target.KernelId,system.put());
             if(status!=HCS_E_SYSTEM_NOT_FOUND)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The stopped HCS identity has not been proved absent.");
+            auto after=catalog.ReadOperation();checkJournal(after);
+            if(after.Exists!=pending.Exists||after.Content!=pending.Content)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The checkpoint journal changed during reference recovery.");
         }
         else if(entry->at("ProcessId").get<DWORD>()!=::GetCurrentProcessId()||entry->at("ProcessCreationTime").get<std::uint64_t>()!=ProcessCreation())throw winrt::hresult_access_denied();
         leases.erase(entry);(void)Store.Commit(guard,snapshot,std::move(next));return;

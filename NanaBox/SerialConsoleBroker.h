@@ -10,6 +10,8 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include "SerialBrokerStatusQueue.h"
+#include "SerialRelayPublication.h"
 
 #pragma comment(lib, "Advapi32.lib")
 
@@ -184,6 +186,7 @@ namespace NanaBox
 
         Handle stop_, wake_;
         std::thread worker_;
+        SerialRelayPublication publication_;
         std::mutex mutex_;
         std::wstring api_;
         std::string output_, input_;
@@ -255,7 +258,9 @@ namespace NanaBox
                         DWORD error = GetLastError();
                         backend.reset();
                         if (error != previous)
-                            Status(false, error == ERROR_PIPE_BUSY ? "Busy. Waiting for the serial port." :
+                            Status(false, error == ERROR_ACCESS_DENIED ? "Access to the upstream pipe was denied." :
+                                error == ERROR_PIPE_BUSY ? "Upstream pipe is busy. Waiting for its current client." :
+                                error == ERROR_FILE_NOT_FOUND ? "Upstream pipe is missing. Waiting for the guest." :
                                 "Waiting for pipe (Windows error " + std::to_string(error) + ").");
                         previous = error;
                         state = error == ERROR_ACCESS_DENIED ? "denied\n" :
@@ -306,10 +311,12 @@ namespace NanaBox
                     {
                         if (!peer.Listen()) throw GetLastError();
                     }
-                    if (i >= Clients && !peer.listening && peer.lastStatus != state)
+                    if (i >= Clients && !peer.listening &&
+                        !SerialBrokerStatusQueue::Enqueue(peer.lastStatus, peer.queued, state))
                     {
-                        peer.lastStatus = state;
-                        peer.queued = state;
+                        // A slow status reader must not silently miss a guest
+                        // detach or permission transition before reconnect.
+                        if (!peer.Listen()) throw GetLastError();
                     }
                 }
 
@@ -405,10 +412,16 @@ namespace NanaBox
                 Status(false, "Debugger pipe unavailable.");
                 return;
             }
-            worker_ = std::thread([this, com1Pipe, peers=std::move(peers)]() mutable
+            publication_.Launch([&]
             {
-                try { Run(com1Pipe, std::move(peers)); }
-                catch (...) { Status(false, "Worker stopped unexpectedly."); }
+                worker_ = std::thread([this, com1Pipe, peers=std::move(peers)]() mutable
+                {
+                    publication_.Run([&]
+                    {
+                        try { Run(com1Pipe, std::move(peers)); }
+                        catch (...) { Status(false, "Worker stopped unexpectedly."); }
+                    });
+                });
             });
         }
 
@@ -438,7 +451,9 @@ namespace NanaBox
             SetEvent(wake_.value);
         }
 
-        std::wstring ApiPath() const { return api_; }
+        // The string belongs to the runtime owner; only worker liveness is
+        // published across threads. A worker exit makes SyncSerial retry.
+        std::wstring ApiPath() const { return publication_.Available() ? api_ : std::wstring{}; }
 
         std::string Drain()
         {

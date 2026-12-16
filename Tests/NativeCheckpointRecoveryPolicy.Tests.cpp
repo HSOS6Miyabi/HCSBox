@@ -244,8 +244,39 @@ namespace
     }
 }
 
+static void TestRuntimeReferencesRetainedByProtectedOnlineJournal()
+{
+    using NanaBox::PendingCheckpointJournalRetainsRuntimeReferences;
+    Check(!PendingCheckpointJournalRetainsRuntimeReferences(nullptr),"object absence must come from the protected store");
+    Json operation={{"Kind","Restore"},{"Phase","Prepared"},{"Payload",Json::object()}};
+    Check(!PendingCheckpointJournalRetainsRuntimeReferences(&operation),"normal offline restore does not add a runtime lease fence");
+    operation["Kind"]="Create";operation["Payload"]["OnlineCapture"]=true;
+    for(auto phase:{"OnlineDisksPrepared","PivotingOnlineDisk","OnlineCutConfirmed",
+        NanaBox::NativeOnlineThawPendingPhase,NanaBox::NativeOnlineThawRecordedPhase})
+    {
+        operation["Phase"]=phase;
+        Check(PendingCheckpointJournalRetainsRuntimeReferences(&operation),
+            "online journal phase neither confirms native outcome nor releases lease");
+    }
+    operation["Payload"]={{"ContinuationCapture",true}};
+    Check(PendingCheckpointJournalRetainsRuntimeReferences(&operation),"existing production continuation fence stays intact");
+    operation["Payload"]={{"ContinuationCapture","false"},{"OnlineCapture",false}};
+    Check(PendingCheckpointJournalRetainsRuntimeReferences(&operation),"malformed continuation marker retains the lease");
+    operation["Payload"]={{"OnlineCapture",nullptr}};
+    Check(PendingCheckpointJournalRetainsRuntimeReferences(&operation),"malformed online marker retains the lease");
+    operation["Payload"]={{"OnlineCapture",false},{"ContinuationCapture",false}};
+    Check(PendingCheckpointJournalRetainsRuntimeReferences(&operation),"online phase with inconsistent explicit false markers fails closed");
+    operation["Payload"]=Json::object();operation["Phase"]="SavingContinuation";
+    Check(PendingCheckpointJournalRetainsRuntimeReferences(&operation),"a legacy continuation phase without markers still retains references");
+    operation["Phase"]="Prepared";
+    Check(!PendingCheckpointJournalRetainsRuntimeReferences(&operation),"ordinary offline phase with no markers adds no fence");
+    operation.erase("Payload");
+    Check(PendingCheckpointJournalRetainsRuntimeReferences(&operation),"unreadable journal shape fails closed");
+}
+
 int main()
 {
+    TestRuntimeReferencesRetainedByProtectedOnlineJournal();
     TestInitialPreparationMayBeRetired();
     TestConfirmedCutRequiresCompleteDiskState();
     TestUnknownAndContradictoryStatesFailClosed();

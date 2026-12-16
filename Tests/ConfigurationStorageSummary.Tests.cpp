@@ -1,4 +1,6 @@
 #include "ConfigurationStorageSummary.h"
+#include "NativeStorageQos.h"
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -32,6 +34,24 @@ int main()
         || report.at("RequestedVmWideQos").at("BandwidthMaximum") != 10485760
         || report.dump().find("secret") != std::string::npos)
         return 1;
+    using Json=nlohmann::json;
+    if(!NanaBox::BuildHcsStorageQos(0,0).empty())return 2;
+    if(NanaBox::BuildHcsStorageQos(1000,0)!=Json{{"IopsMaximum",1000}}||
+        NanaBox::BuildHcsStorageQos(0,10485760)!=Json{{"BandwidthMaximum",10485760}})return 3;
+    auto max=(std::numeric_limits<std::uint64_t>::max)();
+    auto qos=NanaBox::BuildHcsStorageQos(max,max);
+    if(qos.size()!=2||!qos.at("BandwidthMaximum").is_number_unsigned()||
+        qos.at("BandwidthMaximum").get<std::uint64_t>()!=max||qos.at("IopsMaximum").get<std::uint64_t>()!=max)return 4;
+    auto rejects=[](Json const& expert)
+    {
+        try{NanaBox::RejectHcsStorageQosExpertSettings(expert);return false;}
+        catch(std::invalid_argument const&){return true;}
+    };
+    for(auto const& invalid:{Json{{"storageqos",nullptr}},Json{{"STORAGEQOS",3}},
+        Json{{"StorageQoS",Json::array()}},Json{{"StorageQoS",Json::object()}},
+        Json{{"StorageQoS",{{"IopsMaximum",10}}}},Json{{"StorageQoS",{{"MinimumIOPS",3},{"QoSPolicyID","unsupported"}}}}})
+        if(!rejects(invalid))return 5;
+    if(rejects(Json{{"Chipset",{{"Foo",7}}},{"Unrelated",Json::object()}})||!rejects(Json::array()))return 6;
     const auto absent = read(Config{});
     return absent.at("RequestedVmWideQos").at("IopsMaximum").is_null()
         && absent.at("RequestedVmWideQos").at("BandwidthMaximum").is_null()

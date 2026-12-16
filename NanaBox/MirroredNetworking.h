@@ -3,6 +3,7 @@
 #include "NanaBox.Configuration.Specification.h"
 #include <Mile.Json.h>
 #include <memory>
+#include <functional>
 #include <atomic>
 #include <string>
 #include <winrt/base.h>
@@ -16,6 +17,10 @@ namespace NanaBox
     nlohmann::json RequestGuestGpuMaintenance(winrt::guid const& RuntimeId,std::string const& Action,nlohmann::json const& Settings);
     nlohmann::json ManageGuestPackage(winrt::guid const& runtime, std::string const& action,
         std::string const& platform, std::wstring const& archive);
+    namespace GuestNativeSetupReview { enum class Outcome; }
+    GuestNativeSetupReview::Outcome ReadNativeGuestSetupStatus(winrt::guid const& runtime,
+        std::function<bool()> const& stillCurrent);
+
     nlohmann::json ReadGuestPackageReceipt(winrt::guid const& runtime,
         std::string const& receiptId, std::string const& operation);
     nlohmann::json RequestGuestIPv4Configuration(winrt::guid const& RuntimeId,

@@ -24,7 +24,7 @@ class GuestPackageView
     winrt::Windows::UI::Xaml::Controls::CheckBox Confirm;
     winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton SshOptions;
     winrt::Windows::UI::Xaml::Controls::TextBox SshTarget;
-    Button Query, InspectMedia, QuickInstall, Install, Eject, Uninstall, InstallSsh;
+    Button Query, InspectNativeSetup, InspectMedia, QuickInstall, Install, Eject, Uninstall, InstallSsh;
     winrt::Windows::UI::Xaml::Controls::ProgressBar Progress;
     winrt::Windows::UI::Xaml::Controls::CheckBox VerifiedDestination;
     bool AwaitingResult = false;
@@ -82,6 +82,7 @@ class GuestPackageView
         Platform.IsEnabled(!Busy && !MediaUnconfirmed && !MaintenanceUnconfirmed && !MaintenanceReceiptPending);
         QuickInstall.IsEnabled(!Busy && !MediaUnconfirmed && !AwaitingResult && Platform.SelectedIndex() >= 0);
         Query.IsEnabled(!Busy && !MediaOnly());
+        InspectNativeSetup.IsEnabled(!Busy && Platform.SelectedIndex()==GuestPlatformIndex("windows-x64"));
         InspectMedia.IsEnabled(!Busy);
         QuickInstall.Content(winrt::box_value(MediaOnly()
             ? Text(L"Mount Windows ARM64 installer DVD", L"挂载 Windows ARM64 安装光盘")
@@ -123,7 +124,8 @@ class GuestPackageView
             auto view = weak.lock();
             if (!view || !view->Loaded || view->Busy) co_return;
             if ((view->MaintenanceUnconfirmed || view->MaintenanceReceiptPending || view->MediaUnconfirmed) &&
-                action != "Query" && action != "InspectMedia") co_return;
+                action != "Query" && action != "InspectMedia" && action != "InspectNativeSetup") co_return;
+            if (action == "InspectNativeSetup" && !view->InspectNativeSetup.IsEnabled()) co_return;
             if (action == "Uninstall" && !view->Uninstall.IsEnabled()) co_return;
             if (action == "Query" && !view->Query.IsEnabled()) co_return;
             if (action == "QuickInstall" && !view->QuickInstall.IsEnabled()) co_return;
@@ -320,6 +322,7 @@ public:
         addText(view->Status);
         addText(view->Current);
         addButton(view->Query, "Query", L"Check version and result", L"查询版本和维护结果");
+        addButton(view->InspectNativeSetup, "InspectNativeSetup", L"Check native installer eligibility", L"检查原生安装条件");
         addButton(view->InspectMedia, "InspectMedia", L"Check installer DVD", L"检查安装光盘");
         addButton(view->Eject, "Eject", L"Eject installer DVD", L"弹出安装光盘");
         Primitives::ToggleButton more;

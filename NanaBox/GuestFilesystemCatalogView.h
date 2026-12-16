@@ -1,5 +1,6 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
+#include "GuestFilesystemCatalogReadback.h"
 #include "GuestFilesystemAccessSettings.h"
 #include "NativeCheckpointRequest.h"
 #include <functional>
@@ -30,7 +31,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestFilesystemCatalog(
         Controls::Button Refresh, Mount, Unmount, Open;
         Json Items = Json::array();
         std::function<Json(Json const &)> Execute;
-        bool Busy = false, Closed = false, Chinese = false;
+        bool Busy = false, Closed = false, Chinese = false, Fresh = false;
         std::wstring Text(wchar_t const *english, wchar_t const *chinese) const
         {
             return Chinese ? chinese : english;
@@ -66,17 +67,19 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestFilesystemCatalog(
                 return;
             auto selected = Selected();
             auto phase = selected ? selected->value("Phase", std::string()) : std::string();
-            bool provisioned = selected && phase != "NeedsProvisioning";
-            Refresh.IsEnabled(!Busy);
+            auto available = [&](std::string_view action) {
+                return GuestFilesystemCatalogActionAvailable(action,Busy,Fresh,static_cast<bool>(selected),phase);
+            };
+            Refresh.IsEnabled(available("List"));
             Guests.IsEnabled(!Busy);
-            Mount.IsEnabled(!Busy && provisioned && phase != "Ready");
-            Unmount.IsEnabled(!Busy && provisioned && phase != "Unmounted");
-            Open.IsEnabled(!Busy && selected && phase == "Ready");
+            Mount.IsEnabled(available("Mount"));
+            Unmount.IsEnabled(available("Unmount"));
+            Open.IsEnabled(available("Open"));
             if (selected)
             {
                 auto text = std::wstring(L"\\\\vm$\\") +
                             std::wstring(winrt::to_hstring(selected->at("Alias").get<std::string>())) + L"\\\n" +
-                            PhaseLabel(phase);
+                            (Fresh ? PhaseLabel(phase) : Text(L"Last known state; refresh required.",L"显示的是上次状态，请先刷新。"));
                 if (phase == "NeedsProvisioning")
                     text += Text(L". Use the VM's file access settings to provision its approved host support.",
                                  L"。请在虚拟机的文件访问设置中配置已授权的宿主支持。");
@@ -135,6 +138,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestFilesystemCatalog(
                                     L"当前没有为此账户授权且运行中的虚拟机。")
                              : Text(L"Running VMs authorized for this account: ", L"为此账户授权且运行中的虚拟机：") +
                                    std::to_wstring(Items.size()));
+            Fresh = true;
             Form();
         }
         winrt::Windows::Foundation::IAsyncAction Run(std::string action)
@@ -142,22 +146,26 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestFilesystemCatalog(
             if (Busy || Closed)
                 co_return;
             auto selected = Selected();
-            if (action != "List" && !selected)
+            auto const phase = selected ? selected->value("Phase", std::string()) : std::string();
+            if (!GuestFilesystemCatalogActionAvailable(action,Busy,Fresh,static_cast<bool>(selected),phase))
                 co_return;
             std::string previous = selected ? selected->at("Id").get<std::string>() : std::string();
             Json request{{"Version", 1}, {"Action", action}};
             if (action != "List")
                 request["Id"] = previous;
             Busy = true;
+            Fresh = false;
             Form();
             winrt::apartment_context ui;
             winrt::hstring failure;
+            bool acknowledged = false, failed = false;
             try
             {
                 co_await winrt::resume_background();
                 auto operation = Execute(request);
                 if (!operation.value("Success", false))
                     throw winrt::hresult_error(E_FAIL);
+                acknowledged = action != "List";
                 auto inventory = action == "List" ? operation : Execute({{"Version", 1}, {"Action", "List"}});
                 co_await ui;
                 if (!Closed)
@@ -173,22 +181,32 @@ inline winrt::Windows::Foundation::IAsyncAction ShowGuestFilesystemCatalog(
             }
             catch (winrt::hresult_error const &error)
             {
+                failed = true;
                 failure = error.message();
             }
             catch (std::exception const &error)
             {
+                failed = true;
                 failure = winrt::to_hstring(error.what());
             }
             catch (...)
             {
+                failed = true;
                 failure = winrt::hresult_error(winrt::to_hresult()).message();
             }
             co_await ui;
             Busy = false;
             if (!Closed)
             {
-                if (!failure.empty())
-                    Result.Text(failure);
+                if (failed)
+                {
+                    Fresh = false;
+                    if (acknowledged)
+                        Result.Text(Text(L"The desktop session acknowledged the request, but the current mount state could not be read. Refresh before trying again.",
+                            L"桌面会话已确认收到请求，但无法读取当前挂载状态。请刷新后再操作。"));
+                    else
+                        Result.Text(failure.empty() ? winrt::hstring(Text(L"The request could not be confirmed. Refresh the mount list.", L"无法确认请求。请刷新挂载列表。")) : failure);
+                }
                 Form();
             }
         }

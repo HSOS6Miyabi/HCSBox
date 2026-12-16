@@ -6,6 +6,7 @@
 #include <vector>
 #include "WindowsGuestToolOwnedUpdate.h"
 #include "WindowsGuestToolSetupResult.h"
+#include "WindowsGuestToolRegistrationProbe.h"
 #include <shlobj.h>
 #include <taskschd.h>
 #include <wrl/client.h>
@@ -98,14 +99,14 @@ namespace
         return State::Transitioning;
     }
 
-    bool Install(HINSTANCE module)
+    bool Install(HINSTANCE module,NanaBox::GuestToolSetup::SetupIntent intent)
     {
         using namespace NanaBox::GuestToolOwnedUpdate;
         if(TryUpgradeExisting([&](PayloadSlot slot,std::wstring const& target)
         {
             bool created=false;
             WritePayload(module,slot==PayloadSlot::Core?101:102,target,created);
-        }))return true;
+        },intent))return true;
 
         ScHandle manager, tool, network;
         manager.value = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
@@ -159,9 +160,18 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR commandLine, int)
         if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))
             Fail(L"Could not restrict setup DLL loading to Windows system directories");
         RequireNativeArchitecture();
-        if (interactive && MessageBoxW(nullptr, SetupConfirmation, title,
-            MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) return ERROR_CANCELLED;
-        const auto updated=Install(module);
+        auto intent=SetupIntent::Automatic;
+        if (interactive)
+        {
+            auto evidence=ServiceAcl::Unverified;
+            std::string_view const current=InspectDefaultRegistrationPair(false,evidence);
+            intent=ReviewRegistration(current);
+            if (intent==SetupIntent::Refuse) throw Failure{SetupReviewRefusal(current)};
+            auto const prompt=intent==SetupIntent::Install ? InstallConfirmation : UpdateConfirmation;
+            if (MessageBoxW(nullptr,prompt,title,MB_OKCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDOK)
+                return ERROR_CANCELLED;
+        }
+        const auto updated=Install(module,intent);
         // The transaction has committed. A status-read failure is not an
         // install failure and must not trigger rollback or encourage a retry.
         try

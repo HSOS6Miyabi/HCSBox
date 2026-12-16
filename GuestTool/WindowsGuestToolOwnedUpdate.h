@@ -376,7 +376,8 @@ namespace NanaBox::GuestToolOwnedUpdate
     // False means neither native service exists. A worker that supports only
     // updates must treat that outcome as refusal, not install new services.
     template<class StageVerified>
-    bool TryUpgradeExisting(StageVerified const& stageVerified)
+    bool TryUpgradeExisting(StageVerified const& stageVerified,
+        GuestToolSetup::SetupIntent intent=GuestToolSetup::SetupIntent::Automatic)
     {
         using namespace Detail;
         ScHandle manager,tool,network;
@@ -386,6 +387,8 @@ namespace NanaBox::GuestToolOwnedUpdate
         const auto networkExists=OpenOwnedCandidate(network,manager.value,networkName);
         if(toolExists!=networkExists)
             throw Failure{L"A partial Guest Tool setup is present. Use the administrator CLI to inspect it."};
+        if(!GuestToolSetup::ApprovedPair(intent,toolExists))
+            throw Failure{L"The Guest Tool registration changed after review. No install or update was started. Open setup again to review the current operation."};
         RequireMissingLegacyTask();
         if(!toolExists)return false;
         const auto directory=InstallDirectory();

@@ -4,6 +4,22 @@
 
 namespace NanaBox::GuestToolSetup
 {
+    enum class SetupIntent { Automatic, Install, Update, Refuse };
+
+    constexpr SetupIntent ReviewRegistration(std::string_view registration) noexcept
+    {
+        if (registration=="NotInstalled") return SetupIntent::Install;
+        // A deliberately disabled service is still an existing installation:
+        // the update preserves startup policy and does not start it.
+        if (registration=="DefaultRegistrationShape" || registration=="Disabled") return SetupIntent::Update;
+        return SetupIntent::Refuse;
+    }
+
+    constexpr bool ApprovedPair(SetupIntent intent, bool bothPresent) noexcept
+    {
+        return intent==SetupIntent::Automatic || (bothPresent ? intent==SetupIntent::Update : intent==SetupIntent::Install);
+    }
+
     enum class Registration { Missing, Unavailable, NonDefault, Disabled, Settling, DefaultShape };
 
     inline constexpr bool ExactDefaultRegistration(std::wstring_view command, std::wstring_view account,

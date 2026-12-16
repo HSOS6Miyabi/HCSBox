@@ -5,10 +5,22 @@ int main()
 {
     using namespace NanaBox::GuestToolSetup;
     using S=ServiceState;
-    constexpr std::wstring_view confirmation{SetupConfirmation};
-    static_assert(confirmation.find(L"installs and starts the Guest Tool and Guest Network services") != confirmation.npos);
-    static_assert(confirmation.find(L"preserve the existing service settings and running state") != confirmation.npos);
-    static_assert(confirmation.find(L"media README") != confirmation.npos);
+    constexpr std::wstring_view install{InstallConfirmation}, update{UpdateConfirmation};
+    static_assert(install.find(L"installs and starts the Guest Tool and Guest Network services") != install.npos);
+    static_assert(update.find(L"preserves the existing service settings and running state") != update.npos);
+    static_assert(install.find(L"media README") != install.npos && update.find(L"media README") != update.npos);
+    static_assert(ReviewRegistration("NotInstalled")==SetupIntent::Install);
+    static_assert(ReviewRegistration("DefaultRegistrationShape")==SetupIntent::Update);
+    static_assert(ReviewRegistration("Disabled")==SetupIntent::Update);
+    static_assert(ReviewRegistration("Partial")==SetupIntent::Refuse);
+    static_assert(ReviewRegistration("Customized")==SetupIntent::Refuse);
+    static_assert(ReviewRegistration("Unsettled")==SetupIntent::Refuse);
+    static_assert(ReviewRegistration("Unavailable")==SetupIntent::Refuse);
+    static_assert(ReviewRegistration("unknown")==SetupIntent::Refuse);
+    static_assert(ApprovedPair(SetupIntent::Install,false) && !ApprovedPair(SetupIntent::Install,true));
+    static_assert(ApprovedPair(SetupIntent::Update,true) && !ApprovedPair(SetupIntent::Update,false));
+    static_assert(ApprovedPair(SetupIntent::Automatic,true) && ApprovedPair(SetupIntent::Automatic,false));
+    static_assert(!ApprovedPair(SetupIntent::Refuse,true) && !ApprovedPair(SetupIntent::Refuse,false));
     static_assert(ParseSetupMode(L"") == SetupMode::Interactive);
     static_assert(ParseSetupMode(L" \t") == SetupMode::Interactive);
     static_assert(ParseSetupMode(L"--quiet") == SetupMode::Quiet);

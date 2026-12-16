@@ -20,6 +20,8 @@ on:
       - 'Tests/MirroredBindScope.Tests.cpp'
       - 'Tests/GuestBindLeaseEvidence.Tests.cpp'
       - 'Tests/HostDhcpLeaseEvidence.Tests.cpp'
+      - 'Tests/HcsContainerRecoveryEvidence.Tests.cpp'
+      - 'NanaBox/HcsContainerRecoveryEvidence.h'
       - 'NanaBox/HostDhcpLeaseEvidence.h'
       - 'GuestTool/GuestBindLeaseEvidence.h'
       - 'NanaBox/MirroredBindScope.h'
@@ -96,6 +98,8 @@ on:
       - 'Tests/MirroredBindScope.Tests.cpp'
       - 'Tests/GuestBindLeaseEvidence.Tests.cpp'
       - 'Tests/HostDhcpLeaseEvidence.Tests.cpp'
+      - 'Tests/HcsContainerRecoveryEvidence.Tests.cpp'
+      - 'NanaBox/HcsContainerRecoveryEvidence.h'
       - 'NanaBox/HostDhcpLeaseEvidence.h'
       - 'GuestTool/GuestBindLeaseEvidence.h'
       - 'NanaBox/MirroredBindScope.h'
@@ -213,6 +217,7 @@ jobs:
             MirroredBindScope
             GuestBindLeaseEvidence
             HostDhcpLeaseEvidence
+            HcsContainerRecoveryEvidence
             HcsMigrationStorageGroup
             NativeDirectBootEditor
             GuestIPv4ObservationUi

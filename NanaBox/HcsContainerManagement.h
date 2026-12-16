@@ -4,6 +4,7 @@
 #include "HcsContainerCredentialResume.h"
 #include "HcsLayerBaseOSGuard.h"
 #include "HcsContainerCatalog.h"
+#include "HcsContainerRecoveryEvidence.h"
 #include "HcsContainerOptionsNative.h"
 #include "HcsContainerMappedResourcesNative.h"
 #include "HcsContainerDeviceSelection.h"
@@ -151,10 +152,18 @@ public:
         auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));
         bool found=false;
         auto inventory=PrivateInventory(configuration.NamespaceId);
+        auto const& expected=item.at("KernelId").get_ref<std::string const&>();
         for(auto const& entry:inventory.Value)
         {
-            if(!entry.is_object()||!entry.contains("Id"))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
-            if(entry.at("Id")==item.at("KernelId")){if(found)throw winrt::hresult_access_denied();found=true;Verify(item,entry,requireEpoch);}
+            if(!entry.is_object()||!entry.contains("Id")||!entry.at("Id").is_string())
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
+            auto match=RecoveryEvidence::CompareId(expected,entry.at("Id").get_ref<std::string const&>());
+            if(match==RecoveryEvidence::InventoryId::Invalid)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
+            if(match==RecoveryEvidence::InventoryId::Ambiguous)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            if(match==RecoveryEvidence::InventoryId::Exact)
+            {if(found)throw winrt::hresult_access_denied();found=true;Verify(item,entry,requireEpoch);}
         }
         if(!found)return nullptr;
         System system(*this);return Open(item,system,requireEpoch);
@@ -331,12 +340,17 @@ inline void RequireNamespace(std::string const& id)
 }
 inline bool Confirmed(Json const& input)
 {return input.contains("Confirmed")&&input.at("Confirmed").is_boolean()&&input.at("Confirmed").get<bool>();}
-inline std::string LastIntent(Json const& item)
+inline Json const* LastOriginalIntent(Json const& item)
 {
     auto const& journal=item.at("Journal");
     for(auto entry=journal.rbegin();entry!=journal.rend();++entry)
-        if(entry->at("Action")!="Recover")return entry->at("Action").get<std::string>();
-    return {};
+        if(entry->at("Action")!="Recover")return &*entry;
+    return nullptr;
+}
+inline std::string LastIntent(Json const& item)
+{
+    auto original=LastOriginalIntent(item);
+    return original?original->at("Action").get<std::string>():std::string();
 }
 
 // Stream handles belong to the management process, as in OwnedProcessManager.
@@ -556,8 +570,11 @@ inline Json Execute(Json const& input)
         // NativeOwner includes the newly published epoch.
         pins.NativeDocument["Owner"]=NativeOwner(item);
     }
-    auto previousOperation=LastIntent(item);
+    auto original=LastOriginalIntent(item);
+    auto previousOperation=original?original->at("Action").get<std::string>():std::string();
+    auto previousPhase=original?original->at("Phase").get<std::string>():std::string();
     auto nonce=catalog.Begin(item,operation);catalog.Publish(store);HRESULT result=S_OK;std::string finalPhase;
+    bool creationAwaitingProof=false;
     try
     {
         if(create)
@@ -596,6 +613,11 @@ inline Json Execute(Json const& input)
         {
             auto observed=configuration.IsHosted()&&previousOperation!="Register"&&previousOperation!="Rebind"?
                 HostedSystems::RecoverNative(store,configuration,item,api):api.Observe(item,item.at("RuntimeId")!="");
+            creationAwaitingProof=RecoveryEvidence::AbsenceLeavesCreateUncertain(configuration.IsHosted(),
+                previousOperation,previousPhase,item.at("RuntimeId")!="",observed.is_null());
+            if(creationAwaitingProof)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_IO_PENDING),
+                    L"The interrupted container creation may still complete. Its resource mappings were retained.");
             // Repair only this consumer's durable references; never replay an
             // interrupted native create/start/stop/delete operation.
             References(store,layers,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
@@ -621,6 +643,13 @@ inline Json Execute(Json const& input)
     }
     catch(...){result=Mile::WinRT::ToHResultError().code();}
     catalog.Complete(item,nonce,result,finalPhase);catalog.Publish(store);
-    return WithForwardingLedger(Json{{"Version",1},{"Success",SUCCEEDED(result)},{"HResult",static_cast<std::uint32_t>(result)},{"Container",item},{"Revision",catalog.Revision()}},store,item);
+    Json response={{"Version",1},{"Success",SUCCEEDED(result)},{"HResult",static_cast<std::uint32_t>(result)},{"Container",item},{"Revision",catalog.Revision()}};
+    if(creationAwaitingProof)
+    {
+        response["RecoveryRequired"]=true;
+        response["RecoveryEvidence"]="NativeCreationOutcomeUnverified";
+        response["ResourcesRetained"]=true;
+    }
+    return WithForwardingLedger(std::move(response),store,item);
 }
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GuestMaintenanceQueryPolicy.h"
+
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -184,6 +186,14 @@ inline bool GuestMaintenanceEffectiveUnit(std::string const& unit)
         if (count==buffer.size()) return false;
     }
     return false;
+}
+
+inline const char* GuestPackageMaintenanceQueryUnavailable()
+{
+    // Read the effective template via a fixed, syntactically valid instance.
+    // This is not a start, and the real job instance is checked again at launch.
+    return NanaBox::GuestMaintenanceQueryPolicy::Unavailable(GuestPackageMaintenanceUnavailable,
+        [](const char* unit){return GuestMaintenanceEffectiveUnit(unit);});
 }
 
 // The caller owns a fresh root-only staging directory outside the bundle.

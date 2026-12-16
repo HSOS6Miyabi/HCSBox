@@ -268,7 +268,11 @@ public:
             if (available)
             {
                 result = LastResult(false);
+#ifdef _WIN32
                 if (auto missing = GuestPackageMaintenanceUnavailable()) reason = missing;
+#else
+                if (auto missing = GuestPackageMaintenanceQueryUnavailable()) reason = missing;
+#endif
             }
         }
         catch (std::exception const&) { reason = "StateUnavailable"; }

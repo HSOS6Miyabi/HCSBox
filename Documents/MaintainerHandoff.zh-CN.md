@@ -18,7 +18,7 @@
 |---|---|---|
 | P0 管理器状态 | 有过网页正常、卡片却显示状态暂不可用，连接和电源均灰的报告。管理员方式启动是现场处理。服务操作入口检查管理员身份，发现路径单独调用 DiscoverRuntimeServiceMachines。缺少原失败请求的错误码，根因待复现。 | 在 QuickStartPage 的发现、缓存回退和动作请求分别保留 HRESULT、服务名和时间。区分权限不足、服务停止、worker 初始化和超时。提供提权重试并保留选中项。用普通用户及管理员分别验证启动、双击连接、断开重连和失败后按钮恢复，不能重复启动。 |
 | P0 串口常驻 | 两个端口的转发器归连接窗口，打开终端才启动。地址稳定不代表常驻，关闭窗口会断开。旧工具独占 UART 会令终端一直 waiting。 | 由持有该 VM 的 worker 管理唯一上游，按 VM 身份及 COM 号提供发现接口，兼容现有路径。明确授权桌面用户，保留中完整性访问、拒绝远程客户端。报告忙、缺失、拒绝和电源状态。验收无窗口启动、关窗、服务重启、改名、重连、双端口并发和离线输入丢弃。现有日志工具也必须只接转发端。 |
-| P0 客体维护 | 旧代理必须先引导一次。精简 Linux 有 systemd 却缺 /usr/bin/systemd-run，普通查询能用，自动升级和卸载仍受阻。 | 见 GuestPackageLinux.h 和 GuestPackageProtocol.h。在 Query 按实际依赖返回 CanManage 及原因。用独立的预安装维护单元接收本地已验证任务，避免服务自停杀死升级进程，保留失败回退和结果标记。验证断流、重启、升级保留选项、失败回滚及卸载后实际文件和服务状态。 |
+| P0 客体维护 | Linux 已使用单独安装的 systemd 维护模板，不再依赖 systemd-run；Query 区分依赖缺失和模板尚未生效。旧代理仍须先引导一次。 | 见 [GuestPackageLinux.h](../GuestTool/GuestPackageLinux.h) 和 [GuestPackageProtocol.h](../GuestTool/GuestPackageProtocol.h)。只读预检不启动维护，也不能证明升级或卸载成功。仍需在精简 Linux 客体验证断流、重启、升级保留选项、失败回滚，以及卸载后实际文件和服务状态。 |
 | 回归记录 | Guest Tool 测试和双架构 Linux 包通过。Windows 工作流曾因 DHCP 静态检查、家用文件权限预期和资源表失败。资源表已补 13 项并通过本地校验。 | 查 [Build Binaries](https://github.com/HSOS6Miyabi/HCSBox/actions/runs/48925900590) 和 [Guest filesystem](https://github.com/HSOS6Miyabi/HCSBox/actions/runs/48925900617)。后续 eeb2912、99101eb 等已修改 RuntimeStorageTrust、DHCP 和其他测试。保留家用合法文件正例和链接等负例。另核对独立 Guest filesystem 作业及租约重配置后的发包、持久化、停止与恢复。 |
 | P1 数据一致性 | 在线生产检查点、写入文件接口的部分故障恢复尚缺完整证据。 | 按下文一次性虚拟机矩阵验收。先解决未决事务，再扩展适用硬件。 |
 | P1 GPU | Intel 可枚举但 D3D12 创建设备失败。 | 独立比较探针、驱动和客体库，先验证创建设备，再提交真实工作并校验结果。 |

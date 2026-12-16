@@ -67,6 +67,9 @@ class GuestPackageView
         if (reason == "MaintenanceUnitMissing")
             return Text(L"Use the DVD or trusted SSH once to install the maintenance service.",
                         L"请先通过安装光盘或受信任的 SSH 补装维护服务。");
+        if (reason == "MaintenanceUnitNotEffective")
+            return Text(L"Check the installed maintenance unit, any overrides, and whether systemd needs to reload.",
+                        L"请检查已安装的维护单元、覆盖配置，以及 systemd 是否需要重新加载。");
         if (reason == "UnsupportedInstall")
             return Text(L"This installation does not support remote maintenance. Use the installer DVD.",
                         L"当前安装方式不支持远程维护，请使用安装光盘。");

@@ -61,10 +61,29 @@ g++ -std=c++17 -O2 -pthread -static -static-libgcc -static-libstdc++ $baseline -
     cd FilesystemServer
     CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" GOAMD64=v1 go build -trimpath -ldflags='-s -w' -o "$output/bin/nanabox-guest-files" .
 )
-for binary in "$output"/bin/*; do
-    if readelf -l "$binary" | grep -q 'INTERP'; then echo 'A package binary still requires an ELF interpreter.' >&2; exit 1; fi
-    if readelf -d "$binary" 2>/dev/null | grep -q 'NEEDED'; then echo 'A package binary still requires a shared library.' >&2; exit 1; fi
-done
+# A malformed or wrong-architecture file must not acquire a package
+# Architecture/Linkage witness simply because grep found no dependencies.
+python3 - "$output" "$architecture" <<'PY'
+import os, pathlib, struct, subprocess, sys
+
+root = pathlib.Path(sys.argv[1]) / 'bin'
+machine = {'amd64':62, 'arm64':183}[sys.argv[2]]
+env = dict(os.environ, LC_ALL='C')
+for name in ('nanabox-guest-tool', 'nanabox-guest-supervisor', 'nanabox-plan9', 'nanabox-guest-files'):
+    path = root / name
+    with path.open('rb') as image:
+        header = image.read(64)
+    if (len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01'
+            or struct.unpack_from('<H', header, 16)[0] not in (2, 3)
+            or struct.unpack_from('<H', header, 18)[0] != machine):
+        raise SystemExit(f'{name}: expected a native 64-bit ELF executable for the package architecture')
+    for option, marker in (('-l', b'INTERP'), ('-d', b'NEEDED')):
+        report = subprocess.run(['readelf', option, str(path)], env=env, capture_output=True)
+        if report.returncode != 0 or report.stderr or (option == '-l' and b'\n  LOAD' not in report.stdout):
+            raise SystemExit(f'{name}: unable to verify ELF linkage metadata')
+        if marker in report.stdout:
+            raise SystemExit(f'{name}: package executable requires an interpreter or shared library')
+PY
 cp "$source_dir/InstallLinuxGuestPackage.sh" "$output/InstallLinuxGuestPackage.sh"
 cp "$source_dir/UninstallLinuxGuestPackage.sh" "$output/UninstallLinuxGuestPackage.sh"
 cp "$source_dir/GuestGpuEnvironmentCompatibility.sh" "$output/GuestGpuEnvironmentCompatibility.sh"

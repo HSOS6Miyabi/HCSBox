@@ -48,15 +48,7 @@ class GuestPackageProtocol
 #ifdef _WIN32
     static const char* GuestPackageMaintenanceUnavailable()
     {
-        wchar_t programFiles[32768];
-        const DWORD size = GetEnvironmentVariableW(L"ProgramFiles", programFiles, 32768);
-        if (!size || size >= 32768) return "PowerShellMissing";
-        auto path = fs::path(programFiles) / L"PowerShell\\7\\pwsh.exe";
-        DWORD attributes = GetFileAttributesW(path.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES ||
-            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
-            return "PowerShellMissing";
-        return nullptr;
+        return NanaBox::GuestToolMaintenanceShell::WindowsProbe{}.Reason;
     }
 #endif
 

@@ -50,6 +50,9 @@ class GuestPackageView
         if (reason == "PowerShellMissing")
             return Text(L"Remote maintenance needs PowerShell 7 x64 in the guest's default installation folder.",
                         L"远程维护需要在 Windows 客体的默认目录安装 PowerShell 7 x64。");
+        if (reason == "PowerShellIncompatible")
+            return Text(L"Could not verify the x64 PowerShell executable in the guest's default folder. Repair PowerShell 7 x64, or use the installer DVD with a supported native setup.",
+                        L"无法核实客体默认目录中的 x64 PowerShell 可执行文件。请修复 PowerShell 7 x64，或使用光盘中的受支持原生安装器。");
         if (reason == "PythonMissing")
             return Text(L"Install Python 3 in the guest, then check again.", L"请在客体中安装 Python 3 后重新查询。");
         if (reason == "ManagerUnavailable")

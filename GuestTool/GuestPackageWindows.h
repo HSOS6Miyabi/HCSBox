@@ -1,9 +1,56 @@
 #pragma once
+#include "GuestMaintenanceShellImage.h"
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <windows.h>
+
+namespace NanaBox::GuestToolMaintenanceShell
+{
+    // Pin the exact non-reparse leaf while probing and, in the existing
+    // launcher, until CreateProcessW returns. The path policy is unchanged.
+    struct WindowsProbe
+    {
+        std::filesystem::path Path;
+        HANDLE File = INVALID_HANDLE_VALUE;
+        char const* Reason = "PowerShellMissing";
+
+        WindowsProbe()
+        {
+            wchar_t programFiles[32768];
+            const DWORD length = GetEnvironmentVariableW(L"ProgramFiles", programFiles, 32768);
+            if (!length || length >= 32768) return;
+            Path = std::filesystem::path(programFiles) / L"PowerShell\\7\\pwsh.exe";
+            if (!Path.is_absolute()) { Reason="PowerShellIncompatible"; return; }
+            File = CreateFileW(Path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (File == INVALID_HANDLE_VALUE)
+            {
+                auto const error = GetLastError();
+                if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+                    Reason="PowerShellIncompatible";
+                return;
+            }
+            Reason="PowerShellIncompatible";
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (GetFileType(File) != FILE_TYPE_DISK || !GetFileInformationByHandle(File,&info) ||
+                (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))) return;
+            auto size = (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+            if (IsX64Executable(size,[&](std::uint32_t offset,unsigned char* data,std::size_t count)
+            {
+                LARGE_INTEGER position{};
+                position.QuadPart=offset;
+                DWORD received=0;
+                return SetFilePointerEx(File,position,nullptr,FILE_BEGIN) &&
+                    ReadFile(File,data,static_cast<DWORD>(count),&received,nullptr) && received==count;
+            })) Reason=nullptr;
+        }
+        ~WindowsProbe() { if (File!=INVALID_HANDLE_VALUE) CloseHandle(File); }
+        WindowsProbe(WindowsProbe const&)=delete;
+        WindowsProbe& operator=(WindowsProbe const&)=delete;
+    };
+}
 
 // Only the trusted host can supply a package. The inner manifest checks
 // consistency, not publisher identity. The caller owns a fresh SYSTEM-only
@@ -15,6 +62,9 @@ inline void LaunchGuestPackageMaintenance(bool uninstall, std::filesystem::path 
     if (!directory.is_absolute()) throw std::invalid_argument("Expected absolute maintenance directory");
     try
     {
+        const NanaBox::GuestToolMaintenanceShell::WindowsProbe probe;
+        if (probe.Reason) throw std::runtime_error(probe.Reason);
+        auto const& shell = probe.Path;
         const auto input = directory / L"package.zip";
         if (!uninstall && archive != input) fs::rename(archive, input);
         const auto worker = directory / L"maintain.ps1";
@@ -120,10 +170,6 @@ try {
 )NBPS";
         script.close();
 
-        wchar_t programFiles[32768];
-        const DWORD length = GetEnvironmentVariableW(L"ProgramFiles", programFiles, 32768);
-        if (!length || length >= 32768) throw std::runtime_error("Missing ProgramFiles");
-        const auto shell = fs::path(programFiles) / L"PowerShell\\7\\pwsh.exe";
         std::wstring command = L"\"" + shell.wstring() +
             L"\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\\maintain.ps1";
         if (uninstall) command += L" -Uninstall";

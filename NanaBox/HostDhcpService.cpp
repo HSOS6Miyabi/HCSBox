@@ -80,7 +80,7 @@ namespace
             return {{"Version", 1}, {"NetworkId", Binding.NetworkId},
                 {"InterfaceGuid", Binding.InterfaceGuid}, {"SettingsFingerprint", Binding.SettingsFingerprint}};
         }
-        Json Load()
+        Json Load(LeaseEvidence::StartupSummary& startup)
         {
             DWORD attributes = GetFileAttributesW(File.c_str());
             if (attributes == INVALID_FILE_ATTRIBUTES)
@@ -89,6 +89,7 @@ namespace
                 return Json::array();
             }
             auto data = Json::parse(RuntimeStorage::ReadProtectedText(File, 4 * 1024 * 1024));
+            startup.Restored = true;
             auto identity = data.at("Identity");
             if (LeaseEvidence::Unsigned(identity.at("Version"),1) != 1 || identity.at("NetworkId") != Binding.NetworkId ||
                 identity.at("InterfaceGuid") != Binding.InterfaceGuid)
@@ -125,12 +126,14 @@ namespace
                     if (foreign || movedReservation || (!reservation && (!Binding.Configuration.Pool.Contains(ip) || Binding.Configuration.Excluded(ip))))
                         value["State"] = "declined";
                     value["Expires"] = (std::min)(expires, now + uint64_t(604800));
+                    startup.Observe(false, value.at("State") == "declined");
                     restored.push_back(std::move(value));
                 }
+                else startup.Observe(true, false);
             }
             return restored;
         }
-        void Save(Json const& leases)
+        void Save(Json const& leases, bool verifyPublication = false)
         {
             auto text = Json{{"Identity", Identity()}, {"Leases", leases}}.dump();
             if (text.size() > 4 * 1024 * 1024) throw winrt::hresult_invalid_argument();
@@ -154,11 +157,13 @@ namespace
             if (written != text.size()) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_WRITE_FAULT));
             winrt::check_bool(FlushFileBuffers(out.get())); out.close();
             winrt::check_bool(MoveFileExW(temporary.c_str(), File.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
+            if (verifyPublication && RuntimeStorage::ReadProtectedText(File, 4 * 1024 * 1024) != text)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_WRITE_FAULT), L"DHCP startup lease publication did not match protected readback.");
         }
     };
 }
 void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
-    Reauthorize const& authorize, ScopeReady const& ready, ScopeFault const& fault)
+    Reauthorize const& authorize, ScopeReady const& ready, ScopeFault const& fault, ScopeStartup const& startupReport)
 {
     if (!stopping || !scopes || !authorize) throw winrt::hresult_invalid_argument();
     auto stopped = [&] {
@@ -200,9 +205,10 @@ void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
         ServiceBinding Binding;
         std::filesystem::path Directory;
         LeaseStore Store;
+        LeaseEvidence::StartupSummary Startup;
         Json Leases;
         explicit Scope(ServiceScope const& scope) : Binding(scope.Binding), Directory(scope.Directory),
-            Store(Directory, Binding), Leases(Store.Load()) { Store.Save(Leases); }
+            Store(Directory, Binding), Leases(Store.Load(Startup)) { Store.Save(Leases, true); }
     };
     std::map<ULONG, std::unique_ptr<Scope>> active;
     std::set<std::pair<std::string, std::string>> failed;
@@ -285,6 +291,7 @@ void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
                 if (CheckInterface(b) != index) throw winrt::hresult_access_denied();
                 interfaceOption(IP_ADD_IFLIST, index); added = true;
                 active.emplace(index, std::move(state));
+                if (startupReport) startupReport(b, active.at(index)->Startup);
                 if (ready) ready(b);
             }
             catch (...)

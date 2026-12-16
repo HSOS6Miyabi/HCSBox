@@ -8,6 +8,7 @@
 #include <functional>
 #include <string>
 #include "HostNatDhcpSettings.h"
+#include "HostDhcpLeaseEvidence.h"
 namespace NanaBox::HostNatDhcp
 {
     struct ServiceBinding
@@ -31,10 +32,12 @@ namespace NanaBox::HostNatDhcp
     struct ServiceScope { ServiceBinding Binding; std::filesystem::path Directory; };
     using ScopeProvider = std::function<std::vector<ServiceScope>()>;
     using ScopeReady = std::function<void(ServiceBinding const&)>;
+    using ScopeStartup = std::function<void(ServiceBinding const&, LeaseEvidence::StartupSummary const&)>;
     using ScopeFault = std::function<void(ServiceBinding const&, std::string const&)>;
     // One persistent exclusive UDP/67 transport, refreshed between receives.
     void RunDhcpServices(ScopeProvider const& scopes, HANDLE stopping,
-        Reauthorize const& authorize, ScopeReady const& ready = {}, ScopeFault const& fault = {});
+        Reauthorize const& authorize, ScopeReady const& ready = {}, ScopeFault const& fault = {},
+        ScopeStartup const& startup = {});
     // Blocking service worker. Stopping is the RuntimeService Context::Stopping
     // event. On failure propagate to the service supervisor; never silently
     // advertise a functioning DHCP service. No DHCP Server role is required.

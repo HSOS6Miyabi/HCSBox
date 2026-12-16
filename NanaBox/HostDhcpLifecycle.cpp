@@ -91,7 +91,8 @@ namespace
         }
         return result;
     }
-    bool Status(Json const& expected, char const* state, std::string const& error = {})
+    bool Status(Json const& expected, char const* state, std::string const& error = {},
+        LeaseEvidence::StartupSummary const* startup = nullptr)
     {
         ProtectedMachineMutex lock(L"Global\\NanaBox.HostNetwork.Mutation.v1");
         Key parent, root, key; Open(parent, HKEY_LOCAL_MACHINE, L"SOFTWARE\\NanaBox", KEY_READ);
@@ -100,6 +101,10 @@ namespace
         auto record = Read(key);
         if (record.at("Revision") != expected.at("Revision")) return false;
         record["State"] = state; record["DhcpLastError"] = error;
+        record.erase("DhcpLeaseStartup");
+        if (startup)
+            record["DhcpLeaseStartup"] = {{"Revision", record.at("Revision")}, {"Restored", startup->Restored},
+                {"Retained", startup->Retained}, {"Expired", startup->Expired}, {"Quarantined", startup->Quarantined}};
         auto text = winrt::to_hstring(record.dump());
         Check(::RegSetValueExW(key.Value, L"Record", 0, REG_SZ,
             reinterpret_cast<BYTE const*>(text.c_str()), static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t))));
@@ -273,11 +278,7 @@ struct Lifecycle::Impl
         try
         {
             RunDhcpServices(provider, Closing.get(), Authorize,
-                [&](ServiceBinding const& b) {
-                    auto found = activeRecords.find(b.NetworkId);
-                    if (found == activeRecords.end() || !Status(found->second, "DhcpRunning"))
-                        throw winrt::hresult_access_denied(L"DHCP scope changed before it became ready.");
-                },
+                {},
                 [&](ServiceBinding const& b, std::string const& error) {
                     // Revisions can rotate during an in-flight packet. Status
                     // is conditional on that revision and never overwrites it.
@@ -285,6 +286,12 @@ struct Lifecycle::Impl
                     auto found = activeRecords.find(b.NetworkId);
                     if (found != activeRecords.end() && found->second.at("Revision") == b.ApprovalRevision)
                         diagnose(found->second, error);
+                },
+                [&](ServiceBinding const& b, LeaseEvidence::StartupSummary const& startup) {
+                    auto found = activeRecords.find(b.NetworkId);
+                    if (found == activeRecords.end() || found->second.at("Revision") != b.ApprovalRevision ||
+                        !Status(found->second, "DhcpRunning", {}, &startup))
+                        throw winrt::hresult_access_denied(L"DHCP scope changed before it became ready.");
                 });
             for (auto const& record : pendingStops) status(record, "DhcpStopped");
             for (auto const& entry : activeRecords) status(entry.second, "DhcpStopped");

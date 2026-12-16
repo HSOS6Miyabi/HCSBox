@@ -28,6 +28,20 @@ template<class Action> void Reject(Action run)
     catch(std::invalid_argument const&){return;}
     assert(false);
 }
+
+constexpr bool Fixture()
+{
+    StartupSummary first{};
+    if(first.Restored || first.Expired || first.Retained || first.Quarantined) return false;
+    StartupSummary restored{};
+    restored.Restored = true;
+    restored.Observe(true, false);
+    restored.Observe(false, false);
+    restored.Observe(false, true);
+    return restored.Restored && restored.Retained == 2 && restored.Expired == 1 && restored.Quarantined == 1;
+}
+static_assert(Fixture());
+
 int main()
 {
     static_assert(ValidMac("021122334455")&&ValidMac("001122334455"));

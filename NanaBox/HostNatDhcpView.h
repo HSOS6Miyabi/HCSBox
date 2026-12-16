@@ -136,6 +136,19 @@ class HostNatDhcpView : public std::enable_shared_from_this<HostNatDhcpView>
         Detail(Details,Label(L"Saved configuration",L"已保存配置"),true);
         for(auto key:{"SwitchName","Cidr","NatName","State","Revision"})
             Property(Details,record,key);
+        if(auto startup=record.find("DhcpLeaseStartup");record.value("State",std::string{})=="DhcpRunning" &&
+            startup!=record.end() && startup->is_object() && startup->contains("Revision") &&
+            record.contains("Revision") && startup->at("Revision")==record.at("Revision"))
+        {
+            Detail(Details,Label(L"Last verified DHCP lease startup (not a live lease list)",L"上次已验真的 DHCP 租约启动结果（不是当前租约列表）"),true);
+            Detail(Details,startup->value("Restored",false)
+                ? Label(L"Reconciled the existing protected lease file.",L"已核对现有的受保护租约文件。")
+                : Label(L"No prior lease file was found at startup.",L"启动时未找到旧租约文件。"));
+            for(auto const& field: {std::pair{"Retained",Label(L"Retained",L"保留")},
+                                   std::pair{"Expired",Label(L"Expired and removed",L"过期并移除")},
+                                   std::pair{"Quarantined",Label(L"Quarantined (included in retained)",L"隔离（计入保留）")}})
+                if(startup->contains(field.first)) Detail(Details,field.second+L": "+winrt::to_hstring(startup->at(field.first).dump()));
+        }
         if(record.contains("Settings"))
         {
             auto const& settings=record.at("Settings");

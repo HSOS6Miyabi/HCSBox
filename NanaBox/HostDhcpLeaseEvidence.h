@@ -28,6 +28,17 @@ namespace NanaBox::HostNatDhcp::LeaseEvidence
         return value;
     }
 
+    struct StartupSummary
+    {
+        bool Restored = false;
+        std::uint32_t Retained = 0, Expired = 0, Quarantined = 0;
+        constexpr void Observe(bool expired,bool quarantined) noexcept
+        {
+            if(expired) ++Expired;
+            else { ++Retained; if(quarantined) ++Quarantined; }
+        }
+    };
+
     struct Row { std::uint32_t Address; std::string Mac; std::uint64_t Expires; std::string State; };
     template<class Json>
     Row Decode(Json const& source)

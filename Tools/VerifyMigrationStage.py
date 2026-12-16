@@ -169,9 +169,11 @@ def compare_source_expectation(data, expectation_bytes, expected_digest):
 
 
 def verify(root, expected, *, expected_ids=None, source_expectation=None,
-           windows_destination_names=False):
+           windows_destination_names=False, max_logical_bytes=None):
     require(sys.platform == "linux" and hasattr(os, "O_PATH"), "Linux descriptor pinning required")
     require(SHA256.fullmatch(expected), "invalid expected manifest digest")
+    require(max_logical_bytes is None or (type(max_logical_bytes) is int and
+            0 < max_logical_bytes <= LIMIT * (1 << 50)), "invalid logical-byte budget")
     if expected_ids is not None:
         require(expected_ids.keys() == IDS, "select all four expected staging identities")
         for value in expected_ids.values():
@@ -233,6 +235,9 @@ def verify(root, expected, *, expected_ids=None, source_expectation=None,
         require((data["Version"] == 2) == has_symbolic, "wrong version for controller vocabulary")
         if source_expectation is not None:
             compare_source_expectation(data, *source_expectation)
+        logical_bytes = sum(size for _, size, _ in planned)
+        require(max_logical_bytes is None or logical_bytes <= max_logical_bytes,
+                "staging exceeds logical-byte budget")
         verify_closed_set(directory, expected_names)
         for name, size, digest in planned:
             fd, state = regular(stack, directory, name)
@@ -263,7 +268,7 @@ def verify(root, expected, *, expected_ids=None, source_expectation=None,
                     SelectedIdentitiesVerified=expected_ids is not None,
                     NativeSourceExpectationVerified=source_expectation is not None,
                     WindowsDestinationLeafNamesVerified=windows_destination_names,
-                    ManifestSha256=expected, Members=len(members), StorageConsistencyVerified=False,
+                    LogicalBytesVerified=logical_bytes, ManifestSha256=expected, Members=len(members), StorageConsistencyVerified=False,
                     ForwardMigrationEligible=False, WriterAuthorized=False)
 
 
@@ -271,6 +276,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("stage")
     cli.add_argument("expected_manifest_sha256")
+    cli.add_argument("--max-logical-bytes", type=int,
+                     help="refuse to open staged members above this aggregate size")
     cli.add_argument("--windows-destination-names", action="store_true")
     cli.add_argument("--expected-source-expectation-sha256",
                      help="independent SHA-256 of exact native OfflineStageExpectation JSON on stdin")
@@ -293,7 +300,8 @@ def main():
             source_expectation = (sys.stdin.buffer.read(MAX_SOURCE_EXPECTATION + 1), digest)
         report = verify(arguments.stage, arguments.expected_manifest_sha256,
                         expected_ids=expected_ids, source_expectation=source_expectation,
-                        windows_destination_names=arguments.windows_destination_names)
+                        windows_destination_names=arguments.windows_destination_names,
+                        max_logical_bytes=arguments.max_logical_bytes)
         if source_expectation is not None:
             report["NativeSourceExpectationSha256"] = digest
         print(json.dumps(report, sort_keys=True))

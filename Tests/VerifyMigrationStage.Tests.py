@@ -48,6 +48,10 @@ with tempfile.TemporaryDirectory() as temporary:
             assert not run.stdout
 
     check(True)
+    logical = sum(row["Size"] for row in data["Members"])
+    check(True, flags=("--max-logical-bytes", str(logical)))
+    check(False, flags=("--max-logical-bytes", str(logical-1)))
+    check(False, flags=("--max-logical-bytes", "0"))
     check(False, "0" * 64)
     (root / "ignored").write_bytes(b"unlisted")
     check(False)
@@ -76,6 +80,17 @@ with tempfile.TemporaryDirectory() as temporary:
     verifier = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(verifier)
     original_regular = verifier.regular
+    def manifest_only(stack, directory, name):
+        assert name == "stage.json", "over-budget plan opened a member"
+        return original_regular(stack, directory, name)
+    verifier.regular = manifest_only
+    manifest = (root / "stage.json").read_bytes()
+    try:
+        verifier.verify(str(root), hashlib.sha256(manifest).hexdigest(), max_logical_bytes=1)
+        raise AssertionError("over-budget stage accepted")
+    except ValueError as error:
+        assert str(error) == "staging exceeds logical-byte budget"
+    verifier.regular = original_regular
     def introduce_after_closure(stack, directory, name):
         assert name != "late"
         result = original_regular(stack, directory, name)

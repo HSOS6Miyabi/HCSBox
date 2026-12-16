@@ -107,6 +107,14 @@ VHD parent locators, or destination import eligibility.
 
 See [Windows file naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file).
 
+## Bound verification work
+
+For large or sparse disks, pass `--max-logical-bytes` with a positive byte
+ceiling to the verifier. It refuses an over-budget manifest before opening
+any staged member. The count is logical file length, not allocated space.
+A successful receipt includes `LogicalBytesVerified`. Without this option
+there is no additional operator-imposed byte ceiling.
+
 ## Copy into a new private local stage
 
 A non-root operator can materialize the same manifest into a fresh sibling of

@@ -7,7 +7,8 @@
 namespace NanaBox::HostedSystems
 {
 // All callers hold HcsLayers::Store's exclusive lock. Publish precedes any
-// native child or guest mount mutation. No native effect occurs in recovery.
+// native child or guest mount mutation. Observation alone never releases a
+// provider; explicit recovery can continue an exact, recorded cleanup.
 class Dependencies
 {
     Json Value;
@@ -24,7 +25,7 @@ class Dependencies
             (void)Id(item.at("ChildEpoch"));(void)Id(item.at("IntentId"));
             (void)ParentIdentity::ReadProtected(item.at("Parent"));
             auto action=item.at("Action").get<std::string>(),phase=item.at("Phase").get<std::string>();
-            if(action!="Attach"&&action!="Create"&&action!="Start"&&action!="Stop"&&action!="Delete")throw winrt::hresult_invalid_argument();
+            if(action!="Attach"&&action!="Create"&&action!="Start"&&!IsHostedReleaseAction(action))throw winrt::hresult_invalid_argument();
             if(phase!="Pending"&&phase!="Uncertain"&&phase!="Live"&&phase!="Absent"&&phase!="Cleaning"&&phase!="Released")throw winrt::hresult_invalid_argument();
             if(!item.at("Resources").is_array()||item.at("Resources").empty()||item.at("Resources").size()>256)
                 throw winrt::hresult_invalid_argument();
@@ -35,6 +36,9 @@ class Dependencies
                 throw winrt::hresult_invalid_argument(L"Invalid hosted child release receipt.");
             if (phase == "Cleaning" && (!IsHostedReleaseAction(action) || item.at("MountReceiptId") == ""))
                 throw winrt::hresult_invalid_argument(L"Invalid hosted child cleanup intent.");
+            if (action == "CancelAttach" && phase != "Released" &&
+                (!CanResumeHostedRelease(action,phase) || item.at("MountReceiptId") == ""))
+                throw winrt::hresult_invalid_argument(L"Invalid pre-create mount cleanup intent.");
         }
     }
     Json& Find(std::string const& child)
@@ -99,6 +103,19 @@ public:
         auto nonce=HcsNamespaceIdentity::NewKernelId();Advance();
         item["IntentId"]=nonce;item["Action"]=action;item["Phase"]="Pending";return nonce;
     }
+    std::string BeginCancelAttach(std::string const& child,std::string const& epoch,
+        ParentIdentity const& parent,std::string const& attachIntent)
+    {
+        auto& item=Find(child);
+        if(item.at("ChildEpoch")!=epoch||item.at("IntentId")!=attachIntent||
+            !ParentIdentity::ReadProtected(item.at("Parent")).Same(parent))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        if(!IsStagedMountIntent(item.at("Action").get<std::string>(),item.at("Phase").get<std::string>()))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+        (void)Id(item.at("MountReceiptId"));
+        auto nonce=HcsNamespaceIdentity::NewKernelId();Advance();
+        item["IntentId"]=nonce;item["Action"]="CancelAttach";item["Phase"]="Pending";return nonce;
+    }
     bool ResumeRelease(std::string const& child, std::string const& epoch,
         ParentIdentity const& parent, std::string const& nonce)
     {
@@ -149,7 +166,7 @@ public:
         if(item.at("IntentId")!=nonce||
             (item.at("Phase")!="Pending"&&!(guestMountsReleased&&item.at("Phase")=="Cleaning")))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-        if(guestMountsReleased&&(!exactChildAbsent||(item.at("Action")!="Delete"&&item.at("Action")!="Stop")))throw winrt::hresult_access_denied();
+        if(guestMountsReleased&&(!exactChildAbsent||!IsHostedReleaseAction(item.at("Action").get<std::string>())))throw winrt::hresult_access_denied();
         if(!guestMountsReleased)(void)Id(mountReceipt);
         Advance();item["MountReceiptId"]=guestMountsReleased?"":mountReceipt;
         item["Phase"]=guestMountsReleased?"Released":exactChildAbsent?"Absent":"Live";

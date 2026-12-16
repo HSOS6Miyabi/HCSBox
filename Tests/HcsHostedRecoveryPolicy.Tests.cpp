@@ -36,6 +36,19 @@ int main()
     check(!CanResumeHostedRelease("Create","Uncertain"),"create is not authorized to release");
     check(!CanResumeHostedRelease("Stop","Released"),"completed receipt is read back, not replayed");
     check(!CanResumeHostedRelease("Stop","Absent"),"settled absence is not an in-flight cleanup transaction");
+    using M = StagedMountRecovery;
+    check(ClassifyStagedMountRecovery("Attach","Absent",true,false)==M::VerifyAndRelease,"pre-create mount can be checked");
+    check(ClassifyStagedMountRecovery("Attach","Pending",true,false)==M::VerifyAndRelease,"a missing outer mount acknowledgment still requires exact readback");
+    check(ClassifyStagedMountRecovery("Attach","Uncertain",true,false)==M::VerifyAndRelease,"uncertain wrapper still needs a complete storage receipt");
+    check(ClassifyStagedMountRecovery("Attach","Absent",false,false)==M::None,"outer Create must be exact and interrupted");
+    check(ClassifyStagedMountRecovery("Attach","Absent",true,true)==M::None,"observed runtime prevents pre-create cancellation");
+    check(ClassifyStagedMountRecovery("Create","Pending",true,false)==M::None,"native Create intent can never be canceled from absence");
+    check(ClassifyStagedMountRecovery("CancelAttach","Cleaning",true,false)==M::ResumeRelease,"retained cleanup resumes by exact receipt");
+    check(ClassifyStagedMountRecovery("CancelAttach","Released",true,false)==M::None,"durable release cannot be replayed");
+    check(ClassifyHostedRecovery("Attach","Pending",false)==R::Conflict,"native presence contradicts pre-submit staging");
+    check(ClassifyHostedRecovery("CancelAttach","Pending",true)==R::CleanupPending,"observing absence does not settle cancellation");
+    check(ClassifyHostedRecovery("CancelAttach","Uncertain",false)==R::Conflict,"incomplete cancellation does not adopt a child");
+    check(ClassifyHostedRecovery("CancelAttach","Released",true)==R::AlreadyReleased,"durable staged mount release is terminal");
     auto evidence = [&](std::string_view action, std::string_view phase, bool absent,
         std::string_view expected, bool attention)
     {

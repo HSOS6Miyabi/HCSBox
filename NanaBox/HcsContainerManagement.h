@@ -257,6 +257,8 @@ struct Resources
               Json const& item,bool requireLease,bool admitMappings=true,bool creating=false)
     {
         RequireHostedDeviceProvider(configuration);
+        if(creating&&configuration.IsHosted()&&item.at("Phase")=="Registered")
+            HostedSystems::RequireNoUnreleasedDependency(store,item);
         if(creating&&!configuration.IsHosted())DeviceSelection.Bind(store,item.at("Id").get<std::string>(),item.at("OwnerSid").get<std::string>(),configuration.Describe(),configuration.Options.Extras);
         ContainerOptions::ValidateNetworkingResources(store,configuration.Options,item.at("Id").get<std::string>(),item.at("OwnerSid").get<std::string>(),requireLease,ContainerNativeIds(store,item));
         ContainerOptions::NativeMappingAuthority mappingAuthority(store,item.at("OwnerSid").get<std::string>());
@@ -527,7 +529,10 @@ inline Json Execute(Json const& input)
     auto phase=item.at("Phase").get<std::string>();
     if(recover)
     {
-        if((phase!="Pending"&&phase!="Uncertain"&&phase!="Running"&&phase!="Created"&&phase!="Stopped")||item.at("Journal").empty()||
+        // Older builds could settle the outer record as Registered while a
+        // pre-create mount still held the exact child dependency.
+        auto retainedStagedMount=phase=="Registered"&&configuration.IsHosted()&&HostedSystems::HasStagedMountRecovery(store,item);
+        if((phase!="Pending"&&phase!="Uncertain"&&phase!="Running"&&phase!="Created"&&phase!="Stopped"&&!retainedStagedMount)||item.at("Journal").empty()||
             item.at("Journal").back().at("OperationId")!=Id(input.at("ExpectedOperationId")))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
     }

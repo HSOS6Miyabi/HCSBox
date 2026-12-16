@@ -8,11 +8,30 @@ namespace NanaBox::HostedSystems
     enum class RecoveryObservation { Conflict, Uncertain, Live, Absent, CleanupPending, AlreadyReleased };
 
     inline bool IsHostedReleaseAction(std::string_view action) noexcept
-    { return action == "Stop" || action == "Delete"; }
+    { return action == "Stop" || action == "Delete" || action == "CancelAttach"; }
 
     inline bool CanResumeHostedRelease(std::string_view action, std::string_view phase) noexcept
     { return IsHostedReleaseAction(action) &&
         (phase == "Pending" || phase == "Uncertain" || phase == "Cleaning"); }
+
+    enum class StagedMountRecovery { None, VerifyAndRelease, ResumeRelease };
+
+    inline bool IsStagedMountIntent(std::string_view action, std::string_view phase) noexcept
+    {
+        return action == "Attach" && (phase == "Pending" || phase == "Uncertain" || phase == "Absent");
+    }
+
+    // A mount can be fully published before the outer Attach acknowledgment
+    // or native Create intent. Absence alone is not proof of a mounted receipt.
+    inline StagedMountRecovery ClassifyStagedMountRecovery(std::string_view action, std::string_view phase,
+        bool currentCreateUnacknowledged, bool runtimeObserved) noexcept
+    {
+        using Result = StagedMountRecovery;
+        if (!currentCreateUnacknowledged || runtimeObserved) return Result::None;
+        if (IsStagedMountIntent(action,phase)) return Result::VerifyAndRelease;
+        if (action == "CancelAttach" && CanResumeHostedRelease(action,phase)) return Result::ResumeRelease;
+        return Result::None;
+    }
 
     // A rebind changes the selected parent, not the child epoch or the old
     // release receipt. A receipt from a different parent runtime is historical
@@ -62,10 +81,10 @@ namespace NanaBox::HostedSystems
         if (phase == "Released")
             return exactChildAbsent && IsHostedReleaseAction(action) ?
                 HostedAttachmentStatus{"ReleaseRecorded",false} : HostedAttachmentStatus{"ObservationConflict",true};
-        if ((phase == "Cleaning" || phase == "Absent" || action == "Attach" || action == "Delete") && !exactChildAbsent)
+        if ((phase == "Cleaning" || phase == "Absent" || action == "Attach" || action == "Delete" || action == "CancelAttach") && !exactChildAbsent)
             return {"ObservationConflict",true};
-        if (phase == "Cleaning")
-            return IsHostedReleaseAction(action) ?
+        if (phase == "Cleaning" || action == "CancelAttach")
+            return CanResumeHostedRelease(action,phase) ?
                 HostedAttachmentStatus{"CleanupIncomplete",true} : HostedAttachmentStatus{"ObservationConflict",true};
         if (phase == "Pending" || phase == "Uncertain")
             return action == "Create" && exactChildAbsent ?
@@ -107,8 +126,10 @@ namespace NanaBox::HostedSystems
             return exactChildAbsent && IsHostedReleaseAction(action) ? Result::AlreadyReleased : Result::Conflict;
         if (phase == "Cleaning")
             return exactChildAbsent && IsHostedReleaseAction(action) ? Result::CleanupPending : Result::Conflict;
+        if (action == "CancelAttach")
+            return exactChildAbsent && CanResumeHostedRelease(action,phase) ? Result::CleanupPending : Result::Conflict;
         if (phase == "Absent") return exactChildAbsent ? Result::Absent : Result::Conflict;
-        if (action == "Delete" && !exactChildAbsent) return Result::Conflict;
+        if ((action == "Delete" || action == "Attach") && !exactChildAbsent) return Result::Conflict;
         if (phase != "Live" && phase != "Pending" && phase != "Uncertain") return Result::Conflict;
         if (action == "Create" && phase != "Live" && exactChildAbsent) return Result::Uncertain;
         return exactChildAbsent ? Result::Absent : Result::Live;

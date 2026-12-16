@@ -24,6 +24,19 @@ template<class Native> class NativeChildEffects final:public ChildEffects
     std::unique_ptr<HostedDeviceForwarding::Provider> Devices;
     bool RetainRegistration=false;
     std::function<void(Json const&)> NativeCreated;
+    WcowGuestStorage::Admission ReadStagedAdmission(std::string const& receipt)
+    {
+        if(!Storage.HasJournal(receipt))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_IO_PENDING),L"The retained guest mount was not acknowledged.");
+        auto admission=Storage.ReadAdmission(receipt);
+        if(!admission.Parent.Same(Parent.Get())||admission.Receipt!=receipt||
+            admission.Child!=Item.at("Id")||admission.Epoch!=Item.at("Epoch")||
+            admission.ScratchId!=Configuration.SandboxId||admission.Layers.size()!=Configuration.LayerIds.size())
+            throw winrt::hresult_access_denied();
+        for(size_t i=0;i<admission.Layers.size();++i)
+            if(admission.Layers[i].ManagedId!=Configuration.LayerIds[i])throw winrt::hresult_access_denied();
+        return admission;
+    }
 public:
     NativeChildEffects(HcsLayers::Store& store,HcsContainers::HcsContainerConfiguration const& configuration,Json const& item,
         Json const& prepared,ParentLease& parent,WcowGuestStorage::Provider& storage,Native& api,bool credentialed,
@@ -89,6 +102,24 @@ public:
     }
     Json Observe()override{return Api.Observe(Item,Item.at("RuntimeId")!="");}
     Json Control(std::string const& action)override{return Api.Control(Item,action);}
+    void RequireStagedMount(std::string const& receipt)override
+    {
+        auto admission=ReadStagedAdmission(receipt);
+        (void)Storage.ReadMounted(admission); // requires acknowledged Mounted, no pending native step
+    }
+    void ReleaseStagedMount(std::string const& receipt)override
+    {
+        auto absent=[&](){if(!Observe().is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));};
+        absent();
+        auto admission=ReadStagedAdmission(receipt);
+        Storage.Release(admission,absent,WcowGuestStorage::SandboxDisposition::KeepRegistration);
+        absent();
+        // Dereferencing returns the sandbox directly to the registration.
+        // A resumed Released receipt must agree with that retained owner.
+        auto sandbox=WcowSandbox::Read(Store,Configuration.SandboxId);
+        if(sandbox.at("References")!=Json::array({Item.at("Id")})||!sandbox.at("Grant").is_null())
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    }
     void Release(std::string const& receipt)override
     {
         if(!Observe().is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));

@@ -172,6 +172,37 @@ template<class Native> void DeleteNative(HcsLayers::Store& store,HcsContainers::
     else
         flow.Delete(parent,item.at("Id"),item.at("Epoch"));
 }
+inline StagedMountRecovery ClassifyStagedMountForItem(Json const& item,Json const& child)
+{
+    if(child.at("ChildId")!=item.at("Id")||child.at("ChildEpoch")!=item.at("Epoch"))
+        return StagedMountRecovery::None;
+    auto const& journal=item.at("Journal");
+    for(auto entry=journal.rbegin();entry!=journal.rend();++entry)
+    {
+        if(entry->at("Action")=="Recover")continue;
+        auto const& phase=entry->at("Phase");
+        bool pendingCreate=entry->at("Action")=="Create"&&entry->at("Epoch")==item.at("Epoch")&&
+            (phase=="Pending"||phase=="Uncertain");
+        return ClassifyStagedMountRecovery(child.at("Action").get<std::string>(),child.at("Phase").get<std::string>(),
+            pendingCreate,item.at("RuntimeId")!="");
+    }
+    return StagedMountRecovery::None;
+}
+inline bool HasStagedMountRecovery(HcsLayers::Store& store,Json const& item)
+{
+    auto dependencies=Dependencies::Read(store);
+    for(auto const& child:dependencies.Snapshot().at("Children"))
+        if(ClassifyStagedMountForItem(item,child)!=StagedMountRecovery::None)return true;
+    return false;
+}
+inline void RequireNoUnreleasedDependency(HcsLayers::Store& store,Json const& item)
+{
+    auto dependencies=Dependencies::Read(store);
+    for(auto const& child:dependencies.Snapshot().at("Children"))
+        if(child.at("ChildId")==item.at("Id")&&child.at("Phase")!="Released")
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"Recover the retained hosted attachment before creating a new container instance.");
+}
+
 template<class Native> Json RecoverNative(HcsLayers::Store& store,HcsContainers::HcsContainerConfiguration const& config,
     Json const& item,Native& native)
 {
@@ -208,6 +239,16 @@ template<class Native> Json RecoverNative(HcsLayers::Store& store,HcsContainers:
         if(entry->at("Action")!="Recover"){original=entry->at("Action");break;}
     bool stoppedIntent=original=="Stop"||original=="Terminate";
     NativeChildEffects<Native> effects(store,config,item,unused,lease,storage,native,false,[&](){return ReadParentCreation(store,lease.Get());},{},stoppedIntent);ChildLifecycle flow(dependencies,disk,effects);
+    auto staged=ClassifyStagedMountForItem(item,child);
+    if(staged!=StagedMountRecovery::None)
+    {
+        auto resources=config.Resources();resources.push_back(config.SandboxId);
+        if(child.at("Resources")!=Json(resources))throw winrt::hresult_access_denied();
+        flow.RecoverStagedMount(parent,item.at("Id"),item.at("Epoch"),child.at("IntentId"),staged);
+        return nullptr;
+    }
+    if(child.at("Action")=="CancelAttach")
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The retained cleanup no longer matches the interrupted Create.");
     if (stoppedIntent && CanResumeHostedRelease(child.at("Action").get<std::string>(),child.at("Phase").get<std::string>()))
     {
         lease.Check();

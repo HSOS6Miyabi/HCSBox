@@ -80,6 +80,19 @@ inline void Reference(Store& store,Proof const& p,std::string const& receipt,boo
     if(acquire)refs=Json::array({receipt});else refs=Json::array();
     if(next!=before)Cas(store,p.Id,before,next);
 }
+// Confirmed guest teardown returns a sandbox directly to its registration.
+// There is never a published unowned gap, including a crash before the outer
+// child dependency is settled. Only the same transfer may be read back.
+inline void ReturnToRegistration(Store& store,Proof const& p,std::string const& receipt,std::string const& registration)
+{
+    (void)Id(receipt);(void)Id(registration);
+    if(receipt==registration)throw winrt::hresult_invalid_argument();
+    Pins pins(store,p);auto before=Read(store,p.Id);auto registered=Json::array({registration});
+    if(!before.at("Grant").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
+    if(before.at("References")==registered)return;
+    if(before.at("References")!=Json::array({receipt}))throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+    auto next=before;next["References"]=std::move(registered);Cas(store,p.Id,before,next);
+}
 inline void AcquireReference(Store& s,Proof const& p,std::string const& r){Reference(s,p,r,true);}
 inline void ReleaseReference(Store& s,Proof const& p,std::string const& r){Reference(s,p,r,false);}
 // ABI pinned to Microsoft hcsshim, not a stable Learn ComputeStorage API.

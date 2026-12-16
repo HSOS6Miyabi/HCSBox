@@ -124,15 +124,27 @@ public:
         Sandbox=std::make_unique<WcowSandbox::Pins>(store,proof);
     }
 };
-inline void References(HcsLayers::Store& store,Admission const& a,bool acquire)
+enum class SandboxDisposition { Release, KeepRegistration };
+inline void References(HcsLayers::Store& store,Admission const& a,bool acquire,
+    SandboxDisposition disposition=SandboxDisposition::Release)
 {
+    if(acquire&&disposition!=SandboxDisposition::Release)throw winrt::hresult_invalid_argument();
     auto catalog=store.Read();auto change=[&](std::string const& id)
     {catalog.Reference(id,a.Receipt,acquire,HcsLayers::Unsigned(catalog.Snapshot().at("Revision")));};
-    for(auto const& l:a.Layers)change(l.ManagedId);store.Publish(catalog);
+    for(auto const& l:a.Layers)change(l.ManagedId);
     auto proof=WcowSandbox::ReadProof(store,a.ScratchId);
     if(proof.Path!=a.ScratchPath||proof.Identity!=a.ScratchIdentity||proof.Witness!=a.ScratchWitness)
         throw winrt::hresult_access_denied();
-    WcowSandbox::Reference(store,proof,a.Receipt,acquire);
+    if(disposition==SandboxDisposition::KeepRegistration)
+    {
+        WcowSandbox::ReturnToRegistration(store,proof,a.Receipt,a.Child);
+        store.Publish(catalog);
+    }
+    else
+    {
+        store.Publish(catalog);
+        WcowSandbox::Reference(store,proof,a.Receipt,acquire);
+    }
 }
 class Executor
 {
@@ -143,11 +155,14 @@ public:
     Executor(Backend& native,Journal& log):Native(native),Log(log){}
     // Reference() is idempotent; these are the only two interrupted metadata
     // transitions that can be resumed without replaying any native operation.
-    void RecoverMetadata(HcsLayers::Store& store,Admission const& a)
+    void RecoverMetadata(HcsLayers::Store& store,Admission const& a,
+        SandboxDisposition disposition=SandboxDisposition::Release)
     {
         (void)PureEffects(a);OwnedPins pins(store,a);auto state=Log.Read(a.Receipt);
         if(state.at("Identity")!=Identity(a)||!state.at("Pending").is_null())throw winrt::hresult_access_denied();
         auto phase=state.at("Phase").get<std::string>();auto next=state;
+        if(disposition==SandboxDisposition::KeepRegistration&&phase!="Dereferencing")
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
         if(phase=="Referencing")
         {Native.Check(a);References(store,a,true);next["Phase"]="Granting";}
         else if(phase=="Granting")
@@ -155,7 +170,7 @@ public:
         else if(phase=="Revoking"&&state.at("Applied")==0)
         {Native.RequireRevoked(a);next["Phase"]="Dereferencing";}
         else if(phase=="Dereferencing"&&state.at("Applied")==0)
-        {Native.Check(a);References(store,a,false);next["References"]=false;next["Phase"]="Released";}
+        {Native.Check(a);References(store,a,false,disposition);next["References"]=false;next["Phase"]="Released";}
         else throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
         Save(a,state,next);
     }
@@ -196,7 +211,8 @@ public:
     }
     // Caller must prove the exact child is absent before invoking rollback.
     // Guest uncombine -> guest unmount -> host detach -> shares, strict reverse.
-    void Rollback(HcsLayers::Store& store,Admission const& a,std::function<void()> requireChildAbsent)
+    void Rollback(HcsLayers::Store& store,Admission const& a,std::function<void()> requireChildAbsent,
+        SandboxDisposition disposition=SandboxDisposition::Release)
     {
         if(!requireChildAbsent)throw winrt::hresult_invalid_argument();requireChildAbsent();
         auto effects=PureEffects(a);OwnedPins pins(store,a);auto state=Log.Read(a.Receipt);
@@ -216,7 +232,7 @@ public:
         // Persist cleanup intent first; crash here retains refs until recovery.
         auto next=state;next["Phase"]="Revoking";Save(a,state,next);
         Native.Revoke(a,[&](){requireChildAbsent();if(state.at("Applied")!=0||!state.at("Pending").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));});
-        next=state;next["Phase"]="Dereferencing";Save(a,state,next);References(store,a,false);
+        next=state;next["Phase"]="Dereferencing";Save(a,state,next);References(store,a,false,disposition);
         next=state;next["References"]=false;next["Phase"]="Released";Save(a,state,next);
     }
 };

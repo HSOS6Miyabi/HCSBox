@@ -96,7 +96,8 @@ public:
     // service or protected exact Identity record and is revalidated on each use.
     void ResumeAcknowledged(Admission const& a){Run.Map(Store,a);}
     void RecoverMetadata(Admission const& a){Run.RecoverMetadata(Store,a);}
-    void Release(Admission const& a,std::function<void()> requireExactChildAbsent)
+    void Release(Admission const& a,std::function<void()> requireExactChildAbsent,
+        SandboxDisposition disposition=SandboxDisposition::Release)
     {
         auto state=Journal.Read(a.Receipt);
         if(state.at("Identity")!=Identity(a))throw winrt::hresult_access_denied();
@@ -104,9 +105,9 @@ public:
         {
             if(!requireExactChildAbsent)throw winrt::hresult_invalid_argument();requireExactChildAbsent();
             if(state.at("Applied")!=0||!state.at("Pending").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY));
-            Run.RecoverMetadata(Store,a);
+            Run.RecoverMetadata(Store,a,disposition);
         }
-        else if(state.at("Phase")!="Released")Run.Rollback(Store,a,std::move(requireExactChildAbsent));
+        else if(state.at("Phase")!="Released")Run.Rollback(Store,a,std::move(requireExactChildAbsent),disposition);
         Slots.Release(a,Journal);
     }
 };

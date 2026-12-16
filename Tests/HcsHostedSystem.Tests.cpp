@@ -172,12 +172,14 @@ void DependencyJournalChecks(){
     Check(Throws([&]{journal.RequireParentQuiescent(ParentId);}),"uncertain Create absence cannot release parent dependency");
 }
 struct FakePersistence final:DependencyPersistence {
-    bool LockHeld=false,FailReleaseWrite=false,FailAfterReleaseWrite=false;
+    bool LockHeld=false,FailReleaseWrite=false,FailAfterReleaseWrite=false,FailCreateIntent=false;
     unsigned Saves=0;std::vector<std::string> Events;Dependencies Saved;
     void Save(Dependencies const& state)override
     {
         LockHeld=true;Events.push_back("Save");++Saves;
         auto released=!state.Snapshot().at("Children").empty()&&state.Child(ChildId).at("Phase")=="Released";
+        if(FailCreateIntent&&!state.Snapshot().at("Children").empty()&&state.Child(ChildId).at("Action")=="Create")
+        {LockHeld=false;throw std::runtime_error("injected missing Create intent publication");}
         if(released&&FailReleaseWrite){LockHeld=false;throw std::runtime_error("injected release publication failure");}
         Saved=state;LockHeld=false;
         if(released&&FailAfterReleaseWrite)throw std::runtime_error("injected lost release publication reply");
@@ -185,15 +187,27 @@ struct FakePersistence final:DependencyPersistence {
 };
 struct FakeEffects final:ChildEffects {
     std::function<void()> BeforeRelease,AfterRelease;
-    FakePersistence& Disk;ParentIdentity P;bool Exists=false,FailCreate=false;unsigned LockViolations=0,Creates=0,Controls=0,Mounts=0,Releases=0;
+    FakePersistence& Disk;ParentIdentity P;bool Exists=false,FailCreate=false,MountedReceipt=false,StagedUnmapped=false;
+    unsigned LockViolations=0,Creates=0,Controls=0,Mounts=0,Releases=0,StagedRemovals=0;
     explicit FakeEffects(FakePersistence& disk,ParentIdentity parent=Parent()):Disk(disk),P(std::move(parent)){}
     void Event(std::string const& name){if(Disk.LockHeld)++LockViolations;Disk.Events.push_back(name);}
     void CheckParent()override{Event("CheckParent");}
-    MountedStorage Mount(std::string const& receipt)override{Event("Mount");++Mounts;Check(receipt==ReceiptId,"workflow passes persisted mount receipt to mapper");return {P,ChildId,ChildEpoch,SandboxId,"",receipt,{{LayerId,NativeLayer,"C:\\mount\\layer"}}};}
+    MountedStorage Mount(std::string const& receipt)override{Event("Mount");++Mounts;MountedReceipt=true;Check(receipt==ReceiptId,"workflow passes persisted mount receipt to mapper");return {P,ChildId,ChildEpoch,SandboxId,"",receipt,{{LayerId,NativeLayer,"C:\\mount\\layer"}}};}
     Json Create(MountedStorage const& mounted)override{Event("Create");++Creates;Exists=true;Check(mounted.MountReceiptId==ReceiptId,"create receives mounted storage receipt");if(FailCreate)throw std::runtime_error("injected ambiguous create");return {{"Created",true}};}
     Json Observe()override{Event("Observe");return Exists?Json{{"ChildId",ChildId}}:Json(nullptr);}
     Json Control(std::string const& action)override{Event("Control:"+action);++Controls;if(action=="Start")Exists=true;else Exists=false;return {{"Action",action}};}
     void Release(std::string const& receipt)override{if(BeforeRelease)BeforeRelease();Event("Release");++Releases;Check(receipt==ReceiptId&&!Exists,"release follows exact child absence and uses saved receipt");if(AfterRelease)AfterRelease();}
+    void RequireStagedMount(std::string const& receipt)override
+    {
+        Event("VerifyStagedMount");if(receipt!=ReceiptId||!MountedReceipt)throw std::runtime_error("unacknowledged mount");
+    }
+    void ReleaseStagedMount(std::string const& receipt)override
+    {
+        Event("ReleaseStagedMount");
+        Check(receipt==ReceiptId&&!Exists&&Disk.Saved.Child(ChildId).at("Phase")=="Cleaning",
+            "exact staged release waits for durable cleanup intent and child absence");
+        if(!StagedUnmapped){++StagedRemovals;StagedUnmapped=true;}
+    }
 };
 std::size_t IndexOf(std::vector<std::string> const& values,std::string const& item){auto it=std::find(values.begin(),values.end(),item);return it==values.end()?values.size():static_cast<std::size_t>(it-values.begin());}
 std::size_t LastIndexOf(std::vector<std::string> const& values,std::string const& item){auto it=std::find(values.rbegin(),values.rend(),item);return it==values.rend()?values.size():values.size()-1-static_cast<std::size_t>(it-values.rbegin());}
@@ -284,6 +298,50 @@ void LifecycleChecks(){
     Check(Throws([&]{(void)conflictLife.Recover(ChildId,conflict.Child(ChildId).at("IntentId"));}),
         "later live readback cannot downgrade a partially cleaned child to Live");
 }
+void StagedMountRecoveryChecks(){
+    using Mode = StagedMountRecovery;
+    auto p=Parent();Dependencies transient;FakePersistence disk;FakeEffects effects(disk,p);
+    ChildLifecycle create(transient,disk,effects);
+    disk.FailCreateIntent=true;
+    Check(Throws([&]{(void)create.Create(p,ChildId,ChildEpoch,{LayerId},ReceiptId);}),
+        "interrupt between committed mount and native Create intent");
+    auto state=disk.Saved;auto mounted=state.Child(ChildId);
+    auto attach=mounted.at("IntentId").get<std::string>();
+    Check(mounted.at("Phase")=="Absent"&&mounted.at("Action")=="Attach"&&effects.Mounts==1&&effects.Creates==0,
+        "interruption leaves a discoverable mount with no native child submission");
+    disk.FailCreateIntent=false;ChildLifecycle recovery(state,disk,effects);
+    auto attempt=[&]{recovery.RecoverStagedMount(p,ChildId,ChildEpoch,attach,Mode::VerifyAndRelease);};
+    auto before=state.Snapshot();
+    effects.MountedReceipt=false;
+    Check(Throws(attempt)&&state.Snapshot()==before&&effects.StagedRemovals==0,
+        "missing or uncertain storage evidence leaves the staged mount fenced");
+    effects.MountedReceipt=true;effects.Exists=true;
+    Check(Throws(attempt)&&state.Snapshot()==before&&effects.StagedRemovals==0,
+        "present child prevents staged cleanup");
+    effects.Exists=false;disk.FailReleaseWrite=true;
+    Check(Throws(attempt),"interrupted cleanup publication returns failure");
+    auto retained=disk.Saved.Child(ChildId);auto intent=retained.at("IntentId").get<std::string>();
+    Check(retained.at("Action")=="CancelAttach"&&retained.at("Phase")=="Cleaning"&&retained.at("MountReceiptId")==ReceiptId,
+        "unexpected publication failure retains the exact staged receipt");
+    state=disk.Saved;disk.FailReleaseWrite=false;
+    Check(Throws([&]{recovery.RecoverStagedMount(p,ChildId,ChildEpoch,attach,Mode::ResumeRelease);}),
+        "original attach nonce cannot resume cleanup");
+    recovery.RecoverStagedMount(p,ChildId,ChildEpoch,intent,Mode::ResumeRelease);
+    Check(state.Child(ChildId).at("Phase")=="Released"&&state.Child(ChildId).at("MountReceiptId")==""&&
+        effects.StagedRemovals==1&&effects.Creates==0&&effects.Controls==0&&effects.Releases==0&&effects.Mounts==1,
+        "cleaning resumes without repeating acknowledged detach or touching the child or other providers");
+    state.RequireParentQuiescent(ParentId);
+    auto settled=state.Snapshot();
+    (void)recovery.Recover(ChildId,intent);
+    Check(state.Snapshot()==settled&&effects.StagedRemovals==1,"durable staged release is read back only");
+
+    Dependencies unknown;FakePersistence unknownDisk;FakeEffects unknownEffects(unknownDisk,p);
+    auto a=unknown.Attach(p,ChildId,ChildEpoch,{LayerId});unknown.BindMountReceipt(ChildId,a,ReceiptId);
+    unknown.Complete(ChildId,a,true,false,ReceiptId);auto c=unknown.Begin(ChildId,ChildEpoch,p,"Create");
+    unknown.MarkUncertain(ChildId,c);ChildLifecycle unknownRecovery(unknown,unknownDisk,unknownEffects);
+    Check(Throws([&]{unknownRecovery.RecoverStagedMount(p,ChildId,ChildEpoch,c,Mode::VerifyAndRelease);})&&unknownEffects.StagedRemovals==0,
+        "an unacknowledged native Create is never treated as staged mount cleanup");
 }
-int main(){ConfigurationAndDocumentChecks();ScopeChecks();DependencyJournalChecks();LifecycleChecks();
+}
+int main(){ConfigurationAndDocumentChecks();ScopeChecks();DependencyJournalChecks();LifecycleChecks();StagedMountRecoveryChecks();
     std::cout<<Checks<<" checks, "<<Failures<<" failures\n";return Failures?1:0;}

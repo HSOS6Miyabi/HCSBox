@@ -14,6 +14,10 @@ struct ChildEffects
     virtual Json Observe()=0;
     virtual Json Control(std::string const& action)=0;
     virtual void Release(std::string const& receipt)=0;
+    virtual void RequireStagedMount(std::string const&)
+    {throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));}
+    virtual void ReleaseStagedMount(std::string const&)
+    {throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));}
 };
 struct DependencyPersistence
 {
@@ -57,7 +61,9 @@ class ChildLifecycle
         if(next.BeginCleanup(child,nonce))Publish(std::move(next));
         try
         {
-            Effects.CheckParent();Effects.Release(receipt);
+            Effects.CheckParent();
+            if(State.Child(child).at("Action")=="CancelAttach")Effects.ReleaseStagedMount(receipt);
+            else Effects.Release(receipt);
             RequireAbsent();
         }
         catch(...){State.MarkUncertain(child,nonce);Save();throw;}
@@ -109,6 +115,27 @@ public:
         auto next=State;if(next.ResumeRelease(child,epoch,parent,nonce))Publish(std::move(next));
         // Resume only the exact retained provider cleanup. Native Stop/Create
         // is never reissued, and each provider still fences unknown results.
+        FinishRelease(child,nonce,receipt);
+    }
+    void RecoverStagedMount(ParentIdentity const& parent,std::string const& child,std::string const& epoch,
+        std::string const& retainedIntent,StagedMountRecovery mode)
+    {
+        RequireAbsent();
+        if(mode==StagedMountRecovery::ResumeRelease)
+        {
+            if(State.Child(child).at("Action")!="CancelAttach")
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+            RecoverRelease(parent,child,epoch,retainedIntent);
+            return;
+        }
+        if(mode!=StagedMountRecovery::VerifyAndRelease)throw winrt::hresult_invalid_argument();
+        auto const receipt=State.Child(child).at("MountReceiptId").get<std::string>();
+        auto next=State;auto nonce=next.BeginCancelAttach(child,epoch,parent,retainedIntent);
+        // Do not publish cleanup authority for a missing, partial or
+        // ambiguous mount. This readback also validates the exact provider.
+        Effects.RequireStagedMount(receipt);
+        RequireAbsent();
+        Publish(std::move(next));
         FinishRelease(child,nonce,receipt);
     }
     Json Recover(std::string const& child,std::string const& expectedIntent)

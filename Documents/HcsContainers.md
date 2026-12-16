@@ -72,6 +72,16 @@ older catalog snapshot with guest mount receipts that were already released.
 Absent observation alone does not clear an unacknowledged Create or release
 its resource references.
 
+If hosted mounting completed before the native Create intent was published,
+an explicitly confirmed Recover can release that staged mount and keep the
+registration. It requires the exact child epoch, scoped absence before and
+after cleanup, the same running parent and the complete acknowledged storage
+receipt. The sandbox returns directly to the same registration without
+becoming unowned between writes. This does not reissue any child operation or touch credentials,
+guest networking or device forwarding. Missing or ambiguous mount results
+remain fenced. Once the provider confirms release, a lost outer publication
+can be reconciled from the same receipt without replaying a completed removal.
+
 ## Rebinding an inactive hosted container
 
 `HcsContainerRebindParent` requires the same confirmed revision, ID and epoch

@@ -40,6 +40,20 @@ namespace NanaBox::HostNatDhcp::LeaseEvidence
         }
     };
 
+    constexpr bool ValidStartupRevision(std::string_view revision) noexcept
+    {
+        if(revision.size()!=36||revision=="00000000-0000-0000-0000-000000000000")return false;
+        for(std::size_t i=0;i<revision.size();++i)
+        {
+            if(i==8||i==13||i==18||i==23)
+            {
+                if(revision[i]!='-')return false;
+            }
+            else if(std::string_view("0123456789abcdef").find(revision[i])==std::string_view::npos)return false;
+        }
+        return true;
+    }
+
     template<class Json>
     std::optional<StartupSummary> ReadStartupReport(Json const& record)
     {
@@ -47,9 +61,13 @@ namespace NanaBox::HostNatDhcp::LeaseEvidence
         {
             if(record.at("State")!="DhcpRunning")return std::nullopt;
             auto const& startup=record.at("DhcpLeaseStartup");
-            auto const maxRevision=(std::numeric_limits<std::uint64_t>::max)();
+            // WinNAT management writes Guid.ToString("D"); the DHCP owner
+            // copies the exact text into the startup summary.
+            auto const& current=record.at("Revision");
+            auto const& reported=startup.at("Revision");
             auto const maxCount=(std::numeric_limits<std::uint32_t>::max)();
-            if(Unsigned(record.at("Revision"),maxRevision)!=Unsigned(startup.at("Revision"),maxRevision)||
+            if(!current.is_string()||!reported.is_string()||current!=reported||
+                !ValidStartupRevision(current.template get_ref<std::string const&>())||
                 !startup.at("Restored").is_boolean())return std::nullopt;
             auto const restored=startup.at("Restored").template get<bool>();
             auto const retained=Unsigned(startup.at("Retained"),maxCount);

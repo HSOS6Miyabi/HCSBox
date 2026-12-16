@@ -61,7 +61,8 @@ g++ -std=c++17 -O2 -pthread -static -static-libgcc -static-libstdc++ $baseline -
     cd FilesystemServer
     # Build from this repository's module, not a caller workspace or -modfile.
     # Nonempty whitespace makes GOFLAGS empty without falling back to GOENV.
-    CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" GOAMD64=v1 GOWORK=off GOTOOLCHAIN=local GOFLAGS=' ' \
+    # Keep both Go targets at the same CPU baselines as the C++ tools.
+    CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" GOAMD64=v1 GOARM64=v8.0 GOWORK=off GOTOOLCHAIN=local GOFLAGS=' ' \
         go build -mod=readonly -trimpath -ldflags='-s -w' -o "$output/bin/nanabox-guest-files" .
 )
 # A malformed or wrong-architecture file must not acquire a package

@@ -93,6 +93,33 @@ namespace
         Check(projected==value,"listing exposes exactly the production recovery helper projection");
         Check(page.dump().size()<48*1024,"projected recovery and listing remain within the control transport budget");
     }
+    void TestOnlineThawPhaseDoesNotProveCatalogPublication()
+    {
+        auto operation=ValidOperation();
+        operation["Phase"]=NanaBox::NativeOnlineThawPendingPhase;
+        auto const& record=operation.at("Payload").at("Checkpoint");
+        Json catalog={{"Revision",7},{"LastOperationId","older-operation"},
+            {"CurrentParentId",""},{"Checkpoints",Json::array()},{"ActiveDisks",Json::array()}};
+        auto before=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&catalog);
+        Check(before.at("CatalogCutEvidence")=="AtBaseRevision"&&before.at("OnlineThawFence")==true&&
+            before.at("GuestThawReceiptRecorded")==false,"thaw phase can precede catalog publication");
+        catalog["Revision"]=8;catalog["LastOperationId"]=operation.at("Id");
+        catalog["CurrentParentId"]=record.at("Id");catalog["Checkpoints"].push_back(record);
+        catalog["ActiveDisks"]=record.at("Disks");
+        auto after=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&catalog);
+        Check(after.at("CatalogCutEvidence")=="PublishedEntry"&&after.at("GuestThawReceiptRecorded")==false&&
+            after.at("CurrentAttachmentsVerified")==false,"published catalog does not prove guest thaw or live attachments");
+        auto foreign=catalog;
+        foreign["Checkpoints"][0]["Name"]="replaced";
+        auto conflicting=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&foreign);
+        Check(conflicting.at("CatalogCutEvidence")=="Conflict","same revisions with differing entry show conflict");
+        operation["Phase"]=NanaBox::NativeOnlineThawRecordedPhase;
+        operation["Payload"]["GuestThawConfirmed"]=true;
+        auto recorded=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&catalog);
+        Check(recorded.at("CatalogCutEvidence")=="PublishedEntry"&&recorded.at("GuestThawReceiptRecorded")==true&&
+            recorded.at("OnlineThawFence")==true,"receipt and cleanup are separate");
+        Check(Diagnostic(operation).at("CatalogCutEvidence")=="NotReported","an older projection has no publication evidence");
+    }
     void TestMissingCutFieldsFailClosed()
     {
         for(auto key:{"NextConfiguration","OriginalConfiguration","ExpectedConfigurationContent","Checkpoint"})
@@ -269,7 +296,8 @@ int main()
         TestUnknownPivotFailsClosedAndDoesNotPromiseAutomaticRecovery();
         TestPartialCutCannotBeRecovered();
         TestConfirmedCutAndListingProjection();
-        TestMissingCutFieldsFailClosed();
+        TestOnlineThawPhaseDoesNotProveCatalogPublication();
+    TestMissingCutFieldsFailClosed();
         TestSafePreparedRetirementAndBounds();
         TestStateCaptureAndCapabilityListing();
         TestLostHostProductionThawReceipt();

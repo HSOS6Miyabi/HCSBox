@@ -28,7 +28,7 @@ namespace NanaBox
                 {"Phase",operation.at("Phase")},{"BaseRevision",operation.at("BaseRevision")}};
             if(operation.contains("Payload")&&operation.at("Payload").is_object()&&
                 (operation.at("Payload").value("OnlineCapture",false)||operation.at("Payload").value("ContinuationCapture",false)))
-                pending["Recovery"]=BuildNativeCheckpointPendingRecovery(operation);
+                pending["Recovery"]=BuildNativeCheckpointPendingRecovery(operation,&catalog);
         }
         auto policy=catalog.contains("Policy")?ParseCheckpointPolicy(catalog.at("Policy")):CheckpointPolicy{};policy.Location.clear();
         Json projected={{"Version",1},{"Revision",revision},{"CurrentParentId",catalog.value("CurrentParentId",std::string())},

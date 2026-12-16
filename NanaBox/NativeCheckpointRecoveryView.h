@@ -2,6 +2,7 @@
 #pragma once
 #include <Mile.Json.h>
 #include "NativeCheckpointRecoveryPolicy.h"
+#include "NativeCheckpointCatalogEvidence.h"
 #include "NativeProductionHostRecovery.h"
 #include <string>
 #include <vector>
@@ -11,11 +12,53 @@
 
 namespace NanaBox
 {
+    inline OnlineCheckpointCatalogEvidence ReadOnlineCheckpointCatalogEvidence(
+        nlohmann::json const& operation,nlohmann::json const* catalog)
+    {
+        using Evidence=OnlineCheckpointCatalogEvidence;
+        using Json=nlohmann::json;
+        if(!catalog)return Evidence::NotReported;
+        try
+        {
+            auto revision=[](Json const& value)
+            {
+                if(!value.is_number_integer()||(!value.is_number_unsigned()&&value.get<std::int64_t>()<0))
+                    throw std::invalid_argument("Invalid checkpoint revision");
+                return value.get<std::uint64_t>();
+            };
+            auto const base=revision(operation.at("BaseRevision")),current=revision(catalog->at("Revision"));
+            auto const id=operation.at("Id").get<std::string>();
+            if(id.empty())return Evidence::Conflict;
+            auto const last=catalog->value("LastOperationId",Json());
+            if(!last.is_null()&&!last.is_string())return Evidence::Conflict;
+            auto const same=last==id;
+            if(!same||base==(std::numeric_limits<std::uint64_t>::max)()||current!=base+1)
+                return ClassifyOnlineCheckpointCatalog(base,current,same,false);
+            auto const& payload=operation.at("Payload");
+            auto const& checkpoint=payload.at("Checkpoint");
+            auto const& checkpointId=checkpoint.at("Id");
+            auto const& entries=catalog->at("Checkpoints");
+            if(!entries.is_array()||entries.size()>4096||checkpointId!=payload.at("CheckpointId")||
+                checkpointId!=catalog->at("CurrentParentId")||catalog->at("ActiveDisks")!=checkpoint.at("Disks"))
+                return Evidence::Conflict;
+            bool matched=false;
+            for(auto const& entry:entries)
+            {
+                if(!entry.is_object()||entry.value("Id",Json())!=checkpointId)continue;
+                if(matched||entry!=checkpoint)return Evidence::Conflict;
+                matched=true;
+            }
+            return ClassifyOnlineCheckpointCatalog(base,current,same,matched);
+        }
+        catch(std::exception const&){return Evidence::Conflict;}
+    }
+
     // Read-only projection, never a proof of the currently attached HCS disk.
     // A compact table preserves all 256 SCSI rows inside the List wire budget.
     // Only backing-file identities are projected; configurations, paths and
     // guest lease identities/tokens never cross this boundary.
-    inline nlohmann::json BuildNativeCheckpointPendingRecovery(nlohmann::json const& operation)
+    inline nlohmann::json BuildNativeCheckpointPendingRecovery(nlohmann::json const& operation,
+        nlohmann::json const* catalog=nullptr)
     {
         using Json=nlohmann::json;
         if(operation.is_null())return nullptr;
@@ -135,6 +178,9 @@ namespace NanaBox
             if (phase == NativeOnlineThawPendingPhase || phase == NativeOnlineThawRecordedPhase)
             {
                 result["OnlineThawFence"] = true;
+                auto evidence=ReadOnlineCheckpointCatalogEvidence(operation,catalog);
+                result["CatalogCutEvidence"]=OnlineCheckpointCatalogEvidenceName(evidence);
+                result["GuestThawReceiptRecorded"]=phase==NativeOnlineThawRecordedPhase&&flag(payload,"GuestThawConfirmed");
                 result["SourceRuntimeEpoch"] = text(payload, "RuntimeEpoch", 38);
                 result["CanRetryOnlineThaw"] = flag(payload, "OnlineThawRetryAvailable");
                 result["Status"] = phase == NativeOnlineThawRecordedPhase ?

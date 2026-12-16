@@ -96,7 +96,31 @@ namespace NanaBox
                 report+=L"\n"+Text(L"Recovery status: ",L"恢复状态：")+std::wstring(winrt::to_hstring(state).c_str());
                 if (recovery.value("OnlineThawFence", false))
                 {
-                    report += recovery.value("CanRetryOnlineThaw", false) ?
+                    auto evidence=recovery.value("CatalogCutEvidence",std::string());
+                    if(evidence=="AtBaseRevision")
+                        report+=Text(L"\nThe disk cut is recorded, but the catalog is still at its original revision. Publication is not confirmed. Stopped recovery must revalidate the exact configuration and disk identities.",
+                            L"\n磁盘切点已记录，但目录仍处于原修订版，发布尚未确认。离线恢复必须重新核对准确的配置和磁盘身份。");
+                    else if(evidence=="Conflict")
+                        report+=Text(L"\nThe catalog and the cut journal do not agree. Preserve the disk files and journal; do not infer publication or guest thaw.",
+                            L"\n目录与切点日志不一致。请保留磁盘文件和日志，不要推断已发布或客体已解冻。");
+                    else if(evidence=="PublishedEntry")
+                    {
+                        report+=Text(L"\nThe protected catalog contains the exact checkpoint record. This does not verify current HCS disk attachments.",
+                            L"\n受保护目录中有与日志完全一致的检查点记录。这不证明 HCS 当前挂载了哪些磁盘。");
+                        report+=recovery.value("GuestThawReceiptRecorded",false)?
+                            Text(L"\nA guest thaw receipt is recorded; journal cleanup remains pending.",L"\n已记录客体解冻回执，日志仍待收尾。"):
+                            Text(L"\nGuest thaw is not yet confirmed by the journal.",L"\n日志尚未确认客体解冻。");
+                    }
+                    else report+=Text(L"\nThis listing does not report whether the checkpoint record was published.",
+                        L"\n此列表未报告检查点记录是否已发布。");
+                    if(evidence=="PublishedEntry"&&recovery.value("GuestThawReceiptRecorded",false))
+                        report += recovery.value("CanRetryOnlineThaw",false)?
+                            Text(L"\nThe original live owner can finish the existing journal without sending another thaw command.",
+                                L"\n原运行实例可收尾原日志，无需再次发送解冻命令。"):
+                            Text(L"\nIf the original live owner is unavailable, Recover can revalidate the journal after the runtime exits.",
+                                L"\n若原运行实例不可用，可在该实例退出后通过“恢复”重新验证日志。");
+                    else if(evidence!="Conflict"&&evidence!="AtBaseRevision")
+                        report += recovery.value("CanRetryOnlineThaw", false) ?
                         Text(L"\nThe cut was recorded. Select Retry guest thaw to reconcile the exact original running owner without repeating disk pivots.",
                             L"切点已记录。请选择“重试客体解冻”，由原运行实例完成确认，不会重复切换磁盘。") :
                         Text(L"\nThe original live thaw context is unavailable. After this runtime exits, use Recover to validate the cut without claiming guest thaw.",

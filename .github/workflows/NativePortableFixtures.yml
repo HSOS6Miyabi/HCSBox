@@ -11,6 +11,8 @@ on:
       - 'Tests/HostCpuTopologyObservation.Tests.cpp'
       - 'Tests/GuestLinuxCpuTopology.Tests.cpp'
       - 'Tests/GuestLinuxPciInventory.Tests.cpp'
+      - 'Tests/NativeCheckpointCatalogEvidence.Tests.cpp'
+      - 'NanaBox/NativeCheckpointCatalogEvidence.h'
       - 'GuestTool/GuestLinuxPciInventory.h'
       - 'GuestTool/GuestLinuxCpuTopology.h'
       - 'NanaBox/HostCpuTopologyObservation.h'
@@ -69,6 +71,8 @@ on:
       - 'Tests/HostCpuTopologyObservation.Tests.cpp'
       - 'Tests/GuestLinuxCpuTopology.Tests.cpp'
       - 'Tests/GuestLinuxPciInventory.Tests.cpp'
+      - 'Tests/NativeCheckpointCatalogEvidence.Tests.cpp'
+      - 'NanaBox/NativeCheckpointCatalogEvidence.h'
       - 'GuestTool/GuestLinuxPciInventory.h'
       - 'GuestTool/GuestLinuxCpuTopology.h'
       - 'NanaBox/HostCpuTopologyObservation.h'
@@ -168,6 +172,7 @@ jobs:
             HostCpuTopologyObservation
             GuestLinuxCpuTopology
             GuestLinuxPciInventory
+            NativeCheckpointCatalogEvidence
             HcsMigrationStorageGroup
             NativeDirectBootEditor
             GuestIPv4ObservationUi

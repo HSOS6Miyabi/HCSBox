@@ -1358,6 +1358,7 @@
         <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72E;" FontSize="14" /><TextBlock x:Name="GuestFilesystemHostActionsText" Text="Manage authorization" /><FontIcon Glyph="&#xE70D;" FontSize="10" /></StackPanel>
         <Button.Flyout>
           <MenuFlyout>
+            <MenuFlyoutItem x:Uid="ScopedShareMenu" Text="Configure scoped sharing" Tag="ScopedShare" Click="GuestFilesystemHostActionClick" AutomationProperties.AutomationId="GuestFilesystemScopedShare" />
             <MenuFlyoutItem x:Name="GuestFilesystemHostApprove" Text="Approve current access request" Tag="Approve" IsEnabled="False" Click="GuestFilesystemHostActionClick" AutomationProperties.AutomationId="GuestFilesystemHostApprove"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE73E;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
             <MenuFlyoutSeparator />
             <MenuFlyoutItem x:Name="GuestFilesystemHostRevoke" Text="Revoke access" Tag="Revoke" IsEnabled="False" Click="GuestFilesystemHostActionClick" AutomationProperties.AutomationId="GuestFilesystemHostRevoke"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE711;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>

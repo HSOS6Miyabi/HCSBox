@@ -1464,4 +1464,64 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="NativeUefiBootMissing" xml:space="preserve"><value>Select an available LUN 0 virtual disk or mounted ISO again, or turn off the UEFI SCSI boot override.</value></data>
   <data name="NativeUefiBootExpert" xml:space="preserve"><value>Typed UEFI SCSI boot cannot be combined with expert UEFI, FirmwareFile or LinuxKernelDirect settings. Turn off the new override to keep the expert settings.</value></data>
   <data name="NativeUefiBootMutuallyExclusive" xml:space="preserve"><value>Choose either the UEFI SCSI boot override or Linux direct boot, not both.</value></data>
+  <data name="ScopedShareMenu.Text" xml:space="preserve">
+    <value>Configure scoped sharing</value>
+  </data>
+  <data name="ScopedShareTitle" xml:space="preserve">
+    <value>Scoped guest folder</value>
+  </data>
+  <data name="ScopedShareClose" xml:space="preserve">
+    <value>Close</value>
+  </data>
+  <data name="ScopedShareStaged" xml:space="preserve">
+    <value>Configured only. Mounting and access are not enabled.</value>
+  </data>
+  <data name="ScopedShareStale" xml:space="preserve">
+    <value>Configuration is stale because the host approval changed. Mounting and access are not enabled.</value>
+  </data>
+  <data name="ScopedShareEmpty" xml:space="preserve">
+    <value>No scoped share is configured. Mounting and access are not enabled.</value>
+  </data>
+  <data name="ScopedShareWarning" xml:space="preserve">
+    <value>Read and write is the default when the existing approval permits it. Shared writes can modify existing guest data. Select Read-only for read access only.</value>
+  </data>
+  <data name="ScopedShareFolder" xml:space="preserve">
+    <value>Guest subfolder (for example, team/documents)</value>
+  </data>
+  <data name="ScopedShareReadOnly" xml:space="preserve">
+    <value>Read-only</value>
+  </data>
+  <data name="ScopedShareAccount" xml:space="preserve">
+    <value>Choose one approved local Windows account</value>
+  </data>
+  <data name="ScopedSharePreview" xml:space="preserve">
+    <value>Review selection</value>
+  </data>
+  <data name="ScopedShareRevoke" xml:space="preserve">
+    <value>Remove configuration</value>
+  </data>
+  <data name="ScopedShareNoAccounts" xml:space="preserve">
+    <value>No approved local account is available for a new selection.</value>
+  </data>
+  <data name="ScopedShareNoSelection" xml:space="preserve">
+    <value>Select one approved local Windows account.</value>
+  </data>
+  <data name="ScopedShareBadFolder" xml:space="preserve">
+    <value>Enter a relative guest subfolder with valid components.</value>
+  </data>
+  <data name="ScopedShareRevokeConfirm" xml:space="preserve">
+    <value>Remove this staged configuration? This does not change existing guest file permissions.</value>
+  </data>
+  <data name="ScopedShareStageConfirm" xml:space="preserve">
+    <value>Save this staged configuration without enabling access? Review the selected folder, account and mode.</value>
+  </data>
+  <data name="ScopedShareRevoked" xml:space="preserve">
+    <value>Staged configuration removed. Existing file permissions were not changed.</value>
+  </data>
+  <data name="ScopedShareUnconfirmed" xml:space="preserve">
+    <value>The change could not be confirmed. Reopen Configure scoped sharing to inspect the current state before trying again.</value>
+  </data>
+  <data name="ScopedShareUnavailable" xml:space="preserve">
+    <value>Cannot verify the selection or read the scoped sharing configuration. No change was requested.</value>
+  </data>
 </root>

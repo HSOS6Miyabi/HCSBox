@@ -1464,4 +1464,64 @@ UseExtendedMaxVpPerSocketLimit</value></data>
   <data name="NativeUefiBootMissing" xml:space="preserve"><value>请重新选择可用的 LUN 0 虚拟磁盘或已加载的 ISO，或关闭 UEFI SCSI 引导覆盖。</value></data>
   <data name="NativeUefiBootExpert" xml:space="preserve"><value>UEFI SCSI 引导选项不能与高级 UEFI、FirmwareFile 或 LinuxKernelDirect 设置并用。若需保留高级设置，请关闭新的引导覆盖。</value></data>
   <data name="NativeUefiBootMutuallyExclusive" xml:space="preserve"><value>UEFI SCSI 引导覆盖与 Linux 直接引导只能选择一项。</value></data>
+  <data name="ScopedShareMenu.Text" xml:space="preserve">
+    <value>配置限定范围共享</value>
+  </data>
+  <data name="ScopedShareTitle" xml:space="preserve">
+    <value>限定范围的来宾文件夹</value>
+  </data>
+  <data name="ScopedShareClose" xml:space="preserve">
+    <value>关闭</value>
+  </data>
+  <data name="ScopedShareStaged" xml:space="preserve">
+    <value>仅保存了配置。未启用挂载或访问。</value>
+  </data>
+  <data name="ScopedShareStale" xml:space="preserve">
+    <value>主机批准已更改，配置已过时。未启用挂载或访问。</value>
+  </data>
+  <data name="ScopedShareEmpty" xml:space="preserve">
+    <value>尚未配置限定范围共享。未启用挂载或访问。</value>
+  </data>
+  <data name="ScopedShareWarning" xml:space="preserve">
+    <value>现有批准允许时，默认请求读写权限。共享写入可能修改来宾系统中的现有数据。若只需读取，请选择“只读”。</value>
+  </data>
+  <data name="ScopedShareFolder" xml:space="preserve">
+    <value>来宾子文件夹（例如 team/documents）</value>
+  </data>
+  <data name="ScopedShareReadOnly" xml:space="preserve">
+    <value>只读</value>
+  </data>
+  <data name="ScopedShareAccount" xml:space="preserve">
+    <value>选择一个已获批准的本地 Windows 帐户</value>
+  </data>
+  <data name="ScopedSharePreview" xml:space="preserve">
+    <value>检查所选配置</value>
+  </data>
+  <data name="ScopedShareRevoke" xml:space="preserve">
+    <value>移除配置</value>
+  </data>
+  <data name="ScopedShareNoAccounts" xml:space="preserve">
+    <value>没有可用于新配置的已获批准的本地帐户。</value>
+  </data>
+  <data name="ScopedShareNoSelection" xml:space="preserve">
+    <value>请选择一个已获批准的本地 Windows 帐户。</value>
+  </data>
+  <data name="ScopedShareBadFolder" xml:space="preserve">
+    <value>请输入由有效路径段组成的来宾相对子文件夹。</value>
+  </data>
+  <data name="ScopedShareRevokeConfirm" xml:space="preserve">
+    <value>要移除此已暂存的配置吗？此操作不会更改现有来宾文件权限。</value>
+  </data>
+  <data name="ScopedShareStageConfirm" xml:space="preserve">
+    <value>保存此配置但不启用访问吗？请检查所选文件夹、帐户和访问模式。</value>
+  </data>
+  <data name="ScopedShareRevoked" xml:space="preserve">
+    <value>已移除暂存配置。现有文件权限未更改。</value>
+  </data>
+  <data name="ScopedShareUnconfirmed" xml:space="preserve">
+    <value>无法确认更改。请重新打开“配置限定范围共享”，先检查当前状态，再决定是否重试。</value>
+  </data>
+  <data name="ScopedShareUnavailable" xml:space="preserve">
+    <value>无法验证所选配置或读取限定范围共享配置。未请求任何更改。</value>
+  </data>
 </root>

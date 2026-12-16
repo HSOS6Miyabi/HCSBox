@@ -2752,7 +2752,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         Store.Edit([&](Json const& catalog)
         {
             Json const* profile=nullptr;
-            for(auto const& row:catalog.at("Machines"))if(row.at("Id")==id)
+            for(auto const& row:catalog.at("Machines"))if(CanonicalNativeCheckpointId(row.at("Id").get<std::string>())==id)
             {
                 if(profile)throw winrt::hresult_access_denied();
                 profile=&row;
@@ -2762,7 +2762,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             if(!approval.is_object()||approval.size()!=2)throw winrt::hresult_access_denied();
             auto const revision=GuestFilesystemApprovalRevision(approval.at("Revision"));
             auto access=ToGuestFilesystemAccess(approval.at("Access"));
-            NanaBox::ValidateGuestFilesystemAliasReservation(catalog.at("Machines"),id,access);
+            NanaBox::ValidateGuestFilesystemAliasReservation(catalog.at("Machines"),profile->at("Id").get<std::string>(),access);
             result=Preview(share,ExistingApproval{id,access.Alias,revision,access.Enabled,access.ReadOnly,
                 std::move(access.AuthorizedUserSids)},local);
         },false);
@@ -2794,7 +2794,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
         Store.Edit([&](Json& catalog)
         {
             Json* profile=nullptr;
-            for(auto& row:catalog.at("Machines"))if(row.at("Id")==id)
+            for(auto& row:catalog.at("Machines"))if(CanonicalNativeCheckpointId(row.at("Id").get<std::string>())==id)
             {
                 if(profile)throw winrt::hresult_access_denied();
                 profile=&row;
@@ -2808,7 +2808,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
                 if(!approval.is_object()||approval.size()!=2)throw winrt::hresult_access_denied();
                 auto const revision=GuestFilesystemApprovalRevision(approval.at("Revision"));
                 auto access=ToGuestFilesystemAccess(approval.at("Access"));
-                NanaBox::ValidateGuestFilesystemAliasReservation(catalog.at("Machines"),id,access);
+                NanaBox::ValidateGuestFilesystemAliasReservation(catalog.at("Machines"),profile->at("Id").get<std::string>(),access);
                 current={id,access.Alias,revision,access.Enabled,access.ReadOnly,std::move(access.AuthorizedUserSids)};
             }
             else if(!revoke&&approval.is_object()&&approval.size()==2&&approval.contains("Revision")&&approval.contains("Access"))
@@ -2831,6 +2831,7 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             if(!prior.is_null())result["Audit"]=prior.at("Audit");
             if(result.at("ApprovalCurrent")==true)result["RequestedPolicy"]=prior.at("Policy");
         },false);
+        result["Id"]=id;
         result["Success"]=true;
         return result;
     }

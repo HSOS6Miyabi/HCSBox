@@ -79,3 +79,16 @@ stale stage but omits its requested policy. Revoke still works without the
 legacy approval. Every result remains `Enabled:false`, `Applied:false`,
 `WriterAuthorized:false` and `GuestRootPinned:false`: there is no shared
 mount, guest export root binding, or request enforcement in this slice.
+
+## Windows Settings
+
+For a registered VM, use **Settings → Guest Files → Manage authorization →
+Configure scoped sharing**. The dialog checks the protected stage, lets
+you pick one approved local account and enter a relative guest subfolder,
+and defaults to read and write only when the existing approval allows it.
+Select **Read-only** to opt out. Review the exact account, folder and mode,
+then separately confirm saving the configuration. To revoke the staging
+record, choose **Remove configuration** and confirm. Cancel leaves the
+record unchanged. If a result cannot be confirmed, reopen this dialog to
+inspect it instead of repeating the change. The CLI continues to support
+multiple approved accounts. Neither entry point enables mounting or access.

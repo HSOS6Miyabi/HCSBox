@@ -18,6 +18,8 @@
 #include "NetworkPortSettings.h"
 #include "VmmsNicState.h"
 #include "GuestFilesystemUsers.h"
+#include "ScopedGuestFilesystemShareSettings.h"
+#include "NativeCheckpointRequest.h"
 #include "RuntimeService.h"
 #include "CheckpointTreeView.h"
 #include "GuestFilesystemProvisioning.h"
@@ -4305,6 +4307,161 @@ namespace winrt::NanaBox::implementation
         auto selection=this->m_GuestFilesystemApproval;
         this->m_GuestFilesystemHostRunning=true;
         this->GuestFilesystemHostControls().IsEnabled(false);
+        if(action==L"ScopedShare")
+        {
+            using Json=nlohmann::json;
+            namespace Controls=winrt::Windows::UI::Xaml::Controls;
+            namespace Scoped=::NanaBox::ScopedGuestFilesystemShare;
+            auto text=[](wchar_t const* key){return ::GetSettingsString(key);};
+            auto run=[operations](Json const& request)
+            {
+                return operations->RuntimeServiceAction?Json::parse(operations->RuntimeServiceAction(request.dump())):
+                    ::NanaBox::ExecuteRuntimeServiceAction(request);
+            };
+            auto checkTarget=[&]{
+                if(!this->XamlRoot()||!::NanaBox::SameGuestFilesystemConfiguration(path,this->m_ConfigurationFilePath))
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            };
+            auto reset=[&]{
+                this->m_GuestFilesystemHostRunning=false;
+                this->GuestFilesystemHostControls().IsEnabled(true);
+            };
+            bool attempted=false,scopedFailed=false;
+            winrt::hstring localInputError;
+            winrt::hstring scopedMessage;
+            try
+            {
+                co_await winrt::resume_background();
+                auto listing=run(Json{{"Action","List"}});
+                selection=::NanaBox::SelectGuestFilesystemApproval(listing,path);
+                auto const managedId=::NanaBox::CanonicalNativeCheckpointId(selection.Id);
+                auto const state=Scoped::ReadSettingsStage(run(Json{{"Action","InspectScopedGuestFilesystemShare"},{"Id",managedId}}),managedId);
+                ::NanaBox::GuestFilesystemAccessConfiguration approved;
+                for(auto const& machine:listing.at("Machines"))if(machine.at("Id")==selection.Id)
+                {
+                    auto const approval=machine.value("GuestFilesystemApproval",Json());
+                    if(approval.is_object())
+                        try { approved=::NanaBox::ToGuestFilesystemAccess(approval.at("Access")); }
+                        catch(std::exception const&) {/* Keep explicit revocation available. */}
+                    break;
+                }
+                // The actual Preview and Stage independently revalidate the
+                // local-account list and protected approval under their router.
+                decltype(::NanaBox::LocalGuestFilesystemUsers()) candidates;
+                if(approved.Enabled)
+                    try { candidates=::NanaBox::LocalGuestFilesystemUsers(); }
+                    catch(...) {/* An unavailable account list must not block revocation. */}
+                co_await Foreground;
+                checkTarget();
+                Controls::ContentDialog dialog;
+                dialog.XamlRoot(this->XamlRoot());
+                dialog.Title(winrt::box_value(text(L"ScopedShareTitle")));
+                dialog.CloseButtonText(text(L"ScopedShareClose"));
+                dialog.DefaultButton(Controls::ContentDialogButton::Close);
+                Controls::StackPanel panel;panel.Spacing(8);
+                auto paragraph=[&](winrt::hstring const& value){
+                    Controls::TextBlock line;line.Text(value);line.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+                    panel.Children().Append(line);
+                };
+                paragraph(text(state.Staged?(state.ApprovalCurrent?L"ScopedShareStaged":L"ScopedShareStale"):L"ScopedShareEmpty"));
+                paragraph(text(L"ScopedShareWarning"));
+                Controls::TextBox folder;folder.Header(winrt::box_value(text(L"ScopedShareFolder")));folder.MaxLength(2063);
+                Controls::CheckBox readOnly;readOnly.Content(winrt::box_value(text(L"ScopedShareReadOnly")));readOnly.IsChecked(winrt::box_value(approved.ReadOnly).as<winrt::Windows::Foundation::IReference<bool>>());
+                readOnly.IsEnabled(!approved.ReadOnly);
+                Controls::ComboBox account;account.Header(winrt::box_value(text(L"ScopedShareAccount")));
+                for(auto const& user:candidates)
+                {
+                    auto const& sids=approved.AuthorizedUserSids;
+                    if(std::find(sids.begin(),sids.end(),user.Sid)==sids.end())continue;
+                    Controls::ComboBoxItem item;item.Content(winrt::box_value(winrt::hstring(user.Name)));
+                    item.Tag(winrt::box_value(winrt::to_hstring(user.Sid)));
+                    account.Items().Append(item);
+                }
+                account.SelectedIndex(-1);
+                panel.Children().Append(folder);panel.Children().Append(account);panel.Children().Append(readOnly);
+                if(account.Items().Size())dialog.PrimaryButtonText(text(L"ScopedSharePreview"));
+                else paragraph(text(L"ScopedShareNoAccounts"));
+                if(state.Staged)dialog.SecondaryButtonText(text(L"ScopedShareRevoke"));
+                dialog.Content(panel);
+                auto answer=co_await dialog.ShowAsync();
+                checkTarget();
+                if(answer==Controls::ContentDialogResult::None){reset();co_return;}
+                bool const revoke=answer==Controls::ContentDialogResult::Secondary;
+                Json share;
+                if(!revoke)
+                {
+                    auto item=account.SelectedItem().try_as<Controls::ComboBoxItem>();
+                    if(!item)
+                    {
+                        localInputError=text(L"ScopedShareNoSelection");
+                        throw winrt::hresult_invalid_argument();
+                    }
+                    auto sid=winrt::to_string(winrt::unbox_value<winrt::hstring>(item.Tag()));
+                    bool const ro=readOnly.IsChecked().Value();
+                    auto entered=winrt::to_string(folder.Text());Json components=Json::array();
+                    for(std::size_t start=0;;)
+                    {
+                        auto end=entered.find('/',start);
+                        auto part=entered.substr(start,end==std::string::npos?end:end-start);
+                        if(components.size()==16||!Scoped::FolderComponent(part))
+                        {
+                            localInputError=text(L"ScopedShareBadFolder");
+                            throw winrt::hresult_invalid_argument();
+                        }
+                        components.push_back(part);
+                        if(end==std::string::npos)break;
+                        start=end+1;
+                    }
+                    share={{"Version",1},{"Enabled",true},{"VmId",managedId},{"Alias",approved.Alias},
+                        {"ExpectedRevision",selection.Revision},{"Folder",components},{"Users",Json::array({sid})},{"ReadOnly",ro}};
+                    co_await winrt::resume_background();
+                    Scoped::ConfirmSettingsPreview(run(Json{{"Action","PreviewScopedGuestFilesystemShare"},{"Share",share}}),share);
+                    co_await Foreground;
+                    checkTarget();
+                }
+                auto confirm=std::wstring(text(revoke?L"ScopedShareRevokeConfirm":L"ScopedShareStageConfirm").c_str());
+                confirm+=L"\n\n"+std::wstring(winrt::to_hstring(selection.Name).c_str());
+                if(!revoke)
+                {
+                    confirm+=L"\n"+std::wstring(folder.Text().c_str())+L"\n"+
+                        std::wstring(winrt::to_hstring(share.at("Users").at(0).get<std::string>()).c_str())+L"\n"+
+                        std::wstring(text(share.at("ReadOnly")==true?L"ScopedShareReadOnly":L"ScopedShareWarning").c_str());
+                    share["AcknowledgeGuestDataChanges"]=true;
+                }
+                auto accepted=co_await ::ShowModernMessageBoxAsync(this->m_WindowHandle,confirm.c_str(),L"NanaBox",MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2);
+                if(accepted!=IDYES){reset();co_return;}
+                checkTarget();
+                Json request={{"Action",revoke?"RevokeScopedGuestFilesystemShare":"StageScopedGuestFilesystemShare"},
+                    {"Id",managedId},{"ExpectedStageRevision",state.Revision}};
+                if(!revoke)request["Share"]=share;
+                if(state.Revision==UINT64_MAX)throw winrt::hresult_invalid_argument();
+                co_await winrt::resume_background();
+                attempted=true;
+                auto const reply=run(request);
+                auto const saved=Scoped::ReadSettingsStage(reply,managedId);
+                if(saved.Revision!=state.Revision+1||saved.Staged==revoke||saved.ApprovalCurrent==revoke)
+                    throw std::runtime_error("Unexpected scoped sharing revision or result");
+                if(!revoke)
+                {
+                    auto policy=reply.at("RequestedPolicy");
+                    policy["Success"]=true;
+                    Scoped::ConfirmSettingsPreview(policy,share);
+                }
+                co_await Foreground;
+                scopedMessage=text(revoke?L"ScopedShareRevoked":L"ScopedShareStaged");
+            }
+            catch(...) { scopedFailed=true; }
+            try
+            {
+                co_await Foreground;
+                reset();
+                checkTarget();
+                this->GuestFilesystemHostStatus().Text(scopedFailed?
+                    (localInputError.empty()?text(attempted?L"ScopedShareUnconfirmed":L"ScopedShareUnavailable"):localInputError):scopedMessage);
+            }
+            catch(...) {/* The settings window or dispatcher may have closed. */}
+            co_return;
+        }
         winrt::hstring message;bool failed=false,profilesPrepared=false;
         try
         {

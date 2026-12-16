@@ -13,7 +13,7 @@ namespace NanaBox
     // must already have verified the SHA-256 of this release archive and
     // must keep its bytes alive while using the returned view.
     inline std::span<const unsigned char> GuestSetupMember(
-        std::span<const unsigned char> package, bool singleRootEntry = false)
+        std::span<const unsigned char> package, bool singleRootEntry = false, bool requireFallbackScript = false)
     {
         constexpr std::size_t endSize = 22, centralSize = 46, localSize = 30;
         constexpr std::string_view wanted = "HCSBoxGuestToolSetup.exe";
@@ -49,6 +49,7 @@ namespace NanaBox
         if (singleRootEntry) require(count == 1);
 
         std::span<const unsigned char> result;
+        bool fallbackScript = false;
         auto c = central;
         for (std::uint32_t i = 0; i < count; ++i)
         {
@@ -56,6 +57,21 @@ namespace NanaBox
             const auto nameSize = u16(c + 28);
             const auto variableSize = nameSize + u16(c + 30) + u16(c + 32);
             require(variableSize <= e - c - centralSize);
+            if (requireFallbackScript)
+            {
+                constexpr std::string_view script = "InstallWindowsGuest.ps1";
+                std::string_view const name(reinterpret_cast<char const*>(package.data() + c + centralSize), nameSize);
+                const auto leaf=name.substr(name.find_last_of("/\\")+1);
+                auto lower=[](char ch){return ch>='A' && ch<='Z'?ch+('a'-'A'):ch;};
+                bool same=leaf.size()==script.size();
+                for(std::size_t n=0;same && n<script.size();++n)
+                    same=lower(leaf[n])==lower(script[n]);
+                if (same)
+                {
+                    require(!fallbackScript && name==script && u32(c + 20) > 0 && u32(c + 24) > 0);
+                    fallbackScript = true;
+                }
+            }
             if (named(c + centralSize, nameSize))
             {
                 require(result.empty());
@@ -95,7 +111,7 @@ namespace NanaBox
             }
             c += centralSize + variableSize;
         }
-        require(c == e);
+        require(c == e && (!requireFallbackScript || fallbackScript));
         return result;
     }
 
@@ -119,9 +135,10 @@ namespace NanaBox
         if (!valid()) throw std::invalid_argument("The setup launcher must be a native Windows executable for this package architecture.");
     }
 
-    inline std::span<const unsigned char> GuestX64SetupMember(std::span<const unsigned char> package)
+    inline std::span<const unsigned char> GuestX64SetupMember(std::span<const unsigned char> package,
+        bool setupCompanion = false)
     {
-        const auto setup = GuestSetupMember(package);
+        const auto setup = GuestSetupMember(package, false, setupCompanion);
         // A genuine older archive can omit the launcher; malformed launchers
         // are not treated as absent and never silently select the fallback.
         if (!setup.empty()) RequireGuestSetupPeMachine(setup, 0x8664);

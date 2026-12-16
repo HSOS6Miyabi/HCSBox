@@ -90,7 +90,7 @@ inline bool CreateGuestToolMedia(std::filesystem::path const& package,
     }
     else if (windows)
     {
-        auto setup = NanaBox::GuestX64SetupMember(bytes);
+        auto setup = NanaBox::GuestX64SetupMember(bytes, standalone);
         if (standalone && setup.empty())
             throw std::invalid_argument("The Windows setup package is missing its launcher.");
         if (standalone)

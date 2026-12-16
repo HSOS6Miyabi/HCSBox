@@ -24,7 +24,8 @@ int main(int argc, char** argv)
 {
     const bool arm64 = argc > 1 && std::string_view(argv[1]) == "--arm64";
     const bool x64 = argc > 1 && std::string_view(argv[1]) == "--x64";
-    if (arm64 || x64) { --argc; ++argv; }
+    const bool companion = argc > 1 && std::string_view(argv[1]) == "--x64-companion";
+    if (arm64 || x64 || companion) { --argc; ++argv; }
     if (argc != 3 && argc != 4) return 2;
     std::ifstream stream(argv[1], std::ios::binary);
     if (!stream) return 2;
@@ -33,7 +34,7 @@ int main(int argc, char** argv)
     try
     {
         const auto member = arm64 ? NanaBox::GuestArm64SetupMember(bytes)
-                                  : x64 ? NanaBox::GuestX64SetupMember(bytes) : NanaBox::GuestSetupMember(bytes);
+                                  : x64 || companion ? NanaBox::GuestX64SetupMember(bytes, companion) : NanaBox::GuestSetupMember(bytes);
         if (member.empty()) return expected == "absent" ? 0 : 1;
         const std::string payload(member.begin(), member.end());
         if (argc == 4) {
@@ -302,6 +303,24 @@ def main():
         source_x64.write_bytes(arm_pe(0x8664))
         arm_zip(source_x64.read_bytes(), other=True)
         subprocess.run([binary, "--x64", archive, "file", source_x64], check=True)
+        subprocess.run([binary, "--x64-companion", archive, "invalid"], check=True)
+        for script, script_body, expected in [
+            ("InstallWindowsGuest.ps1", "installer", "file"),
+            ("nested/InstallWindowsGuest.ps1", "installer", "invalid"),
+            ("InstallWindowsGuest.ps1", "", "invalid"),
+        ]:
+            arm_zip(source_x64.read_bytes())
+            with zipfile.ZipFile(archive, "a") as package:
+                package.writestr(script, script_body, compress_type=zipfile.ZIP_DEFLATED)
+            command = [binary, "--x64-companion", archive, expected]
+            subprocess.run(command + ([source_x64] if expected == "file" else []), check=True)
+        for duplicate in ("nested/installwindowsguest.ps1", "INSTALLWINDOWSGUEST.PS1"):
+            arm_zip(source_x64.read_bytes())
+            with zipfile.ZipFile(archive, "a") as package:
+                package.writestr("InstallWindowsGuest.ps1", "installer")
+                package.writestr(duplicate, "second installer")
+            subprocess.run([binary, "--x64-companion", archive, "invalid"], check=True)
+            subprocess.run([binary, "--x64", archive, "file", source_x64], check=True)
         for wrong in (arm_pe(), arm_pe(0x8664, characteristics=0x2002),
                       arm_pe(0x8664)[:89], b"not an executable"):
             arm_zip(wrong)
@@ -327,7 +346,7 @@ def main():
             # Verify the exact release bytes without running the GUI or installing anything.
             setup = args.packages / "WindowsGuestSetup-x64.zip"
             maintenance = args.packages / "WindowsGuestTool-x64.zip"
-            subprocess.run([binary, "--x64", setup, "file", root / "GuestTool" / name], check=True)
+            subprocess.run([binary, "--x64-companion", setup, "file", root / "GuestTool" / name], check=True)
             arm_setup = args.packages / "WindowsGuestSetup-arm64.zip"
             subprocess.run([binary, "--arm64", arm_setup, "file",
                             root / "GuestTool" / "arm64" / name], check=True)

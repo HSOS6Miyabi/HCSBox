@@ -90,7 +90,7 @@ namespace
             }
             auto data = Json::parse(RuntimeStorage::ReadProtectedText(File, 4 * 1024 * 1024));
             auto identity = data.at("Identity");
-            if (identity.at("Version") != 1 || identity.at("NetworkId") != Binding.NetworkId ||
+            if (LeaseEvidence::Unsigned(identity.at("Version"),1) != 1 || identity.at("NetworkId") != Binding.NetworkId ||
                 identity.at("InterfaceGuid") != Binding.InterfaceGuid)
                 throw winrt::hresult_access_denied(L"DHCP lease ownership changed; explicit reconciliation is required.");
             auto previous = Settings::Parse(Json::parse(identity.at("SettingsFingerprint").get<std::string>()));
@@ -103,20 +103,20 @@ namespace
             Json restored = Json::array(); auto now = Now();
             for (auto const& entry : leases)
             {
-                auto ip = entry.at("Address").get<uint32_t>(); auto mac = entry.at("Mac").get<std::string>();
-                auto expires = entry.at("Expires").get<uint64_t>(); auto state = entry.at("State").get<std::string>();
+                auto [ip,mac,expires,state]=LeaseEvidence::Decode(entry);
                 bool reservation = false;
                 for (auto const& r : Binding.Configuration.Reservations) if (r.Mac == mac && r.Ip == ip) reservation = true;
-                if (mac.size() != 12 || mac.find_first_not_of("0123456789abcdef") != std::string::npos ||
-                    !Binding.Configuration.Usable(ip) || ip == Binding.Configuration.Gateway ||
-                    (state != "offer" && state != "bound" && state != "declined") || !addresses.insert(ip).second || (state != "declined" && !macs.insert(mac).second))
+                if (!Binding.Configuration.Usable(ip) || ip == Binding.Configuration.Gateway ||
+                    !addresses.insert(ip).second || (state != "declined" && !macs.insert(mac).second))
                     throw winrt::hresult_invalid_argument(L"Invalid persisted DHCP lease.");
                 // Preserve outstanding ownership across pool/reservation edits.
                 // Ineligible historical leases become quarantines until their
                 // original expiry; a shorter new lease must not free them early.
                 if (expires > now)
                 {
-                    auto value = entry; bool foreign = false, movedReservation = false;
+                    auto value = entry;
+                    value["Address"] = ip;
+                    bool foreign = false, movedReservation = false;
                     for (auto const& r : Binding.Configuration.Reservations)
                     {
                         if (r.Ip == ip && r.Mac != mac) foreign = true;

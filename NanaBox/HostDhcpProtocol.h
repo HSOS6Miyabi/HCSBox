@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "HostNatDhcpSettings.h"
+#include "HostDhcpLeaseEvidence.h"
 #include <array>
 #include <map>
 
@@ -15,12 +16,11 @@ namespace NanaBox::HostNatDhcp
     inline Reply Handle(Settings const& s, std::vector<uint8_t> const& request, Json snapshot, uint64_t now)
     {
         Reply result;
-        if (!snapshot.is_array()) throw std::invalid_argument("Invalid DHCP lease store");
+        if (!snapshot.is_array()||snapshot.size()>65536) throw std::invalid_argument("Invalid DHCP lease store");
         std::set<std::string> seenMac; std::set<uint32_t> seenIp;
         for (auto const& lease : snapshot)
         {
-            auto mac = lease.at("Mac").get<std::string>(); auto ip = lease.at("Address").get<uint32_t>();
-            auto expiry = lease.at("Expires").get<uint64_t>(); auto state = lease.at("State").get<std::string>();
+            auto [ip,mac,expiry,state]=LeaseEvidence::Decode(lease);
             bool reserved = false, foreignReservation = false;
             for (auto const& r : s.Reservations) { reserved |= r.Mac == mac && r.Ip == ip; foreignReservation |= r.Mac != mac && r.Ip == ip; }
             if (expiry <= now) continue;
@@ -30,8 +30,7 @@ namespace NanaBox::HostNatDhcp
             bool quarantine = state == "declined";
             if (!s.Usable(ip) || ip == s.Gateway ||
                 (!quarantine && ((!reserved && (!s.Pool.Contains(ip) || s.Excluded(ip))) || foreignReservation)) ||
-                (state != "offer" && state != "bound" && state != "declined") || mac.size() != 12 ||
-                mac.find_first_not_of("0123456789abcdef") != std::string::npos || expiry - now > 604800 ||
+                expiry - now > 604800 ||
                 (!quarantine && !seenMac.insert(mac).second) || !seenIp.insert(ip).second)
                 throw std::invalid_argument("Lease store does not match the authorized scope");
             result.Leases.push_back(lease);

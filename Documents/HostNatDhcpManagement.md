@@ -59,7 +59,7 @@ Configuration revisions reload without restarting the VM or the runtime
 service. Leases are written before replies. Changing the pool, exclusions or a
 reservation never immediately frees an address that a guest may still use:
 incompatible unexpired leases remain quarantined until their original expiry.
-Reducing the configured duration does not shorten an outstanding lease.
+Reducing the configured duration does not shorten an outstanding lease. At startup and when reusing in-memory leases, both paths reject malformed address, expiry, or client identity fields instead of coercing or truncating them. A rejected lease store is not replaced with an empty pool.
 
 The service validates the interface GUID/LUID, gateway and scope revision using
 native Windows APIs and the machine journal. DHCP startup and packet processing

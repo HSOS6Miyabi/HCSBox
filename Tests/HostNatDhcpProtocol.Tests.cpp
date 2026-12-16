@@ -270,6 +270,19 @@ namespace
         Check(mismatchedRelease.Leases.size() == 1, "mismatched DHCPRELEASE preserves lease");
 
         RejectLeaseStore(settings, Json::object(), "nonarray lease store rejected");
+        auto strict=Lease("021122334455","192.168.50.100",now+500,"bound");
+        auto invalid=strict;invalid["Address"]=strict.at("Address").get<double>()+0.5;
+        RejectLeaseStore(settings, Json::array({invalid}), "fractional persisted address rejected before narrowing");
+        invalid=strict;invalid["Address"]=strict.at("Address").get<uint64_t>()+(uint64_t{1}<<32);
+        RejectLeaseStore(settings, Json::array({invalid}), "out-of-range persisted address cannot alias a usable address");
+        invalid=strict;invalid["Expires"]=-1;
+        RejectLeaseStore(settings, Json::array({invalid}), "negative expiry rejected");
+        invalid=strict;invalid["Expires"]=static_cast<double>(now+500);
+        RejectLeaseStore(settings, Json::array({invalid}), "floating expiry rejected even if integral");
+        invalid=strict;invalid["Mac"]="011122334455";
+        RejectLeaseStore(settings, Json::array({invalid}), "multicast lease identity rejected");
+        invalid=strict;invalid["Mac"]="000000000000";
+        RejectLeaseStore(settings, Json::array({invalid}), "zero lease identity rejected");
         RejectLeaseStore(settings, Json::array({Lease("021122334455", "192.168.50.100", now + 500, "bogus")}), "unknown lease state rejected");
         // A shorter configured duration applies to new leases and renewals.
         // Existing leases retain their expiry up to the protocol-wide limit.

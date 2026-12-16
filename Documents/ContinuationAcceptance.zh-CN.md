@@ -39,6 +39,22 @@
 | 平台与交互 | 显示与 DPI、窗口生命周期、安装升级、资源与本地化；SCSI/QoS、CPU/NUMA、动态内存及 Linux 客体的实际读回；原生网络策略的宿主版本差异。 |
 | P2 | HCS/HCN 逐版本覆盖、迁移双机及存储交接、容器和层、物理设备与诊断。未覆盖的硬件和接口按[功能矩阵](HyperVFeatureCoverage.md)逐项登记，不从其他后端推断支持。 |
 
+
+### P0 管理器与串口：当前源码和验收
+
+源码核对点：`369fc419edd5edc176f740e1c449bed5536d1a84`。下表的通过条件是待执行计划，不是实机结果。上面的独立 worker 实测不能替代托管服务接管或普通用户授权验收。
+
+| 项目 | 当前源码 | 经批准后在一次性环境中验证 |
+|---|---|---|
+| 提权后 QuickStart | [发现、操作及当前选择诊断](https://github.com/HSOS6Miyabi/HCSBox/blob/369fc419edd5edc176f740e1c449bed5536d1a84/NanaBox/QuickStartPage.cpp#L923-L985)；发现不完整不应当作可重新启动。 | 对同一已注册 VM 测服务停用、启动中、连接超时、刷新和窗口重开。检查当前选中项、失败阶段和状态；确认在状态未知时，从卡片和原配置均不能启动第二个实例。 |
+| 普通账号的只读关机资格 | [已知 VM GUID 入口](https://github.com/HSOS6Miyabi/HCSBox/blob/369fc419edd5edc176f740e1c449bed5536d1a84/NanaBox/NanaBox.cpp#L626-L688)复用受保护的检查。带 `--json` 时仅写继承的重定向 stdout；成功才见 VM、运行实例及代次。文件授权清单不代表关机授权。 | 在独立普通账号下，分别用有效关机授权、仅文件授权、无授权和过期/已撤销授权检查。无资格与未知 GUID 不应泄露实例；只读检查无关机请求。单独验证关机确认过期和运行实例替换后，旧确认不能提交。 |
+| 托管 COM1/COM2 与授权 | [单独修改串口授权](https://github.com/HSOS6Miyabi/HCSBox/blob/369fc419edd5edc176f740e1c449bed5536d1a84/NanaBox/RuntimeService.cpp#L2408-L2444)只作用于管理员自己的账号及精确已停止注册，不改 VM 策略；[worker 开始时取当前授权](https://github.com/HSOS6Miyabi/HCSBox/blob/369fc419edd5edc176f740e1c449bed5536d1a84/NanaBox/RuntimeService.cpp#L702-L716)。 | 已停机时向同一账号授权，核对其普通令牌与另一无授权账号的连接结果；确认排队与运行时拒绝改授权、撤销后下次启动不再允许。用两个专用端口独立观测关窗、重开、暂停、恢复、忙、服务重启保留 worker 和 worker 替换。替换后显式重新连接；不能重放旧输入。 |
+| **未实现**：普通账号连接与冷启动 | [冷启动入口在 RPC 前关闭](https://github.com/HSOS6Miyabi/HCSBox/blob/369fc419edd5edc176f740e1c449bed5536d1a84/NanaBox/NanaBox.cpp#L600-L625)；现有正常关机授权不授予控制台连接。 | 不把此项列为实机待通过。另行实现窄范围授权及撤销、绑定运行身份；冷启动还须验证实际受保护输入与不确定派发恢复。先普通权限构建/回归，缺少任何证明都保持禁用。 |
+
+普通权限下可先运行 `Tests/SerialDesktopGrant.Tests.cpp`、`Tests/ManagedShutdownReport.Tests.cpp` 和 `Tests/ManagedShutdownWiring.Tests.py`。它们分别验证授权策略、结果字段与调用接线，不等同于实际 Windows 登录、SCM 接管或 HCS 连接。
+
+本项实机操作的共同前置：另行批准的维护窗口、唯一测试注册与账号、一次性客体及自有测试串口、已记录的源提交/二进制摘要与初始身份；不用现有 VM、日志客户端、磁盘或账号授权。记录观察到的实例/代次、预期与实际结果、清理和跳过原因。无批准只运行隔离夹具，不改 UAC、ACL、服务或 VM。
+
 以上验证之前，先在普通权限下完成剩余实现和离线回归；需要管理员权限、真实客体、网络或设备的动作合批验收。实施缺口仍包括双宿主最终存储切点与单写交接、Windows 在线维护依赖、未证明的检查点逐盘状态。发现未知或前置条件不成立时如实写明，不解开对应保护闸门。
 
 完整验收前不发布、不升级已部署环境。操作细节见 [Guest Tool 维护](GuestToolMaintenance.md) 和 [原始任务矩阵](MaintainerHandoff.zh-CN.md)。

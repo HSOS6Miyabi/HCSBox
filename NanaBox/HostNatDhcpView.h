@@ -2,6 +2,7 @@
 #pragma once
 #include "HostDhcpLeaseEvidence.h"
 #include "HostNatDhcpSettings.h"
+#include "HostNatDhcpReservationEdit.h"
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.Foundation.h>
@@ -485,45 +486,43 @@ public:
         Choice switches;switches.Header(winrt::box_value(Label(L"Managed switch for DHCP reservation",L"DHCP 地址保留所属受管交换机")));
         Box address;Field(panel,address,L"Reserved IPv4 address (leave blank to remove)",L"保留 IPv4 地址（留空以移除）");
         panel.Children().Append(switches);
-        auto fill=[owner=Weak,switches]()
+        using Draft=HostNatDhcp::ReservationEdit::Selection;
+        auto draft=std::make_shared<std::optional<Draft>>();
+        auto fill=[owner=Weak,switches,draft]()
         {
+            draft->reset();
             if(auto self=owner->lock()) {switches.Items().Clear();for(auto const& record:self->Records)try{Item item;item.Content(winrt::box_value(winrt::to_hstring(record.value("SwitchName",std::string{})+(record.at("Settings").value("EnableDhcp",true)?"":" [DHCP disabled]"))));item.Tag(winrt::box_value(winrt::to_hstring(record.at("Id").get<std::string>())));switches.Items().Append(item);}catch(...){}}
         };
         fill();Button refresh;refresh.Content(winrt::box_value(Label(L"Reload switch choices",L"重新载入交换机选项")));refresh.Click([fill](auto const&,auto const&){fill();});panel.Children().Append(refresh);
         winrt::Windows::UI::Xaml::Controls::TextBlock note;note.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);panel.Children().Append(note);
-        switches.SelectionChanged([owner=Weak,switches,address,mac,note](auto const&,auto const&)
+        switches.SelectionChanged([owner=Weak,switches,address,mac,note,draft](auto const&,auto const&)
         {
+            draft->reset();
             try
             {
                 auto self=owner->lock();if(!self || switches.SelectedIndex()<0)return;
                 auto id=winrt::to_string(winrt::unbox_value<winrt::hstring>(switches.SelectedItem().as<Item>().Tag()));
-                address.Text(L"");for(auto const& record:self->Records)if(record.at("Id")==id)
-                {
-                    note.Text(record.at("Settings").value("EnableDhcp",true)?Label(L"Verify that this interface is attached to the selected switch. Blank address removes its reservation.",L"请确认此接口连接到所选交换机。地址留空可移除保留。") : Label(L"DHCP is disabled on this switch. Saved reservations take effect when switch DHCP is enabled.",L"此交换机已禁用 DHCP。地址保留将在启用交换机 DHCP 后生效。"));
-                    for(auto const& item:record.at("Settings").value("Reservations",Json::array()))if(NormalizeMac(item.at("Mac").get<std::string>())==NormalizeMac(mac()))address.Text(winrt::to_hstring(item.at("Address").get<std::string>()));
-                }
+                auto loaded=HostNatDhcp::ReservationEdit::Capture(self->Records,id,mac());
+                auto const& record=HostNatDhcp::ReservationEdit::ExactRecord(self->Records,id);
+                note.Text(record.at("Settings").value("EnableDhcp",true)?Label(L"Verify that this interface is attached to the selected switch. Blank address removes its reservation.",L"请确认此接口连接到所选交换机。地址留空可移除保留。") : Label(L"DHCP is disabled on this switch. Saved reservations take effect when switch DHCP is enabled.",L"此交换机已禁用 DHCP。地址保留将在启用交换机 DHCP 后生效。"));
+                address.Text(winrt::to_hstring(loaded.Address));
+                *draft=std::move(loaded);
             }
             catch(...){note.Text(Label(L"Cannot read this reservation. Reload switch choices and retry.",L"无法读取此地址保留。请重新载入交换机选项后重试。"));}
         });
         Button save;save.Content(winrt::box_value(Label(L"Save interface DHCP reservation",L"保存接口 DHCP 地址保留")));
-        save.Click([owner=Weak,switches,address,mac,note](auto const&,auto const&)
+        save.Click([owner=Weak,switches,address,mac,note,draft](auto const&,auto const&)
         {
             auto self=owner->lock();if(!self)return;if(self->Busy){note.Text(Label(L"Another switch operation is running. Retry when it finishes.",L"另一交换机操作正在运行，请完成后重试。"));return;}
             try
             {
                 if(switches.SelectedIndex()<0)throw std::invalid_argument("Select the interface's managed switch");
                 auto id=winrt::to_string(winrt::unbox_value<winrt::hstring>(switches.SelectedItem().as<Item>().Tag()));
-                auto record=std::find_if(self->Records.begin(),self->Records.end(),[&](auto const& value){return value.at("Id")==id;});
-                if(record==self->Records.end())throw std::invalid_argument("Refresh switch choices");
-                auto settings=record->at("Settings");auto value=NormalizeMac(mac());
-                if(value.size()!=12 || !std::all_of(value.begin(),value.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}) || value=="000000000000" || (std::stoi(value.substr(0,2),nullptr,16)&1))throw std::invalid_argument("Set a static unicast MAC");
-                auto reservations=Json::array();for(auto const& item:settings.value("Reservations",Json::array()))if(NormalizeMac(item.at("Mac").get<std::string>())!=value)reservations.push_back(item);
-                auto reserved=winrt::to_string(address.Text());if(!reserved.empty())reservations.push_back(Json{{"Mac",value},{"Address",reserved}});settings["Reservations"]=reservations;
-                (void)HostNatDhcp::Settings::Parse(settings);
+                auto request=HostNatDhcp::ReservationEdit::BuildUpdate(*draft,self->Records,id,mac(),winrt::to_string(address.Text()));
                 note.Text(Label(L"Saving reservation…",L"正在保存地址保留…"));
-                self->Run(L"HostNatDhcpUpdate",Json{{"Id",id},{"ExpectedRevision",record->at("Revision")},{"Settings",settings}},[weakNote=winrt::make_weak(note)](winrt::hstring message){if(auto current=weakNote.get())current.Text(message);});
+                self->Run(L"HostNatDhcpUpdate",std::move(request),[weakNote=winrt::make_weak(note)](winrt::hstring message){if(auto current=weakNote.get())current.Text(message);});
             }
-            catch(...){note.Text(Label(L"Choose the correct switch, a static unicast MAC and a valid reserved IPv4 address. Check switch settings for availability.",L"请选择正确交换机，并填写固定单播 MAC 和有效保留 IPv4 地址。可在交换机设置中查看可用状态。"));}
+            catch(...){note.Text(Label(L"If the switch or MAC changed, reload switch choices and select the switch again before saving. Use a valid reserved IPv4 address.",L"若交换机或 MAC 已更改，请重新载入并选择交换机后再保存。请填写有效的保留 IPv4 地址。"));}
         });panel.Children().Append(save);
     }
     void PrepareReservation(std::string mac)

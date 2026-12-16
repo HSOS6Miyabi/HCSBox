@@ -10,7 +10,9 @@ a separate DHCP authorization button is not required.
 A VM network adapter exposes only its MAC-specific reserved IPv4 address and an
 explicit managed-switch selection. Saving merges that reservation into the
 switch configuration while preserving the other settings; clearing it removes
-the reservation. The guest must use DHCP and retain the configured MAC. This
+the reservation. A reservation draft applies only to the switch revision and
+MAC it was read for. If either changed or the reservation could not be read,
+reload switch choices and select the switch again before saving. The guest must use DHCP and retain the configured MAC. This
 is different from configuring a static address inside the guest.
 
 The native C++ responder runs in the runtime service; Windows Server DHCP and

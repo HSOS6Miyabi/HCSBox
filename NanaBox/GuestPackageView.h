@@ -45,7 +45,7 @@ class GuestPackageView
         return Chinese ? zh : en;
     }
 
-    winrt::hstring MaintenanceHint(std::string const& reason) const
+    winrt::hstring MaintenanceHint(bool installed, std::string const& reason) const
     {
         if (reason == "PowerShellMissing")
             return Text(L"Remote maintenance needs PowerShell 7 x64 in the guest's default installation folder.",
@@ -73,6 +73,9 @@ class GuestPackageView
         if (reason == "UnsupportedInstall")
             return Text(L"This installation does not support remote maintenance. Use the installer DVD.",
                         L"当前安装方式不支持远程维护，请使用安装光盘。");
+        if (!installed)
+            return Text(L"The guest did not report an installed Guest Tool. Check inside the guest before using the installer DVD.",
+                        L"客体未报告已安装 Guest Tool。请先在客体内核实，再使用安装光盘。");
         return Text(L"This Guest Tool needs a manual update from the installer DVD.",
                     L"此版本的 Guest Tool 需要通过安装光盘手动更新。");
     }
@@ -233,7 +236,7 @@ class GuestPackageView
                                  L"维护正在进行中，请在服务重启后再次查询。")
                     : managed
                     ? view->Text(L"One-click update is available without a DVD.", L"可直接一键更新，无需挂载光盘。")
-                    : view->MaintenanceHint(reason);
+                    : view->MaintenanceHint(installed, reason);
                 if (view->MediaUnconfirmed) message = view->Text(L"Version read back. Use Check installer DVD; version information cannot confirm that request.",
                     L"已查询版本。请使用“检查安装光盘”；版本信息不能确认光盘请求。");
             }

@@ -5,6 +5,7 @@
 #include "NativeCheckpointCatalogEvidence.h"
 #include "NativeProductionHostRecovery.h"
 #include <string>
+#include <string_view>
 #include <vector>
 #include <algorithm>
 #include <cstdint>
@@ -12,6 +13,47 @@
 
 namespace NanaBox
 {
+    enum class CheckpointOnlineThawAdvice
+    {
+        RefreshCatalog, PreserveConflict, StoppedValidatePublication, LiveRetryThaw,
+        LiveFinishRecordedReceipt, StoppedValidateCut, StoppedValidateRecordedReceipt, PreserveUnverified
+    };
+
+    inline bool CheckpointRecoveryReportedFlag(nlohmann::json const& recovery,char const* key)
+    {
+        auto value=recovery.find(key);
+        return value!=recovery.end()&&value->is_boolean()&&*value==true;
+    }
+
+    inline std::string_view OnlineThawCatalogEvidenceText(nlohmann::json const& recovery)
+    {
+        auto evidence=recovery.find("CatalogCutEvidence");
+        if(evidence==recovery.end())return "NotReported";
+        if(!evidence->is_string())return {};
+        return evidence->get_ref<std::string const&>();
+    }
+
+    // Presentation only. Never infer why a live retry was withheld or treat
+    // an exited runtime as proof that stopped recovery will succeed.
+    inline CheckpointOnlineThawAdvice DescribeCheckpointOnlineThawAdvice(nlohmann::json const& recovery)
+    {
+        using Advice=CheckpointOnlineThawAdvice;
+        if(!CheckpointRecoveryReportedFlag(recovery,"OnlineThawFence"))return Advice::PreserveUnverified;
+        auto evidence=OnlineThawCatalogEvidenceText(recovery);
+        if(evidence=="NotReported")return Advice::RefreshCatalog;
+        if(evidence=="Conflict")return Advice::PreserveConflict;
+        if(evidence=="AtBaseRevision")
+            return CheckpointRecoveryReportedFlag(recovery,"CanAttemptStoppedRecovery")?
+                Advice::StoppedValidatePublication:Advice::PreserveUnverified;
+        if(evidence!="PublishedEntry")return Advice::PreserveUnverified;
+        bool const recorded=CheckpointRecoveryReportedFlag(recovery,"GuestThawReceiptRecorded");
+        if(CheckpointRecoveryReportedFlag(recovery,"CanRetryOnlineThaw"))
+            return recorded?Advice::LiveFinishRecordedReceipt:Advice::LiveRetryThaw;
+        if(CheckpointRecoveryReportedFlag(recovery,"CanAttemptStoppedRecovery"))
+            return recorded?Advice::StoppedValidateRecordedReceipt:Advice::StoppedValidateCut;
+        return Advice::PreserveUnverified;
+    }
+
     inline OnlineCheckpointCatalogEvidence ReadOnlineCheckpointCatalogEvidence(
         nlohmann::json const& operation,nlohmann::json const* catalog)
     {

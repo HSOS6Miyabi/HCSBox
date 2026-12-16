@@ -97,6 +97,8 @@ namespace
     }
     void TestOnlineThawPhaseDoesNotProveCatalogPublication()
     {
+        using Advice=NanaBox::CheckpointOnlineThawAdvice;
+        auto advice=[](Json const& projection){return NanaBox::DescribeCheckpointOnlineThawAdvice(projection);};
         auto operation=ValidOperation();
         operation["Phase"]=NanaBox::NativeOnlineThawPendingPhase;
         operation["Payload"]["OnlineThawRetryAvailable"]=true;
@@ -108,6 +110,7 @@ namespace
             before.at("GuestThawReceiptRecorded")==false,"thaw phase can precede catalog publication");
         Check(before.at("CanRetryOnlineThaw")==false&&before.at("CanAttemptStoppedRecovery")==true,
             "base catalog forbids live retry and allows only stopped validation");
+        Check(advice(before)==Advice::StoppedValidatePublication,"base revision advice requires stopped validation only");
         catalog["Revision"]=8;catalog["LastOperationId"]=operation.at("Id");
         catalog["CurrentParentId"]=record.at("Id");catalog["Checkpoints"].push_back(record);
         catalog["ActiveDisks"]=record.at("Disks");
@@ -116,23 +119,42 @@ namespace
             after.at("CurrentAttachmentsVerified")==false,"published catalog does not prove guest thaw or live attachments");
         Check(after.at("CanRetryOnlineThaw")==true&&after.at("CanAttemptStoppedRecovery")==true,
             "published catalog plus owner evidence permits the qualified retry");
+        Check(advice(after)==Advice::LiveRetryThaw,"exact published pending receipt can suggest qualified live retry");
         auto noOwner=operation;
         noOwner["Payload"]["OnlineThawRetryAvailable"]=false;
         Check(NanaBox::BuildNativeCheckpointPendingRecovery(noOwner,&catalog).at("CanRetryOnlineThaw")==false,
             "published catalog without owner evidence does not offer retry");
+        Check(advice(NanaBox::BuildNativeCheckpointPendingRecovery(noOwner,&catalog))==Advice::StoppedValidateCut,
+            "lack of an offered retry only suggests validation after exit, not an owner-availability assertion");
         auto foreign=catalog;
         foreign["Checkpoints"][0]["Name"]="replaced";
         auto conflicting=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&foreign);
         Check(conflicting.at("CatalogCutEvidence")=="Conflict"&&conflicting.at("CanRetryOnlineThaw")==false&&
             conflicting.at("CanAttemptStoppedRecovery")==false,"known catalog conflict offers neither recovery action");
+        Check(advice(conflicting)==Advice::PreserveConflict,"known conflict gives preservation advice instead of stopped recovery");
         operation["Phase"]=NanaBox::NativeOnlineThawRecordedPhase;
         operation["Payload"]["GuestThawConfirmed"]=true;
         auto recorded=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&catalog);
         Check(recorded.at("CatalogCutEvidence")=="PublishedEntry"&&recorded.at("GuestThawReceiptRecorded")==true&&
             recorded.at("OnlineThawFence")==true,"receipt and cleanup are separate");
+        Check(advice(recorded)==Advice::LiveFinishRecordedReceipt,"recorded receipt can finish journal, not replay thaw");
+        auto withoutRetry=recorded;withoutRetry["CanRetryOnlineThaw"]=false;
+        Check(advice(withoutRetry)==Advice::StoppedValidateRecordedReceipt,"stopped recorded receipt still needs validation");
         auto unknown=Diagnostic(operation);
         Check(unknown.at("CatalogCutEvidence")=="NotReported"&&unknown.at("CanRetryOnlineThaw")==false&&
             unknown.at("CanAttemptStoppedRecovery")==true,"unknown evidence permits only stopped validation");
+        Check(advice(unknown)==Advice::RefreshCatalog,"missing catalog evidence is not proof of an unavailable owner");
+        unknown["CatalogCutEvidence"]=false;
+        Check(advice(unknown)==Advice::PreserveUnverified,"malformed evidence never offers a recovery path");
+        Check(NanaBox::OnlineThawCatalogEvidenceText(unknown).empty(),
+            "malformed evidence cannot throw or masquerade as a publication in the UI");
+        unknown.erase("CatalogCutEvidence");
+        Check(NanaBox::OnlineThawCatalogEvidenceText(unknown)=="NotReported","missing evidence remains distinct from malformed");
+        auto malformedFlags=recorded;
+        malformedFlags["CanRetryOnlineThaw"]="true";malformedFlags["CanAttemptStoppedRecovery"]=1;
+        Check(!NanaBox::CheckpointRecoveryReportedFlag(malformedFlags,"CanAttemptStoppedRecovery")&&
+            advice(malformedFlags)==Advice::PreserveUnverified,"malformed flags cannot enable any diagnostic advice");
+        Check(advice(Json())==Advice::PreserveUnverified,"no thaw fence gives no thaw advice");
     }
     void TestMissingCutFieldsFailClosed()
     {

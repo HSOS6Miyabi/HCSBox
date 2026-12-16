@@ -128,39 +128,49 @@ namespace NanaBox
                 report+=L"\nCutConfirmed: "+Text(recovery.value("CutConfirmed",false)?L"recorded":L"not recorded",recovery.value("CutConfirmed",false)?L"已记录":L"未记录");
                 auto state=recovery.value("Status",std::string());
                 report+=L"\n"+Text(L"Recovery status: ",L"恢复状态：")+std::wstring(winrt::to_hstring(state).c_str());
-                if (recovery.value("OnlineThawFence", false))
+                bool stoppedRecoveryGuidance=CheckpointRecoveryReportedFlag(recovery,"CanAttemptStoppedRecovery");
+                if (CheckpointRecoveryReportedFlag(recovery,"OnlineThawFence"))
                 {
-                    auto evidence=recovery.value("CatalogCutEvidence",std::string());
-                    if(evidence=="AtBaseRevision")
-                        report+=Text(L"\nThe disk cut is recorded, but the catalog is still at its original revision. Publication is not confirmed. Stopped recovery must revalidate the exact configuration and disk identities.",
-                            L"\n磁盘切点已记录，但目录仍处于原修订版，发布尚未确认。离线恢复必须重新核对准确的配置和磁盘身份。");
-                    else if(evidence=="Conflict")
-                        report+=Text(L"\nThe catalog and the cut journal do not agree. Preserve the disk files and journal; do not infer publication or guest thaw.",
-                            L"\n目录与切点日志不一致。请保留磁盘文件和日志，不要推断已发布或客体已解冻。");
-                    else if(evidence=="PublishedEntry")
+                    using Advice=CheckpointOnlineThawAdvice;
+                    auto const advice=DescribeCheckpointOnlineThawAdvice(recovery);
+                    stoppedRecoveryGuidance=advice==Advice::StoppedValidatePublication||
+                        advice==Advice::StoppedValidateCut||advice==Advice::StoppedValidateRecordedReceipt;
+                    auto const evidence=OnlineThawCatalogEvidenceText(recovery);
+                    if(evidence=="PublishedEntry")
                     {
                         report+=Text(L"\nThe protected catalog contains the exact checkpoint record. This does not verify current HCS disk attachments.",
                             L"\n受保护目录中有与日志完全一致的检查点记录。这不证明 HCS 当前挂载了哪些磁盘。");
-                        report+=recovery.value("GuestThawReceiptRecorded",false)?
+                        report+=CheckpointRecoveryReportedFlag(recovery,"GuestThawReceiptRecorded")?
                             Text(L"\nA guest thaw receipt is recorded; journal cleanup remains pending.",L"\n已记录客体解冻回执，日志仍待收尾。"):
                             Text(L"\nGuest thaw is not yet confirmed by the journal.",L"\n日志尚未确认客体解冻。");
                     }
-                    else report+=Text(L"\nThis listing does not report whether the checkpoint record was published.",
-                        L"\n此列表未报告检查点记录是否已发布。");
-                    if(evidence=="PublishedEntry"&&recovery.value("GuestThawReceiptRecorded",false))
-                        report += recovery.value("CanRetryOnlineThaw",false)?
-                            Text(L"\nThe original live owner can finish the existing journal without sending another thaw command.",
-                                L"\n原运行实例可收尾原日志，无需再次发送解冻命令。"):
-                            Text(L"\nIf the original live owner is unavailable, Recover can revalidate the journal after the runtime exits.",
-                                L"\n若原运行实例不可用，可在该实例退出后通过“恢复”重新验证日志。");
-                    else if(evidence!="Conflict"&&evidence!="AtBaseRevision")
-                        report += recovery.value("CanRetryOnlineThaw", false) ?
-                        Text(L"\nThe cut was recorded. Select Retry guest thaw to reconcile the exact original running owner without repeating disk pivots.",
-                            L"切点已记录。请选择“重试客体解冻”，由原运行实例完成确认，不会重复切换磁盘。") :
-                        Text(L"\nThe original live thaw context is unavailable. After this runtime exits, use Recover to validate the cut without claiming guest thaw.",
-                            L"无法使用原运行实例的解冻上下文。请待该实例退出后选择“恢复”，仅验证切点，不宣称客体已解冻。");
+                    switch(advice)
+                    {
+                    case Advice::RefreshCatalog:
+                        report+=Text(L"\nThe listing does not report whether the checkpoint was published or whether its original owner can finish recovery. Refresh the protected listing before deciding what to do. Refresh does not make recovery safe; retain the journal and disks.",
+                            L"\n此列表未报告检查点是否已发布，也未证明原运行实例能否完成恢复。请先刷新受保护列表，再决定下一步。刷新不代表可安全恢复；请保留日志和磁盘。");break;
+                    case Advice::PreserveConflict:
+                        report+=Text(L"\nThe protected catalog and the cut journal do not agree. Preserve the disk files and journal. Have an administrator review the conflict; do not infer publication or guest thaw.",
+                            L"\n受保护目录与切点日志不一致。请保留磁盘文件和日志，由管理员检查冲突；不要推断已发布或客体已解冻。");break;
+                    case Advice::StoppedValidatePublication:
+                        report+=Text(L"\nThe cut is recorded but the catalog remains at its original revision. Live retry is not offered. If the runtime has exited, Recover can revalidate the exact journal, configuration and disks before any publication.",
+                            L"\n切点已记录，但目录仍处于原修订版，不能在线重试。若运行实例已退出，可通过“恢复”重新核对准确的日志、配置和磁盘；通过后才可发布。");break;
+                    case Advice::LiveFinishRecordedReceipt:
+                        report+=Text(L"\nThe original live owner can finish the existing journal without sending another thaw command.",
+                            L"\n原运行实例可收尾原日志，无需再次发送解冻命令。");break;
+                    case Advice::LiveRetryThaw:
+                        report+=Text(L"\nRetry guest thaw can reconcile through the exact original running owner without repeating disk pivots.",
+                            L"\n“重试客体解冻”可通过原运行实例进行协调，不会重复切换磁盘。");break;
+                    case Advice::StoppedValidateRecordedReceipt:
+                    case Advice::StoppedValidateCut:
+                        report+=Text(L"\nLive retry is not offered by this listing. If the runtime has exited, Recover can revalidate the retained journal, configuration and disks. Runtime exit alone does not verify recovery or guest thaw.",
+                            L"\n此列表未提供在线重试。若运行实例已退出，可通过“恢复”重新核对保留的日志、配置和磁盘；仅退出并不能证明可恢复或客体已解冻。");break;
+                    default:
+                        report+=Text(L"\nThe readback does not support an applicable recovery route. Preserve the journal and all disk files; do not guess the cut or thaw state.",
+                            L"\n此读回未确认适用的恢复路径。请保留日志及全部磁盘文件，不要猜测切点或解冻状态。");break;
+                    }
                 }
-                else if(recovery.value("CanAttemptStoppedRecovery",false))
+                else if(stoppedRecoveryGuidance)
                     report+=state=="ConfirmedCutAwaitingPublication"?
                         Text(L"\nEvery disk pivot and the guest freeze cut were recorded as confirmed. Shut down and release the VM, then select Recover. Recovery still validates the exact journal, configuration and file identities before publishing; this is not proof of the current HCS attachments.",
                             L"\n日志已确认全部磁盘切换及客体冻结切点。请关闭并释放虚拟机，再选择恢复。恢复仍会验证精确日志、配置及文件身份后才发布；此信息不证明 HCS 当前实际挂载了哪些盘。"):
@@ -169,8 +179,9 @@ namespace NanaBox
                 else
                     report+=Text(L"\nAutomatic recovery is unavailable for this unknown, partial or incomplete cut. Keep the VM stopped, preserve every parent/child disk and the protected journal, and have an administrator review authoritative attachment evidence. Do not guess an active disk, edit the journal or delete files. Automatic attachment reconciliation is not implemented; repeatedly selecting Recover cannot resolve this state.",
                         L"\n此切点结果未知、部分完成或证据不全，无法自动恢复。请保持虚拟机关闭，保留全部父盘、子盘和受保护日志，由管理员审查权威挂载证据。不要猜测活动盘、修改日志或删除文件。尚未实现自动挂载协调；反复选择恢复无法解决此状态。");
-                report+=Text(L"\nIf the failure left the guest paused, do not resume it to retry. Power off and release that runtime before stopped recovery; unsaved RAM will be lost. Preserve all disk files and the journal.",
-                    L"\n如果故障后客体处于暂停状态，请勿恢复运行后重试。请先强制关闭并释放该运行实例，再执行离线恢复；未保存的内存内容会丢失。保留全部磁盘文件和日志。");
+                if(stoppedRecoveryGuidance)
+                    report+=Text(L"\nDo not resume a paused guest to retry. Stopped recovery requires the runtime to have exited; powering off loses unsaved RAM. Preserve all disk files and the journal.",
+                        L"\n请勿恢复暂停的客体后重试。离线恢复要求运行实例已退出；强制关机会丢失未保存的内存内容。请保留全部磁盘文件和日志。");
                 report+=Text(L"\nReason: ",L"\n原因：")+std::wstring(winrt::to_hstring(recovery.value("Reason",std::string())).c_str());
                 report+=Text(L"\nDisk identities below come from the journal, not a query of current HCS attachments. Prepared = not yet attempted; Attempted = result unknown; Confirmed = HCS request completed. A complete production cut additionally requires CutConfirmed and all publication data.\n",
                     L"\n以下磁盘身份来自日志，并非对 HCS 当前挂载的查询。Prepared 表示尚未尝试；Attempted 表示结果未知；Confirmed 表示 HCS 请求已完成。完整生产切点还必须具有 CutConfirmed 及全部发布数据。\n");

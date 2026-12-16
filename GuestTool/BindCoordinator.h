@@ -1,8 +1,21 @@
 // Linux synchronous bind reservations. Included by GuestTool.cpp.
-using BindRequest = std::array<unsigned char,20>;
-using BoundPort = std::pair<unsigned,unsigned>;
+namespace BindEvidence=NanaBox::GuestBindLeaseEvidence;
+using BindRequest=BindEvidence::Frame;
 
-std::set<BoundPort> BoundPorts()
+BindEvidence::Cookie ApplicationSocketCookie(int fd) noexcept
+{
+#ifdef SO_COOKIE
+    BindEvidence::Cookie cookie=0;
+    socklen_t size=sizeof(cookie);
+    if(getsockopt(fd,SOL_SOCKET,SO_COOKIE,&cookie,&size)||size!=sizeof(cookie)||!BindEvidence::Known(cookie))return 0;
+    return cookie;
+#else
+    (void)fd;
+    return 0;
+#endif
+}
+
+std::set<BindEvidence::Socket> BoundSockets()
 {
     Socket fd(socket(AF_NETLINK,SOCK_RAW|SOCK_CLOEXEC,NETLINK_SOCK_DIAG));
     if(fd.Value<0)GuestFail("Cannot open socket diagnostics");
@@ -10,7 +23,7 @@ std::set<BoundPort> BoundPorts()
     sockaddr_nl local{}; local.nl_family=AF_NETLINK;
     if(bind(fd.Value,reinterpret_cast<sockaddr*>(&local),sizeof(local)))GuestFail("Cannot bind socket diagnostics");
     sockaddr_nl kernel{};kernel.nl_family=AF_NETLINK;
-    std::set<BoundPort> ports;
+    std::set<BindEvidence::Socket> sockets;
     std::uint32_t sequence=0;
     for(unsigned family:{AF_INET,AF_INET6})
     for(unsigned protocol:{IPPROTO_TCP,IPPROTO_UDP})
@@ -51,11 +64,19 @@ std::set<BoundPort> BoundPorts()
                 if(header->nlmsg_type!=SOCK_DIAG_BY_FAMILY||NLMSG_PAYLOAD(header,0)<sizeof(inet_diag_msg))
                     GuestFail("Invalid socket diagnostic record");
                 inet_diag_msg entry{};std::memcpy(&entry,NLMSG_DATA(header),sizeof(entry));
-                if(entry.id.idiag_sport)ports.emplace(protocol,ntohs(entry.id.idiag_sport));
+                if(entry.idiag_family!=family)GuestFail("Invalid socket diagnostic family");
+                // TIME_WAIT and request minisockets may carry a cookie but
+                // the kernel reports no application socket inode for them.
+                if(entry.id.idiag_sport&&entry.idiag_inode)
+                {
+                    sockets.emplace(protocol,ntohs(entry.id.idiag_sport),
+                        BindEvidence::FromDiag(entry.id.idiag_cookie[0],entry.id.idiag_cookie[1]));
+                    if(sockets.size()>65536)GuestFail("Socket diagnostic evidence exceeds its limit");
+                }
             }
         }
     }
-    return ports;
+    return sockets;
 }
 
 void CheckBindSupport()
@@ -65,11 +86,16 @@ void CheckBindSupport()
     if(fd.Value<0||bind(fd.Value,reinterpret_cast<sockaddr*>(&addr),sizeof(addr)))GuestFail("Cannot test TCP bind");
     socklen_t len=sizeof(addr);
     if(getsockname(fd.Value,reinterpret_cast<sockaddr*>(&addr),&len))GuestFail("Cannot query bound TCP port");
-    if(!BoundPorts().count({IPPROTO_TCP,ntohs(addr.sin_port)}))
-        GuestFail("Kernel does not report bound inactive TCP sockets (Linux 6.7+ required)");
+    auto sockets=BoundSockets();
+    auto cookie=ApplicationSocketCookie(fd.Value);
+    auto port=static_cast<unsigned>(ntohs(addr.sin_port));
+    bool found=cookie?sockets.count({IPPROTO_TCP,port,cookie})!=0:
+        std::any_of(sockets.begin(),sockets.end(),[&](auto const& socket)
+        {return std::get<0>(socket)==static_cast<unsigned>(IPPROTO_TCP)&&std::get<1>(socket)==port;});
+    if(!found)GuestFail("Kernel does not report bound inactive TCP sockets (Linux 6.7+ required)");
 }
 
-unsigned BindPort(BindRequest const& r){return (unsigned(r[2])<<8)|r[3];}
+unsigned BindPort(BindRequest const& r){return BindEvidence::Port(r);}
 bool ValidBind(BindRequest const& r)
 {
     return (r[0]==IPPROTO_TCP||r[0]==IPPROTO_UDP)&&(r[1]==4||r[1]==6)&&BindPort(r)&&
@@ -99,10 +125,10 @@ class BindCoordinator
     std::mutex Mutex;
     std::condition_variable Cv;
     std::thread LocalThread,HostThread,RenewThread;
-    std::map<BindRequest,Mono::time_point> Pending;
+    BindEvidence::Pending Pending;
     std::uint64_t Cookie=0;
     dev_t Device=0;ino_t Inode=0;
-    std::function<std::set<BoundPort>()> Inspect;
+    std::function<std::set<BindEvidence::Socket>()> Inspect;
     std::function<Mono::time_point()> Clock;
 
     unsigned Exchange(BindRequest r)
@@ -151,7 +177,7 @@ class BindCoordinator
             auto offset=static_cast<std::size_t>(n);
             if(offset<request.size())Transfer(fd,reinterpret_cast<char*>(request.data()+offset),request.size()-offset,false,end,Closing);
             if(!ValidBind(request)||!SocketMatches(received.Fds[0],request,Cookie))GuestFail("Invalid application socket");
-            status=static_cast<unsigned char>(Reserve(request));
+            status=static_cast<unsigned char>(Reserve(request,ApplicationSocketCookie(received.Fds[0])));
         }catch(...){}
         try{Transfer(fd,reinterpret_cast<char*>(&status),1,true,Mono::now()+std::chrono::seconds(1),Closing);}catch(...){}
     }
@@ -186,7 +212,7 @@ class BindCoordinator
     }
 public:
     explicit BindCoordinator(fs::path path,
-        std::function<std::set<BoundPort>()> inspect=BoundPorts,
+        std::function<std::set<BindEvidence::Socket>()> inspect=BoundSockets,
         std::function<Mono::time_point()> clock=[] {return Mono::now();})
         :Path(std::move(path)),Inspect(std::move(inspect)),Clock(std::move(clock)){}
     ~BindCoordinator(){Close();}
@@ -196,24 +222,24 @@ public:
         std::lock_guard<std::mutex> lock(Mutex);
         if(!Closing)Channel=std::move(socket);
     }
-    unsigned Reserve(BindRequest const& r)
+    unsigned Reserve(BindRequest const& r,BindEvidence::Cookie cookie)
     {
         if(!ValidBind(r))return 2;
         std::lock_guard<std::mutex> lock(Mutex);
-        if(Closing||(!Pending.count(r)&&Pending.size()>=4096))return 2;
+        BindEvidence::PendingKey key{r,cookie};
+        if(Closing||(!Pending.count(key)&&Pending.size()>=4096))return 2;
         auto status=Exchange(r);
-        if(!status)Pending[r]=Clock()+std::chrono::seconds(15);
+        if(!status)Pending[key]=Clock()+std::chrono::seconds(15);
         return status;
     }
     void Renew()
     {
         auto live=Inspect();auto now=Clock();
         std::lock_guard<std::mutex> lock(Mutex);
-        for(auto it=Pending.begin();it!=Pending.end()&&!Closing&&!Stop;)
+        for(auto const& request:BindEvidence::Renewals(Pending,live,now))
         {
-            auto const& r=it->first;
-            if(it->second<=now&&!live.count({r[0],BindPort(r)}))it=Pending.erase(it);
-            else{Exchange(r);++it;}
+            if(Closing||Stop)break;
+            Exchange(request);
         }
         Exchange({});
     }
@@ -277,7 +303,7 @@ void BindSelfTest()
     auto root=fs::temp_directory_path()/("NanaBox-Bind-"+Token());
     if(!fs::create_directory(root)||chmod(root.c_str(),0700))GuestFail("Cannot create bind test directory");
     struct Cleanup{fs::path Path;~Cleanup(){std::error_code ec;fs::remove_all(Path,ec);}} cleanup{root};
-    auto now=Mono::now();std::set<BoundPort> live;
+    auto now=Mono::now();std::set<BindEvidence::Socket> live;
     BindCoordinator broker(root/"bind.sock",[&]{return live;},[&]{return now;});
     int pair[2]{};
     if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair))GuestFail("Cannot create mock host");
@@ -318,8 +344,10 @@ void BindSelfTest()
         if(local(request(32000),tcp.Value)!=1||local(request(32001),tcp.Value)!=0||
             local(request(32002),udp.Value)!=2||local(request(32002),-1)!=2)GuestFail("Bind reservation response or descriptor validation failed");
         auto a=request(32001),b=request(32003);
-        if(broker.Reserve(b)!=0)GuestFail("Mock reservation failed");
-        now+=std::chrono::seconds(20);live.insert({IPPROTO_TCP,32001});broker.Renew();
+        if(broker.Reserve(b,0)!=0)GuestFail("Mock reservation failed");
+        auto socket=ApplicationSocketCookie(tcp.Value);
+        if(!socket)GuestFail("Cannot obtain exact mock application socket identity");
+        now+=std::chrono::seconds(20);live.insert({IPPROTO_TCP,32001,socket});broker.Renew();
         {std::lock_guard<std::mutex> lock(frameMutex);
             if(frames!=std::vector<BindRequest>{request(32000),a,b,a,{}})GuestFail("Bind lease renewal mismatch");}
         live.clear();broker.Renew();

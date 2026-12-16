@@ -80,6 +80,7 @@
 #include "GuestCacheReclaim.h"
 #include "GuestNetworkInventory.h"
 #ifndef _WIN32
+#include "GuestBindLeaseEvidence.h"
 #include "GuestLinuxCpuTopology.h"
 #include "LinuxNetworkdIPv4Protocol.h"
 #include "LinuxNetworkdIPv4DraftStage.h"

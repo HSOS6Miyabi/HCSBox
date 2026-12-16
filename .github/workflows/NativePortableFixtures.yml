@@ -18,6 +18,8 @@ on:
       - 'Tests/GuestFilesystemSessionReadiness.Tests.cpp'
       - 'Tests/WindowsPlan9StartupPolicy.Tests.cpp'
       - 'Tests/MirroredBindScope.Tests.cpp'
+      - 'Tests/GuestBindLeaseEvidence.Tests.cpp'
+      - 'GuestTool/GuestBindLeaseEvidence.h'
       - 'NanaBox/MirroredBindScope.h'
       - 'GuestTool/WindowsPlan9StartupPolicy.h'
       - 'GuestTool/GuestFilesystemSessionReadiness.h'
@@ -90,6 +92,8 @@ on:
       - 'Tests/GuestFilesystemSessionReadiness.Tests.cpp'
       - 'Tests/WindowsPlan9StartupPolicy.Tests.cpp'
       - 'Tests/MirroredBindScope.Tests.cpp'
+      - 'Tests/GuestBindLeaseEvidence.Tests.cpp'
+      - 'GuestTool/GuestBindLeaseEvidence.h'
       - 'NanaBox/MirroredBindScope.h'
       - 'GuestTool/WindowsPlan9StartupPolicy.h'
       - 'GuestTool/GuestFilesystemSessionReadiness.h'
@@ -203,6 +207,7 @@ jobs:
             GuestFilesystemSessionReadiness
             WindowsPlan9StartupPolicy
             MirroredBindScope
+            GuestBindLeaseEvidence
             HcsMigrationStorageGroup
             NativeDirectBootEditor
             GuestIPv4ObservationUi

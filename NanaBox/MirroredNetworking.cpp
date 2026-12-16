@@ -2377,6 +2377,24 @@ nlohmann::json NanaBox::ManageGuestPackage(winrt::guid const& runtime, std::stri
     return send("Commit",commit);
 }
 
+nlohmann::json NanaBox::ReadGuestPackageReceipt(winrt::guid const& runtime,
+    std::string const& receiptId, std::string const& operation)
+{
+    if (runtime == winrt::guid{} || receiptId.size() != 32 ||
+        receiptId.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        (operation != "Upgrade" && operation != "Uninstall"))
+        throw winrt::hresult_invalid_argument();
+    RegisterGuestSocket(false,false,false,true);
+    WSADATA data{};
+    auto error=::WSAStartup(MAKEWORD(2,2),&data);
+    if(error)winrt::throw_hresult(HRESULT_FROM_WIN32(error));
+    auto cleanup=Mile::ScopeExitTaskHandler([](){::WSACleanup();});
+    std::atomic<bool> stop{false};
+    return GuestRequest(runtime,{{"Version",1},{"ResourceType","GuestPackage"},
+        {"RequestType","Receipt"},{"Settings",{{"ReceiptId",receiptId},{"Operation",operation}}}},
+        stop,12,GuestToolServiceId);
+}
+
 nlohmann::json NanaBox::RequestGuestIPv4Configuration(winrt::guid const& runtime,
     std::string const& action, nlohmann::json const& settings,
     std::shared_ptr<std::atomic<bool>> const& cancellation)

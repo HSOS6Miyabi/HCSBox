@@ -6,6 +6,26 @@
 
 int main()
 {
+    using NanaBox::GuestMaintenanceReceiptState;
+    using NanaBox::MatchGuestMaintenanceReceipt;
+    constexpr auto id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    constexpr auto previous = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    static_assert(MatchGuestMaintenanceReceipt(id, "Upgrade", id, "Upgrade", "Success") ==
+        GuestMaintenanceReceiptState::Success);
+    static_assert(MatchGuestMaintenanceReceipt(id, "Uninstall", id, "Uninstall", "Failed") ==
+        GuestMaintenanceReceiptState::Failed);
+    static_assert(MatchGuestMaintenanceReceipt(id, "Uninstall", id, "Upgrade", "Success") ==
+        GuestMaintenanceReceiptState::Unknown);
+    static_assert(MatchGuestMaintenanceReceipt(id, "Upgrade", previous, "Upgrade", "Success") ==
+        GuestMaintenanceReceiptState::Unknown);
+    static_assert(MatchGuestMaintenanceReceipt(id, "Upgrade", id, "Upgrade", "Unknown") ==
+        GuestMaintenanceReceiptState::Unknown);
+    static_assert(MatchGuestMaintenanceReceipt(id, "Upgrade", id, "Upgrade", "Pending") ==
+        GuestMaintenanceReceiptState::Unknown);
+    static_assert(MatchGuestMaintenanceReceipt("../receipt", "Upgrade", "../receipt", "Upgrade", "Success") ==
+        GuestMaintenanceReceiptState::Unknown);
+    static_assert(MatchGuestMaintenanceReceipt("", "Upgrade", "", "Upgrade", "Success") ==
+        GuestMaintenanceReceiptState::Unknown);
     int calls = 0, checks = 0;
     auto run = [&](bool reply, bool same, int fault) {
         return NanaBox::GuestMaintenanceAccepted(

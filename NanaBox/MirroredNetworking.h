@@ -16,6 +16,8 @@ namespace NanaBox
     nlohmann::json RequestGuestGpuMaintenance(winrt::guid const& RuntimeId,std::string const& Action,nlohmann::json const& Settings);
     nlohmann::json ManageGuestPackage(winrt::guid const& runtime, std::string const& action,
         std::string const& platform, std::wstring const& archive);
+    nlohmann::json ReadGuestPackageReceipt(winrt::guid const& runtime,
+        std::string const& receiptId, std::string const& operation);
     nlohmann::json RequestGuestIPv4Configuration(winrt::guid const& RuntimeId,
         std::string const& Action, nlohmann::json const& Settings,
         std::shared_ptr<std::atomic<bool>> const& Cancellation = {});

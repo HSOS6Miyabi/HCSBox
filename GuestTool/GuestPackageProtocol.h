@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GuestPackageReceipt.h"
+
 // Serve serializes requests and calls Reap even while the listener is idle.
 class GuestPackageProtocol
 {
@@ -58,7 +60,7 @@ class GuestPackageProtocol
     }
 #endif
 
-    static fs::path Root()
+    static fs::path Root(bool create = true)
     {
 #ifdef _WIN32
         wchar_t path[MAX_PATH]{};
@@ -67,12 +69,13 @@ class GuestPackageProtocol
         auto root = fs::path(path) / "NanaBoxGuestMaintenance";
         // The parent is SYSTEM-controlled. Individual jobs additionally have
         // a non-inheriting SYSTEM-only ACL set at creation.
-        fs::create_directory(root);
+        if (create) fs::create_directory(root);
         auto attributes = GetFileAttributesW(root.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
             (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) GuestFail("Invalid guest maintenance root");
         return root;
 #else
+        (void)create;
         const fs::path path = "/var/lib/nanabox-gns";
         struct stat info{};
         if (lstat(path.c_str(), &info) || !S_ISDIR(info.st_mode) || info.st_uid || (info.st_mode & 0077))
@@ -170,13 +173,14 @@ class GuestPackageProtocol
             if (directory == newest) continue;
             std::error_code ignored;
             fs::remove(directory / "result.txt", ignored);
+            fs::remove(directory / "receipt-v1", ignored);
             fs::remove(directory / "owner", ignored);
             fs::remove(directory, ignored); // Only succeeds for an empty directory.
         }
         return result;
     }
 
-    static void Launch(Upload const* upload)
+    static std::string Launch(Upload const* upload)
     {
         LastResult(true);
         auto id = Token();
@@ -202,6 +206,11 @@ class GuestPackageProtocol
             owner.open(directory / "owner", std::ios::binary);
             owner << "NanaBox.GuestPackage." << id;
             owner.close();
+            std::ofstream receipt;
+            receipt.exceptions(std::ios::failbit | std::ios::badbit);
+            receipt.open(directory / "receipt-v1", std::ios::binary);
+            receipt << GuestPackageReceipt::Marker(id, upload ? "Upgrade" : "Uninstall");
+            receipt.close();
             if (upload)
             {
                 std::ofstream file;
@@ -220,6 +229,37 @@ class GuestPackageProtocol
             std::ofstream(directory / "result.txt", std::ios::binary) << "Failed";
             throw;
         }
+        return id;
+    }
+
+    static Json ReadReceipt(Json const& settings)
+    {
+        Fields(settings, {"ReceiptId", "Operation"});
+        auto id = settings.at("ReceiptId").get<std::string>();
+        auto action = settings.at("Operation").get<std::string>();
+        if (!GuestPackageReceipt::Valid(id, action))
+            GuestFail("Invalid guest package receipt");
+        std::string_view result = "Unknown";
+        try
+        {
+            result = GuestPackageReceipt::Read(Root(false), id, action,
+                [](fs::path const& path, bool directory)
+                {
+#ifdef _WIN32
+                    const auto attributes = GetFileAttributesW(path.c_str());
+                    return attributes != INVALID_FILE_ATTRIBUTES &&
+                        !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                        (bool(attributes & FILE_ATTRIBUTE_DIRECTORY) == directory);
+#else
+                    struct stat info{};
+                    return lstat(path.c_str(), &info) == 0 && info.st_uid == 0 &&
+                        !(info.st_mode & (directory ? 0077 : 0022)) &&
+                        (directory ? S_ISDIR(info.st_mode) : S_ISREG(info.st_mode));
+#endif
+                });
+        }
+        catch (std::exception const&) {}
+        return {{"ReceiptId", id}, {"Operation", action}, {"Result", std::string(result)}};
     }
 
 public:
@@ -252,8 +292,9 @@ public:
 
     Json Dispatch(std::string const& action, Json const& settings)
     {
-        Reap();
         if (!Privileged() || Platform().empty()) GuestFail("Guest package management is unavailable");
+        if (action == "Receipt") return ReadReceipt(settings);
+        Reap();
         if (action != "Abort")
             if (auto reason = GuestPackageMaintenanceUnavailable()) GuestFail(reason);
         if (action == "Begin" || action == "Uninstall")
@@ -263,8 +304,8 @@ public:
             if (action == "Uninstall")
             {
                 Fields(settings, {"Platform"});
-                Launch(nullptr);
-                return {{"Accepted", true}};
+                auto id = Launch(nullptr);
+                return {{"Accepted", true}, {"ReceiptId", id}};
             }
             Fields(settings, {"Size", "Sha256", "Platform"});
             LastResult(true);
@@ -302,7 +343,7 @@ public:
         Digest digest;
         digest.Update(upload->Bytes);
         if (digest.Finish() != upload->Expected) GuestFail("Guest package SHA-256 mismatch");
-        Launch(upload.get());
-        return {{"Accepted", true}};
+        auto id = Launch(upload.get());
+        return {{"Accepted", true}, {"ReceiptId", id}};
     }
 };

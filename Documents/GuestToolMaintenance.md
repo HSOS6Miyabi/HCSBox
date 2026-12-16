@@ -118,7 +118,13 @@ Use the following controls for explicit checks, recovery or manual setup:
   without relaunching setup. **Uninstall Guest Tool** requires the removal checkbox. Both launch a separate guest-side job so that replacing
   the service can continue when its connection closes. Acceptance does not
   establish completion. Query again after the service restarts to inspect the
-  last maintenance result. After uninstall, verify removal inside the guest.
+  last maintenance result. With a newer agent and a positive acknowledgement
+  carrying a receipt ID, **Check version and result** queries that exact job and
+  operation in the same VM runtime. An absent, damaged, or pruned receipt stays
+  unknown; the UI will not use the generic last-result value as proof. A
+  terminal result reports what the job recorded, not independently verified
+  service state or a successful rollback. Older agents keep the version and
+  last-recorded status view. After uninstall, verify removal inside the guest.
   A connection failure alone cannot prove successful removal.
   If the upgrade or removal acknowledgement is lost or invalid, or the VM
   runtime changes during submission, the open controls report an unconfirmed

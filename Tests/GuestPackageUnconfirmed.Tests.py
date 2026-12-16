@@ -13,12 +13,17 @@ def ordered(source, *tokens):
 ordered(host, 'action != "Query")', 'auto current=Resolve()', 'UnconfirmedInstance != current',
         'ManageGuestPackage(runtime,"Query"', 'current != Resolve()', 'info["MaintenanceUnconfirmed"]')
 ordered(host, 'UnconfirmedInstance = current;', 'GuestMaintenanceAccepted(',
-        'ManageGuestPackage(runtime,action,platform,archive.wstring())', 'current == Resolve()',
+        'ManageGuestPackage(runtime, action, platform, archive.wstring())', 'current == Resolve()',
         'unknown["MaintenanceUnconfirmed"]=true;', 'return unknown;', 'UnconfirmedInstance=nullptr;')
-assert host.count('ManageGuestPackage(runtime,action,platform,archive.wstring())') == 1
-ordered(view, 'MaintenanceUnconfirmed && action != "Query"', 'execute(action, argument)',
-        'MaintenanceUnconfirmed |= unconfirmed', 'AwaitingResult = pending || view->MaintenanceUnconfirmed')
-assert 'Eject.IsEnabled(!Busy && !MaintenanceUnconfirmed)' in view
+assert host.count('ManageGuestPackage(runtime, action, platform, archive.wstring())') == 1
+ordered(view, 'MaintenanceUnconfirmed || view->MaintenanceReceiptPending) && action != "Query"', 'execute(action, argument)',
+        'MaintenanceUnconfirmed |= unconfirmed', 'AwaitingResult = pending || view->MaintenanceUnconfirmed || view->MaintenanceReceiptPending')
+assert 'Eject.IsEnabled(!Busy && !MaintenanceUnconfirmed && !MaintenanceReceiptPending)' in view
 for result in ('Success', 'Failed'):
-    assert f'!view->MaintenanceUnconfirmed && lastResult == "{result}"' in view
+    assert f'!view->MaintenanceUnconfirmed && receiptState.empty() && !view->MaintenanceReceiptPending && lastResult == "{result}"' in view
+ordered(host, 'ReceiptInstance != current', 'ReadGuestPackageReceipt(runtime, ReceiptId, ReceiptOperation)',
+        'MatchGuestMaintenanceReceipt(', 'current != Resolve()', 'info["MaintenanceReceiptState"]')
+assert 'if (!reply.contains("ReceiptId")) return true; // Older installed agent.' in host
+assert 'state != GuestMaintenanceReceiptState::Unknown' in host
+assert 'if (receiptState == "Success" || receiptState == "Failed") view->MaintenanceReceiptPending = false;' in view
 print("Unconfirmed maintenance: one dispatch, exact-runtime readback, no retry or stale completion")

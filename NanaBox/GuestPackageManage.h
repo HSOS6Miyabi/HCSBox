@@ -17,8 +17,8 @@ struct GuestPackageBinding
     std::function<Json(Json const&)> Local,Service=ExecuteRuntimeServiceAction;
     std::mutex Gate;
     Json Expected=nullptr;
-    Json UnconfirmedInstance=nullptr;
-    std::string Id;
+    Json UnconfirmedInstance=nullptr, ReceiptInstance=nullptr;
+    std::string Id, ReceiptId, ReceiptOperation;
 
     Json Resolve()
     {
@@ -48,6 +48,8 @@ struct GuestPackageBinding
             action != "Upgrade" && action != "Uninstall") throw winrt::hresult_invalid_argument();
         if (!UnconfirmedInstance.is_null() && action != "Query")
             throw winrt::hresult_error(E_PENDING,L"Verify the previous maintenance request inside the guest before reopening these controls.");
+        if (!ReceiptInstance.is_null() && action != "Query")
+            throw winrt::hresult_error(E_PENDING,L"Check the acknowledged maintenance result before continuing.");
         if (action != "Upgrade" && action != "Uninstall") Expected = nullptr;
         if (GuestSetupMediaOnly(platform) && !ssh)
         {
@@ -62,6 +64,8 @@ struct GuestPackageBinding
         auto current=Resolve();
         if (!UnconfirmedInstance.is_null() && UnconfirmedInstance != current)
             throw winrt::hresult_error(E_CHANGED_STATE,L"The original runtime changed. This guest cannot verify the previous maintenance request.");
+        if (!ReceiptInstance.is_null() && ReceiptInstance != current)
+            throw winrt::hresult_error(E_CHANGED_STATE,L"The original runtime changed. This guest cannot verify the maintenance receipt.");
         auto runtime=winrt::guid(winrt::to_hstring(current.at("RuntimeId").get<std::string>()));
         if (quick || action == "Query")
         {
@@ -82,7 +86,31 @@ struct GuestPackageBinding
             if (plan.Action == GuestSetupAction::Upgrade) Expected = current;
             if (!quick)
             {
-                info["CanManage"] = UnconfirmedInstance.is_null() && plan.Action == GuestSetupAction::Upgrade;
+                if (!ReceiptInstance.is_null())
+                {
+                    auto state = GuestMaintenanceReceiptState::Unknown;
+                    try
+                    {
+                        auto receipt = ReadGuestPackageReceipt(runtime, ReceiptId, ReceiptOperation);
+                        state = MatchGuestMaintenanceReceipt(ReceiptId, ReceiptOperation,
+                            receipt.at("ReceiptId").get<std::string>(),
+                            receipt.at("Operation").get<std::string>(),
+                            receipt.at("Result").get<std::string>());
+                    }
+                    catch (winrt::hresult_error const&) {}
+                    catch (std::exception const&) {}
+                    if (current != Resolve()) throw winrt::hresult_error(E_CHANGED_STATE);
+                    info["MaintenanceReceiptState"] = state == GuestMaintenanceReceiptState::Success
+                        ? "Success" : state == GuestMaintenanceReceiptState::Failed ? "Failed" : "Unknown";
+                    if (state != GuestMaintenanceReceiptState::Unknown)
+                    {
+                        ReceiptInstance = nullptr;
+                        ReceiptId.clear();
+                        ReceiptOperation.clear();
+                    }
+                }
+                info["CanManage"] = UnconfirmedInstance.is_null() && ReceiptInstance.is_null() &&
+                    plan.Action == GuestSetupAction::Upgrade;
                 info["MaintenanceUnconfirmed"] = !UnconfirmedInstance.is_null();
                 return info;
             }
@@ -158,14 +186,28 @@ struct GuestPackageBinding
         // From this point a failure is not proof that the guest did not accept.
         // A later generic version/status query cannot identify this submission.
         UnconfirmedInstance = current;
+        std::string receiptId;
         if (!GuestMaintenanceAccepted(
-            [&] { return ManageGuestPackage(runtime,action,platform,archive.wstring()).value("Accepted",false); },
+            [&]
+            {
+                auto reply = ManageGuestPackage(runtime, action, platform, archive.wstring());
+                if (!reply.value("Accepted", false)) return false;
+                if (!reply.contains("ReceiptId")) return true; // Older installed agent.
+                receiptId = reply.at("ReceiptId").get<std::string>();
+                return GuestMaintenanceReceiptIdValid(receiptId);
+            },
             [&] { return current == Resolve(); }))
         {
             auto unknown=message("Maintenance outcome is unknown. Verify inside the original guest before reopening these controls or retrying. A version check is read-only and cannot prove the request completed.",
                 L"维护结果未知。请先在原客体内确认，再重新打开此处或重试。查询版本是只读操作，不能证明请求已完成。");
             unknown["MaintenanceUnconfirmed"]=true;
             return unknown;
+        }
+        if (!receiptId.empty())
+        {
+            ReceiptId = std::move(receiptId);
+            ReceiptOperation = action;
+            ReceiptInstance = current;
         }
         UnconfirmedInstance=nullptr;
         auto accepted = action == "Uninstall"
@@ -174,6 +216,7 @@ struct GuestPackageBinding
             : message("Update request accepted. After the service restarts, choose Check version to verify the result.",
                 L"升级请求已受理。服务重启后，请点“查询版本”核实结果。");
         accepted["MaintenanceAccepted"] = true;
+        accepted["MaintenanceReceiptPending"] = !ReceiptInstance.is_null();
         return accepted;
     }
 };

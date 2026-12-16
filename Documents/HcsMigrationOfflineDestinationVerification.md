@@ -64,7 +64,10 @@ This compares the enrollment identities, configuration bytes, both state
 roles and the exact SCSI slot/parent depth set. The config digest covers the raw
 source configuration, so a reserialized or destination-rewritten config does
 not match. Repeated source parent groups must resolve to equal staged byte
-receipts; this does not establish physical file identity or VHDX parent metadata.
+receipts and to the same next backing group, or all be terminal. Different
+depths are allowed; two different backing groups are not interchangeable
+even when their staged bytes coincide. This checks the reported history, not
+physical file identity or VHDX parent metadata.
 The expectation identifies the historical enrolled source runtime, not a live
 runtime. The expected and staged formats must use the same version and exact
 controller IDs and kinds. There is no guessed mapping for custom labels.

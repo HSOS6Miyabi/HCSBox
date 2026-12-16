@@ -90,19 +90,27 @@ struct Plan
     Json Describe()const
     {
         Require(!Disks.empty()&&Disks.size()<=32&&Digest(ConfigurationDigest));
-        std::set<std::string> leaves,ancestors;
+        std::set<std::string> leaves;
+        std::map<std::string,std::string> ancestorParents;
         for(auto const* f:{&Configuration,&Vmgs,&RuntimeState})Require(leaves.emplace(f->Identity).second);
         Json disks=Json::array();std::size_t files=0;
         for(auto const& [slot,d]:Disks)
         {
             auto entry=d.Describe();files+=d.Chain.size();Require(files<=MaximumBackingFiles);
             Require(slot==Slot{d.Controller,d.Lun}&&leaves.emplace(d.Chain.front().Identity).second);
-            for(std::size_t i=1;i<d.Chain.size();++i)ancestors.emplace(d.Chain[i].Identity);
+            for(std::size_t i=1;i<d.Chain.size();++i)
+            {
+                auto const parent=i+1<d.Chain.size()?d.Chain[i+1].Identity:std::string{};
+                auto const edge=ancestorParents.emplace(d.Chain[i].Identity,parent);
+                // One backing file has one next parent (or is a base). Its
+                // absolute depth in a chain is not part of that identity.
+                Require(edge.first->second==parent);
+            }
             disks.push_back(std::move(entry));
         }
         // A read-only shared ancestor is inventoryable. A writable leaf that
         // aliases any VM state or another disk's ancestor is not admitted.
-        for(auto const& f:ancestors)Require(!leaves.count(f));
+        for(auto const& edge:ancestorParents)Require(!leaves.count(edge.first));
         return {{"Source",Source.Describe()},{"Configuration",Configuration.Describe()},
             {"ConfigurationSha256",ConfigurationDigest},{"Vmgs",Vmgs.Describe()},
             {"RuntimeState",RuntimeState.Describe()},{"Disks",std::move(disks)}};

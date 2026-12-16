@@ -68,6 +68,38 @@ int main(int argc,char** argv)
         expected.at(3).at("BackingGroup")!=expected.at(5).at("BackingGroup")&&
         shape.dump().find("diskA")==std::string::npos&&shape.dump().find("parent")==std::string::npos,
         "shared parent equivalence without leaking backing identifiers or paths");
+
+    auto grandparent=file("C:/m/base.vhdx","base");
+    auto history=plan;
+    history.Disks.at({controller,0}).Chain.push_back(grandparent);
+    history.Disks.at({controller,1}).Chain.push_back(grandparent);
+    auto largerEnrollment=enrolled;
+    largerEnrollment.push_back(binding(grandparent));
+    check(!Reject([&]{RequireExactEnrolledFiles(history,largerEnrollment); (void)StageExpectation(history,scope);}),
+        "identical shared backing history is valid");
+    auto differentDepth=history;
+    auto intermediate=file("C:/m/intermediate.vhdx","intermediate");
+    auto& longer=differentDepth.Disks.at({controller,1}).Chain;
+    longer.insert(longer.begin()+1,intermediate);
+    auto longerEnrollment=largerEnrollment;
+    longerEnrollment.push_back(binding(intermediate));
+    check(!Reject([&]{RequireExactEnrolledFiles(differentDepth,longerEnrollment); (void)StageExpectation(differentDepth,scope);}),
+        "the same shared suffix may be reached at different depths");
+    auto split=history;
+    auto otherGrandparent=file("C:/m/other-base.vhdx","other-base");
+    split.Disks.at({controller,1}).Chain.back()=otherGrandparent;
+    auto splitEnrollment=largerEnrollment;
+    splitEnrollment.push_back(binding(otherGrandparent));
+    check(Reject([&]{(void)split.Describe();})&&Reject([&]{RequireExactEnrolledFiles(split,splitEnrollment);}),
+        "one backing object cannot name two next parents, even when both belong to the enrollment");
+    auto terminal=history;
+    terminal.Disks.at({controller,1}).Chain.pop_back();
+    check(Reject([&]{(void)StageExpectation(terminal,scope);}),
+        "one backing object cannot be terminal in only one chain");
+    terminal=history;
+    terminal.Disks.at({controller,0}).Chain.pop_back();
+    check(Reject([&]{(void)StageExpectation(terminal,scope);}),
+        "contradictory terminal evidence is rejected in either chain order");
     check(report.at("CopyAuthorized")==false&&report.at("DestinationStartAuthorized")==false&&
         report.at("DurableWriterFence")==false&&report.at("PeerContacted")==false&&
         report.at("StorageConsistencyVerified")==false&&report.at("ForwardMigrationEligible")==false&&

@@ -42,7 +42,10 @@ the historical enrolled runtime ID (not an active owner), the inspected
 configuration digest, and the complete configured SCSI slot/depth and
 separate state roles. Report-local backing groups distinguish shared parents
 from distinct backing objects without publishing file IDs or filesystem
-paths. They are not transferable storage identity or copy permission. A GUID-only
+paths. A shared ancestor must have the same next backing object, or be
+terminal, wherever it occurs. It may be reached at different depths, but
+contradictory histories are refused. These groups are not transferable
+storage identity or copy permission. A GUID-only
 layout uses version 1. The exact native default controller `NanaBox Scsi
 Controller` uses version 2 with `ControllerKind: HcsSymbolic`. Other symbolic
 names are not interpreted or converted to GUIDs.

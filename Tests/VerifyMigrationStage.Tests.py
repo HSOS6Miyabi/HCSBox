@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 tool = Path(__file__).resolve().parents[1] / "Tools" / "VerifyMigrationStage.py"
+cli_cases = 0
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     uid = "38a98d54-b2eb-4e6d-af25-bd6df548d382"
@@ -25,6 +26,8 @@ with tempfile.TemporaryDirectory() as temporary:
         data["Members"].append(row)
 
     def check(accept, expected=None, flags=(), selected=False, native=None, native_digest=None):
+        global cli_cases
+        cli_cases += 1
         raw = json.dumps(data).encode()
         (root / "stage.json").write_bytes(raw)
         extra = []
@@ -136,9 +139,31 @@ with tempfile.TemporaryDirectory() as temporary:
     (root / "base2").write_bytes(different_parent)
     data["Members"][-1]["Sha256"] = hashlib.sha256(different_parent).hexdigest()
     check(False, native=shared)
-    del data["Members"][-2:]
-    (root / "disk2").unlink()
-    (root / "base2").unlink()
+    (root / "base2").write_bytes((root / "base").read_bytes())
+    data["Members"][-1]["Sha256"] = data["Members"][4]["Sha256"]
+
+    # Both shared-parent copies have the exact same bytes, but the source
+    # expectation must also give that single backing object one parent history.
+    def add_grandparent(name, lun, group):
+        payload = b"identical-backing-bytes"
+        (root / name).write_bytes(payload)
+        role = dict(Role="Scsi", ControllerId=uid, Lun=lun, Depth=2)
+        data["Members"].append(dict(role, File=name, Size=len(payload), Sha256=hashlib.sha256(payload).hexdigest()))
+        shared["Members"].append(dict(role, BackingGroup=group))
+
+    add_grandparent("grandparent", 0, 7)
+    check(True)  # byte-only verification still makes no source history claim
+    check(False, native=shared)  # parent is terminal on just one disk
+    add_grandparent("grandparent2", 1, 8)
+    check(False, native=shared)  # different backing objects, even with identical bytes
+    shared["Members"][-1]["BackingGroup"] = 7
+    check(True, native=shared)
+    reordered = copy.deepcopy(shared)
+    reordered["Members"].reverse()
+    check(True, native=reordered)
+    del data["Members"][-4:]
+    for name in ("disk2", "base2", "grandparent", "grandparent2"):
+        (root / name).unlink()
     data["Members"][-1]["Depth"] = 2
     check(False)
     data["Members"][-1]["Depth"] = 1
@@ -163,4 +188,4 @@ with tempfile.TemporaryDirectory() as temporary:
     (root / "disk").write_bytes(b"disk")
     data["Members"].pop(0)
     check(False)
-print("36 offline destination CLI cases and 1 concurrent inventory fixture passed")
+print(f"{cli_cases} offline destination CLI cases and 1 concurrent inventory fixture passed")

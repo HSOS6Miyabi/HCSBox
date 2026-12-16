@@ -128,6 +128,7 @@ def compare_source_expectation(data, expectation_bytes, expected_digest):
     members = source["Members"]
     require(type(members) is list and len(members) == len(staged), "native source member count mismatch")
     seen, groups, chain_groups = set(), {}, set()
+    scsi_groups = {}
     has_symbolic = False
     for member in members:
         require(type(member) is dict and type(member.get("Role")) is str, "invalid native source member")
@@ -143,6 +144,8 @@ def compare_source_expectation(data, expectation_bytes, expected_digest):
         group = member["BackingGroup"]
         require(type(group) is int and 0 <= group < len(members), "invalid report-local backing group")
         leaf = member["Role"] != "Scsi" or member["Depth"] == 0
+        if member["Role"] == "Scsi":
+            scsi_groups[member_key[1:]] = group
         if not leaf:
             chain_group = (member["ControllerId"], member["Lun"], group)
             require(chain_group not in chain_groups, "repeated parent group in one chain")
@@ -157,6 +160,12 @@ def compare_source_expectation(data, expectation_bytes, expected_digest):
             groups[group] = leaf, content
     require(seen == staged.keys() and (source["Version"] == 2) == has_symbolic,
             "native source member or symbolic controller mismatch")
+    # Byte equality of a repeated parent is not a coherent history when its
+    # next backing group (or the fact that it is a base) differs across slots.
+    parents = {}
+    for (controller, lun, depth), group in scsi_groups.items():
+        parent = scsi_groups.get((controller, lun, depth + 1))
+        require(parents.setdefault(group, parent) == parent, "inconsistent native backing group history")
 
 
 def verify(root, expected, *, expected_ids=None, source_expectation=None,

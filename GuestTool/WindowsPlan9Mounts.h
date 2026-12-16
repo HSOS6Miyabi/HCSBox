@@ -6,6 +6,7 @@ struct WindowsPlan9Share
     std::wstring WideName;
     std::uint32_t Port;
     bool ReadOnly, AutoMount;
+    auto LifecycleKey() const { return std::make_tuple(Name,Port,ReadOnly,AutoMount); }
     Json Identity() const { return {{"Name",Name},{"Port",Port},{"ReadOnly",ReadOnly},{"AutoMount",AutoMount}}; }
 };
 
@@ -223,8 +224,9 @@ class WindowsPlan9Mounts
     std::vector<WindowsPlan9Share> Shares;
     std::vector<std::unique_ptr<WindowsPlan9Process>> Processes;
     Json Preferences=Json::object();
-    std::map<std::string,std::string> Errors;
-    std::map<std::string,std::chrono::steady_clock::time_point> Retry;
+    using LifecycleKey=decltype(std::declval<WindowsPlan9Share const&>().LifecycleKey());
+    std::map<LifecycleKey,std::string> Errors;
+    std::map<LifecycleKey,std::chrono::steady_clock::time_point> Retry;
     bool Loaded=false;
     auto FindShare(std::wstring const& name)
     {
@@ -335,7 +337,7 @@ public:
             if(Executable.empty()) row["Error"]="WinFsp Plan 9 integration is disabled";
             else if(stopping)row["Error"]="WinFsp Plan 9 startup timed out; waiting for the owned client to exit";
             else if(child==Plan9Startup::Child::Unknown)row["Error"]="The owned WinFsp Plan 9 client state could not be verified";
-            else if(auto e=Errors.find(share.Name);e!=Errors.end()) row["Error"]=e->second;
+            else if(auto e=Errors.find(share.LifecycleKey());e!=Errors.end()) row["Error"]=e->second;
             rows.push_back(std::move(row));
         };
         for(auto const& share:Shares)
@@ -374,9 +376,6 @@ public:
             Save(std::move(preferences));
         }
         Shares=std::move(next);
-        for(auto it=Retry.begin();it!=Retry.end();)
-            if(std::none_of(Shares.begin(),Shares.end(),[&](auto const& s){return s.Name==it->first;}))
-                it=Retry.erase(it);else ++it;
         auto now=std::chrono::steady_clock::now();
         bool removalAttempted=false;
         for(auto it=Processes.begin();it!=Processes.end();)
@@ -385,8 +384,8 @@ public:
             auto s=FindShare(p.Share.WideName);
             if(p.ExitConfirmed())
             {
-                Errors[p.Share.Name]=p.CancellationPending()?"WinFsp Plan 9 client exited after startup timeout":"WinFsp Plan 9 client exited";
-                Retry[p.Share.Name]=now+std::chrono::seconds(15);
+                Errors[p.Share.LifecycleKey()]=p.CancellationPending()?"WinFsp Plan 9 client exited after startup timeout":"WinFsp Plan 9 client exited";
+                Retry[p.Share.LifecycleKey()]=now+std::chrono::seconds(15);
                 it=Processes.erase(it);continue;
             }
             try
@@ -400,22 +399,35 @@ public:
                     !Wanted(*s) || !Equal(Target(*s).wstring(),p.Target.wstring())))
                 {
                     removalAttempted=true;
-                    p.Unmount();Errors.erase(p.Share.Name);it=Processes.erase(it);continue;
+                    p.Unmount();Errors.erase(p.Share.LifecycleKey());it=Processes.erase(it);continue;
                 }
-                if(startup==Plan9Startup::Decision::Ready) Errors.erase(p.Share.Name);
+                if(startup==Plan9Startup::Decision::Ready) Errors.erase(p.Share.LifecycleKey());
             }
-            catch(std::exception const& e){Errors[p.Share.Name]=e.what();}
+            catch(std::exception const& e){Errors[p.Share.LifecycleKey()]=e.what();}
             ++it;
         }
+        // Retain diagnostics for an old exact owner while it is still shown,
+        // but never carry that owner's errors or retry deadline to a replacement.
+        auto retained=[&](LifecycleKey const& key)
+        {
+            return std::any_of(Shares.begin(),Shares.end(),[&](auto const& s){return s.LifecycleKey()==key;}) ||
+                std::any_of(Processes.begin(),Processes.end(),[&](auto const& p){return p->Share.LifecycleKey()==key;});
+        };
+        auto prune=[&](auto& state)
+        {
+            for(auto it=state.begin();it!=state.end();)
+                if(!retained(it->first))it=state.erase(it);else ++it;
+        };
+        prune(Errors);prune(Retry);
         RefreshActive();
         if(Executable.empty()) return;
         unsigned starts=0;
         for(auto const& share:Shares)
         {
             if(Stop) break;
-            if(!Wanted(share) || FindProcess(share.WideName)!=Processes.end() || Retry[share.Name]>now || starts>=4) continue;
-            try{++starts;Start(share,Target(share));Errors.erase(share.Name);}
-            catch(std::exception const& e){Errors[share.Name]=e.what();Retry[share.Name]=now+std::chrono::seconds(15);}
+            if(!Wanted(share) || FindProcess(share.WideName)!=Processes.end() || Retry[share.LifecycleKey()]>now || starts>=4) continue;
+            try{++starts;Start(share,Target(share));Errors.erase(share.LifecycleKey());}
+            catch(std::exception const& e){Errors[share.LifecycleKey()]=e.what();Retry[share.LifecycleKey()]=now+std::chrono::seconds(15);}
         }
     }
     void Action(std::string const& action,Json const& settings)
@@ -446,7 +458,7 @@ public:
             preferences[share->Name]={{"Share",share->Identity()},{"Mounted",false},{"Target",""}};
         }
         else throw std::runtime_error("Unsupported Plan 9 mount operation");
-        Save(std::move(preferences));Errors.erase(share->Name);Retry.erase(share->Name);
+        Save(std::move(preferences));Errors.erase(share->LifecycleKey());Retry.erase(share->LifecycleKey());
     }
 };
 

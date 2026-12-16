@@ -220,7 +220,7 @@ namespace
     {
         ServiceHandle Result(::OpenSCManagerW(nullptr, nullptr, Access)); winrt::check_pointer(Result.get()); return Result;
     }
-    void ValidateServiceRegistration(Catalog const& Store, SC_HANDLE Service);
+    Fs::path ValidateServiceRegistration(Catalog const& Store, SC_HANDLE Service);
     ServiceHandle OpenService(Catalog const& Store, DWORD Access)
     {
         auto Manager = OpenManager(SC_MANAGER_CONNECT);
@@ -241,7 +241,7 @@ namespace
             if (!::StartServiceW(Service.get(), 0, nullptr) && ::GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) winrt::throw_last_error();
         }
     }
-    void ValidateServiceRegistration(Catalog const& Store, SC_HANDLE Service)
+    Fs::path ValidateServiceRegistration(Catalog const& Store, SC_HANDLE Service)
     {
         DWORD Bytes = 0;
         if (::QueryServiceConfigW(Service, nullptr, 0, &Bytes) || ::GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
@@ -276,6 +276,7 @@ namespace
         auto DirectoryGuard = Store.Check();
         auto HostGuard = RequireProtectedStorage(Image.parent_path());
         auto ImageGuard = RequireProtectedStorage(Image);
+        return Image;
     }
     SERVICE_STATUS_PROCESS ServiceState(SC_HANDLE service)
     {
@@ -2148,7 +2149,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
     if (!::IsUserAnAdmin()) throw winrt::hresult_access_denied();
     ServiceHandle manager(::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ENUMERATE_SERVICE | SC_MANAGER_CONNECT));
     winrt::check_bool(bool(manager));
-    Json rows = Json::array(), failures = Json::array(), diagnostics = Json::array();
+    Json rows = Json::array(), serviceRows = Json::array(), failures = Json::array(), diagnostics = Json::array();
     DWORD resume = 0;
     auto deadline = ::GetTickCount64() + 3000;
     for (;;)
@@ -2166,7 +2167,7 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
             if (name != L"NanaBox.Runtime" && name.rfind(L"NanaBox.Runtime.Test-", 0) != 0) continue;
             try
             {
-                ServiceHandle service(::OpenServiceW(manager.get(), name.c_str(), SERVICE_QUERY_CONFIG));
+                ServiceHandle service(::OpenServiceW(manager.get(), name.c_str(), SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS));
                 winrt::check_bool(bool(service));
                 DWORD bytes = 0;
                 ::QueryServiceConfigW(service.get(), nullptr, 0, &bytes);
@@ -2182,23 +2183,39 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                 if (argc != 4 || ::wcscmp(argv[1], L"--runtime-service") || ::_wcsicmp(argv[3], name.c_str()))
                     throw winrt::hresult_access_denied();
                 Catalog store(argv[2], name);
-                ValidateServiceRegistration(store, service.get());
+                auto configuredImage = ValidateServiceRegistration(store, service.get());
                 auto data = store.Edit([](Json&) {}, false, 250);
                 if (data.at("Machines").size() > 4096) throw winrt::hresult_invalid_argument();
-                Json serviceBuild = nullptr;
-                try
+                auto state = ServiceState(service.get());
+                auto serviceState = state.dwCurrentState;
+                Json serviceBuild = nullptr, liveImageMatches = nullptr, observedCreation = nullptr;
+                if (serviceState == SERVICE_RUNNING && state.dwProcessId)
                 {
-                    auto const& capabilities=data.at("ServiceCapabilities");
-                    auto pid=services[index].ServiceStatusProcess.dwProcessId;
-                    winrt::handle process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));
-                    if(pid&&process&&::WaitForSingleObject(process.get(),0)==WAIT_TIMEOUT&&
-                        capabilities.at("ProcessId").get<DWORD>()==pid&&
-                        capabilities.at("CreationTime").get<std::uint64_t>()==NanaBox::RuntimeControlDetail::CreationTime(process.get()))
-                        serviceBuild=capabilities.value("RuntimeBuildIdentity",Json(nullptr));
+                    try
+                    {
+                        auto pid = state.dwProcessId;
+                        winrt::handle process(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
+                        winrt::check_pointer(process.get());
+                        auto created = NanaBox::RuntimeControlDetail::CreationTime(process.get());
+                        std::wstring image(32768, L'\0');
+                        DWORD length = static_cast<DWORD>(image.size());
+                        winrt::check_bool(::QueryFullProcessImageNameW(process.get(), 0, image.data(), &length));
+                        image.resize(length);
+                        auto confirmed = ServiceState(service.get());
+                        if (confirmed.dwCurrentState == SERVICE_RUNNING && confirmed.dwProcessId == pid &&
+                            ::WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT &&
+                            ::_wcsicmp(ValidateServiceRegistration(store, service.get()).c_str(), configuredImage.c_str()) == 0)
+                        {
+                            observedCreation = created;
+                            liveImageMatches = ::_wcsicmp(image.c_str(), configuredImage.c_str()) == 0;
+                            auto const& capabilities = data.at("ServiceCapabilities");
+                            if (liveImageMatches == true && capabilities.at("ProcessId").get<DWORD>() == pid &&
+                                capabilities.at("CreationTime").get<std::uint64_t>() == created)
+                                serviceBuild = capabilities.value("RuntimeBuildIdentity", Json(nullptr));
+                        }
+                    }
+                    catch (...) {} // Unreadable/missing live data cannot imply a matching executable or build.
                 }
-                catch(...) {} // Old service metadata never implies a matching build.
-
-                auto serviceState = services[index].ServiceStatusProcess.dwCurrentState;
                 for (auto const& profile : data.at("Machines"))
                 {
                     auto id = CanonicalNativeCheckpointId(profile.at("Id").get<std::string>());
@@ -2266,6 +2283,13 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
                     { row["State"] = "Stopping"; row["StateVerified"] = false; }
                     rows.push_back(std::move(row));
                 }
+                // A verified service is useful even before its first VM is registered.
+                serviceRows.push_back({{"ServiceName", winrt::to_string(name)}, {"Root", winrt::to_string(store.Root.wstring())},
+                    {"ConfiguredHost", winrt::to_string(configuredImage.parent_path().filename().wstring())},
+                    {"State", serviceState == SERVICE_RUNNING ? "Running" : serviceState == SERVICE_STOPPED ? "Stopped" : "Transitioning"},
+                    {"ProcessId", state.dwProcessId}, {"ProcessCreationTime", std::move(observedCreation)},
+                    {"LiveImageMatches", std::move(liveImageMatches)}, {"LiveBuildIdentity", std::move(serviceBuild)},
+                    {"RegisteredCount", data.at("Machines").size()}});
             }
             catch (...)
             {
@@ -2277,7 +2301,8 @@ nlohmann::json NanaBox::DiscoverRuntimeServiceMachines()
         }
         if (success) break;
     }
-    return {{"Version", 1}, {"Success", true}, {"Machines", std::move(rows)}, {"UnavailableServices", std::move(failures)}, {"Diagnostics", std::move(diagnostics)}};
+    return {{"Version", 1}, {"Success", true}, {"Services", std::move(serviceRows)}, {"Machines", std::move(rows)},
+        {"UnavailableServices", std::move(failures)}, {"Diagnostics", std::move(diagnostics)}};
 }
 
 #include "RuntimeService.Clone.h"

@@ -1,6 +1,7 @@
 ﻿// Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "RuntimeService.h"
+#include "RuntimeServicePreflight.h"
 #include "HcsCloneManagerView.h"
 #include "HcsRuntimeDiagnosticsBinding.h"
 #include "Utils.h"
@@ -25,8 +26,10 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
     Combo Start,Stop;TextBox Delay,Timeout;
     winrt::Windows::UI::Xaml::Controls::CheckBox Force;
     Button Save,Refresh,Service,Remove,Upgrade;
-    TextBlock Status,Result,ServiceError,MemoryStatus;
-    Json Scope={{"ServiceName","NanaBox.Runtime"}};
+    TextBlock Status,Result,ServiceError,ServiceStatus,MemoryStatus;
+    Json Scope={{"ServiceName","NanaBox.Runtime"}}, ServiceEvidence;
+    RuntimeServicePreflight::Actions ServiceActions;
+    std::uint64_t ServiceReview = 0;
     std::string Id,State,Source,Name;
     std::wstring Configuration;
     std::function<Json(Json const&)> Execute;
@@ -59,24 +62,92 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
     }
     void Buttons()
     {
-        Save.IsEnabled(!Busy&&!Closed&&!Unknown&&!RemovalPending);Refresh.IsEnabled(!Busy&&!Closed);Service.IsEnabled(!Busy&&!Closed);Upgrade.IsEnabled(!Busy&&!Closed);
+        Save.IsEnabled(!Busy&&!Closed&&!Unknown&&!RemovalPending);Refresh.IsEnabled(!Busy&&!Closed);
+        Service.IsEnabled(!Busy&&!Closed&&ServiceActions.Install);Upgrade.IsEnabled(!Busy&&!Closed&&ServiceActions.Upgrade);
         Remove.IsEnabled(!Busy&&!Closed&&!Id.empty()&&!RemovalPending&&State=="Stopped");
         Start.IsEnabled(!Busy&&!RemovalPending);Stop.IsEnabled(!Busy&&!RemovalPending);Delay.IsEnabled(!Busy&&!RemovalPending);Timeout.IsEnabled(!Busy&&!RemovalPending);Force.IsEnabled(!Busy&&!RemovalPending);
         Caption(Save,L'\xE74E',Text(Id.empty()?L"Register and save policy":L"Save lifecycle policy",Id.empty()?L"注册并保存策略":L"保存启动与关闭策略"));
     }
-    void Fill(Json const& inventory)
+    static Json FindService(Json const& inventory, Json const& scope)
     {
-        Json match;unsigned matches=0;
+        Json match;
+        auto const& services = inventory.at("Services");
+        if (!services.is_array() || !inventory.at("UnavailableServices").is_array())
+            throw winrt::hresult_invalid_argument();
+        for (auto const& item : services)
+        {
+            if (item.at("ServiceName") != scope.at("ServiceName") ||
+                (scope.contains("Root") && item.at("Root") != scope.at("Root"))) continue;
+            if (!match.is_null()) throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME));
+            match = item;
+        }
+        return match;
+    }
+    void FillService(Json const& inventory)
+    {
+        ++ServiceReview;
+        ServiceEvidence = nullptr;
+        ServiceActions = {};
+        ServiceStatus.Text(Text(L"Service registration could not be verified.",L"暂时无法验证服务登记。"));
+        if (!inventory.contains("Services") || !inventory.at("Services").is_array() ||
+            !inventory.contains("UnavailableServices") || !inventory.at("UnavailableServices").is_array()) return;
+        const bool complete = inventory.at("UnavailableServices").empty();
+        if (Id.empty() && !complete) return;
+        auto item = FindService(inventory, Scope);
+        if (item.is_null())
+        {
+            if (Id.empty() && complete)
+            {
+                ServiceActions = RuntimeServicePreflight::Allowed(true, false, {}, false);
+                ServiceStatus.Text(Text(L"NanaBox.Runtime is not installed.",L"尚未安装 NanaBox.Runtime。"));
+            }
+            return;
+        }
+        auto state = item.at("State").get<std::string>();
+        const bool match = item.at("LiveImageMatches") == true;
+        if (item.at("ConfiguredHost").get<std::string>().empty()) return;
+        ServiceActions = RuntimeServicePreflight::Allowed(complete, true, state, match);
+        ServiceEvidence = item;
+        auto detail = std::wstring(winrt::to_hstring(item.at("ServiceName").get<std::string>()).c_str()) + L" · " +
+            (state == "Running" ? Text(L"Running",L"运行中") : state == "Stopped" ?
+                Text(L"Stopped",L"已停止") : Text(L"Transitioning",L"状态变化中"));
+        detail += L" · " + std::wstring(winrt::to_hstring(item.at("ConfiguredHost").get<std::string>()).c_str());
+        detail += L"\n" + std::wstring(Text(L"Registered virtual machines: ",L"登记的虚拟机：")) +
+            std::to_wstring(item.at("RegisteredCount").get<std::size_t>());
+        auto const& build = item.at("LiveBuildIdentity");
+        if (match && build.is_object())
+        {
+            auto label = build.value("Version", std::string());
+            auto id = build.value("BuildId", Json(nullptr));
+            if (id.is_string()) label += " / " + id.get<std::string>().substr(0, 12);
+            if (!label.empty()) detail += L"\n" + std::wstring(Text(L"Running supervisor build: ",L"当前运行的服务构建：")) +
+                std::wstring(winrt::to_hstring(label).c_str());
+        }
+        else if (state == "Running" && !match)
+            detail += L"\n" + std::wstring(Text(L"Could not verify that the running supervisor matches the service registration.",
+                L"无法确认运行中的服务进程与登记的程序一致。"));
+        ServiceStatus.Text(winrt::hstring(detail));
+    }
+    static Json FindMachine(Json const& inventory,std::wstring const& configuration)
+    {
+        Json match;
         for(auto const& item:inventory.at("Machines"))
         {
             auto source=::GetAbsolutePath(winrt::to_hstring(item.at("SourcePath").get<std::string>()).c_str());
             auto snapshot=::GetAbsolutePath(winrt::to_hstring(item.at("SnapshotPath").get<std::string>()).c_str());
-            if(!::_wcsicmp(source.c_str(),Configuration.c_str())||!::_wcsicmp(snapshot.c_str(),Configuration.c_str())){match=item;++matches;}
+            if(::_wcsicmp(source.c_str(),configuration.c_str())&&::_wcsicmp(snapshot.c_str(),configuration.c_str()))continue;
+            if(!match.is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME),L"More than one service registration matches this configuration.");
+            match=item;
         }
-        if(matches>1)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_DUP_NAME),L"More than one service registration matches this configuration.");
-        Id.clear();State.clear();Unknown=false;RemovalPending=false;
+        return match;
+    }
+    void Fill(Json const& inventory)
+    {
+        auto match=FindMachine(inventory,Configuration);
+        Id.clear();State.clear();Name.clear();Unknown=false;RemovalPending=false;
+        Scope={{"ServiceName","NanaBox.Runtime"}};Source=winrt::to_string(Configuration);
         ServiceError.Text(L"");ServiceError.Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed);
-        if(matches)
+        if(!match.is_null())
         {
             Id=match.at("Id").get<std::string>();State=match.value("State",std::string("Unknown"));RemovalPending=match.value("PendingAction",std::string())=="Unregister";
             Scope={{"ServiceName",match.at("ServiceName")},{"Root",match.at("Root")}};Source=match.at("SourcePath").get<std::string>();
@@ -99,12 +170,17 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
             Unknown=!inventory.value("UnavailableServices",Json::array()).empty();
             Status.Text(Text(Unknown?L"Some services are unavailable; refresh before registering this VM.":L"This saved configuration is not registered for host-managed startup.",Unknown?L"部分服务暂不可用，请刷新确认后再注册此虚拟机。":L"此已保存配置尚未注册宿主机自动启动。"));
         }
+        FillService(inventory);
         Buttons();
     }
     winrt::fire_and_forget Run(std::string action)
     {
         if(Busy||Closed)co_return;auto lifetime=shared_from_this();auto ui=winrt::apartment_context();
+        const bool serviceChange = action == "Install" || action == "Upgrade";
+        if ((action == "Install" && !ServiceActions.Install) || (action == "Upgrade" && !ServiceActions.Upgrade)) co_return;
         Json request=Scope;auto memoryScope=Scope;auto memoryId=Id;
+        auto reviewedService = ServiceEvidence;
+        auto reviewedConfiguration = Configuration;
         try
         {
             if(action=="Save")
@@ -118,10 +194,22 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
             else {request["Action"]=action;if(action=="Upgrade")request["Confirmed"]=true;if(action=="Unregister")request["Id"]=Id;}
         }
         catch(...){Result.Text(winrt::hresult_error(winrt::to_hresult()).message());co_return;}
-        Busy=true;Buttons();Result.Text(Text(L"Working…",L"正在处理…"));winrt::hstring error;
+        Busy=true;++ServiceReview;ServiceActions={};Buttons();Result.Text(Text(L"Working…",L"正在处理…"));winrt::hstring error;
         try
         {
             co_await winrt::resume_background();
+            if (serviceChange)
+            {
+                auto current = Execute({{"Action","Discover"}});
+                auto machine = FindMachine(current, reviewedConfiguration);
+                const bool sameBinding = machine.is_null() ? memoryId.empty() && current.at("UnavailableServices").empty() :
+                    machine.at("Id") == memoryId && machine.at("ServiceName") == memoryScope.at("ServiceName") &&
+                    memoryScope.contains("Root") && machine.at("Root") == memoryScope.at("Root");
+                if (!current.value("Success",false) || !sameBinding || FindService(current, memoryScope) != reviewedService)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+                        Text(L"The reviewed service changed. Refresh before continuing.",
+                            L"已核对的运行服务发生变化，请刷新后继续。"));
+            }
             if(action!="Refresh")
             {
                 auto result=Execute(request);if(!result.value("Success",false))throw winrt::hresult_error(E_FAIL,L"The runtime service operation failed.");
@@ -163,20 +251,49 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
                 else if(Id==memoryId&&!memoryError.empty())MemoryStatus.Text(winrt::to_hstring(memoryError));Result.Text(action=="Unregister"?Text(L"Removal requested. Refresh until this VM is no longer registered.",L"已请求移除登记，请刷新至此虚拟机不再显示为已注册。"):Text(L"Ready.",L"已就绪。"));}
         }
         catch(winrt::hresult_error const& failure){error=failure.message();}catch(std::exception const& failure){error=winrt::to_hstring(failure.what());}catch(...){error=winrt::hresult_error(winrt::to_hresult()).message();}
-        co_await ui;if(!Closed){Busy=false;if(!error.empty())Result.Text(error);Buttons();}
+        co_await ui;if(!Closed){Busy=false;if(!error.empty()){Unknown=true;ServiceActions={};ServiceEvidence=nullptr;
+            ServiceStatus.Text(Text(L"Refresh to verify the service registration.",L"请刷新以重新验证服务登记。"));
+            Result.Text(error);}Buttons();}
     }
     void Confirmation(Button const& button,std::string action,wchar_t const* en,wchar_t const* zh,wchar_t const* acceptEn,wchar_t const* acceptZh)
     {
         namespace C=winrt::Windows::UI::Xaml::Controls;
         C::Flyout flyout;Panel panel;panel.Spacing(14);auto note=Label(en,zh);note.MaxWidth(420);panel.Children().Append(note);
         Button accept;accept.Content(winrt::box_value(Text(acceptEn,acceptZh)));accept.HorizontalAlignment(winrt::Windows::UI::Xaml::HorizontalAlignment::Right);panel.Children().Append(accept);flyout.Content(panel);button.Flyout(flyout);
-        std::weak_ptr<NativeRuntimeLifecycleView> weak=shared_from_this();accept.Click([weak,flyout,action](auto const&,auto const&){flyout.Hide();if(auto self=weak.lock())self->Run(action);});
+        std::weak_ptr<NativeRuntimeLifecycleView> weak=shared_from_this();
+        auto review=std::make_shared<std::uint64_t>(0);
+        if(action=="Upgrade") flyout.Opening([weak,note,accept,review,en,zh](auto const&,auto const&)
+        {
+            if(auto self=weak.lock())
+            {
+                *review=self->ServiceReview;
+                accept.IsEnabled(self->ServiceActions.Upgrade);
+                note.Text(winrt::hstring(std::wstring(self->ServiceStatus.Text().c_str())+L"\n\n"+self->Text(en,zh)));
+            }
+        });
+        accept.Click([weak,flyout,action,review](auto const&,auto const&)
+        {
+            flyout.Hide();
+            if(auto self=weak.lock())
+            {
+                if(action=="Upgrade"&&*review!=self->ServiceReview)
+                {
+                    self->Result.Text(self->Text(L"The reviewed service changed. Open a fresh confirmation.",
+                        L"已核对的运行服务发生变化，请重新打开确认。"));
+                    return;
+                }
+                self->Run(action);
+            }
+        });
     }
     void Build()
     {
         namespace C=winrt::Windows::UI::Xaml::Controls;Root.Spacing(20);
         Panel registration;registration.Spacing(8);registration.Children().Append(Label(L"Host runtime service",L"宿主机运行服务",true));
         Status.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);registration.Children().Append(Status);
+        ServiceStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);ServiceStatus.IsTextSelectionEnabled(true);
+        Identify(ServiceStatus,L"NativeRuntimeServicePreflight");registration.Children().Append(ServiceStatus);
+        registration.Children().Append(Label(L"Updating the desktop package does not restart this service or its workers. A service upgrade stops VMs according to their configured policies.",L"更新桌面应用不会重启本服务或虚拟机工作进程。升级服务会按已设置的策略关闭虚拟机。"));
         ServiceError.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);Identify(ServiceError,L"NativeRuntimeLastServiceError");ServiceError.Visibility(winrt::Windows::UI::Xaml::Visibility::Collapsed);registration.Children().Append(ServiceError);
         registration.Children().Append(Label(L"Policies use the saved VM configuration and work independently of connection windows. Save device settings before registering. Installation and upgrades require administrator privileges.",L"策略使用已保存的虚拟机配置，不依赖连接窗口。请先保存设备设置再注册。安装与升级需要管理员权限。"));
         Caption(Service,L'\xE713',Text(L"Install a stopped service",L"安装已停止的服务"));Identify(Service,L"NativeRuntimeInstall");registration.Children().Append(Service);

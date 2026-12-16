@@ -220,9 +220,21 @@ Service installation, confirmed service upgrade, status refresh and confirmed
 removal of a stopped VM registration are available on the same page. Upgrade
 confirmation explains that all VMs owned by that service use their configured stop
 and startup policies. Removal is queued; refresh until the registration disappears.
+The panel previews the verified service and configured host bundle even when
+the service has no VMs. A running build is shown only when the installed path
+and live supervisor match and its recorded process creation time is current.
+An unverified, missing, or transitioning service is not treated as running.
+Refresh and confirm the named service before upgrading. The GUI checks that
+the service and selected configuration still match the review before sending
+the administrative request. This is not a zero-downtime service upgrade:
+when the workers must stay running, update the desktop package alone and leave
+the service upgrade for a separate window.
+
 No service name, JSON action or private configuration path needs to be typed.
 The native administrative `Discover` action returns the same verified cross-service
-inventory used by this page.
+inventory used by this page. Its `Services` rows are distinct from `Machines`:
+the configured host bundle identifies the SCM registration, not the executable
+loaded by every existing worker.
 
 ## Native SCSI and optical inventory
 

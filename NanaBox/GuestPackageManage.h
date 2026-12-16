@@ -4,6 +4,7 @@
 #include "GuestPackageSsh.h"
 #include "GuestToolMedia.h"
 #include "GuestSetupPlan.h"
+#include "GuestMaintenanceDispatch.h"
 #include "GuestPackageView.h"
 #include "GuestIPv4View.h"
 
@@ -16,6 +17,7 @@ struct GuestPackageBinding
     std::function<Json(Json const&)> Local,Service=ExecuteRuntimeServiceAction;
     std::mutex Gate;
     Json Expected=nullptr;
+    Json UnconfirmedInstance=nullptr;
     std::string Id;
 
     Json Resolve()
@@ -44,6 +46,8 @@ struct GuestPackageBinding
         bool ssh=action=="InstallSsh"||action=="InstallSshArm";
         if (!quick && !ssh && action != "Query" && action != "Install" && action != "Eject" &&
             action != "Upgrade" && action != "Uninstall") throw winrt::hresult_invalid_argument();
+        if (!UnconfirmedInstance.is_null() && action != "Query")
+            throw winrt::hresult_error(E_PENDING,L"Verify the previous maintenance request inside the guest before reopening these controls.");
         if (action != "Upgrade" && action != "Uninstall") Expected = nullptr;
         if (GuestSetupMediaOnly(platform) && !ssh)
         {
@@ -56,6 +60,8 @@ struct GuestPackageBinding
         auto target=platform;
         if(ssh)platform=action=="InstallSshArm"?"linux-arm64":"linux-amd64";
         auto current=Resolve();
+        if (!UnconfirmedInstance.is_null() && UnconfirmedInstance != current)
+            throw winrt::hresult_error(E_CHANGED_STATE,L"The original runtime changed. This guest cannot verify the previous maintenance request.");
         auto runtime=winrt::guid(winrt::to_hstring(current.at("RuntimeId").get<std::string>()));
         if (quick || action == "Query")
         {
@@ -76,7 +82,8 @@ struct GuestPackageBinding
             if (plan.Action == GuestSetupAction::Upgrade) Expected = current;
             if (!quick)
             {
-                info["CanManage"] = plan.Action == GuestSetupAction::Upgrade;
+                info["CanManage"] = UnconfirmedInstance.is_null() && plan.Action == GuestSetupAction::Upgrade;
+                info["MaintenanceUnconfirmed"] = !UnconfirmedInstance.is_null();
                 return info;
             }
             if (plan.Action == GuestSetupAction::Pending)
@@ -148,8 +155,19 @@ struct GuestPackageBinding
                 L"安装光盘已挂载。请在客体中打开“安装 HCSBox 客体工具”。如果桌面不允许运行，请在光盘目录执行 sudo sh install.sh。");
         }
         if (action!="Upgrade" && action!="Uninstall") throw winrt::hresult_invalid_argument();
-        auto result=ManageGuestPackage(runtime,action,platform,archive.wstring());
-        if(!result.value("Accepted",false))throw winrt::hresult_error(E_FAIL);
+        // From this point a failure is not proof that the guest did not accept.
+        // A later generic version/status query cannot identify this submission.
+        UnconfirmedInstance = current;
+        if (!GuestMaintenanceAccepted(
+            [&] { return ManageGuestPackage(runtime,action,platform,archive.wstring()).value("Accepted",false); },
+            [&] { return current == Resolve(); }))
+        {
+            auto unknown=message("Maintenance outcome is unknown. Verify inside the original guest before reopening these controls or retrying. A version check is read-only and cannot prove the request completed.",
+                L"维护结果未知。请先在原客体内确认，再重新打开此处或重试。查询版本是只读操作，不能证明请求已完成。");
+            unknown["MaintenanceUnconfirmed"]=true;
+            return unknown;
+        }
+        UnconfirmedInstance=nullptr;
         auto accepted = action == "Uninstall"
             ? message("Removal request accepted. Verify removal inside the guest; a lost connection is not proof.",
                 L"卸载请求已受理。请在客体中确认卸载结果，连接中断不代表卸载成功。")

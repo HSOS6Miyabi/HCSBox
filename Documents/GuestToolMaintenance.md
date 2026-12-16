@@ -100,8 +100,9 @@ Use the following controls for explicit checks, recovery or manual setup:
   For those installs, optional components, or a DVD without the launcher, use
   PowerShell 7 x64 in its default location and run install.cmd. The PowerShell
   CLI remains available.
-  The ARM64 launcher is in the arm64 folder of the extracted companion ZIP,
-  not the x64 DVD root. Native Windows ARM64 VSOCK maintenance is not added.
+  For Windows ARM64, select its dedicated [native installer DVD](WindowsArm64GuestSetup.md)
+  and open the root `HCSBoxGuestToolSetup.exe` inside the ARM64 guest. The ARM64
+  setup package is separate from the x64 DVD and does not enable VSOCK maintenance.
   On Linux, open **Install HCSBox Guest Tool** from the mounted DVD if your
   desktop allows optical-media launchers, then confirm inside the guest.
   If the desktop blocks the launcher, the mount path is user-writable,
@@ -119,6 +120,13 @@ Use the following controls for explicit checks, recovery or manual setup:
   establish completion. Query again after the service restarts to inspect the
   last maintenance result. After uninstall, verify removal inside the guest.
   A connection failure alone cannot prove successful removal.
+  If the upgrade or removal acknowledgement is lost or invalid, or the VM
+  runtime changes during submission, the open controls report an unconfirmed
+  request and block further writes (including installer media and SSH).
+  A version check can read the original runtime only; it does not match a
+  generic last-result marker to that operation. Verify inside the original
+  guest before reopening these controls or retrying. This guard is in memory,
+  not a durable operation receipt across window or host restarts.
 
 A minimal Linux system can successfully answer a VSOCK query without supporting
 maintenance. The query reports why when maintenance is unavailable. Bootstrap

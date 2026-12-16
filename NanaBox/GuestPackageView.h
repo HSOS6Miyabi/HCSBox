@@ -28,6 +28,7 @@ class GuestPackageView
     winrt::Windows::UI::Xaml::Controls::ProgressBar Progress;
     winrt::Windows::UI::Xaml::Controls::CheckBox VerifiedDestination;
     bool AwaitingResult = false;
+    bool MaintenanceUnconfirmed = false;
     TextBlock Status, Current;
     bool Busy = false, CanManage = false, Loaded = false;
     unsigned Revision = 0;
@@ -73,14 +74,14 @@ class GuestPackageView
         Progress.IsIndeterminate(Busy);
         Progress.Visibility(Busy ? winrt::Windows::UI::Xaml::Visibility::Visible :
                                    winrt::Windows::UI::Xaml::Visibility::Collapsed);
-        Platform.IsEnabled(!Busy);
+        Platform.IsEnabled(!Busy && !MaintenanceUnconfirmed);
         QuickInstall.IsEnabled(!Busy && !AwaitingResult && Platform.SelectedIndex() >= 0);
         Query.IsEnabled(!Busy && !MediaOnly());
         QuickInstall.Content(winrt::box_value(MediaOnly()
             ? Text(L"Mount Windows ARM64 installer DVD", L"挂载 Windows ARM64 安装光盘")
             : Text(L"One-click install or update", L"一键安装或更新")));
         Install.IsEnabled(!Busy && !AwaitingResult && Platform.SelectedIndex() >= 0);
-        Eject.IsEnabled(!Busy);
+        Eject.IsEnabled(!Busy && !MaintenanceUnconfirmed);
         bool linuxGuest = Platform.SelectedIndex() == 0 || Platform.SelectedIndex() == 1;
         if (!linuxGuest) SshOptions.IsChecked(false);
         SshOptions.IsEnabled(!Busy && linuxGuest);
@@ -113,6 +114,7 @@ class GuestPackageView
         {
             auto view = weak.lock();
             if (!view || !view->Loaded || view->Busy) co_return;
+            if (view->MaintenanceUnconfirmed && action != "Query") co_return;
             if (action == "Uninstall" && !view->Uninstall.IsEnabled()) co_return;
             if (action == "Query" && !view->Query.IsEnabled()) co_return;
             if (action == "QuickInstall" && !view->QuickInstall.IsEnabled()) co_return;
@@ -137,11 +139,12 @@ class GuestPackageView
 
             co_await winrt::resume_background();
             winrt::hstring message, version, detected;
-            bool managed = false, success = false, pending = false;
+            bool managed = false, success = false, pending = false, unconfirmed = false;
             std::string reason, lastResult;
             try
             {
                 auto result = execute(action, argument);
+                unconfirmed = result.value("MaintenanceUnconfirmed", false);
                 if (action == "Query")
                 {
                     version = winrt::to_hstring(result.at("Version").get<std::string>());
@@ -167,6 +170,8 @@ class GuestPackageView
             view = weak.lock();
             if (!view) co_return;
             view->Busy = false;
+            view->MaintenanceUnconfirmed |= unconfirmed;
+            if (view->MaintenanceUnconfirmed) view->AwaitingResult = true;
             if (!view->Loaded) co_return;
             if (revision != view->Revision)
             {
@@ -175,17 +180,20 @@ class GuestPackageView
             }
             if (success && action == "Query")
             {
-                view->AwaitingResult = pending;
+                view->AwaitingResult = pending || view->MaintenanceUnconfirmed;
                 view->Platform.SelectedIndex(GuestPlatformIndex(winrt::to_string(detected)));
                 std::wstring current(view->Text(L"Installed version: ", L"已安装版本："));
                 current += version.c_str();
                 current += L" · ";
                 current += detected.c_str();
-                if (lastResult == "Success") current += view->Text(L" · Last maintenance succeeded", L" · 上次维护成功").c_str();
-                if (lastResult == "Failed") current += view->Text(L" · Last maintenance failed", L" · 上次维护失败").c_str();
+                if (!view->MaintenanceUnconfirmed && lastResult == "Success") current += view->Text(L" · Last maintenance succeeded", L" · 上次维护成功").c_str();
+                if (!view->MaintenanceUnconfirmed && lastResult == "Failed") current += view->Text(L" · Last maintenance failed", L" · 上次维护失败").c_str();
                 view->Current.Text(current);
                 view->CanManage = managed && !pending;
-                message = pending
+                message = view->MaintenanceUnconfirmed
+                    ? view->Text(L"Version read back. The previous request is still unconfirmed. Verify inside the original guest before reopening these controls.",
+                                 L"已查询版本，但上次请求仍未确认。请先在原客体内确认，再重新打开此处。")
+                    : pending
                     ? view->Text(L"Maintenance in progress. Check again after the service restarts.",
                                  L"维护正在进行中，请在服务重启后再次查询。")
                     : managed
@@ -198,7 +206,10 @@ class GuestPackageView
             }
             else
             {
-                auto hint = action == "Query" || action == "QuickInstall"
+                auto hint = view->MaintenanceUnconfirmed
+                    ? view->Text(L"The previous maintenance request remains unconfirmed. Verify inside the original guest. ",
+                                 L"上次维护请求的结果仍未确认。请在原客体内核实。")
+                    : action == "Query" || action == "QuickInstall"
                     ? view->Text(L"Check the running guest before retrying. For a first install, you can mount the DVD in More options. ",
                                  L"重试前请先检查客体状态。首次安装也可在“更多选项”中直接挂载光盘。")
                     : view->Text(L"Request failed. Check the guest before retrying. ", L"请求失败，请检查客体状态后再试。");

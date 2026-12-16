@@ -49,7 +49,13 @@ supported, authenticated broker route in the running service.
 
 ## Check availability without sending a shutdown request
 
-From an ordinary (non-elevated) Windows terminal, use the registered VM ID supplied by your HCSBox administrator:
+From an ordinary (non-elevated) Windows terminal, run
+`.\NanaBox.exe --authorized-shutdown-status` to open a small status prompt.
+Paste the VM registration GUID supplied by your HCSBox administrator and click
+**Check**. Opening or cancelling the prompt does not contact the service; the
+prompt does not remember the ID and cannot send shutdown.
+
+You can also pass the registration ID directly:
 
 ```powershell
 .\NanaBox.exe --authorized-shutdown-status '<machine GUID>'

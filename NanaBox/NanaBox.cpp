@@ -43,6 +43,7 @@
 #include "GuestFilesystemInventoryRpc.h"
 #include "ManagedShutdownReview.h"
 #include "ManagedShutdownReport.h"
+#include "ManagedStatusDialog.h"
 #include "GuestFilesystemHostRegistration.h"
 #include "GuestFilesystemMaintenanceRpc.h"
 #include "../GuestTool/GuestFilesystemSessionSupport.h"
@@ -625,7 +626,10 @@ int WINAPI wWinMain(
         }
         if (Count > 1 && 0 == ::_wcsicmp(Arguments[1], L"--authorized-shutdown-status"))
         {
-            if (Count == 4 && 0 == ::_wcsicmp(Arguments[3], L"--json"))
+            if (Count > 4 || (Count == 4 && 0 != ::_wcsicmp(Arguments[3], L"--json")))
+                return ERROR_INVALID_PARAMETER;
+            auto id = Count >= 3 ? NanaBox::ManagedStatusRegistrationId(Arguments[2]) : std::wstring();
+            if (Count == 4)
             {
                 // This GUI executable doesn't acquire a console or open a path:
                 // the caller must supply a redirected standard-output handle.
@@ -636,9 +640,14 @@ int WINAPI wWinMain(
                 namespace Report = NanaBox::ManagedShutdownReport;
                 nlohmann::json report;
                 int exitCode = ERROR_SUCCESS;
-                try
+                if (id.empty())
                 {
-                    report = Report::Available(NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(Arguments[2]));
+                    report = Report::Unknown<nlohmann::json>(Report::Unconfirmed::Availability);
+                    exitCode = ERROR_NOT_READY;
+                }
+                else try
+                {
+                    report = Report::Available(NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(id));
                 }
                 catch (...)
                 {
@@ -657,13 +666,19 @@ int WINAPI wWinMain(
                     return ERROR_WRITE_FAULT;
                 return exitCode;
             }
-            if (Count != 3) return ERROR_INVALID_PARAMETER;
+            if (Count == 3 && id.empty()) return ERROR_INVALID_PARAMETER;
             bool const Chinese = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
             auto Text = [Chinese](wchar_t const* en, wchar_t const* zh) { return Chinese ? zh : en; };
             auto title = Text(L"HCSBox · Managed shutdown availability", L"HCSBox · 受管客体正常关机可用性");
             try
             {
-                auto const snapshot = NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(Arguments[2]);
+                if (Count == 2)
+                {
+                    auto chosen = NanaBox::PromptManagedStatusRegistrationId(Chinese);
+                    if (!chosen) return ERROR_CANCELLED;
+                    id = std::move(*chosen);
+                }
+                auto const snapshot = NanaBox::GuestFilesystemInventoryRpc::InspectManagedShutdown(id);
                 std::wstring summary(Text(
                     L"Normal shutdown was available to your Windows account at the time of this check. Nothing was sent to the guest.",
                     L"检查时，当前 Windows 帐户可请求正常关机。未向客体发送关机请求。"));

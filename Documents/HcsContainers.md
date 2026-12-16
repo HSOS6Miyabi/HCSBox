@@ -59,7 +59,11 @@ durably `Released`, even if the outer container catalog write failed. An
 explicit recovery checks the retained child ID, child epoch and selected
 parent/owner identity and obtains fresh scoped native absence. A prior durable
 release then reconciles the outer catalog without reopening the old parent,
-releasing its providers again or trusting another incarnation.
+releasing its providers again or trusting another incarnation. If the sandbox
+no longer references the deleting registration, its later reuse or deletion
+does not prevent recording the original container tombstone. A reference
+still held by the registration requires the usual exact Ready sandbox proof;
+an unreadable or inconsistent ownership record is not treated as release.
 
 Interrupted Stop/Delete cleanup can continue only for the same protected
 operation, receipt and exact running parent. A durable `Cleaning` marker

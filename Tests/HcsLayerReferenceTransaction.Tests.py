@@ -13,9 +13,11 @@ source = (root / "NanaBox/HcsLayerCatalog.h").read_text(encoding="utf-8-sig")
 advance = source.split("    void Advance(", 1)[1].split("public:", 1)[0].split("    static void ValidateFilterEvidence", 1)[0]
 reference = source.split("    void Reference(", 1)[1].split("    // The exact pre-export", 1)[0]
 management = (root / "NanaBox/HcsContainerManagement.h").read_text(encoding="utf-8-sig")
-# Test the real registration-to-layer publication; sandbox and HCN have
-# separate journals and are deliberately outside this in-memory fixture.
-container_references = management.split("inline void References(", 1)[1].split("    if(configuration.IsHosted())", 1)[0]
+# Test the real layer and sandbox reference publication; HCS absence and
+# provider cleanup precede this code, and HCN uses a separate journal.
+container_references = management.split("inline void References(", 1)[1].split(
+    "    ContainerOptions::UpdateNetworkingLease(", 1
+)[0]
 fixture = r"""
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -49,7 +51,10 @@ inline std::uint64_t Unsigned(Json const& v) { return Fixture::Unsigned(v); }
 struct Store {
     Catalog Durable;
     unsigned Writes=0;
-    bool ReadDenied=false;
+    bool ReadDenied=false, SandboxReadDenied=false;
+    unsigned SandboxReads=0, SandboxProofs=0, SandboxWrites=0;
+    Json Sandbox;
+    Json Dependencies{{"Children",Json::array()}};
     Catalog Read() const {
         if (ReadDenied) throw winrt::hresult_error(ERROR_BUSY);
         return Durable;
@@ -57,9 +62,44 @@ struct Store {
     void Publish(Catalog const& catalog) { Durable=catalog; ++Writes; }
 };
 }
+namespace WcowSandbox {
+using HcsLayers::Store;
+struct Proof {};
+Json Read(Store& store,std::string const& id) {
+    assert(id=="sandbox");
+    ++store.SandboxReads;
+    if(store.SandboxReadDenied)throw winrt::hresult_error(ERROR_BUSY);
+    return store.Sandbox;
+}
+Proof ReadProof(Store& store,std::string const& id) {
+    ++store.SandboxProofs;auto row=Read(store,id);
+    if(row.is_null()||row.at("Phase")!="Ready"||!row.at("Pending").is_null())throw winrt::hresult_error(ERROR_BUSY);
+    return {};
+}
+void Reference(Store& store,Proof const&,std::string const& consumer,bool acquire) {
+    auto const& refs=store.Sandbox.at("References");
+    if((!refs.empty()&&refs!=Json::array({consumer}))||!store.Sandbox.at("Grant").is_null())
+        throw winrt::hresult_error(ERROR_BUSY);
+    store.Sandbox["References"]=acquire?Json::array({consumer}):Json::array();
+    ++store.SandboxWrites;
+}
+}
+namespace HostedSystems {
+struct Dependencies {
+    Json SnapshotData;
+    static Dependencies Read(HcsLayers::Store& store){return {store.Dependencies};}
+    Json const& Snapshot() const {return SnapshotData;}
+};
+}
+std::string Id(Json const& raw) {
+    if(!raw.is_string()||raw.get_ref<std::string const&>().empty())throw winrt::hresult_error(ERROR_BUSY);
+    return raw.get<std::string>();
+}
 struct HcsContainerConfiguration {
     std::vector<std::string> Ids;
     std::string WritableLayerId;
+    std::string SandboxId{};
+    bool IsHosted() const {return !SandboxId.empty();}
     auto const& Resources() const { return Ids; }
 };
 inline void References(__CONTAINER_REFERENCES__
@@ -131,9 +171,49 @@ void HostedReleasePublication() {
     store.ReadDenied=true;
     rejects_without_publication(config);
 }
+void HostedDeleteAfterSandboxRelease() {
+    using HcsLayers::Store;
+    HcsContainerConfiguration config{{},"","sandbox"};
+    auto row=[](char const* phase,Json refs=Json::array(),Json grant=nullptr) {
+        return Json{{"Phase",phase},{"Pending",nullptr},{"References",std::move(refs)},{"Grant",std::move(grant)}};
+    };
+    auto release=[&](Store& store){References(store,config,"registration",false,"owner",{});};
+    auto acquire=[&](Store& store){References(store,config,"registration",true,"owner",{});};
+    auto rejects=[](auto const& fn){try{fn();return false;}catch(winrt::hresult_error const&){return true;}};
+    // A crash after the final reference was removed but before the container
+    // tombstone can leave the sandbox reused, deleting, deleted or absent.
+    for(Json state: {row("Deleted"),row("Deleting"),
+                     row("Ready",Json::array({"next-owner"})),Json(nullptr)})
+    {
+        Store store;store.Sandbox=state;
+        release(store);
+        assert(store.SandboxReads==1&&store.SandboxProofs==0&&store.SandboxWrites==0&&store.Sandbox==state);
+    }
+    Store owned;owned.Sandbox=row("Ready",Json::array({"registration"}));
+    release(owned);
+    assert(owned.SandboxProofs==1&&owned.SandboxWrites==1&&owned.Sandbox.at("References").empty());
+    release(owned);
+    assert(owned.SandboxProofs==1&&owned.SandboxWrites==1);
+    for(Json state: {row("Deleted",Json::array({"registration"})),
+                     row("Ready",Json::array({"registration"}),Json{{"Phase","Granted"}}),
+                     row("Ready",Json::array({123}))})
+    {
+        Store store;store.Sandbox=state;
+        assert(rejects([&]{release(store);})&&store.SandboxWrites==0&&store.Sandbox==state);
+    }
+    Store denied;denied.SandboxReadDenied=true;
+    assert(rejects([&]{release(denied);})&&denied.SandboxWrites==0);
+    Store deleted;deleted.Sandbox=row("Deleted");
+    assert(rejects([&]{acquire(deleted);})&&deleted.SandboxProofs==1&&deleted.SandboxWrites==0);
+    Store mapped;mapped.Sandbox=row("Ready",Json::array({"active-mount"}));
+    mapped.Dependencies["Children"].push_back({{"ChildId","registration"},{"Phase","Live"},{"MountReceiptId","active-mount"}});
+    acquire(mapped);
+    assert(mapped.SandboxProofs==1&&mapped.SandboxWrites==0&&mapped.Sandbox.at("References")==Json::array({"active-mount"}));
+}
 int main() {
     ExistingReferenceChecks();
     HostedReleasePublication();
+    HostedDeleteAfterSandboxRelease();
 }
 """
 compiler = shutil.which("cl") or shutil.which("g++") or shutil.which("clang++")
@@ -151,4 +231,4 @@ with tempfile.TemporaryDirectory() as temp:
         cmd = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", f"-I{include}", str(cpp), "-o", str(exe)]
     subprocess.run(cmd, cwd=work, check=True)
     subprocess.run([exe], cwd=work, check=True)
-print("Protected layer reference and hosted release publication fixtures passed")
+print("Protected layer reference, hosted release and late Delete recovery fixtures passed")

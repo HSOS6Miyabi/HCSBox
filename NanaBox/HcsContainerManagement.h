@@ -328,18 +328,26 @@ inline void References(HcsLayers::Store& store,HcsContainerConfiguration const& 
     if(HcsLayers::Unsigned(layers.Snapshot().at("Revision"))!=revision)store.Publish(layers);
     if(configuration.IsHosted())
     {
-        auto proof=WcowSandbox::ReadProof(store,configuration.SandboxId);
-        auto record=WcowSandbox::Read(store,configuration.SandboxId);bool own=false;
-        for(auto const& reference:record.at("References"))own=own||reference==consumer;
-        bool mappedOwn=false;
-        if(acquire&&!record.at("References").empty()&&!own)
+        auto record=WcowSandbox::Read(store,configuration.SandboxId);
+        bool own=!record.is_null()&&!record.at("References").empty()&&
+            Id(record.at("References").at(0))==consumer;
+        // Delete has already established exact child absence and settled its
+        // providers. A later sandbox owner or deletion must not prevent the
+        // old registration from recording its tombstone. Open/pin only when
+        // this call would acquire or release an actual reference.
+        if(acquire||own)
         {
-            auto dependencies=HostedSystems::Dependencies::Read(store);
-            for(auto const& child:dependencies.Snapshot().at("Children"))
-                mappedOwn=mappedOwn||(child.at("ChildId")==consumer&&child.at("Phase")!="Released"&&
-                    child.at("MountReceiptId")==record.at("References").at(0));
+            auto proof=WcowSandbox::ReadProof(store,configuration.SandboxId);
+            bool mappedOwn=false;
+            if(acquire&&!record.at("References").empty()&&!own)
+            {
+                auto dependencies=HostedSystems::Dependencies::Read(store);
+                for(auto const& child:dependencies.Snapshot().at("Children"))
+                    mappedOwn=mappedOwn||(child.at("ChildId")==consumer&&child.at("Phase")!="Released"&&
+                        child.at("MountReceiptId")==record.at("References").at(0));
+            }
+            if(!mappedOwn)WcowSandbox::Reference(store,proof,consumer,acquire);
         }
-        if((acquire&&!mappedOwn)||own)WcowSandbox::Reference(store,proof,consumer,acquire);
     }
     ContainerOptions::UpdateNetworkingLease(store,configuration.Options,consumer,owner,acquire,allowedContainers);
 }

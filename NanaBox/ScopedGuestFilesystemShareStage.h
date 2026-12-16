@@ -56,4 +56,49 @@ namespace NanaBox::ScopedGuestFilesystemShare
             {"ActorSid",actor},{"TimeFileTimeUtc",time}});
         return {{"Version",1},{"Revision",revision+1},{"Policy",policy},{"Audit",audit}};
     }
+    enum class HostExportEligibility
+    {
+        NoStage, ApprovalChanged, InvalidStage, DedicatedExportEvidenceMissing
+    };
+
+    // Reports only the pre-export blockers that can be established from two
+    // protected catalog values. This never returns mount permission. Nothing
+    // in the legacy owner Status or all-roots endpoints proves a pinned root.
+    template<class Json> HostExportEligibility InspectHostExportEligibility(
+        Json const& stage,ExistingApproval const& current)
+    {
+        if(stage.is_null())return HostExportEligibility::NoStage;
+        try
+        {
+            auto const summary=StageSummary(stage,current.Enabled?current.Revision:0);
+            if(summary.at("Staged")!=true)return HostExportEligibility::NoStage;
+            if(summary.at("ApprovalCurrent")!=true)return HostExportEligibility::ApprovalChanged;
+            auto const& policy=stage.at("Policy");
+            auto const& users=policy.at("Users");
+            // This set is the persisted selection, not proof of local account
+            // liveness or token identity. Never use it to authorize a request.
+            if(!users.is_array()||users.empty()||users.size()>64)return HostExportEligibility::InvalidStage;
+            std::set<std::string> selected;
+            for(auto const& value:users)
+                if(!value.is_string()||!selected.insert(value.template get<std::string>()).second)
+                    return HostExportEligibility::InvalidStage;
+            Json const expected=Preview(Json{{"Version",1},{"Enabled",true},{"VmId",policy.at("VmId")},
+                {"Alias",policy.at("Alias")},{"ExpectedRevision",policy.at("ApprovalRevision")},
+                {"Folder",policy.at("Folder")},{"Users",users},{"ReadOnly",policy.at("ReadOnly")},
+                {"Operations",policy.at("RequestedOperations")}},current,selected);
+            return expected==policy?HostExportEligibility::DedicatedExportEvidenceMissing:HostExportEligibility::InvalidStage;
+        }
+        catch(std::exception const&) { return HostExportEligibility::InvalidStage; }
+    }
+    inline char const* HostExportBlocker(HostExportEligibility value) noexcept
+    {
+        switch(value)
+        {
+        case HostExportEligibility::NoStage:return "NoStage";
+        case HostExportEligibility::ApprovalChanged:return "ApprovalChanged";
+        case HostExportEligibility::DedicatedExportEvidenceMissing:return "DedicatedExportEvidenceMissing";
+        default:return "InvalidStage";
+        }
+    }
+
 }

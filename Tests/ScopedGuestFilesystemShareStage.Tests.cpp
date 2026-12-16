@@ -56,4 +56,26 @@ int main()
     assert(ro.at("Policy").at("RequestedOperations")==Json::array({"Read"}));
     for(unsigned i=3;i<20;++i)ro=stage(ro,i,request);
     assert(ro.at("Audit").size()==16&&ro.at("Audit").at(0).at("Revision")==5);
+    using Eligibility=HostExportEligibility;
+    assert(InspectHostExportEligibility(Json(),grant)==Eligibility::NoStage);
+    assert(InspectHostExportEligibility(revoked,grant)==Eligibility::NoStage);
+    assert(InspectHostExportEligibility(ro,grant)==Eligibility::DedicatedExportEvidenceMissing);
+    auto advanced=grant;++advanced.Revision;
+    assert(InspectHostExportEligibility(ro,advanced)==Eligibility::ApprovalChanged);
+    auto disabled=grant;disabled.Enabled=false;
+    assert(InspectHostExportEligibility(ro,disabled)==Eligibility::ApprovalChanged);
+    auto wrongVm=grant;wrongVm.VmId="other";
+    assert(InspectHostExportEligibility(ro,wrongVm)==Eligibility::InvalidStage);
+    auto wrongAlias=grant;wrongAlias.GuestAlias="other";
+    assert(InspectHostExportEligibility(ro,wrongAlias)==Eligibility::InvalidStage);
+    auto missingUser=grant;missingUser.ApprovedUsers.clear();
+    assert(InspectHostExportEligibility(ro,missingUser)==Eligibility::InvalidStage);
+    assert(InspectHostExportEligibility(first,grant)==Eligibility::InvalidStage); // RW no longer fits RO.
+    auto bogus=ro;bogus["Policy"]["GuestRootPinned"]=true;
+    assert(InspectHostExportEligibility(bogus,grant)==Eligibility::InvalidStage);
+    bogus=ro;bogus["Policy"]["Users"].push_back("local");
+    assert(InspectHostExportEligibility(bogus,grant)==Eligibility::InvalidStage);
+    bogus=ro;bogus["Policy"]["RequestedOperations"].push_back("Delete");
+    assert(InspectHostExportEligibility(bogus,grant)==Eligibility::InvalidStage);
+
 }

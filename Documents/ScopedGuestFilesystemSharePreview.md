@@ -92,3 +92,35 @@ record, choose **Remove configuration** and confirm. Cancel leaves the
 record unchanged. If a result cannot be confirmed, reopen this dialog to
 inspect it instead of repeating the change. The CLI also supports
 multiple approved accounts. Neither entry point enables mounting or access.
+
+## Why a staged selection cannot be mounted
+
+Admin Inspect reports `DedicatedExportVerified: false` and one
+`HostExportBlocker`:
+
+| Blocker | Next step |
+| --- | --- |
+| `NoStage` | Review and stage an explicit selection if desired. |
+| `ApprovalChanged` | Inspect the current host approval and restage only after review. |
+| `InvalidStage` | Review the selected VM, alias, accounts and requested mode; remove the staged selection or replace it with a newly reviewed one. |
+| `DedicatedExportEvidenceMissing` | The selection matches protected catalog data, but the product has no dedicated export proof. This is not operator-fixable by retrying or by mounting the legacy endpoint. |
+
+This is catalog-only readback, not confirmation of individual account
+liveness, a running VM, a guest path, or effective permissions. The existing
+`BindGuestFilesystemRuntime` and `ConfirmGuestFilesystemRuntime` check
+owner process identity, runtime instance and legacy approval for desktop
+file access, not a staged folder or operation. The existing session agent
+uses that legacy binding. Neither it nor an `-all-roots` endpoint can supply
+the missing proof.
+
+A future dedicated guest exporter must open and retain only the approved
+directory and provide authenticated root object identity and lease evidence
+on the exact registered runtime instance. A separate protected host binding
+must match that evidence to the stage revision, current approval revision,
+authenticated local caller and requested verb. The data path must verify
+these bindings on each new operation, including reconnects and existing
+handles, intersecting verbs with actual guest ACLs. Revocation must fence
+new operations on the revoked generation; it cannot promise to undo a
+completed or already-dispatched write. Missing, stale, or mismatched
+evidence must remain a denial. No new dispatch or export selection exists
+in this version.

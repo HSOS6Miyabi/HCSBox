@@ -2815,8 +2815,9 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             {
                 try
                 {
-                    if(ToGuestFilesystemAccess(approval.at("Access")).Enabled)
-                        current.Revision=GuestFilesystemApprovalRevision(approval.at("Revision"));
+                    auto access=ToGuestFilesystemAccess(approval.at("Access"));
+                    auto revision=GuestFilesystemApprovalRevision(approval.at("Revision"));
+                    current={id,access.Alias,revision,access.Enabled,access.ReadOnly,std::move(access.AuthorizedUserSids)};
                 }
                 catch(std::exception const&) { current.Revision=0; }
             }
@@ -2830,6 +2831,13 @@ nlohmann::json NanaBox::ExecuteRuntimeServiceAction(Json const& Request) try
             result=StageSummary(prior,current.Revision);
             if(!prior.is_null())result["Audit"]=prior.at("Audit");
             if(result.at("ApprovalCurrent")==true)result["RequestedPolicy"]=prior.at("Policy");
+            if(!stage&&!revoke)
+            {
+                auto const eligibility=InspectHostExportEligibility(prior,current);
+                result["HostExportBlocker"]=HostExportBlocker(eligibility);
+                result["DedicatedExportVerified"]=false;
+                if(eligibility==HostExportEligibility::InvalidStage)result.erase("RequestedPolicy");
+            }
         },false);
         result["Id"]=id;
         result["Success"]=true;

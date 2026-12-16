@@ -153,7 +153,7 @@ class GuestPackageView
 
             co_await winrt::resume_background();
             winrt::hstring message, version, detected;
-            bool managed = false, success = false, pending = false, unconfirmed = false;
+            bool installed = false, managed = false, success = false, pending = false, unconfirmed = false;
             bool pendingReceipt = false, mediaStatusReturned = false, mediaUnconfirmed = false;
             std::string reason, lastResult, receiptState;
             try
@@ -166,7 +166,8 @@ class GuestPackageView
                 {
                     version = winrt::to_hstring(result.at("Version").get<std::string>());
                     detected = winrt::to_hstring(result.at("Platform").get<std::string>());
-                    managed = result.at("Installed").get<bool>() && result.at("CanManage").get<bool>();
+                    installed = result.at("Installed").get<bool>();
+                    managed = installed && result.at("CanManage").get<bool>();
                     reason = result.value("CannotManageReason", std::string());
                     lastResult = result.value("LastResult", std::string());
                     receiptState = result.value("MaintenanceReceiptState", std::string());
@@ -205,7 +206,9 @@ class GuestPackageView
                 if (receiptState == "Success" || receiptState == "Failed") view->MaintenanceReceiptPending = false;
                 view->AwaitingResult = pending || view->MaintenanceUnconfirmed || view->MaintenanceReceiptPending;
                 view->Platform.SelectedIndex(GuestPlatformIndex(winrt::to_string(detected)));
-                std::wstring current(view->Text(L"Installed version: ", L"已安装版本："));
+                std::wstring current(installed
+                    ? view->Text(L"Installed version: ", L"已安装版本：")
+                    : view->Text(L"Responding version (not reported installed): ", L"响应版本（未报告已安装）："));
                 current += version.c_str();
                 current += L" · ";
                 current += detected.c_str();

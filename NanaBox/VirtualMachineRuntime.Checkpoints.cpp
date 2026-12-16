@@ -353,6 +353,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
                             // is now exhausted; retain Attempted conservatively.
                             deadlineGuard->RequireSafe();
                             lease->RequireCutBudget();
+                            this->m_OnlineScsiPivotEvidence.Begin(generation);
                         },onSuccess);
                 },verifyOwner,[&]{deadlineGuard->FinishCut();},revision);
             // Publication is durable before any guest is allowed to thaw.
@@ -360,6 +361,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
             if(::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath)!=content)
                 throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
             this->m_Configuration=online.Configuration;this->m_PersistedConfigurationContent=std::move(content);
+            this->m_OnlineScsiPivotEvidence.AcceptPublication(generation);
             this->m_OnlineCheckpointThaw = std::make_shared<OnlineCheckpointThaw>(OnlineCheckpointThaw{
                 online.Catalog.at("LastOperationId").get<std::string>(), this->m_VirtualMachineGuid,
                 this->m_PersistedConfigurationContent, generation,
@@ -386,6 +388,10 @@ nlohmann::json NanaBox::VirtualMachineRuntime::CaptureNativeCheckpoint(std::stri
             if(deadlineGuard->TerminationConfirmed())this->m_PowerTransitionPending=true;
             if(unsafeOnlinePivot)
             {
+                // The saved configuration may still describe the pre-pivot
+                // attachments. Do not advertise them as acknowledged for this owner.
+                if(this->m_OnlineScsiPivotEvidence.AppliesTo(generation))
+                    this->m_OnlineScsiPivotEvidence.RecordUnverified(generation);
                 // HCS can fail after accepting a modification. Never roll back
                 // a potentially writable child, or guess which attachment won.
                 // Best-effort pause contains failure; it cannot guarantee that

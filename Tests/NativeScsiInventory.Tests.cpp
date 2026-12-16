@@ -18,4 +18,22 @@ static_assert(OpticalMedia(Kind::VirtualDisk, true) == "NotApplicable"sv);
 static_assert(OpticalMedia(Kind::PhysicalDisk, true) == "NotApplicable"sv);
 static_assert(KindName(Kind::Dvd) == "Dvd"sv);
 static_assert(OriginName(Origin::GuestTools) == "GuestTools"sv);
+static_assert(SelectEvidence(false,true,false,true)==Evidence::TransitionUnverified);
+static_assert(SelectEvidence(true,true,false,true)==Evidence::NotApplicable);
+static_assert([]{
+    OnlinePivotEvidence evidence;
+    if(evidence.AppliesTo(0)||evidence.AppliesTo(7))return false;
+    evidence.Begin(7);
+    if(!evidence.AppliesTo(7)||evidence.AppliesTo(8))return false;
+    evidence.AcceptPublication(8);
+    if(!evidence.AppliesTo(7))return false;
+    evidence.AcceptPublication(7);
+    if(evidence.AppliesTo(7))return false;
+    evidence.Begin(7);
+    evidence.RecordUnverified(7);
+    evidence.AcceptPublication(7);
+    if(!evidence.AppliesTo(7)||evidence.AppliesTo(8)||evidence.AppliesTo(0))return false;
+    evidence.RecordUnverified(0);
+    return evidence.AppliesTo(7);
+}());
 int main() {}

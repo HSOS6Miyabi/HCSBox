@@ -73,3 +73,4 @@
 - **宿主 CPU 组 → 查看宿主处理器拓扑** 复用只读 HCS ProcessorTopology 查询，无需选择创建操作。NUMA 节点、封装和核心分别显示；HCS 未报告或返回无效值时显示“未报告”，不会填 0。虚拟机设置中的 CPU 组只表示启动请求，宿主拓扑不能证明客体的实际拓扑或 CPU 绑定。字段定义见 [Microsoft 的 HCS Schema](https://learn.microsoft.com/en-us/virtualization/api/hcs/schemareference#logicalprocessor)。
 - Linux Guest Tool 的[系统信息](GuestLinuxCpuTopology.md)可独立报告客体在线 CPU 和 NUMA 节点成员；观察值不代替启动配置，也不证明宿主绑定。旧代理和 Windows 保持原响应。
 - 原生在线生产检查点恢复诊断分别显示磁盘切点日志、目录中的精确发布记录和客体解冻回执。日志进入解冻等待阶段不等于目录已发布；对不一致的目录仍保留保护日志，且不推断 HCS 的当前磁盘挂载。
+- 原生 SCSI 清单在在线检查点磁盘切换结果不明时，将当前运行代次标为未验证；这时列出的仍是本进程的配置记录，不是 HCS 实际挂载的回读。旧运行实例的证据不会套用到新代次。该标记不会改变检查点恢复保护或允许磁盘变更。

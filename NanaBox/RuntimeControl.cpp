@@ -393,10 +393,11 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
             // native create/modify succeeds. This does not query guest media
             // or claim independent live hardware telemetry.
             namespace ScsiInventory = NanaBox::NativeScsiInventory;
+            const bool checkpointPivotUnverified=Runtime.HasUnverifiedOnlineScsiPivot();
             auto scsiEvidence = ScsiInventory::SelectEvidence(
                 Runtime.Configuration().WcowUtilityVm.Configured, Runtime.IsRunning(),
                 Restarting || Runtime.IsPowerTransitionPending() || Runtime.HasHcsTemplateTransition() ||
-                Runtime.HasHcsMigrationTransition() || Runtime.HasVirtualPciTransition());
+                Runtime.HasHcsMigrationTransition() || Runtime.HasVirtualPciTransition(), checkpointPivotUnverified);
             auto scsiSlots = Json::array();
             auto appendScsiSlot = [&](ScsiDeviceConfiguration const& device, ScsiInventory::Origin origin)
             {
@@ -450,6 +451,7 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 {"RetainedCrashReport", Runtime.HasRetainedWerReport()},
                 {"ScsiControllers", Controllers},
                 {"ScsiInventory", {{"Version", 1}, {"Evidence", ScsiInventory::EvidenceName(scsiEvidence)},
+                    {"OnlineCheckpointPivotUnverified",checkpointPivotUnverified},{"HcsAttachmentsReadBack",false},
                     {"Slots", std::move(scsiSlots)}}},
                 {"NetworkAdapters", Adapters}, {"RestartPending", Restarting}};
         };

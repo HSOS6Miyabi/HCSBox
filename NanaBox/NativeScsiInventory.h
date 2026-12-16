@@ -20,10 +20,35 @@ namespace NanaBox::NativeScsiInventory
         return "TransitionUnverified";
     }
 
-    constexpr Evidence SelectEvidence(bool utilityVm, bool running, bool transition) noexcept
+    struct OnlinePivotEvidence
+    {
+        // A process can host several runtime generations. An uncertain cut
+        // from an old one cannot describe the current native owner.
+        std::uint64_t InFlightGeneration=0,UnverifiedGeneration=0;
+        constexpr void Begin(std::uint64_t generation) noexcept
+        {
+            if(generation)InFlightGeneration=generation;
+        }
+        constexpr void AcceptPublication(std::uint64_t generation) noexcept
+        {
+            if(InFlightGeneration==generation)InFlightGeneration=0;
+        }
+        constexpr void RecordUnverified(std::uint64_t generation) noexcept
+        {
+            if(generation)UnverifiedGeneration=generation;
+            if(InFlightGeneration==generation)InFlightGeneration=0;
+        }
+        constexpr bool AppliesTo(std::uint64_t generation) const noexcept
+        {
+            return generation!=0&&(InFlightGeneration==generation||UnverifiedGeneration==generation);
+        }
+    };
+
+    constexpr Evidence SelectEvidence(bool utilityVm, bool running, bool transition,
+        bool onlinePivotUnverified=false) noexcept
     {
         if (utilityVm) return Evidence::NotApplicable;
-        if (transition) return Evidence::TransitionUnverified;
+        if (transition || onlinePivotUnverified) return Evidence::TransitionUnverified;
         return running ? Evidence::RuntimeAcknowledged : Evidence::ConfiguredOnly;
     }
 

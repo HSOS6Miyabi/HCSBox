@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "ConfigurationManager.h"
+#include "NativeScsiInventory.h"
 #include "WcowUtilityVmAssets.h"
 #include "MirroredNetworking.h"
 #include "CheckpointPolicy.h"
@@ -109,6 +110,8 @@ namespace NanaBox
         VirtualMachineConfiguration const& Configuration() const noexcept { return m_Configuration; }
         std::string const& RuntimeId() const noexcept { return m_VirtualMachineGuid; }
         UINT_PTR Generation() const noexcept { return m_VirtualMachineGeneration; }
+        bool HasUnverifiedOnlineScsiPivot() const noexcept
+        { return m_VirtualMachineRunning&&m_OnlineScsiPivotEvidence.AppliesTo(m_VirtualMachineGeneration); }
 
     protected:
         class DynamicMemoryTransition
@@ -151,6 +154,7 @@ namespace NanaBox
         std::shared_ptr<NativeProductionSavedState> m_PendingProductionState;
         struct OnlineCheckpointThaw;
         std::shared_ptr<OnlineCheckpointThaw> m_OnlineCheckpointThaw;
+        NativeScsiInventory::OnlinePivotEvidence m_OnlineScsiPivotEvidence;
         nlohmann::json RetryOnlineCheckpointThaw(std::string const& ExpectedEpoch,
             std::uint64_t ExpectedRevision);
         bool m_HcsTemplateTransition = false;

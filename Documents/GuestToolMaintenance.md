@@ -75,7 +75,13 @@ accept an update directly over Hyper-V sockets. If the initial connection
 is refused, or an agent reports that it needs a bootstrap, the host prepares
 a DVD. It does not run anything inside the guest. A timeout or ambiguous
 write does not trigger an automatic retry or fallback to SSH. If a mount
-reply is lost, inspect the running VM and use Eject before retrying.
+reply is lost, choose **Check installer DVD** (also available in ARM64
+DVD-only mode). A matching record from the original runtime owner restores
+only the mount acknowledgement; it does not verify the HCS slot or guest
+visibility. Check inside the guest before explicitly choosing Eject. Missing
+records and unconfirmed eject requests do not trigger retries or remove the
+staged image. Verify an uncertain request in the original guest before
+reopening the controls; the UI guard is not durable across restarts.
 
 The host downloads the matching release asset over HTTPS and checks size
 and SHA-256 against the newest published release metadata (including

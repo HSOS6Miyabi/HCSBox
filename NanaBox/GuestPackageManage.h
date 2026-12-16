@@ -5,6 +5,7 @@
 #include "GuestToolMedia.h"
 #include "GuestSetupPlan.h"
 #include "GuestMaintenanceDispatch.h"
+#include "GuestMediaReview.h"
 #include "GuestPackageView.h"
 #include "GuestIPv4View.h"
 
@@ -19,6 +20,9 @@ struct GuestPackageBinding
     Json Expected=nullptr;
     Json UnconfirmedInstance=nullptr, ReceiptInstance=nullptr;
     std::string Id, ReceiptId, ReceiptOperation;
+    Json MediaInstance=nullptr;
+    std::string PendingMediaStage;
+    GuestMediaReview::Operation PendingMedia = GuestMediaReview::Operation::None;
 
     Json Resolve()
     {
@@ -42,16 +46,19 @@ struct GuestPackageBinding
         std::lock_guard lock(Gate);
         bool zh=PRIMARYLANGID(::GetUserDefaultUILanguage())==LANG_CHINESE;
         auto message=[&](char const* en,wchar_t const* cn){return Json{{"Message",zh?winrt::to_string(std::wstring_view(cn)):std::string(en)}};};
+        bool const inspectMedia = action == "InspectMedia";
         bool quick = action == "QuickInstall";
         bool ssh=action=="InstallSsh"||action=="InstallSshArm";
-        if (!quick && !ssh && action != "Query" && action != "Install" && action != "Eject" &&
+        if (!quick && !ssh && !inspectMedia && action != "Query" && action != "Install" && action != "Eject" &&
             action != "Upgrade" && action != "Uninstall") throw winrt::hresult_invalid_argument();
-        if (!UnconfirmedInstance.is_null() && action != "Query")
+        if (!UnconfirmedInstance.is_null() && action != "Query" && !inspectMedia)
             throw winrt::hresult_error(E_PENDING,L"Verify the previous maintenance request inside the guest before reopening these controls.");
-        if (!ReceiptInstance.is_null() && action != "Query")
+        if (!ReceiptInstance.is_null() && action != "Query" && !inspectMedia)
             throw winrt::hresult_error(E_PENDING,L"Check the acknowledged maintenance result before continuing.");
-        if (action != "Upgrade" && action != "Uninstall") Expected = nullptr;
-        if (GuestSetupMediaOnly(platform) && !ssh)
+        if (PendingMedia != GuestMediaReview::Operation::None && !inspectMedia && action != "Query")
+            throw winrt::hresult_error(E_PENDING,L"Check the previous installer DVD request first. It will not be retried automatically.");
+        if (!inspectMedia && action != "Upgrade" && action != "Uninstall") Expected = nullptr;
+        if (GuestSetupMediaOnly(platform) && !ssh && !inspectMedia)
         {
             // An explicit ARM64 selection never probes or writes legacy VSOCK maintenance.
             if (quick) { quick = false; action = "Install"; }
@@ -62,11 +69,76 @@ struct GuestPackageBinding
         auto target=platform;
         if(ssh)platform=action=="InstallSshArm"?"linux-arm64":"linux-amd64";
         auto current=Resolve();
-        if (!UnconfirmedInstance.is_null() && UnconfirmedInstance != current)
+        if (!inspectMedia && !UnconfirmedInstance.is_null() && UnconfirmedInstance != current)
             throw winrt::hresult_error(E_CHANGED_STATE,L"The original runtime changed. This guest cannot verify the previous maintenance request.");
-        if (!ReceiptInstance.is_null() && ReceiptInstance != current)
+        if (!inspectMedia && !ReceiptInstance.is_null() && ReceiptInstance != current)
             throw winrt::hresult_error(E_CHANGED_STATE,L"The original runtime changed. This guest cannot verify the maintenance receipt.");
         auto runtime=winrt::guid(winrt::to_hstring(current.at("RuntimeId").get<std::string>()));
+        auto media=[&](Json const& request)
+        {
+            Json result=Local?Local({{"OwnerWork","GuestToolMedia"},{"RuntimeId",current.at("RuntimeId")},{"Request",request}}):
+                Service({{"Action","GuestToolMedia"},{"Id",Id},{"ExpectedInstance",current},{"Request",request}});
+            if(!result.value("Success",false))throw winrt::hresult_error(E_FAIL,L"Guest media operation failed.");
+            return result;
+        };
+        auto mediaUnknown=[&]()
+        {
+            auto reply=message("Installer DVD outcome is unconfirmed. Check the original guest. Do not repeat the mount or eject, and do not delete the staged image. After the original runtime is fully stopped, its owner can release known media.",
+                L"安装光盘结果未确认。请检查原客体，不要重复挂载或弹出，也不要删除暂存映像。原运行实例完全停止后，所有者可释放已记录的介质。");
+            reply["MediaUnconfirmed"]=true;
+            return reply;
+        };
+        auto clearMedia=[&]()
+        {
+            PendingMedia=GuestMediaReview::Operation::None;
+            PendingMediaStage.clear();
+            MediaInstance=nullptr;
+        };
+        if (inspectMedia)
+        {
+            if (PendingMedia != GuestMediaReview::Operation::None && MediaInstance != current)
+                return mediaUnknown(); // Do not ask a replacement runtime about the prior request.
+            try
+            {
+                Json request={{"Action","Inspect"}};
+                if (PendingMedia == GuestMediaReview::Operation::Mount) request["Stage"]=PendingMediaStage;
+                auto const reply=media(request);
+                auto const sameRuntime=winrt::guid(winrt::to_hstring(reply.at("RuntimeId").get<std::string>()))==runtime
+                    && current==Resolve();
+                auto const record=reply.at("OwnerRecord").get<bool>();
+                auto const exact=reply.at("ExactStageAcknowledged").get<bool>();
+                if (!sameRuntime || reply.at("NativeAttachmentVerified").get<bool>() || (exact && !record))
+                    throw winrt::hresult_error(E_CHANGED_STATE);
+                if (GuestMediaReview::CanResolve(PendingMedia,sameRuntime,record,exact)) clearMedia();
+                if (PendingMedia != GuestMediaReview::Operation::None) return mediaUnknown();
+                auto status=record ?
+                    message("The owner recorded an installer DVD. The native slot and guest visibility are unverified. Check the original guest; you can explicitly eject the recorded DVD when finished.",
+                        L"所有者记录了安装光盘，但未核实原生插槽和客体可见性。请在原客体中检查；使用完毕后可手动弹出已记录的光盘。") :
+                    message("The owner has no recorded installer DVD. This is not proof the native slot is empty.",
+                        L"所有者没有安装光盘记录。这不能证明原生插槽为空。");
+                status["MediaUnconfirmed"]=false;
+                return status;
+            }
+            catch (...)
+            {
+                if (PendingMedia != GuestMediaReview::Operation::None) return mediaUnknown();
+                throw;
+            }
+        }
+        if (action=="Eject")
+        {
+            MediaInstance=current;
+            PendingMedia=GuestMediaReview::Operation::Eject;
+            try
+            {
+                media({{"Action","Eject"}});
+                if (current!=Resolve()) return mediaUnknown();
+            }
+            catch (...) { return mediaUnknown(); }
+            clearMedia();
+            return message("The owner acknowledged the eject request. Guest visibility is not independently verified.",
+                L"所有者已确认弹出请求，未独立核实客体可见性。");
+        }
         if (quick || action == "Query")
         {
             Json info;
@@ -128,13 +200,6 @@ struct GuestPackageBinding
             if(Expected!=current)throw winrt::hresult_error(E_CHANGED_STATE,L"Query this guest again.");
             Expected=nullptr;
         }
-        auto media=[&](Json const& request)
-        {
-            Json result=Local?Local({{"OwnerWork","GuestToolMedia"},{"RuntimeId",current.at("RuntimeId")},{"Request",request}}):
-                Service({{"Action","GuestToolMedia"},{"Id",Id},{"ExpectedInstance",current},{"Request",request}});
-            if(!result.value("Success",false))throw winrt::hresult_error(E_FAIL,L"Guest media operation failed.");
-        };
-        if(action=="Eject"){media({{"Action","Eject"}});return message("Installer ejected.",L"安装盘已弹出。");}
         std::filesystem::path archive,iso;
         std::string verifiedMedia;
         auto cleanup=Mile::ScopeExitTaskHandler([&](){
@@ -166,21 +231,30 @@ struct GuestPackageBinding
             Json mount={{"Action","Mount"},{"Stage",winrt::to_string(stage)}};
             // After dispatch, even a lost reply may mean the DVD is in use.
             // Let the runtime release it at eject/stop, never delete on timeout.
+            MediaInstance=current;
+            PendingMediaStage=mount.at("Stage").get<std::string>();
+            PendingMedia=GuestMediaReview::Operation::Mount;
             iso.clear();
-            media(mount);
+            try
+            {
+                media(mount);
+                if (current!=Resolve()) return mediaUnknown();
+            }
+            catch (...) { return mediaUnknown(); }
+            clearMedia();
             if (GuestSetupMediaOnly(platform))
-                return message("ARM64 DVD mounted. Open HCSBoxGuestToolSetup.exe inside the Windows ARM64 guest. Remote maintenance was not used.",
-                    L"ARM64 安装光盘已挂载。请在 Windows ARM64 客体中打开 HCSBoxGuestToolSetup.exe。未使用远程维护。");
+                return message("The owner acknowledged the DVD mount. Verify it inside the guest. Open HCSBoxGuestToolSetup.exe inside the Windows ARM64 guest. Remote maintenance was not used.",
+                    L"所有者已确认 ARM64 安装光盘挂载，请在客体内核实。请在 Windows ARM64 客体中打开 HCSBoxGuestToolSetup.exe。未使用远程维护。");
             if (platform == "windows-x64")
             {
                 if (launcher)
-                    return message("DVD mounted. Open HCSBoxGuestToolSetup.exe in the guest for a new install. An update-capable launcher can also update an eligible default installation. If the launcher declines, use install.cmd with PowerShell 7 x64.",
-                        L"安装光盘已挂载。首次安装请在客体中打开 HCSBoxGuestToolSetup.exe。支持更新的新版安装器也能更新符合条件的默认安装；若安装器拒绝，请使用 install.cmd（需 PowerShell 7 x64）。");
-                return message("DVD mounted. Run install.cmd in the guest to install or preserve existing settings. PowerShell 7 x64 is required.",
-                    L"安装光盘已挂载。请在客体中运行 install.cmd 安装或保留现有设置，需要 PowerShell 7 x64。");
+                    return message("The owner acknowledged the DVD mount. Verify it inside the guest. Open HCSBoxGuestToolSetup.exe in the guest for a new install. An update-capable launcher can also update an eligible default installation. If the launcher declines, use install.cmd with PowerShell 7 x64.",
+                        L"所有者已确认挂载安装光盘，请在客体内核实。首次安装请在客体中打开 HCSBoxGuestToolSetup.exe。支持更新的新版安装器也能更新符合条件的默认安装；若安装器拒绝，请使用 install.cmd（需 PowerShell 7 x64）。");
+                return message("The owner acknowledged the DVD mount. Verify it inside the guest. Run install.cmd in the guest to install or preserve existing settings. PowerShell 7 x64 is required.",
+                    L"所有者已确认挂载安装光盘，请在客体内核实。请在客体中运行 install.cmd 安装或保留现有设置，需要 PowerShell 7 x64。");
             }
-            return message("DVD mounted. In the guest, open Install HCSBox Guest Tool if your desktop allows it. Otherwise run sudo sh install.sh from the DVD.",
-                L"安装光盘已挂载。请在客体中打开“安装 HCSBox 客体工具”。如果桌面不允许运行，请在光盘目录执行 sudo sh install.sh。");
+            return message("The owner acknowledged the DVD mount. Verify it inside the guest. In the guest, open Install HCSBox Guest Tool if your desktop allows it. Otherwise run sudo sh install.sh from the DVD.",
+                L"所有者已确认挂载安装光盘，请在客体内核实。请在客体中打开“安装 HCSBox 客体工具”。如果桌面不允许运行，请在光盘目录执行 sudo sh install.sh。");
         }
         if (action!="Upgrade" && action!="Uninstall") throw winrt::hresult_invalid_argument();
         // From this point a failure is not proof that the guest did not accept.

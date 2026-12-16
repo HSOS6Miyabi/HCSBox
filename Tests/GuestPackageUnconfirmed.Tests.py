@@ -10,15 +10,15 @@ def ordered(source, *tokens):
     for token in tokens:
         offset = source.index(token, offset) + len(token)
 
-ordered(host, 'action != "Query")', 'auto current=Resolve()', 'UnconfirmedInstance != current',
+ordered(host, 'action != "Query" && !inspectMedia)', 'auto current=Resolve()', 'UnconfirmedInstance != current',
         'ManageGuestPackage(runtime,"Query"', 'current != Resolve()', 'info["MaintenanceUnconfirmed"]')
 ordered(host, 'UnconfirmedInstance = current;', 'GuestMaintenanceAccepted(',
         'ManageGuestPackage(runtime, action, platform, archive.wstring())', 'current == Resolve()',
         'unknown["MaintenanceUnconfirmed"]=true;', 'return unknown;', 'UnconfirmedInstance=nullptr;')
 assert host.count('ManageGuestPackage(runtime, action, platform, archive.wstring())') == 1
-ordered(view, 'MaintenanceUnconfirmed || view->MaintenanceReceiptPending) && action != "Query"', 'execute(action, argument)',
+ordered(view, 'MaintenanceUnconfirmed || view->MaintenanceReceiptPending || view->MediaUnconfirmed)', 'execute(action, argument)',
         'MaintenanceUnconfirmed |= unconfirmed', 'AwaitingResult = pending || view->MaintenanceUnconfirmed || view->MaintenanceReceiptPending')
-assert 'Eject.IsEnabled(!Busy && !MaintenanceUnconfirmed && !MaintenanceReceiptPending)' in view
+assert 'Eject.IsEnabled(!Busy && !MediaUnconfirmed && !MaintenanceUnconfirmed && !MaintenanceReceiptPending)' in view
 for result in ('Success', 'Failed'):
     assert f'!view->MaintenanceUnconfirmed && receiptState.empty() && !view->MaintenanceReceiptPending && lastResult == "{result}"' in view
 ordered(host, 'ReceiptInstance != current', 'ReadGuestPackageReceipt(runtime, ReceiptId, ReceiptOperation)',

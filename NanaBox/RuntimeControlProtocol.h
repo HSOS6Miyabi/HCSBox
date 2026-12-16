@@ -148,8 +148,8 @@ namespace NanaBox::RuntimeControlDetail
     inline void ValidateGuestMediaRequest(Json const& request)
     {
         if (!request.is_object()) throw winrt::hresult_invalid_argument();
-        if (request.size()==1 && request.at("Action")=="Eject") return;
-        if (request.size()!=2 || request.at("Action")!="Mount" ||
+        if (request.size()==1 && (request.at("Action")=="Eject" || request.at("Action")=="Inspect")) return;
+        if (request.size()!=2 || (request.at("Action")!="Mount" && request.at("Action")!="Inspect") ||
             !request.at("Stage").is_string() || request.at("Stage").get<std::string>().size()!=38)
             throw winrt::hresult_invalid_argument();
     }

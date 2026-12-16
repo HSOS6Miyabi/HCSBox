@@ -24,11 +24,12 @@ class GuestPackageView
     winrt::Windows::UI::Xaml::Controls::CheckBox Confirm;
     winrt::Windows::UI::Xaml::Controls::Primitives::ToggleButton SshOptions;
     winrt::Windows::UI::Xaml::Controls::TextBox SshTarget;
-    Button Query, QuickInstall, Install, Eject, Uninstall, InstallSsh;
+    Button Query, InspectMedia, QuickInstall, Install, Eject, Uninstall, InstallSsh;
     winrt::Windows::UI::Xaml::Controls::ProgressBar Progress;
     winrt::Windows::UI::Xaml::Controls::CheckBox VerifiedDestination;
     bool AwaitingResult = false;
     bool MaintenanceUnconfirmed = false;
+    bool MediaUnconfirmed = false;
     bool MaintenanceReceiptPending = false;
     TextBlock Status, Current;
     bool Busy = false, CanManage = false, Loaded = false;
@@ -75,22 +76,23 @@ class GuestPackageView
         Progress.IsIndeterminate(Busy);
         Progress.Visibility(Busy ? winrt::Windows::UI::Xaml::Visibility::Visible :
                                    winrt::Windows::UI::Xaml::Visibility::Collapsed);
-        Platform.IsEnabled(!Busy && !MaintenanceUnconfirmed && !MaintenanceReceiptPending);
-        QuickInstall.IsEnabled(!Busy && !AwaitingResult && Platform.SelectedIndex() >= 0);
+        Platform.IsEnabled(!Busy && !MediaUnconfirmed && !MaintenanceUnconfirmed && !MaintenanceReceiptPending);
+        QuickInstall.IsEnabled(!Busy && !MediaUnconfirmed && !AwaitingResult && Platform.SelectedIndex() >= 0);
         Query.IsEnabled(!Busy && !MediaOnly());
+        InspectMedia.IsEnabled(!Busy);
         QuickInstall.Content(winrt::box_value(MediaOnly()
             ? Text(L"Mount Windows ARM64 installer DVD", L"挂载 Windows ARM64 安装光盘")
             : Text(L"One-click install or update", L"一键安装或更新")));
-        Install.IsEnabled(!Busy && !AwaitingResult && Platform.SelectedIndex() >= 0);
-        Eject.IsEnabled(!Busy && !MaintenanceUnconfirmed && !MaintenanceReceiptPending);
+        Install.IsEnabled(!Busy && !MediaUnconfirmed && !AwaitingResult && Platform.SelectedIndex() >= 0);
+        Eject.IsEnabled(!Busy && !MediaUnconfirmed && !MaintenanceUnconfirmed && !MaintenanceReceiptPending);
         bool linuxGuest = Platform.SelectedIndex() == 0 || Platform.SelectedIndex() == 1;
         if (!linuxGuest) SshOptions.IsChecked(false);
-        SshOptions.IsEnabled(!Busy && linuxGuest);
+        SshOptions.IsEnabled(!Busy && !MediaUnconfirmed && linuxGuest);
         SshTarget.IsEnabled(SshOptions.IsEnabled() && SshOptions.IsChecked().Value() && !AwaitingResult);
         VerifiedDestination.IsEnabled(SshTarget.IsEnabled());
         InstallSsh.IsEnabled(SshTarget.IsEnabled() && VerifiedDestination.IsChecked().Value() &&
             NanaBoxSsh::ValidTarget(winrt::to_string(SshTarget.Text())));
-        Confirm.IsEnabled(!Busy && CanManage && !AwaitingResult && !MediaOnly());
+        Confirm.IsEnabled(!Busy && !MediaUnconfirmed && CanManage && !AwaitingResult && !MediaOnly());
         Uninstall.IsEnabled(Confirm.IsEnabled() && Confirm.IsChecked().Value());
     }
 
@@ -100,7 +102,9 @@ class GuestPackageView
         Confirm.IsChecked(false);
         Current.Text(L"");
         VerifiedDestination.IsChecked(false);
-        Status.Text(AwaitingResult
+        Status.Text(MediaUnconfirmed
+            ? Text(L"Check the previous installer DVD request before changing the guest.", L"请先检查上次安装光盘请求。")
+            : AwaitingResult
             ? Text(L"Check the previous maintenance result before continuing.", L"请先查询上次维护结果。")
             : MediaOnly()
                 ? Text(L"Windows ARM64 uses DVD only. Open the native installer inside the guest.",
@@ -115,7 +119,8 @@ class GuestPackageView
         {
             auto view = weak.lock();
             if (!view || !view->Loaded || view->Busy) co_return;
-            if ((view->MaintenanceUnconfirmed || view->MaintenanceReceiptPending) && action != "Query") co_return;
+            if ((view->MaintenanceUnconfirmed || view->MaintenanceReceiptPending || view->MediaUnconfirmed) &&
+                action != "Query" && action != "InspectMedia") co_return;
             if (action == "Uninstall" && !view->Uninstall.IsEnabled()) co_return;
             if (action == "Query" && !view->Query.IsEnabled()) co_return;
             if (action == "QuickInstall" && !view->QuickInstall.IsEnabled()) co_return;
@@ -141,12 +146,14 @@ class GuestPackageView
             co_await winrt::resume_background();
             winrt::hstring message, version, detected;
             bool managed = false, success = false, pending = false, unconfirmed = false;
-            bool pendingReceipt = false;
+            bool pendingReceipt = false, mediaStatusReturned = false, mediaUnconfirmed = false;
             std::string reason, lastResult, receiptState;
             try
             {
                 auto result = execute(action, argument);
                 unconfirmed = result.value("MaintenanceUnconfirmed", false);
+                mediaStatusReturned = result.contains("MediaUnconfirmed");
+                mediaUnconfirmed = result.value("MediaUnconfirmed", false);
                 if (action == "Query")
                 {
                     version = winrt::to_hstring(result.at("Version").get<std::string>());
@@ -176,6 +183,7 @@ class GuestPackageView
             if (!view) co_return;
             view->Busy = false;
             view->MaintenanceUnconfirmed |= unconfirmed;
+            if (mediaStatusReturned) view->MediaUnconfirmed = mediaUnconfirmed;
             if (pendingReceipt) view->MaintenanceReceiptPending = true;
             if (view->MaintenanceUnconfirmed || view->MaintenanceReceiptPending) view->AwaitingResult = true;
             if (!view->Loaded) co_return;
@@ -215,6 +223,8 @@ class GuestPackageView
                     : managed
                     ? view->Text(L"One-click update is available without a DVD.", L"可直接一键更新，无需挂载光盘。")
                     : view->MaintenanceHint(reason);
+                if (view->MediaUnconfirmed) message = view->Text(L"Version read back. Use Check installer DVD; version information cannot confirm that request.",
+                    L"已查询版本。请使用“检查安装光盘”；版本信息不能确认光盘请求。");
             }
             else if (success)
             {
@@ -307,6 +317,7 @@ public:
         addText(view->Status);
         addText(view->Current);
         addButton(view->Query, "Query", L"Check version and result", L"查询版本和维护结果");
+        addButton(view->InspectMedia, "InspectMedia", L"Check installer DVD", L"检查安装光盘");
         addButton(view->Eject, "Eject", L"Eject installer DVD", L"弹出安装光盘");
         Primitives::ToggleButton more;
         more.Content(winrt::box_value(view->Text(L"More options", L"更多选项")));

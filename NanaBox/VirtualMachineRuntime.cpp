@@ -818,6 +818,19 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteGuestToolMediaRequest(nloh
 {
     if (!request.is_object() || !request.contains("Action") || !request.at("Action").is_string())
         throw winrt::hresult_invalid_argument();
+    if (request.at("Action") == "Inspect")
+    {
+        if (request.size()!=1 && (request.size()!=2 || !request.contains("Stage") || !request.at("Stage").is_string()))
+            throw winrt::hresult_invalid_argument();
+        // Resolve here computes only the canonical spelling; it does not open
+        // the target or run HCS. The cache is not native per-LUN readback.
+        auto requested = request.contains("Stage") ? GuestToolStage::Resolve(request.at("Stage").get<std::string>())
+            : std::filesystem::path{};
+        bool const ownerRecord = m_GuestToolMedia.has_value() && m_GuestToolStage && m_GuestToolStage->Mounted;
+        bool const exact = ownerRecord && !requested.empty() && m_GuestToolStage->Iso == requested;
+        return {{"Success", true}, {"RuntimeId", m_VirtualMachineGuid},
+            {"OwnerRecord", ownerRecord}, {"ExactStageAcknowledged", exact}, {"NativeAttachmentVerified", false}};
+    }
     if (request.at("Action") == "Eject" && request.size() == 1)
         EjectGuestToolMedia();
     else if (request.at("Action") == "Mount" && request.size() == 2 &&

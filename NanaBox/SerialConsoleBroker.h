@@ -244,7 +244,7 @@ namespace NanaBox
                     backend.reset();
                     retry = 0;
                     previous = ERROR_SUCCESS;
-                    if (state != "paused\n") Status(false, "Guest stopped.");
+                    if (state != "paused\n") Status(false, "Serial input is suspended. Resume or start the VM to continue.");
                     state = "paused\n";
                 }
                 else if (!backend && GetTickCount64() >= retry)

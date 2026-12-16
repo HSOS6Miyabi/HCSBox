@@ -8,6 +8,7 @@
 #include "RuntimeControlProtocol.h"
 #include "VirtualMachineRuntime.h"
 #include "SerialConsoleBroker.h"
+#include "SerialRelayPowerPolicy.h"
 #include "NativeScsiInventory.h"
 #include "Utils.h"
 #include "NetworkPortSettings.h"
@@ -203,8 +204,10 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 try
                 {
                     auto& relay = serial[index];
-                    auto running = Runtime.IsRunning() && !Runtime.IsPowerTransitionPending();
-                    relay.Pause(!running || Runtime.IsPaused());
+                    auto const powerTransition = Runtime.IsPowerTransitionPending();
+                    auto const isRunning = Runtime.IsRunning();
+                    auto const running = isRunning && !powerTransition;
+                    relay.Pause(SerialRelayPowerPolicy::ShouldSuspend(true, isRunning, Runtime.IsPaused(), powerTransition));
                     // Keep attached clients through a restart of the same COM
                     // endpoint, including a transient absence of an auto path.
                     if (!running) continue;

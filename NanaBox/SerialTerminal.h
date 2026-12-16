@@ -28,15 +28,15 @@ namespace NanaBox
         void Close() { broker_.Stop(); }
         void Pause(bool paused) { broker_.Pause(paused); }
 
-        void Open(std::wstring const& pipe, unsigned port = 1)
+        void Open(std::wstring const& pipe, unsigned port, bool suspended)
         {
             if (port != 1 && port != 2) throw winrt::hresult_invalid_argument();
             bool const start = broker_.ApiPath().empty() || pipe != currentPipe_;
             try
             {
+                broker_.Pause(suspended);
                 if (start)
                 {
-                    broker_.Pause(false);
                     broker_.Start(pipe);
                     currentPipe_ = pipe;
                 }
@@ -302,7 +302,7 @@ namespace NanaBox
                         display("\r\n[Serial] Connected.\r\n");
                     }
                     else if (line == "paused")
-                        display("\r\n[Serial] VM stopped. Waiting for power on.\r\n");
+                        display("\r\n[Serial] Serial input is suspended. Resume or start the VM to continue.\r\n");
                     else if (line == "busy")
                         display("\r\n[Serial] Upstream pipe is busy. Waiting for its current client.\r\n");
                     else if (line == "missing")

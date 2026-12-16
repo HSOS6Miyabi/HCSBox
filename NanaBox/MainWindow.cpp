@@ -1,4 +1,5 @@
 ﻿#include "pch.h"
+#include "SerialRelayPowerPolicy.h"
 #include "RuntimeBuildIdentity.h"
 #include "LocalizedText.h"
 
@@ -672,7 +673,9 @@ void NanaBox::MainWindow::OnCommand(
                 else
                 {
                     this->m_SerialPipes[index] = pipe;
-                    this->m_SerialTerminals[index].Open(Mile::ToWideString(CP_UTF8, pipe), index + 1);
+                    this->m_SerialTerminals[index].Open(Mile::ToWideString(CP_UTF8, pipe), index + 1,
+                        SerialRelayPowerPolicy::ShouldSuspend(this->m_RuntimeStatusKnown, this->m_VirtualMachineRunning,
+                            this->m_VirtualMachinePaused, this->m_PowerTransitionPending));
                 }
             }
         }
@@ -1686,7 +1689,9 @@ void NanaBox::MainWindow::UpdatePowerControls()
             terminal.Close();
             pipe.clear();
         }
-        else terminal.Pause(!this->m_RuntimeStatusKnown || !this->m_VirtualMachineRunning);
+        else terminal.Pause(SerialRelayPowerPolicy::ShouldSuspend(
+            this->m_RuntimeStatusKnown, this->m_VirtualMachineRunning,
+            this->m_VirtualMachinePaused, this->m_PowerTransitionPending));
     }
     if (!this->m_MainWindowControl) return;
     auto Control = winrt::get_self<winrt::NanaBox::implementation::MainWindowControl>(this->m_MainWindowControl);

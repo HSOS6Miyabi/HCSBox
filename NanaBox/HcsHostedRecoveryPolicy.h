@@ -41,6 +41,25 @@ namespace NanaBox::HostedSystems
         return {"ObservationConflict",true};
     }
 
+    enum class HostedStartPreview { Unverified, AlreadyRunning, StartExisting, CreateThenStart };
+
+    // Preview is not admission: the confirmed path still revalidates parent,
+    // credential transfer, storage and native identity before acting.
+    inline HostedStartPreview PreviewHostedStart(std::string_view phase, std::string_view nativeState,
+        bool nativeAbsent, std::string_view attachment) noexcept
+    {
+        using P=HostedStartPreview;
+        if (!nativeAbsent && attachment=="ChildPresent")
+        {
+            if (phase=="Running" && nativeState=="Running") return P::AlreadyRunning;
+            if (phase=="Created" && nativeState=="Created") return P::StartExisting;
+        }
+        if (nativeAbsent && (phase=="Registered" || phase=="Stopped") &&
+            (attachment=="ReleaseRecorded" || (phase=="Registered" && attachment=="NoCurrentAttachmentRecorded")))
+            return P::CreateThenStart;
+        return P::Unverified;
+    }
+
     // Absence proves neither terminal Create nor guest storage release. A
     // prior durable release receipt may be read back, never inferred.
     inline RecoveryObservation ClassifyHostedRecovery(std::string_view action, std::string_view phase,

@@ -51,6 +51,17 @@ int main()
     evidence("Stop","Released",true,"ReleaseRecorded",false);
     evidence("Stop","Released",false,"ObservationConflict",true);
     evidence("Delete","Pending",false,"ObservationConflict",true);
+    using P = HostedStartPreview;
+    check(PreviewHostedStart("Created","Created",false,"ChildPresent")==P::StartExisting,"exact created child starts in place");
+    check(PreviewHostedStart("Running","Running",false,"ChildPresent")==P::AlreadyRunning,"exact running child needs no submission");
+    check(PreviewHostedStart("Registered","",true,"NoCurrentAttachmentRecorded")==P::CreateThenStart,"new registration previews create then start");
+    check(PreviewHostedStart("Stopped","",true,"ReleaseRecorded")==P::CreateThenStart,"stopped child needs durable release");
+    check(PreviewHostedStart("Stopped","",true,"NoCurrentAttachmentRecorded")==P::Unverified,"missing row is not release evidence");
+    check(PreviewHostedStart("Stopped","",true,"CleanupIncomplete")==P::Unverified,"partial release cannot preview creation");
+    check(PreviewHostedStart("Created","Running",false,"ChildPresent")==P::Unverified,"native/catalog state disagreement");
+    check(PreviewHostedStart("Running","",true,"ChildAbsentReleaseUnproven")==P::Unverified,"absent running child is not running");
+    check(PreviewHostedStart("Created","Created",false,"BindingUnverified")==P::Unverified,"exact state alone is insufficient");
+    check(PreviewHostedStart("Pending","",true,"CreationOutcomeUnverified")==P::Unverified,"uncertain creation must not retry");
     std::cout << "Hosted dependency recovery: " << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

@@ -238,6 +238,52 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHostedContainers(winrt::Wind
         }
         catch(...){s->Status.Text(HcsHostedContainerViewText(L"Select an available parent, sandbox or container and review the memory value.", L"请选择可用的父虚拟机、沙盒或容器，并检查内存值。"));co_return;}
         s->Busy=true;s->Enable(false);s->AttachmentStatus.Text(L"");winrt::apartment_context ui;
+        std::string startPreview;
+        if(action==3)
+        {
+            s->AttachmentStatus.Text(HcsHostedContainerViewText(L"Checking current start state…", L"正在检查当前启动状态…"));
+            auto preview=HostedStartPreview::Unverified;
+            auto detail=HcsHostedContainerViewText(L"Could not verify the selected container. Refresh before trying again.", L"无法核实所选容器。请刷新后再试。");
+            co_await winrt::resume_background();
+            try
+            {
+                auto result=HcsContainers::Execute({{"Version",1},{"Action","HcsContainerStatus"},
+                    {"Id",request.at("Id")},{"ExpectedEpoch",request.at("ExpectedEpoch")}});
+                auto const& item=result.at("Container");
+                if(result.value("Success",false)&&item.at("Id")==request.at("Id")&&item.at("Epoch")==request.at("ExpectedEpoch")&&
+                    HcsLayers::Unsigned(result.at("Revision"))==HcsLayers::Unsigned(request.at("ExpectedRevision")))
+                {
+                    auto const& observed=result.at("Observation");
+                    auto attachment=result.at("HostedAttachment").at("Evidence").get<std::string>();
+                    preview=PreviewHostedStart(item.at("Phase").get<std::string>(),
+                        observed.is_null()?std::string{}:observed.at("State").get<std::string>(),
+                        observed.is_null(),attachment);
+                    detail=HostedAttachmentGuidance(result);
+                }
+            }
+            catch(...){}
+            co_await ui;
+            if(s->Closed){s->Busy=false;co_return;}
+            auto selected=s->Containers.SelectedIndex();
+            if(selected<0||static_cast<std::size_t>(selected)>=s->Data.Containers.size()||
+                s->Data.Containers.at(selected).at("Id")!=request.at("Id")||
+                s->Data.Containers.at(selected).at("Epoch")!=request.at("ExpectedEpoch"))
+            {
+                s->Busy=false;s->Enable(true);co_return;
+            }
+            if(preview==HostedStartPreview::AlreadyRunning||preview==HostedStartPreview::Unverified)
+            {
+                s->AttachmentStatus.Text(preview==HostedStartPreview::AlreadyRunning?
+                    winrt::hstring(HcsHostedContainerViewText(L"The exact container is already running. No Start was submitted.", L"已核实该容器正在运行，未提交启动操作。")):
+                    winrt::to_hstring(HcsHostedContainerViewText("Start was not submitted. ", L"未提交启动操作。")+winrt::to_string(detail)));
+                s->Busy=false;s->Enable(true);co_return;
+            }
+            s->AttachmentStatus.Text(L"");
+            startPreview=preview==HostedStartPreview::StartExisting?
+                HcsHostedContainerViewText("\nPlan: Start the existing created container.", L"\n计划：启动已创建的容器。"):
+                HcsHostedContainerViewText("\nPlan: Create a new container instance, then start it if creation is verified.", L"\n计划：创建新容器实例，确认创建成功后再启动。");
+            startPreview+=HcsHostedContainerViewText("\nParent and storage are checked again before any change.", L"\n作出更改前将重新检查父虚拟机和存储。");
+        }
         if(action)
         {
             auto description=HcsHostedContainerViewText("Apply ", L"应用 ")+request.at("Action").get<std::string>()+HcsHostedContainerViewText(" at catalog revision ", L"，目录修订版本：")+std::to_string(data.Revision);
@@ -246,6 +292,7 @@ inline winrt::Windows::Foundation::IAsyncAction ShowHostedContainers(winrt::Wind
                 HcsHostedContainerViewText("\nNew runtime: ", L"\n新运行时：")+request.at("Parent").at("ExpectedInstance").at("RuntimeId").get<std::string>();
             if(action==1)description+=HcsHostedContainerViewText("\nParent: ", L"\n父虚拟机：")+request.at("Configuration").at("Storage").at("Parent").at("ManagedId").get<std::string>()+
                 HcsHostedContainerViewText("\nSandbox: ", L"\n沙盒：")+request.at("Configuration").at("Storage").at("SandboxId").get<std::string>();
+            description+=startPreview;
             bool approved=false;try{approved=co_await ::NanaBox::ConfirmCheckpointAction(s->Run,
                 winrt::to_hstring(description),HcsHostedContainerViewText(L"Apply hosted container action", L"应用托管容器操作"),action==5||action==6);}catch(...){}
             if(!approved){s->Busy=false;s->Enable(true);co_return;}

@@ -339,8 +339,28 @@ static void TestStoppedDeletionReadback()
         "even an exact-looking catalog marker cannot settle a legacy merge");
 }
 
+static void TestExactAbandonedPreparationPublication()
+{
+    using NanaBox::NativeCheckpointPublicationState;
+    using State=NanaBox::NativePublicationState;
+    std::string const original="{ \"Name\" : \"vm\" }";
+    Json base={{"Revision",8},{"LastOperationId","previous"},{"CurrentParentId","parent"},{"Checkpoints",Json::array()}};
+    Json op={{"Id","abandoned"},{"Kind","Restore"},{"BaseRevision",8},{"Phase","AbandonedPreparationReady"},
+        {"Payload",{{"ExpectedConfigurationContent",original},{"NoOpCatalog",base},{"CreatedDisks",Json::array()}}}};
+    auto committed=base;committed["Revision"]=9;committed["LastOperationId"]="abandoned";
+    Check(NativeCheckpointPublicationState(base,op,original)==State::Unpublished,"base no-op witness is not publication proof");
+    Check(NativeCheckpointPublicationState(committed,op,original)==State::Committed,"exact original bytes and catalog prove no-op settlement");
+    Check(NativeCheckpointPublicationState(committed,op,"{\"Name\":\"vm\"}")==State::Conflict,"configuration byte drift is not a settled no-op");
+    auto drift=committed;drift["CurrentParentId"]="different";
+    Check(NativeCheckpointPublicationState(drift,op,original)==State::Conflict,"marker cannot conceal changed catalog topology");
+    auto malformed=op;malformed["Payload"]["ActiveDisks"]=Json::array();
+    Check(NativeCheckpointPublicationState(committed,malformed,original)==State::Conflict,"no-op witness cannot coexist with prepared publication");
+    malformed=op;malformed["Phase"]="ConfigurationPublished";
+    Check(NativeCheckpointPublicationState(committed,malformed,original)==State::Conflict,"new no-op witness must be armed in its dedicated journal phase");
+}
 int main()
 {
+    TestExactAbandonedPreparationPublication();
     TestStoppedDeletionReadback();
     TestRestoreJournalExactDiskReceipts();
     TestRuntimeReferencesRetainedByProtectedOnlineJournal();

@@ -98,6 +98,19 @@ namespace NanaBox
 
             auto const& payload = operation.at("Payload");
             auto const& kind = operation.at("Kind");
+            if(payload.contains("NoOpCatalog"))
+            {
+                // A new no-op settlement must preserve the complete preimage
+                // catalogue and configuration; the marker alone is not proof.
+                auto expected=payload.at("NoOpCatalog");
+                if((kind!="Create"&&kind!="Restore")||operation.at("Phase")!="AbandonedPreparationReady"||
+                    !expected.is_object()||revision(expected.at("Revision"))!=base||
+                    payload.contains("NextConfiguration")||payload.contains("Checkpoint")||payload.contains("ActiveDisks")||
+                    payload.at("ExpectedConfigurationContent")!=content)
+                    return State::Conflict;
+                expected["Revision"]=current;expected["LastOperationId"]=id;
+                return expected==catalog?State::Committed:State::Conflict;
+            }
             if (!payload.contains("NextConfiguration"))
             {
                 // Recovery of an abandoned preparation can publish a no-op

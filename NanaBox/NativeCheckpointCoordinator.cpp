@@ -623,6 +623,30 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         }
         return {id,catalog.Value,std::move(current)};
     }
+    if(!payload.contains("NextConfiguration")&&(kind=="Create"||kind=="Restore"))
+    {
+        if(payload.contains("Checkpoint")||payload.contains("ActiveDisks")||content!=before)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Incomplete checkpoint preparation does not match the original configuration.");
+        CheckpointArtifactStore::Guard publication;
+        if(::ReadAllTextFromUtf8TextFile(ConfigurationPath)!=before)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+        if(payload.contains("NoOpCatalog"))
+        {
+            if(operation.Value.at("Phase")!="AbandonedPreparationReady"||payload.at("NoOpCatalog")!=catalog.Value)
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Abandoned checkpoint preparation no longer matches its catalog.");
+        }
+        else
+        {
+            payload["NoOpCatalog"]=catalog.Value;
+            operation=Store.AdvanceOperation(operation,"AbandonedPreparationReady",payload);
+        }
+        if(::ReadAllTextFromUtf8TextFile(ConfigurationPath)!=before)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"The original configuration changed before no-op checkpoint publication.");
+        auto settled=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,catalog.Value,payload.value("ContinuationCapture",false));
+        return {id,std::move(settled.Value),std::move(current)};
+    }
+    if(payload.contains("NoOpCatalog"))
+        throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"A no-op journal contains conflicting checkpoint publication data.");
     auto updated=catalog.Value;
     if(kind=="Delete")
         throw winrt::hresult_not_implemented(
@@ -642,14 +666,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         }
         else throw winrt::hresult_access_denied(L"Unknown checkpoint recovery operation.");
     }
-    else
-    {
-        // Create/restore never mutate parent disks. Before a complete resulting
-        // configuration exists, publish a no-op catalog revision and preserve
-        // orphan outputs for a later explicit, provenance-checked cleanup.
-        if(kind!="Create"&&kind!="Restore")throw winrt::hresult_access_denied();
-        next=beforeConfig;
-    }
+    else throw winrt::hresult_access_denied();
     CheckpointArtifactStore::Guard publication;
     auto statePins=pinRestoredState(publication);
     if(kind=="Create"&&payload.contains("Checkpoint"))

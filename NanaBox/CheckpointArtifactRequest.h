@@ -35,6 +35,31 @@ namespace NanaBox
             }
         }
         else throw std::invalid_argument("Unsupported checkpoint storage request");
-        for(auto const& [key,entry]:value.items())if(!allowed.count(key))throw std::invalid_argument("Unknown checkpoint storage request field");return result;
+        for(auto const& [key,entry]:value.items())
+            if(!allowed.count(key))throw std::invalid_argument("Unknown checkpoint storage request field");
+        return result;
+    }
+
+    // The manager may submit only an explicitly selected subset of the
+    // currently displayed census. The backend still revalidates its revision
+    // and every dependency before authorizing storage reclamation.
+    inline nlohmann::json BuildReviewedCheckpointArtifactReclaimRequest(nlohmann::json const& analysis,
+        std::vector<std::string> const& selected)
+    {
+        if(!analysis.is_object()||!analysis.at("Version").is_number_integer()||analysis.at("Version")!=1||
+            !analysis.at("CensusComplete").is_boolean()||analysis.at("CensusComplete")!=true||
+            !analysis.at("Candidates").is_array()||analysis.at("Candidates").size()>64)
+            throw std::invalid_argument("A complete, bounded checkpoint storage census is required");
+        nlohmann::json request={{"Version",1},{"Action","ReclaimArtifacts"},
+            {"ExpectedLedgerRevision",analysis.at("LedgerRevision")},{"ArtifactIds",selected}};
+        auto parsed=ParseCheckpointArtifactRequest(request);
+        std::set<std::string> offered;
+        for(auto const& item:analysis.at("Candidates"))
+            if(!offered.emplace(CanonicalNativeCheckpointId(item.at("Id").get<std::string>())).second)
+                throw std::invalid_argument("Duplicate checkpoint artifact candidate");
+        for(auto const& id:parsed.Artifacts)
+            if(!offered.count(id))throw std::invalid_argument("The selected artifact is not in the displayed census");
+        request["ArtifactIds"]=std::move(parsed.Artifacts);
+        return request;
     }
 }

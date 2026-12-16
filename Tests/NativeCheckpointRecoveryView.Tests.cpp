@@ -1,4 +1,5 @@
 #include "NativeCheckpointListing.h"
+#include "CheckpointArtifactRequest.h"
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
@@ -258,6 +259,30 @@ namespace
                 "retained storage maintenance is reported without changing recovery or thaw success");
         }
     }
+    void TestExplicitArtifactSelection()
+    {
+        std::string const first="00000000-0000-4000-8000-000000000001";
+        std::string const second="00000000-0000-4000-8000-000000000002";
+        Json analysis={{"Version",1},{"LedgerRevision",19},{"CensusComplete",true},
+            {"Candidates",Json::array({Json{{"Id",first},{"PrivatePath","never on wire"}},Json{{"Id",second}}})}};
+        auto build=[&](std::vector<std::string> const& ids)
+        {return NanaBox::BuildReviewedCheckpointArtifactReclaimRequest(analysis,ids);};
+        auto request=build({second});
+        Check(request==Json{{"Version",1},{"Action","ReclaimArtifacts"},{"ExpectedLedgerRevision",19},
+            {"ArtifactIds",Json::array({second})}},"manual reclaim sends only the selected ID and exact census revision");
+        Check(Rejects([&]{(void)build({});}),"the default no-selection state cannot reclaim");
+        Check(Rejects([&]{(void)build({second,second});}),"duplicate manual selection is rejected");
+        Check(Rejects([&]{(void)build({"00000000-0000-4000-8000-000000000003"});}),"non-offered ID cannot be reclaimed");
+        analysis["CensusComplete"]=false;
+        Check(Rejects([&]{(void)build({second});}),"incomplete census never authorizes a request");
+        analysis["CensusComplete"]=true;
+        analysis["Candidates"].erase(1);
+        analysis["LedgerRevision"]=20;
+        Check(Rejects([&]{(void)build({second});}),"a selection removed by refresh cannot be submitted");
+        Check(build({first}).at("ExpectedLedgerRevision")==20,"fresh selections use the refreshed exact ledger revision");
+        analysis["Candidates"].push_back(analysis["Candidates"].at(0));
+        Check(Rejects([&]{(void)build({first});}),"duplicate census IDs fail closed");
+    }
     Json LostHostThawReceipt()
     {
         return {{"Id","00000000-0000-4000-8000-000000000001"},{"Kind","Create"},
@@ -330,6 +355,7 @@ int main()
         TestSafePreparedRetirementAndBounds();
         TestStateCaptureAndCapabilityListing();
         TestLostHostProductionThawReceipt();
+        TestExplicitArtifactSelection();
         TestRecoveryResultArtifactMaintenance();
     }
     catch(std::exception const& error){++Failures;std::cerr<<"UNEXPECTED: "<<error.what()<<'\n';}

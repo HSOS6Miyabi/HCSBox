@@ -9,21 +9,31 @@ import unittest
 INSTALLER = pathlib.Path(__file__).resolve().parents[1] / "GuestTool" / "InstallLinuxGuestFilesystem.sh"
 SYSTEMCTL = r"""#!/bin/sh
 set -eu
+printf '%s\n' "$*" >> "$STATE/actions"
 case "$1" in
  show) printf 'FragmentPath='; if [ -e "$UNIT" ]; then printf '%s' "$UNIT"; fi; printf '\n';;
  is-enabled) cat "$STATE/enabled"; test "$(cat "$STATE/enabled")" = enabled;;
  is-active)
    if [ "${2:-}" = --quiet ]; then
-     test "$FAIL" != yes && test "$(cat "$STATE/active")" = active
+     test "$FAIL" != readiness && test "$FAIL" != rollback-stop &&
+       test "$(cat "$STATE/active")" = active
    else
      cat "$STATE/active"; test "$(cat "$STATE/active")" = active
    fi;;
- stop) echo inactive > "$STATE/active";;
+ stop)
+   if [ "$FAIL" = rollback-stop ] && grep -Fq 'After=local-fs.target' "$UNIT"; then exit 4; fi
+   echo inactive > "$STATE/active";;
  disable) echo disabled > "$STATE/enabled"; echo inactive > "$STATE/active";;
- daemon-reload) :;;
+ daemon-reload)
+   if [ "$FAIL" = reload ] && [ ! -e "$STATE/reload-failed" ]; then
+     touch "$STATE/reload-failed"; exit 5
+   fi;;
  enable)
    echo enabled > "$STATE/enabled"
-   if [ "${2:-}" = --now ]; then echo active > "$STATE/active"; fi;;
+   if [ "${2:-}" = --now ]; then
+     echo active > "$STATE/active"
+     if [ "$FAIL" = enable ]; then exit 6; fi
+   fi;;
  start) echo active > "$STATE/active";;
  *) exit 42;;
 esac
@@ -31,7 +41,7 @@ esac
 
 
 class Installer(unittest.TestCase):
-    def install(self, existing, enabled, activity, fail):
+    def install(self, existing, enabled, activity, failure=""):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             etc = root / "etc/systemd/system"
@@ -64,11 +74,31 @@ class Installer(unittest.TestCase):
             # assert only deterministic systemd state in this temporary directory.
             script.write_text(INSTALLER.read_text().replace("/etc", str(root / "etc"))
                               .replace("/opt", str(root / "opt")))
-            env = dict(os.environ, UNIT=str(unit), STATE=str(state), FAIL="yes" if fail else "no",
+            env = dict(os.environ, UNIT=str(unit), STATE=str(state), FAIL=failure,
                        PATH=str(binpath) + os.pathsep + os.environ["PATH"])
             result = subprocess.run(["/bin/sh", str(script), "--executable", str(source)],
                                     env=env, capture_output=True, text=True, timeout=10)
-            if fail:
+            if failure == "rollback-stop":
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("rollback requires repair", result.stderr)
+                self.assertNotIn("restored the prior installation", result.stderr)
+                saved_unit, = etc.glob(".nanabox-guest-files-backup.*")
+                saved_bin, = app.glob(".guest-files-backup.*")
+                self.assertEqual(saved_unit.read_text(), original_unit)
+                self.assertEqual(saved_bin.read_text(), "old binary\n")
+                self.assertIn("new binary", target.read_text())
+                self.assertIn("After=local-fs.target", unit.read_text())
+                return
+            if failure == "unsupported-state":
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Cannot preserve the existing filesystem enablement state", result.stderr)
+                self.assertEqual(unit.read_text(), original_unit)
+                self.assertEqual(target.read_text(), "old binary\n")
+                self.assertEqual((state / "actions").read_text().splitlines(),
+                                 ["show --property=FragmentPath nanabox-guest-files.service",
+                                  "is-enabled nanabox-guest-files.service",
+                                  "is-active nanabox-guest-files.service"])
+            elif failure:
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("restored the prior installation", result.stderr)
                 self.assertEqual(unit.exists(), existing)
@@ -87,19 +117,31 @@ class Installer(unittest.TestCase):
             self.assertFalse(list(app.glob(".guest-*")))
 
     def test_upgrade_rolls_back_enabled_running(self):
-        self.install(True, "enabled", "active", True)
+        self.install(True, "enabled", "active", "readiness")
 
     def test_upgrade_rolls_back_disabled_running(self):
-        self.install(True, "disabled", "active", True)
+        self.install(True, "disabled", "active", "readiness")
 
     def test_upgrade_rolls_back_enabled_stopped(self):
-        self.install(True, "enabled", "inactive", True)
+        self.install(True, "enabled", "inactive", "readiness")
 
     def test_new_install_rolls_back(self):
-        self.install(False, "disabled", "inactive", True)
+        self.install(False, "disabled", "inactive", "readiness")
+
+    def test_upgrade_rolls_back_if_first_daemon_reload_fails(self):
+        self.install(True, "enabled", "active", "reload")
+
+    def test_install_clears_partial_enable_if_activation_fails(self):
+        self.install(False, "disabled", "inactive", "enable")
+
+    def test_rollback_stop_failure_preserves_repair_backups(self):
+        self.install(True, "enabled", "active", "rollback-stop")
+
+    def test_unsupported_enablement_refuses_before_mutation(self):
+        self.install(True, "masked", "inactive", "unsupported-state")
 
     def test_success_keeps_new_binary_and_readonly_unit(self):
-        self.install(True, "enabled", "active", False)
+        self.install(True, "enabled", "active")
 
 
 if __name__ == "__main__":

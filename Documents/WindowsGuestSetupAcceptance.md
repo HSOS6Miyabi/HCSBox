@@ -36,6 +36,14 @@ enable remote maintenance or change its dependencies.
 | Rollback | With a controlled installer failure in an isolated fixture or disposable guest, verify only newly created services/files are rolled back and the failure is reported. Check that refusal to clean fully is explicit and directs the operator to the CLI. | Failure result and cleanup readback, not merely installer exit. |
 | ARM64 and other package paths | The direct ISO launcher is x64-only. On native ARM64 Windows use and verify the documented ARM64 package path. Rerun the existing unattended Windows CLI and Linux standalone package checks without changing their supported workflow. | ARM64 native launch/architecture result and unattended installer regression results. |
 
+## Installer intent and lost DVD acknowledgment
+
+Run these in the same disposable lab; they do not add a host restart or a separate elevated session.
+
+1. On clean x64 or ARM64 guests and on guests with the default native services, record that the graphical launcher distinguishes **Install** from **Update**. Cancel each choice and check that both service registrations and the installed files remain unchanged. In a controlled snapshot, change the installation between the prompt and confirmation: an approved install must not become an update, and an approved update must not become an install. Record the refusal and verify no setup files or services were added or replaced by the launcher.
+2. On an authenticated Windows x64 guest that advertises native registration inspection, compare the displayed service pair outcome with SCM readback. Verify the version 1 path with an old agent and the optional version 2 ACL evidence with the matching agent. Older, partial, and customized registrations must not be shown as remotely installable. The ACL outcome is about the service objects only, not payload identity, file ACLs, legacy tasks, or ability to update.
+3. With a recorded DVD from verified media, suppress only its successful acknowledgment in the lab and select **Check installer DVD**. For the same runtime and exact staged disc, compare the recovered instructions with the initial acknowledgment path; the guest must still confirm the disc is visible. For an unrelated disc, replacement runtime or uncertain eject, do not show the earlier package's instructions or retry eject or mount automatically. Keep exact observation and a cleanup receipt for any test media.
+
 The ZIP member fixture checks extraction logic in isolation, not SCM, Explorer,
 UAC, the hypervisor's DVD device, or a host-to-guest result. Record unsupported
 or unavailable combinations as not verified. Do not publish a new release from

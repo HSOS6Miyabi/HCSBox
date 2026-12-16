@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "Utils.h"
+#include "WorkspaceHistoryDecode.h"
 #include <Mile.Helpers.h>
 #include <algorithm>
 #include <string>
@@ -32,16 +33,9 @@ namespace NanaBox::WorkspaceHistory
             nullptr, Buffer.data(), &Bytes);
         if (Status == ERROR_MORE_DATA || Status == ERROR_FILE_NOT_FOUND) return {};
         winrt::check_hresult(HRESULT_FROM_WIN32(Status));
-        std::vector<std::wstring> Paths;
-        for (std::size_t Offset = 0; Offset < Buffer.size() && Buffer[Offset] && Paths.size() < MaximumEntries;)
-        {
-            std::wstring Path(Buffer.data() + Offset);
-            Offset += Path.size() + 1;
-            if (!Path.empty() && Path.size() < 32767 &&
-                std::none_of(Paths.begin(), Paths.end(), [&](auto const& Entry) { return SamePath(Entry, Path); }))
-                Paths.push_back(std::move(Path));
-        }
-        return Paths;
+        if (Bytes < 2 * sizeof(wchar_t) || Bytes % sizeof(wchar_t) ||
+            Bytes / sizeof(wchar_t) > Buffer.size()) return {};
+        return DecodePaths(std::wstring_view(Buffer.data(),Bytes / sizeof(wchar_t)),MaximumEntries,SamePath);
     }
 
     inline void Write(std::wstring const& Key, std::vector<std::wstring> const& Paths, wchar_t const* ValueName = L"Paths")

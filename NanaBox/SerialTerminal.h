@@ -3,6 +3,7 @@
 
 #include "SerialConsoleBroker.h"
 #include "SerialPipePair.h"
+#include "SerialConsoleStatusOrder.h"
 #include <ShlObj.h>
 #include <winrt/base.h>
 #include <string_view>
@@ -262,8 +263,8 @@ namespace NanaBox
         };
 
         char buffer[8192], states[128];
-        bool connected = false;
-        std::string sending, queued, line;
+        SerialConsoleStatusOrder::Status statusOrder;
+        std::string sending, queued;
         wchar_t high = 0;
         Transfer reader(pipe.get()), writer(pipe.get()), monitor(status.get());
         if (!reader.event || !writer.event || !monitor.event) return ERROR_NOT_ENOUGH_MEMORY;
@@ -273,15 +274,10 @@ namespace NanaBox
                 sizeof(states), nullptr, monitor.Begin()))) break;
             if (!reader.pending && !reader.Submitted(ReadFile(pipe.get(), buffer,
                 sizeof(buffer), nullptr, reader.Begin()))) break;
-            if (!writer.pending)
-            {
-                if (sending.empty()) sending.swap(queued);
-                if (!sending.empty() && !writer.Submitted(WriteFile(pipe.get(), sending.data(),
-                    static_cast<DWORD>(sending.size()), nullptr, writer.Begin()))) break;
-            }
-
             HANDLE handles[] = { in, reader.event.get(), monitor.event.get(), writer.event.get() };
-            if (WaitForMultipleObjects(writer.pending ? 4 : 3, handles, FALSE, INFINITE)
+            DWORD const wait = statusOrder.CanSend(false) && !writer.pending &&
+                (!sending.empty() || !queued.empty()) ? 0 : INFINITE;
+            if (WaitForMultipleObjects(writer.pending ? 4 : 3, handles, FALSE, wait)
                 == WAIT_FAILED) return GetLastError();
             DWORD count{};
             if (WaitForSingleObject(reader.event.get(), 0) == WAIT_OBJECT_0 &&
@@ -289,21 +285,17 @@ namespace NanaBox
             if (WaitForSingleObject(monitor.event.get(), 0) == WAIT_OBJECT_0)
             {
                 if (!monitor.Finish(count)) break;
-                for (DWORD i = 0; i < count; ++i)
+                // Even a partial record suspends writes. Process the ready
+                // status before submitting another chunk of queued input.
+                auto result = statusOrder.Feed({ states, count }, [&]
                 {
-                    if (states[i] != '\n')
-                    {
-                        if (line.size() >= 32) return ERROR_INVALID_DATA;
-                        line += states[i];
-                        continue;
-                    }
-                    // No pending keystrokes may cross a guest power cycle.
                     writer.Cancel();
                     sending.clear();
                     queued.clear();
                     high = 0;
-                    connected = line == "connected";
-                    if (connected)
+                }, [&](std::string_view line) -> DWORD
+                {
+                    if (line == "connected")
                     {
                         if (!FlushConsoleInputBuffer(in)) return GetLastError();
                         display("\r\n[Serial] Connected.\r\n");
@@ -316,16 +308,25 @@ namespace NanaBox
                         display("\r\n[Serial] Upstream pipe is missing. Waiting for the guest.\r\n");
                     else if (line == "denied")
                         display("\r\n[Serial] Access to the upstream pipe was denied.\r\n");
-                    else if (line == "waiting")
+                    else
                         display("\r\n[Serial] Waiting for the serial port.\r\n");
-                    else return ERROR_INVALID_DATA;
-                    line.clear();
-                }
+                    return ERROR_SUCCESS;
+                }, static_cast<DWORD>(ERROR_INVALID_DATA));
+                if (result != ERROR_SUCCESS) return result;
+                // Re-arm before considering writes, so an immediately ready
+                // next status record wins on the next pass.
+                continue;
             }
             if (writer.pending && WaitForSingleObject(writer.event.get(), 0) == WAIT_OBJECT_0)
             {
                 if (!writer.Finish(count)) break;
                 sending.erase(0, count);
+            }
+            if (!writer.pending && statusOrder.CanSend(WaitForSingleObject(monitor.event.get(), 0) == WAIT_OBJECT_0))
+            {
+                if (sending.empty()) sending.swap(queued);
+                if (!sending.empty() && !writer.Submitted(WriteFile(pipe.get(), sending.data(),
+                    static_cast<DWORD>(sending.size()), nullptr, writer.Begin()))) break;
             }
             if (WaitForSingleObject(in, 0) != WAIT_OBJECT_0) continue;
             INPUT_RECORD records[128];
@@ -336,7 +337,7 @@ namespace NanaBox
                 if (records[i].EventType != KEY_EVENT || !key.bKeyDown) continue;
                 wchar_t c = key.uChar.UnicodeChar;
                 if (c == 0x1d) return 0;
-                if (!connected || !c) continue;
+                if (!statusOrder.CanSend(false) || !c) continue;
                 if (IS_HIGH_SURROGATE(c)) { high = c; continue; }
                 wchar_t pair[] = { high, c };
                 char utf8[8];

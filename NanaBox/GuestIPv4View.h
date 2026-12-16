@@ -271,6 +271,18 @@ class GuestIPv4View:public std::enable_shared_from_this<GuestIPv4View>
         case ObservationKind::DhcpAddressObserved:
             return Text(L"networkd observed a DHCPv4 address on this link. Lease health, routing and DNS are not verified.",
                 L"networkd 在此接口观察到 DHCPv4 地址。未验证租约状态、路由或 DNS。");
+        case ObservationKind::DhcpDiffers:
+            return Text(L"Observed IPv4 differs from the saved DHCP profile: networkd reports a configured non-DHCP address or more than one configured IPv4 address.",
+                L"观察到的 IPv4 与已保存的 DHCP 配置不同：networkd 报告已配置的非 DHCP 地址，或报告多个已配置的 IPv4 地址。");
+        case ObservationKind::DhcpAddressPending:
+            return Text(L"networkd reports IPv4 addresses but does not yet confirm exactly one ready DHCPv4 address.",
+                L"networkd 报告了 IPv4 地址，但尚未确认仅有一个已就绪的 DHCPv4 地址。");
+        case ObservationKind::DhcpAddressNotObserved:
+            return Text(L"networkd reports no IPv4 addresses on this link. A DHCP lease was not verified.",
+                L"networkd 报告此接口没有 IPv4 地址。未验证 DHCP 租约。");
+        case ObservationKind::ObservationChanged:
+            return Text(L"IPv4 evidence changed during inspection. Inspect again once the link settles.",
+                L"检查期间 IPv4 观测结果发生变化。请在接口状态稳定后重新检查。");
         default:
             return Text(L"This inspection could not verify live IPv4 against the saved profile.",
                 L"此次检查未能验证当前 IPv4 是否与已保存配置一致。");

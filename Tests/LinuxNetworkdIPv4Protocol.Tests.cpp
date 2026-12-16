@@ -23,11 +23,17 @@ int main()
     Json request={{"AdapterMac",mac},{"InterfaceIndex",7}};
     unsigned probes=0;
     bool loseAfterPublish=false, unavailable=false;
+    unsigned changeAddressAtProbe=0;
     auto resolve=[&](unsigned,std::string const&){return link;};
     auto describe=[&](unsigned){
         ++probes;
         if(unavailable)throw std::runtime_error("mock absent manager");
         auto result=report;
+        if(probes==changeAddressAtProbe)
+        {
+            result["Addresses"][0]["Address"]=Json::array({192,168,8,3});
+            result["Addresses"][0]["AddressString"]="192.168.8.3";
+        }
         if(loseAfterPublish && Read(dir.Value,fixture)!=fixture.Contents)
             result["AdministrativeState"]="unmanaged";
         return DecodeDescribe(Json{{"type","s"},{"data",Json::array({result.dump()})}}.dump());
@@ -120,8 +126,26 @@ int main()
     check(dhcp.at("ObservedIPv4").at("Status")=="DhcpAddressObserved"&&dhcp.at("Revision")==first.at("Revision"),
         "authenticated inspection witnesses DHCPv4 address without changing persistent revision");
     report["Addresses"][0]["Flags"]=64;
-    check(dispatch("Inspect",request).at("ObservedIPv4").at("Status")=="Unverified",
+    check(dispatch("Inspect",request).at("ObservedIPv4").at("Status")=="DhcpAddressPending",
         "tentative DHCP address is not proof of an active address");
+    report["Addresses"]=Json::array();
+    check(dispatch("Inspect",request).at("ObservedIPv4").at("Status")=="DhcpAddressNotObserved",
+        "an explicit empty list differs from omitted address evidence");
+    report["Addresses"]=Json::array({addr});
+    report["Addresses"][0]["ConfigSource"]="static";
+    auto mismatch=dispatch("Inspect",request).at("ObservedIPv4");
+    check(mismatch.at("Status")=="Differs"&&mismatch.at("DhcpAddressObserved")==false&&
+        mismatch.at("DefaultRouteEvidence")=="Unavailable","configured static address contradicts the saved DHCP profile");
+    report["Addresses"].push_back(addr);
+    check(dispatch("Inspect",request).at("ObservedIPv4").at("Status")=="Differs",
+        "an extra configured IPv4 address prevents a DHCP match");
+    report["Addresses"]=Json::array({addr});
+    changeAddressAtProbe=probes+2;
+    auto unstable=dispatch("Inspect",request);
+    check(unstable.at("ObservedIPv4").at("Status")=="ObservationChanged"&&
+        unstable.at("Revision")==first.at("Revision")&&Read(dir.Value,fixture)==fixture.Contents,
+        "a DHCP address change between verified reads is not reported as a stable match and cannot change disk authority");
+    changeAddressAtProbe=0;
     report=bare;
     auto save=request;
     save.update(Json{{"Backend","SystemdNetworkd"},{"Persistence","Persistent"},{"Timing","NextReload"},

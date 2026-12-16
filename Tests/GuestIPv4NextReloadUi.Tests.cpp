@@ -83,6 +83,24 @@ int main()
     saved["RuntimeChanged"] = true;
     Reject([&]{ (void)RequireReceipt(saved,mac,5,true); });
 
+    Json observation={{"ObservedIPv4",{{"PersistedMode","Dhcp"},{"Status","Differs"},
+        {"AddressEvidence","Differs"},{"DefaultRouteEvidence","Unavailable"},{"DnsEvidence","Unavailable"},
+        {"DhcpAddressObserved",false},{"RuntimeChanged",false},{"NetworkdObservationOnly",true}}}};
+    assert(ReadObservation(observation).Kind==ObservationKind::DhcpDiffers);
+    auto& observed=observation["ObservedIPv4"];
+    observed["Status"]=observed["AddressEvidence"]="DhcpAddressPending";
+    assert(ReadObservation(observation).Kind==ObservationKind::DhcpAddressPending);
+    observed["Status"]=observed["AddressEvidence"]="DhcpAddressNotObserved";
+    assert(ReadObservation(observation).Kind==ObservationKind::DhcpAddressNotObserved);
+    observed["DhcpAddressObserved"]=true;
+    assert(ReadObservation(observation).Kind==ObservationKind::Unverified);
+    observed["DhcpAddressObserved"]=false;
+    observed["Status"]="ObservationChanged";
+    observed["AddressEvidence"]="Unavailable";
+    assert(ReadObservation(observation).Kind==ObservationKind::ObservationChanged);
+    observed["RuntimeChanged"]=true;
+    assert(ReadObservation(observation).Kind==ObservationKind::Unverified);
+
     auto dhcp = SaveSettings<Json>(mac,5,revision,false,"invalid draft","no","ignored","ignored");
     assert(dhcp.size() == 7 && dhcp.at("Mode") == "Dhcp" && !dhcp.contains("AllowNonPersistent"));
     auto stat = [&](std::string address, std::string prefix, std::string gateway, std::string dns)

@@ -3,6 +3,7 @@
 #ifdef __linux__
 #include "LinuxNetworkdIPv4Transaction.h"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <charconv>
 #include <sstream>
 
@@ -142,7 +143,7 @@ namespace NanaBox::LinuxNetworkdIPv4
     }
     // Classifies only rows described by networkd on the previously verified
     // link. Absence of a manager field is not proof of an empty kernel list.
-    inline Json ObserveIPv4(Intent const& profile,Json const& report,unsigned index)
+    inline Json ObserveIPv4(Intent const& profile,Json const& report,unsigned index,Json* addressFacts=nullptr)
     {
         Json output={{"PersistedMode",profile.Mode},{"Status","Unverified"},
             {"AddressEvidence","Unavailable"},{"DefaultRouteEvidence","Unavailable"},{"DnsEvidence","Unavailable"},
@@ -164,7 +165,8 @@ namespace NanaBox::LinuxNetworkdIPv4
         auto status=[](bool match){return match?"Matches":"Differs";};
         try
         {
-            unsigned addresses=0, matchingAddresses=0, activeDhcp=0, defaults=0, matchingDefaults=0;
+            unsigned addresses=0, readyAddresses=0, matchingAddresses=0, activeDhcp=0, defaults=0, matchingDefaults=0;
+            if(addressFacts)*addressFacts=Json::array();
             Json dns=Json::array();
             bool dnsQualified=true;
             if(rows("Addresses",[&](Json const& row){
@@ -175,17 +177,23 @@ namespace NanaBox::LinuxNetworkdIPv4
                 bool ready=row.at("ConfigState")=="configured"&&!(flags&0x68);
                 auto source=row.at("ConfigSource").get<std::string>();
                 ++addresses;
+                if(ready)++readyAddresses;
+                if(addressFacts)addressFacts->push_back(Json::array({address,prefix,source,ready}));
                 if(ready&&source=="static"&&address==profile.Address&&prefix==profile.Prefix)++matchingAddresses;
                 if(ready&&source=="DHCPv4")
                 {
                     (void)Unicast(address);
-                    if(prefix)++activeDhcp;
+                    Require(prefix!=0,"Invalid DHCPv4 address prefix");
+                    ++activeDhcp;
                 }
             }))
             {
                 output["DhcpAddressObserved"]=activeDhcp!=0;
-                output["AddressEvidence"]=fixed?status(addresses==1&&matchingAddresses==1):
-                    (addresses==1&&activeDhcp==1?"DhcpAddressObserved":"DhcpAddressNotConfirmed");
+                if(fixed)output["AddressEvidence"]=status(addresses==1&&matchingAddresses==1);
+                else if(readyAddresses>1||readyAddresses>activeDhcp)output["AddressEvidence"]="Differs";
+                else if(addresses==1&&activeDhcp==1)output["AddressEvidence"]="DhcpAddressObserved";
+                else if(addresses)output["AddressEvidence"]="DhcpAddressPending";
+                else output["AddressEvidence"]="DhcpAddressNotObserved";
             }
             if(fixed&&rows("Routes",[&](Json const& row){
                 if(Number(row.at("DestinationPrefixLength"),0,32)!=0||Number(row.at("Table"),0,0xffffffffu)!=254)return;
@@ -213,8 +221,8 @@ namespace NanaBox::LinuxNetworkdIPv4
                 else if(output.at("AddressEvidence")=="Matches"&&output.at("DefaultRouteEvidence")=="Matches"&&
                     output.at("DnsEvidence")=="Matches")output["Status"]="StaticMatchesNetworkdObservation";
             }
-            else if(output.at("AddressEvidence")=="DhcpAddressObserved")
-                output["Status"]="DhcpAddressObserved";
+            else if(output.at("AddressEvidence")!="Unavailable")
+                output["Status"]=output.at("AddressEvidence");
         }
         catch(std::exception const&)
         {
@@ -223,6 +231,7 @@ namespace NanaBox::LinuxNetworkdIPv4
             output["DefaultRouteEvidence"]="Unavailable";
             output["DnsEvidence"]="Unavailable";
             output["DhcpAddressObserved"]=false;
+            if(addressFacts)*addressFacts=nullptr;
         }
         return output;
     }
@@ -359,9 +368,19 @@ namespace NanaBox::LinuxNetworkdIPv4
                 if(identity(&live)!=evidence||Read(dir,file)!=contents)return blocked("EvidenceChanged");
             }
             catch(std::exception const&) {return blocked("EvidenceChanged");}
+            Json earlierAddresses, laterAddresses;
+            auto earlier=ObserveIPv4(*desired,report,index,&earlierAddresses);
+            auto observed=ObserveIPv4(*desired,live,index,&laterAddresses);
+            // Manager ordering is not part of the address observation.
+            if(earlierAddresses.is_array())std::sort(earlierAddresses.begin(),earlierAddresses.end());
+            if(laterAddresses.is_array())std::sort(laterAddresses.begin(),laterAddresses.end());
+            if(earlier!=observed||earlierAddresses!=laterAddresses)
+                observed={{"PersistedMode",desired->Mode},{"Status","ObservationChanged"},
+                    {"AddressEvidence","Unavailable"},{"DefaultRouteEvidence","Unavailable"},{"DnsEvidence","Unavailable"},
+                    {"DhcpAddressObserved",false},{"RuntimeChanged",false},{"NetworkdObservationOnly",true}};
             return {{"Backend","SystemdNetworkd"},{"AdapterMac",mac},{"InterfaceIndex",index},
                 {"SaveForNextReload",true},{"OwnedSelectedProfile",true},{"Revision",version(evidence,*contents)},
-                {"RuntimeChanged",false},{"ObservedIPv4",ObserveIPv4(*desired,live,index)}};
+                {"RuntimeChanged",false},{"ObservedIPv4",std::move(observed)}};
         }
         VerifyDirectory(dir);
         auto expected=settings.at(prepare?"ExpectedPreparationRevision":"ExpectedRevision").get<std::string>();

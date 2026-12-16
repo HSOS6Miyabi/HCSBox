@@ -116,7 +116,8 @@ namespace NanaBox::GuestIPv4NextReloadUi
         return revision;
     }
 
-    enum class ObservationKind { Unverified, StaticMatches, StaticDiffers, DhcpAddressObserved };
+    enum class ObservationKind { Unverified, StaticMatches, StaticDiffers, DhcpAddressObserved,
+        DhcpDiffers, DhcpAddressPending, DhcpAddressNotObserved, ObservationChanged };
     struct Observation
     {
         ObservationKind Kind = ObservationKind::Unverified;
@@ -145,6 +146,9 @@ namespace NanaBox::GuestIPv4NextReloadUi
         if (!flag("NetworkdObservationOnly",true) || !flag("RuntimeChanged",false)) return {};
         auto mode=field("PersistedMode"), status=field("Status");
         auto address=field("AddressEvidence"), route=field("DefaultRouteEvidence"), dns=field("DnsEvidence");
+        if ((mode=="Static"||mode=="Dhcp")&&status=="ObservationChanged"&&address=="Unavailable"&&
+            route=="Unavailable"&&dns=="Unavailable"&&flag("DhcpAddressObserved",false))
+            return {ObservationKind::ObservationChanged};
         if (mode=="Static")
         {
             auto component=[](std::string_view v) { return v=="Matches"||v=="Differs"||v=="Unavailable"; };
@@ -155,8 +159,15 @@ namespace NanaBox::GuestIPv4NextReloadUi
             if (status=="Differs"&&(address=="Differs"||route=="Differs"||dns=="Differs"))
                 return {ObservationKind::StaticDiffers,address=="Differs",route=="Differs",dns=="Differs"};
         }
-        else if (mode=="Dhcp"&&status=="DhcpAddressObserved"&&address=="DhcpAddressObserved"&&route=="Unavailable"&&
-            dns=="Unavailable"&&flag("DhcpAddressObserved",true)) return {ObservationKind::DhcpAddressObserved};
+        else if (mode=="Dhcp"&&status==address&&route=="Unavailable"&&dns=="Unavailable")
+        {
+            if(status=="DhcpAddressObserved"&&flag("DhcpAddressObserved",true)) return {ObservationKind::DhcpAddressObserved};
+            if(status=="Differs"&&(flag("DhcpAddressObserved",true)||flag("DhcpAddressObserved",false)))
+                return {ObservationKind::DhcpDiffers};
+            if(status=="DhcpAddressPending"&&(flag("DhcpAddressObserved",true)||flag("DhcpAddressObserved",false)))
+                return {ObservationKind::DhcpAddressPending};
+            if(status=="DhcpAddressNotObserved"&&flag("DhcpAddressObserved",false)) return {ObservationKind::DhcpAddressNotObserved};
+        }
         return {};
     }
 

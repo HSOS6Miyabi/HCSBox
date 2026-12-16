@@ -5,6 +5,7 @@
 #include <oleauto.h>
 #include <shellapi.h>
 #include "GuestFilesystemSessionSupport.h"
+#include "GuestFilesystemSessionReadiness.h"
 #include "../NanaBox/GuestFilesystemInventoryRpc.h"
 #include <atomic>
 #include <thread>
@@ -70,13 +71,19 @@ namespace
         {return L"\\\\vm$\\"+std::wstring(winrt::to_hstring(binding.at("Alias").get<std::string>()).c_str())+L"\\";}
         static void RefreshStatus(Entry& value,bool verifyNamespace)
         {
-            auto state=Hosted::QueryBootstrap(Session::WinFspModule(),value.Mapping.Profile,value.Mapping.Instance);
-            value.Phase=state.Phase();
-            if(verifyNamespace&&state.InstancePresent&&!state.Completed)
+            // Reconcile already sent the graceful stop request. Preserve its
+            // Busy/Stopping/Unmounted result and do not probe a suppressed share.
+            if(value.Suppressed)return;
+            auto query=[&]
+            {
+                return Hosted::QueryBootstrap(Session::WinFspModule(),value.Mapping.Profile,value.Mapping.Instance);
+            };
+            auto probe=[&]
             {
                 auto attributes=::GetFileAttributesW(Path(value.Binding).c_str());
-                if(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY))value.Phase="Ready";
-            }
+                return attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
+            };
+            value.Phase=NanaBox::GuestFilesystemSessionReadiness::Observe(query,probe,verifyNamespace);
         }
         static bool StopEntry(Entry& value)
         {
@@ -164,13 +171,14 @@ namespace
                 auto& value=current->second;
                 if(value.Mapping.Profile.empty()||value.Binding!=binding)
                 {item["Phase"]=value.Mapping.Profile.empty()?"NeedsProvisioning":"Replacing";if(!value.Error.empty())item["Error"]=value.Error;items.push_back(std::move(item));continue;}
-                if(action=="Unmount"){Suppress(id,true);value.Suppressed=true;(void)StopEntry(value);}
-                else if(action=="Mount")
+                // Unmount is handled once by Reconcile using the persisted suppression.
+                if(action=="Mount")
                 {Suppress(id,false);value.Suppressed=false;auto state=Hosted::QueryBootstrap(Session::WinFspModule(),value.Mapping.Profile,value.Mapping.Instance);if(!state.InstancePresent)Session::Start(value.Mapping);}
                 if(action!="Unmount")RefreshStatus(value,true);
                 if(action=="Open")
                 {
-                    if(value.Phase!="Ready")throw Hosted::Failure("The approved guest filesystem is not ready",ERROR_NOT_READY);
+                    if(!NanaBox::GuestFilesystemSessionReadiness::CanOpen(value.Suppressed,value.Phase=="Ready"))
+                        throw Hosted::Failure("The approved guest filesystem is not ready or was unmounted by the user",ERROR_NOT_READY);
                     // This path comes only from the fresh authenticated inventory.
                     // The client cannot supply a shell target or command line.
                     auto path=Path(binding);

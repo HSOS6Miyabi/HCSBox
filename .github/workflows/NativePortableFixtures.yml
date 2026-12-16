@@ -15,6 +15,8 @@ on:
       - 'Tests/NativeScsiInventory.Tests.cpp'
       - 'Tests/HcnLiveInventoryEvidence.Tests.cpp'
       - 'Tests/HcnInventoryRowEvidence.Tests.cpp'
+      - 'Tests/GuestFilesystemSessionReadiness.Tests.cpp'
+      - 'GuestTool/GuestFilesystemSessionReadiness.h'
       - 'NanaBox/HcnInventoryRowEvidence.h'
       - 'NanaBox/HcnLiveInventoryEvidence.h'
       - 'NanaBox/NativeScsiInventory.h'
@@ -81,6 +83,8 @@ on:
       - 'Tests/NativeScsiInventory.Tests.cpp'
       - 'Tests/HcnLiveInventoryEvidence.Tests.cpp'
       - 'Tests/HcnInventoryRowEvidence.Tests.cpp'
+      - 'Tests/GuestFilesystemSessionReadiness.Tests.cpp'
+      - 'GuestTool/GuestFilesystemSessionReadiness.h'
       - 'NanaBox/HcnInventoryRowEvidence.h'
       - 'NanaBox/HcnLiveInventoryEvidence.h'
       - 'NanaBox/NativeScsiInventory.h'
@@ -188,6 +192,7 @@ jobs:
             NativeScsiInventory
             HcnLiveInventoryEvidence
             HcnInventoryRowEvidence
+            GuestFilesystemSessionReadiness
             HcsMigrationStorageGroup
             NativeDirectBootEditor
             GuestIPv4ObservationUi

@@ -680,3 +680,5 @@ rename, deletion and rejection under read-only policy. Legacy loopback results
 do not substitute for these checks. Windows ACL modification is currently
 reported as unsupported by the native backend; its volume security descriptor
 controls host access rather than claiming to reproduce guest Windows ACLs.
+
+The desktop session agent reports Ready only after sampling an initialized, non-completed Launcher bootstrap before and after its directory probe. These are advisory observations of the selected mapping, not proof of a unique native epoch. A user-suppressed mount retains its graceful stop result (including Busy) and the agent does not probe or open it until the user explicitly mounts it again.

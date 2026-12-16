@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "WorkspaceHistory.h"
+#include "WorkspaceDirectoryPolicy.h"
 #include <filesystem>
 #include <system_error>
 
@@ -21,13 +22,19 @@ namespace NanaBox::WorkspaceCatalog
         return WorkspaceHistory::Read(Key, FolderValue);
     }
 
+    inline bool OrdinaryDirectory(DWORD attributes) noexcept
+    {
+        return WorkspaceDirectoryPolicy::MayEnumerate(attributes!=INVALID_FILE_ATTRIBUTES,
+            (attributes & FILE_ATTRIBUTE_DIRECTORY)!=0,(attributes & FILE_ATTRIBUTE_REPARSE_POINT)!=0);
+    }
+
     inline void Add(std::wstring const& Path, std::wstring const& Key = WorkspaceHistory::DefaultKey)
     {
         auto Folder = NormalizeFolder(Path);
         auto Attributes = ::GetFileAttributesW(Folder.c_str());
         if (Attributes == INVALID_FILE_ATTRIBUTES) winrt::throw_last_error();
-        if (!(Attributes & FILE_ATTRIBUTE_DIRECTORY))
-            throw winrt::hresult_invalid_argument(L"A workspace must refer to a directory.");
+        if (!OrdinaryDirectory(Attributes))
+            throw winrt::hresult_invalid_argument(L"A workspace must refer to an ordinary directory, not a junction or symbolic link.");
         WorkspaceHistory::Modify(Key, [&](auto& Folders)
         {
             std::erase_if(Folders, [&](auto const& Entry) { return WorkspaceHistory::SamePath(Entry, Folder); });
@@ -49,15 +56,16 @@ namespace NanaBox::WorkspaceCatalog
         bool Unavailable = false, Incomplete = false;
     };
 
-    // Discovery reads configuration names only. It never follows junctions,
-    // opens virtual disks, writes guest files or starts virtual machines.
+    // Discovery reads configuration names only. Skip observed reparse
+    // directories; these path checks do not pin directories against rename.
+    // Discovery does not open virtual disks, write files or start VMs.
     inline Discovery Discover(std::wstring const& Folder, std::size_t MaximumFiles = 500,
         std::size_t MaximumEntries = 10000)
     {
         Discovery Result;
         std::error_code Error;
         auto Attributes = ::GetFileAttributesW(Folder.c_str());
-        if (Attributes == INVALID_FILE_ATTRIBUTES || !(Attributes & FILE_ATTRIBUTE_DIRECTORY))
+        if (!OrdinaryDirectory(Attributes))
         {
             Result.Unavailable = true;
             return Result;
@@ -68,6 +76,12 @@ namespace NanaBox::WorkspaceCatalog
         {
             auto Directory = std::move(Pending.back());
             Pending.pop_back();
+            if (!OrdinaryDirectory(::GetFileAttributesW(Directory.c_str())))
+            {
+                Result.Incomplete = true;
+                if (WorkspaceHistory::SamePath(Directory.wstring(), Folder)) Result.Unavailable = true;
+                continue;
+            }
             std::filesystem::directory_iterator Iterator(Directory, Error), End;
             if (Error)
             {

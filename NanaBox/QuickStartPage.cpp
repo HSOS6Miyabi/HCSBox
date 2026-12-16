@@ -45,6 +45,8 @@ namespace
         {L"WorkspaceSelectedStateUnavailable", L"VM state is unavailable; power and console controls are disabled until it can be read.", L"暂时无法获取虚拟机状态；电源和控制台操作已禁用。"},
         {L"WorkspaceStartInventoryBlocked", L"Start is unavailable because the runtime service inventory could not be fully read. Refresh the workspace before starting.", L"无法完整读取运行时服务清单，暂不能启动。请先刷新工作区。"},
         {L"WorkspaceConnectStopped", L"Start the virtual machine before connecting to its console.", L"请先启动虚拟机，再连接控制台。"},
+        {L"WorkspaceAwaitingObservation", L"Action returned; waiting for a fresh runtime observation…", L"操作已返回，正在等待最新的运行状态…"},
+        {L"WorkspaceServiceActionQueued", L"The runtime service reports a queued action for this VM.", L"运行服务报告此虚拟机有待处理操作。"},
         {L"WorkspaceActionPending", L"Operation in progress; refreshing virtual machine status…", L"操作正在进行，正在刷新虚拟机状态…"},
         {L"WorkspaceActionFailed", L"Operation failed: ", L"操作失败："},
 
@@ -713,9 +715,15 @@ namespace winrt::NanaBox::implementation
             auto Summary = std::to_wstring(this->m_Workspaces.size()) + L" " + ::WelcomeText(L"WorkspaceConfigCount").c_str() +
                 L" · " + std::to_wstring(this->m_FolderPaths.size()) + L" " + ::WelcomeText(L"WorkspaceFolderCount").c_str();
             this->WorkspaceSummaryText().Text(winrt::hstring(Summary));
+            auto const actionStatus = ::NanaBox::WorkspaceRefresh::ActionStatus(
+                static_cast<bool>(this->m_WorkspaceAction),
+                this->m_WorkspaceAction && this->m_WorkspaceAction->ResultReady());
+            using VisibleAction = ::NanaBox::WorkspaceRefresh::VisibleAction;
             this->WorkspaceStatusText().Text(InventoryDiagnostic.empty() ?
                 ::WelcomeText(Discovery.Unavailable ? L"WorkspaceFolderUnavailable" :
-                    Discovery.Incomplete ? L"WorkspaceScanIncomplete" : ManagedUnavailable ? L"WorkspaceRuntimeUnavailable" : L"WorkspaceReady") :
+                    Discovery.Incomplete ? L"WorkspaceScanIncomplete" : ManagedUnavailable ? L"WorkspaceRuntimeUnavailable" :
+                    actionStatus == VisibleAction::Submitting ? L"WorkspaceActionPending" :
+                    actionStatus == VisibleAction::AwaitingObservation ? L"WorkspaceAwaitingObservation" : L"WorkspaceReady") :
                 winrt::hstring(InventoryDiagnostic));
             this->UpdateWorkspaceActions();
             if (this->m_RefreshPending)
@@ -957,6 +965,8 @@ namespace winrt::NanaBox::implementation
             diagnostic = std::wstring(::WelcomeText(L"WorkspaceActionFailed").c_str()) + winrt::to_hstring(Found->LastError).c_str();
         else if (Managed && Found->RuntimeState == "Unknown")
             diagnostic = ::WelcomeText(L"WorkspaceSelectedStateUnavailable").c_str();
+        else if (Managed && !Found->PendingAction.empty())
+            diagnostic = ::WelcomeText(L"WorkspaceServiceActionQueued").c_str();
         else if (Valid && !Managed && Found->RuntimeState.empty() && this->m_DefaultDesktopFilesystemBackend &&
             !this->m_ServiceInventoryComplete)
             diagnostic = ::WelcomeText(L"WorkspaceStartInventoryBlocked").c_str();

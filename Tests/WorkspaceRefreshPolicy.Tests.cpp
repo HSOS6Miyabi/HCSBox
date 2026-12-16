@@ -17,6 +17,10 @@ namespace
 int main()
 {
     using namespace NanaBox::WorkspaceRefresh;
+    Require(ActionStatus(false,false)==VisibleAction::Idle, "no receipt is idle");
+    Require(ActionStatus(false,true)==VisibleAction::Idle, "discarded receipt cannot keep a busy label");
+    Require(ActionStatus(true,false)==VisibleAction::Submitting, "transport is still submitting");
+    Require(ActionStatus(true,true)==VisibleAction::AwaitingObservation, "result is not yet a fresh observation");
     Require(StatusBudget(0, 3000) == 200, "single-worker cap");
     Require(StatusBudget(2999, 3000) == 1, "last millisecond");
     Require(StatusBudget(3000, 3000) == 0, "deadline reached");

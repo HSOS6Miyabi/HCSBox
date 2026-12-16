@@ -12,6 +12,14 @@
 
 namespace NanaBox::WorkspaceRefresh
 {
+    enum class VisibleAction { Idle, Submitting, AwaitingObservation };
+
+    constexpr VisibleAction ActionStatus(bool receiptPresent, bool resultReady) noexcept
+    {
+        if (!receiptPresent) return VisibleAction::Idle;
+        return resultReady ? VisibleAction::AwaitingObservation : VisibleAction::Submitting;
+    }
+
     // Keep the per-worker RPC within the shared discovery budget.
     constexpr std::uint32_t StatusBudget(std::uint64_t now, std::uint64_t deadline) noexcept
     {

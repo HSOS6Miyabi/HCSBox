@@ -78,3 +78,31 @@
 - Mirrored 客体对 bind 保留续期时，初始宽限期后要求 Linux socket cookie、协议及端口同时匹配；别的同端口套接字不会延长原保留。此变更不更改 HCN 协议/端口所有权、网络命名空间检查或传输格式。Cookie 字顺序来自 [Linux sock_diag 源码](https://github.com/torvalds/linux/blob/v6.7/net/core/sock_diag.c)。
 
 - 已停止的检查点恢复和在线解冻续作会分别提示日志完成与存储退役待验证。结果只公开目录修订和状态，不附路径或保护目录内容；不重跑切点或清理动作。此项已通过普通回归，未做真实存储故障注入。
+
+### 本批集成与验收边界
+
+源码核对点：`05d728e24a8fbcbaea63bdbd2bc011169c6eb158`。下表记录已合入的行为和隔离证据，不代表该版本通过实机验收。
+
+| 路径 | 已合入行为 | 已核对的隔离证据 |
+|---|---|---|
+| 普通权限状态与 QuickStart | [0fc2189](https://github.com/HSOS6Miyabi/HCSBox/commit/0fc21899a102adc8da8e5694368179a0df9872e9)：只按明确输入的登记 GUID 查询正常关机资格。打开、取消或输入无效 GUID 都不联系服务；查询不是关机。[490346a](https://github.com/HSOS6Miyabi/HCSBox/commit/490346a43612f6156cdd30641dae68bc80cf8969)：整体刷新失败后保留卡片，旧运行状态失效，不据此操作。 | GUID 与 JSON 夹具、只读调用接线和旧状态失效夹具通过。 |
+| Windows Guest Tool 一键安装 | [2843538](https://github.com/HSOS6Miyabi/HCSBox/commit/28435380eab0fa834b9dc7e00fa1d31236fe40cd)：默认首次安装预期两项服务运行；原地升级按升级前各自的启停状态回读，回读不明不等于安装失败。[e913f72](https://github.com/HSOS6Miyabi/HCSBox/commit/e913f72e9f1872b2be46c08bc0800dc89bb24dc1)：x64 安装伴随包须携带离线脚本后备；校验未通过不得当成缺件降级。 | 合成服务结果与 ZIP 成员校验，不是已完成的客体内安装、回滚、重启或卸载。 |
+| 增强会话显示 | [6dd903f](https://github.com/HSOS6Miyabi/HCSBox/commit/6dd903ff1ccc22536424baa97b66a654febc3b97)：已提交分辨率与客体报告的像素尺寸分开，旧连接的完成通知不能更新新连接的提交记录。经典会话未确认时继续用本地缩放。 | 提交、去重及连接代次夹具通过；没有 ActiveX 或真实屏幕读回。 |
+| 离线迁移与来源固定 | [8b41015](https://github.com/HSOS6Miyabi/HCSBox/commit/8b41015749afafa0ebb48a4dc69a118bc88bfd93)：只有可选的原生来源期望比对使用原生拓扑上限，通用离线校验保持不变。[772b775](https://github.com/HSOS6Miyabi/HCSBox/commit/772b775214be0aa64d46e42cd77d7b1d1d9feb73)：独立固定源码提交才可标为已备齐未运行。 | 迁移六组边界、通用样本及 45 个既有校验样例通过；验收预检、结果、就绪检查的 45 个合成测试通过。 |
+
+普通账号远程控制台连接与冷启动仍未交付；本批未扩大授权或打开冷启动入口。Windows 在线维护仍依赖原路径，离线迁移报告不能证明最终一致切点或单写交接。真实普通账号授权与撤销、双串口接管、显示重连及客体维护，仍须分别在隔离环境验收。
+
+在源码根目录，仅对另行批准的新一次性实验目录使用以下只读检查。先按[验收预检说明](NativeAcceptancePreflight.md)准备独立核对的资产和实验别名；设置 `$LabRoot` 为该绝对路径，`$SourceCommit` 为从独立来源核对的完整 40 位构建提交。不得把现有 VM 当作实验资产。
+
+```powershell
+python -B Tests/NativeAcceptancePreflight.py --root $LabRoot --source-commit $SourceCommit
+```
+
+只有另行批准的实机验收实际完成并留下完整测量记录后，才检查现有记录：
+
+```powershell
+python -B Tests/NativeAcceptanceResult.py --root $LabRoot --source-commit $SourceCommit
+python -B Tests/NativeAcceptanceReadiness.py --root $LabRoot --source-commit $SourceCommit
+```
+
+`staged-not-run` 不是通过；`COMPLETE_UNAUTHENTICATED_RECORD` 只表示离线记录完整，不能证明设备、客体或工作负载通过，也不授权发布。

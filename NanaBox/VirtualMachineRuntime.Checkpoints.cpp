@@ -544,7 +544,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
         return result;
     }
     if(request.Action==NativeCheckpointAction::InspectPendingProductionSave)
-        return InspectPendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision);
+        return ReconcilePendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision,{}, /*inspectOnly=*/true);
     // A stopped service request constructs a fresh runtime without Start().
     // Load persisted identity/devices before the parent mutation guard uses them.
     // Preserve any existing runtime or recovery epoch configuration.

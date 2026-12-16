@@ -66,7 +66,7 @@ namespace NanaBox
         nlohmann::json ExecuteNativeCheckpointRequest(nlohmann::json const& Request,ExitCallback Exited,
             std::function<void(char const*)> Progress = {});
         nlohmann::json InspectPendingProductionSave(std::string const& ExpectedRuntimeEpoch,std::uint64_t ExpectedRevision);
-        nlohmann::json ReconcilePendingProductionSave(std::string const& ExpectedRuntimeEpoch,std::uint64_t ExpectedRevision,ExitCallback Exited);
+        nlohmann::json ReconcilePendingProductionSave(std::string const& ExpectedRuntimeEpoch,std::uint64_t ExpectedRevision,ExitCallback Exited, bool InspectOnly=false);
         bool AcceptExit(UINT_PTR Generation);
         bool CompleteRetainedExit();
         nlohmann::json ExecuteGuestProcessRequest(nlohmann::json const& Request);

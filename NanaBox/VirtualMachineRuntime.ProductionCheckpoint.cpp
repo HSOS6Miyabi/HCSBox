@@ -329,10 +329,12 @@ nlohmann::json NanaBox::VirtualMachineRuntime::InspectPendingProductionSave(std:
 }
 
 nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(std::string const& expectedEpoch,
-    std::uint64_t revision,ExitCallback exited)
+    std::uint64_t revision,ExitCallback exited,bool inspectOnly)
 {
     auto inspection=InspectPendingProductionSave(expectedEpoch,revision);
-    if(!inspection.value("RecoveryContextAvailable",false))
+    auto const retained=inspection.value("RecoveryContextAvailable",false);
+    if(inspectOnly&&retained)return inspection;
+    if(!retained)
     {
         if(inspection.value("LiveGuestThawWitnessAvailable",false))
         {
@@ -370,19 +372,31 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(st
                 return inspection;
             };
             std::shared_ptr<NativeProductionSavedState> observationOwner;
-            bool observed=false;
+            auto observation=ProductionThawObservation::NotObserved;
             try
             {
                 observationOwner=NativeProductionSavedState::Create(configuration,witness->ContinuedEpoch);
                 observationOwner->RequireOwnerState("Running");
                 auto result=ObserveGuestCheckpointThaw(winrt::guid(witness->ContinuedEpoch),
                     witness->SourceEpoch,witness->Nonce);
-                observed=MatchNativeProductionThawObservation(result,*witness);
+                observation=ClassifyNativeProductionThawObservation(result,*witness);
             }
             catch(winrt::hresult_error const& error){return unavailable(error);}
-            if(!observed)
+            if(observation!=ProductionThawObservation::Observed)
             {
-                inspection["LiveGuestThawWitnessState"]="NotObserved";
+                ProjectNativeProductionThawObservation(inspection,observation);
+                return inspection;
+            }
+            if(inspectOnly)
+            {
+                // An observation is not a durable receipt or a promise that
+                // the owner will still be available on the next request.
+                if(store.Read().Content!=catalog.Content||store.ReadOperation().Content!=pending.Content||
+                    ::ReadAllTextFromUtf8TextFile(path)!=current)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+                try{observationOwner->RequireOwnerState("Running");}
+                catch(winrt::hresult_error const& error){return unavailable(error);}
+                ProjectNativeProductionThawObservation(inspection,observation);
                 return inspection;
             }
             CheckpointArtifactStore::Guard publication;
@@ -408,6 +422,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ReconcilePendingProductionSave(st
             result["Started"]=false;
             return result;
         }
+        if(inspectOnly)return inspection;
         if(!inspection.value("StoppedJournalReconcileAvailable",false))return inspection;
         HostedSystems::ParentMutationGuard stoppedHostedMutation(m_Configuration,m_ConfigurationFilePath);
         DynamicMemoryTransition StoppedMemoryTransition(*this, true);

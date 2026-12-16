@@ -474,6 +474,9 @@ namespace NanaBox
                     state->Fill(std::move(catalog));
                     state->Result.Text(result.value("StoppedJournalReconciled",false)?
                         state->Text(L"Production journal reconciled. The VM remains stopped.",L"已协调生产检查点日志，虚拟机仍处于停止状态。"):
+                        (action=="InspectPendingProductionSave"&&result.value("LiveGuestThawWitnessState",std::string())=="ObservedNotRecorded")?
+                        state->Text(L"The running guest returned a matching thaw receipt. Inspection did not record it or clear the recovery fence. Reconcile must verify the receipt again.",
+                            L"运行中的客体返回了匹配的解冻回执。检查未记录回执，也未解除恢复隔离。协调时必须再次核验回执。"):
                         (action=="InspectPendingProductionSave"||(result.contains("RecoveryContextAvailable")&&!result.value("RecoveryContextAvailable",true)))?state->Text(L"Native save inspection (original execution remains fenced):\n",L"原生保存检查（原执行继续保持隔离）：\n")+std::wstring(winrt::to_hstring(result.dump(2)).c_str()):result.contains("FenceRequired")?state->Text(result.value("FenceRequired",true)?L"Original execution or guest thaw remains unconfirmed. Keep the process open and inspect again.":L"Original guest execution continued and thaw was confirmed. Recovery created no new checkpoint.",result.value("FenceRequired",true)?L"原执行或客体解冻仍未确认。请保持进程运行并再次检查。":L"原客体执行已继续并确认解冻，恢复未创建新检查点。"):
                         result.contains("Requirements")?state->Text(L"Saved processor requirements (this is not a host compatibility test):\n",L"保存的处理器要求（此项不是宿主兼容性测试）：\n")+std::wstring(winrt::to_hstring(result.at("Requirements").dump(2)).c_str()):
                         result.value("ArtifactMaintenancePending",false)?

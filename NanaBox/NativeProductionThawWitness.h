@@ -73,11 +73,36 @@ namespace NanaBox
             current.get<std::uint64_t>()==revision&&base.get<std::uint64_t>()+1==revision&&
             catalog.value("LastOperationId",Json())==operation.at("Id");
     }
+    enum class ProductionThawObservation { NotObserved, IdentityMismatch, MalformedReply, Observed };
+    inline ProductionThawObservation ClassifyNativeProductionThawObservation(
+        nlohmann::json const& reply,NativeProductionThawWitness const& witness)
+    {
+        using State=ProductionThawObservation;
+        if(!reply.is_object()||reply.size()!=3||
+            !reply.contains("Observed")||!reply.at("Observed").is_boolean()||
+            !reply.contains("RuntimeEpoch")||!reply.at("RuntimeEpoch").is_string()||
+            !reply.contains("OperationNonce")||!reply.at("OperationNonce").is_string())return State::MalformedReply;
+        if(reply.at("RuntimeEpoch")!=witness.SourceEpoch||reply.at("OperationNonce")!=witness.Nonce)
+            return State::IdentityMismatch;
+        return reply.at("Observed").get<bool>()?State::Observed:State::NotObserved;
+    }
+
     inline bool MatchNativeProductionThawObservation(nlohmann::json const& reply,NativeProductionThawWitness const& witness)
     {
-        using Json=nlohmann::json;
-        return reply.is_object()&&reply.size()==3&&reply.contains("Observed")&&reply.at("Observed").is_boolean()&&
-            reply.at("Observed").get<bool>()&&
-            reply.value("RuntimeEpoch",Json())==witness.SourceEpoch&&reply.value("OperationNonce",Json())==witness.Nonce;
+        return ClassifyNativeProductionThawObservation(reply,witness)==ProductionThawObservation::Observed;
+    }
+
+    // This only labels observations. It neither claims a durable receipt nor
+    // releases the existing fence, and never copies guest-supplied fields.
+    inline void ProjectNativeProductionThawObservation(nlohmann::json& inspection,ProductionThawObservation observation)
+    {
+        using State=ProductionThawObservation;
+        switch(observation)
+        {
+        case State::NotObserved:inspection["LiveGuestThawWitnessState"]="NotObserved";break;
+        case State::IdentityMismatch:inspection["LiveGuestThawWitnessState"]="IdentityMismatch";break;
+        case State::MalformedReply:inspection["LiveGuestThawWitnessState"]="MalformedReply";break;
+        case State::Observed:inspection["LiveGuestThawWitnessState"]="ObservedNotRecorded";break;
+        }
     }
 }

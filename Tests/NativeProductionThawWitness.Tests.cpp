@@ -64,6 +64,36 @@ int main()
         projected.at("LiveGuestThawWitnessAvailable")==true&&projected.at("CleanupAuthorized")==false&&
         projected.dump().find(witnessNonce)==std::string::npos);
     assert(projected.at("CatalogPublicationEvidence")=="MatchingPublication");
+
+    auto checkObservation=[&](Json const& guest,ProductionThawObservation expected,char const* publicStatus)
+    {
+        auto observation=ClassifyNativeProductionThawObservation(guest,*proof);
+        assert(observation==expected);
+        assert(MatchNativeProductionThawObservation(guest,*proof)==(expected==ProductionThawObservation::Observed));
+        auto preview=projected;
+        ProjectNativeProductionThawObservation(preview,observation);
+        assert(preview.at("LiveGuestThawWitnessState")==publicStatus);
+        preview.erase("LiveGuestThawWitnessState");
+        assert(preview==projected); // Fence, thaw, and cleanup claims are unchanged.
+        assert(preview.dump().find(witnessNonce)==std::string::npos);
+    };
+    using Observation=ProductionThawObservation;
+    checkObservation(reply,Observation::Observed,"ObservedNotRecorded");
+    bad=reply;bad["Observed"]=false;
+    checkObservation(bad,Observation::NotObserved,"NotObserved");
+    bad["RuntimeEpoch"]=newEpoch;
+    checkObservation(bad,Observation::IdentityMismatch,"IdentityMismatch");
+    bad["Observed"]=true;
+    checkObservation(bad,Observation::IdentityMismatch,"IdentityMismatch");
+    bad=reply;bad["OperationNonce"]=std::string(64,'b');
+    checkObservation(bad,Observation::IdentityMismatch,"IdentityMismatch");
+    bad=reply;bad["RuntimeEpoch"]=42;
+    checkObservation(bad,Observation::MalformedReply,"MalformedReply");
+    bad=reply;bad["Observed"]=1;
+    checkObservation(bad,Observation::MalformedReply,"MalformedReply");
+    bad=reply;bad["Unexpected"]="must not echo";
+    checkObservation(bad,Observation::MalformedReply,"MalformedReply");
+    checkObservation(nullptr,Observation::MalformedReply,"MalformedReply");
     auto absent=InspectLostHostProductionSave(operation,rawSource,8);
     assert(absent.at("State")=="ContinuationCatalogNotVerified"&&
         absent.at("RequiredAction")=="PreserveJournalAndVerifyCatalog"&&absent.at("LiveGuestThawWitnessAvailable")==false);

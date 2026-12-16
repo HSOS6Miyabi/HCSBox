@@ -32,12 +32,17 @@ for effect in ("DynamicMemoryTransition", "HostedSystems::ParentMutationGuard"):
     assert effect not in entry, effect
 dispatch = between(read("NanaBox/VirtualMachineRuntime.Checkpoints.cpp"),
                    "VirtualMachineRuntime::ExecuteNativeCheckpointRequest(", 'if (request.Action == NativeCheckpointAction::RetryOnlineThaw)')
-ordered(dispatch, "NativeCheckpointAction::ReconcilePendingProductionSave", "return ReconcilePendingProductionSave",
+ordered(dispatch, "NativeCheckpointAction::InspectPendingProductionSave",
+        "return ReconcilePendingProductionSave", "/*inspectOnly=*/true",
+        "NativeCheckpointAction::ReconcilePendingProductionSave", "return ReconcilePendingProductionSave",
         "HostedSystems::ParentMutationGuard")
 inspect = between(host, "VirtualMachineRuntime::InspectPendingProductionSave(",
                   "VirtualMachineRuntime::ReconcilePendingProductionSave(")
 assert "CheckpointCatalogStore::OpenMode::Existing" in inspect and "CheckpointCatalogStore::OpenMode::Existing" in reconcile
-ordered(handler, 'if(!inspection.value("StoppedJournalReconcileAvailable",false))',
+ordered(handler, "if(inspectOnly&&retained)return inspection", "if(!retained)",
+        "ObserveGuestCheckpointThaw", "if(inspectOnly)", "ProjectNativeProductionThawObservation",
+        "if(inspectOnly)return inspection",
+        'if(!inspection.value("StoppedJournalReconcileAvailable",false))',
         "HostedSystems::ParentMutationGuard stoppedHostedMutation",
         "DynamicMemoryTransition StoppedMemoryTransition", "HcsStoppedOwnership owner",
         "HostedSystems::ParentMutationGuard hostedMutation", "DynamicMemoryTransition MemoryTransition", "if(!exited)")
@@ -45,9 +50,19 @@ ordered(reconcile, "PinAncestors", "GENERIC_READ,FILE_SHARE_READ",
         "ReadThawWitnessConfiguration", "MatchNativeProductionThawCatalog",
         "CanonicalNativeCheckpointId(expectedEpoch)", "AuthorizedContinuationContent",
         'RequireOwnerState("Running")', "ObserveGuestCheckpointThaw",
-        "MatchNativeProductionThawObservation", 'if(!observed)', "CheckpointArtifactStore::Guard",
+        "ClassifyNativeProductionThawObservation", "if(observation!=ProductionThawObservation::Observed)",
+        "ProjectNativeProductionThawObservation", "return inspection", "CheckpointArtifactStore::Guard",
         "store.Read().Content", 'GuestThawConfirmed', 'RequireOwnerState("Running")',
         "store.AdvanceOperation", '"Started"')
+preview = between(reconcile, "if(inspectOnly)", "CheckpointArtifactStore::Guard publication")
+ordered(preview, "store.Read().Content!=catalog.Content", "store.ReadOperation().Content!=pending.Content",
+        "ReadAllTextFromUtf8TextFile(path)!=current", 'RequireOwnerState("Running")',
+        "ProjectNativeProductionThawObservation", "return inspection")
+for effect in ("AdvanceOperation", "GuestThawConfirmed", "FenceRequired"):
+    assert effect not in preview, effect
+view = read("NanaBox/NativeCheckpointManagerView.h")
+assert 'result.value("LiveGuestThawWitnessState",std::string())=="ObservedNotRecorded"' in view
+assert "Inspection did not record it or clear the recovery fence" in view
 for forbidden in ("ThawGuestCheckpoint", "Start", "Save", "SetPaused", "CompleteOperation",
                   "CompleteCheckpointArtifactPublication", "Delete", "Terminate"):
     assert not re.search(r"\b"+forbidden+r"\s*\(", reconcile), forbidden

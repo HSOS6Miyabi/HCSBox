@@ -20,9 +20,14 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteVirtualPciRequest(nlohmann
     auto inspectResult=[&](nlohmann::json result)
     {result["OwnerInstance"]=owner;result["TerminationAcceptedForEpoch"]=HasAcceptedTerminationForCurrentEpoch();result["EpochExitProven"]=HasObservedCurrentEpochExit();return result;};
     if(action=="Inspect"&&HasObservedCurrentEpochExit())
-        return inspectResult({{"Version",1},{"Success",true},{"RuntimeId",CanonicalNativeCheckpointId(m_VirtualMachineGuid)},
+    {
+        auto result=inspectResult({{"Version",1},{"Success",true},{"RuntimeId",CanonicalNativeCheckpointId(m_VirtualMachineGuid)},
             {"VmIdentity",m_Configuration.HcsIdentity.KernelName(m_Configuration.Name)},{"Epoch",m_VirtualMachineGeneration},
             {"Phase","EpochExited"},{"Frozen",false},{"RequestId",""},{"ActiveDevices",nlohmann::json::object()},{"GuestReadiness","NotVerified"}});
+        if(request.contains("InstanceId"))
+            result["SelectedDeviceEvidence"]=DescribeVirtualPciSelection(request.at("InstanceId").get<std::string>(),{}, {},true);
+        return result;
+    }
     if(action=="Inspect"&&m_VirtualPciLive)return inspectResult(m_VirtualPciLive->Execute(request));
     if(action=="ForcePowerOff")
     {

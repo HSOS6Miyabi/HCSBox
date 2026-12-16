@@ -91,7 +91,14 @@ namespace NanaBox::VirtualPciLive
         static std::string Key(std::string const& scope,std::string const& runtime){return scope+"\n"+runtime;}
     public:
         Json Read(std::string const& scope,std::string const& runtime)override
-        {HcsLayers::Store store;auto value=ReadAll(store);auto found=value.at("Entries").find(Key(scope,runtime));return found==value.at("Entries").end()?Json(nullptr):*found;}
+        {
+            // Inspect constructs the manager too. Reading must not create a
+            // store or lock file; a present but unreadable store still fails.
+            HcsLayers::Store store(HcsLayers::Store::OpenMode::Existing);
+            if(!store.Exists())return nullptr;
+            auto value=ReadAll(store);auto found=value.at("Entries").find(Key(scope,runtime));
+            return found==value.at("Entries").end()?Json(nullptr):*found;
+        }
         void Write(std::string const& scope,std::string const& runtime,Json const& record)override
         {
             HcsLayers::Store store;auto value=ReadAll(store);auto key=Key(scope,runtime);
@@ -243,7 +250,19 @@ namespace NanaBox::VirtualPciLive
         Json Execute(Json const& request)
         {
             Validate(request);Native->VerifyOwner();auto action=request.at("Action").get<std::string>();
-            if(action=="Inspect")return Visible({},request.value("InstanceId",std::string()));
+            if(action=="Inspect")
+            {
+                auto selected=request.value("InstanceId",std::string());
+                auto result=Visible({},selected);
+                if(!selected.empty())
+                {
+                    auto phase=Record.at("Phase").get<std::string>();
+                    auto unresolved=(phase=="Intent"||phase=="Submitted")?
+                        Record.at("Request").at("InstanceId").get<std::string>():std::string();
+                    result["SelectedDeviceEvidence"]=DescribeVirtualPciSelection(selected,Active,unresolved,false);
+                }
+                return result;
+            }
             if(action=="ForcePowerOff")throw std::invalid_argument("Force termination belongs to the owned runtime, not the PCI submission manager");
             if(CanonicalNativeCheckpointId(request.at("RuntimeId").get<std::string>())!=Runtime||
                 request.at("VmIdentity")!=Name||Unsigned(request.at("Epoch"))!=Epoch)

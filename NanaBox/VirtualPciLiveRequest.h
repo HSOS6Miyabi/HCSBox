@@ -16,6 +16,30 @@ namespace NanaBox
         // edited settings. It is a local precondition and never HCS Settings.
         std::optional<VirtualPciDeviceConfiguration> ExpectedActiveDevice;
     };
+    // This is the owner's operation ledger, never host selection, an HCS
+    // device inventory, guest enumeration, or proof of workload readiness.
+    inline nlohmann::json DescribeVirtualPciSelection(std::string const& selected,
+        VirtualPciConfiguration const& ledger, std::string const& unresolvedInstance, bool epochExited)
+    {
+        ValidateVirtualPciId(selected);
+        char const* state = "NotInOwnerLedger";
+        if (epochExited) state = "EpochExited";
+        else if (selected == unresolvedInstance) state = "NativeOutcomeUnknown";
+        else if (ledger.Devices.count(selected)) state = "RecordedInOwnerLedger";
+        else
+        {
+            auto folded = VirtualPciFold(selected);
+            if ((!unresolvedInstance.empty() && folded == VirtualPciFold(unresolvedInstance)))
+                state = "InstanceSpellingMismatch";
+            for (auto const& [id, device] : ledger.Devices)
+                if (folded == VirtualPciFold(id)) { state = "InstanceSpellingMismatch"; break; }
+        }
+        // Do not duplicate the request's potentially large selection in the
+        // response; ActiveDevices already carries the exact known key.
+        return {{"State",state},{"HostSelection","NotQueried"},
+            {"KernelDeviceReadback","NotQueried"},{"GuestDeviceReadback","NotQueried"},
+            {"GuestWorkload","NotVerified"}};
+    }
     // Pure request construction only. This function never submits HCS work.
     // An executor must bind epoch/VM ownership and readiness immediately before
     // dispatch, retain the operation through completion and reconcile afterwards.

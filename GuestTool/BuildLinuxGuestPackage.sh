@@ -59,7 +59,10 @@ g++ -std=c++17 -O2 -pthread -static -static-libgcc -static-libstdc++ $baseline -
 g++ -std=c++17 -O2 -pthread -static -static-libgcc -static-libstdc++ $baseline -ffile-prefix-map="$repository"=. -s Plan9.cpp -o "$output/bin/nanabox-plan9"
 (
     cd FilesystemServer
-    CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" GOAMD64=v1 go build -trimpath -ldflags='-s -w' -o "$output/bin/nanabox-guest-files" .
+    # Build from this repository's module, not a caller workspace or -modfile.
+    # Nonempty whitespace makes GOFLAGS empty without falling back to GOENV.
+    CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" GOAMD64=v1 GOWORK=off GOTOOLCHAIN=local GOFLAGS=' ' \
+        go build -mod=readonly -trimpath -ldflags='-s -w' -o "$output/bin/nanabox-guest-files" .
 )
 # A malformed or wrong-architecture file must not acquire a package
 # Architecture/Linkage witness simply because grep found no dependencies.

@@ -124,11 +124,11 @@ def verify_setup_payload(image, machine, core, uninstall):
     pe_resources(core, machine, ())  # See core machine even if the expected build file was swapped.
 
 
-def verify_resource_reader():
+def fixture_pe(machine, core=b"core", uninstall=b"script"):
     image = bytearray(1024)
     image[:2] = b"MZ"
     struct.pack_into("<I", image, 60, 64)
-    struct.pack_into("<IHHIIIHH", image, 64, 0x4550, 0xaa64, 1, 0, 0, 0, 240, 2)
+    struct.pack_into("<IHHIIIHH", image, 64, 0x4550, machine, 1, 0, 0, 0, 240, 2)
     struct.pack_into("<H", image, 88, 0x20b)
     struct.pack_into("<I", image, 88 + 108, 16)
     struct.pack_into("<II", image, 88 + 128, 0x1000, 512)
@@ -139,9 +139,18 @@ def verify_resource_reader():
         struct.pack_into("<H", image, 512 + offset + 14, len(entries))
         for i, entry in enumerate(entries):
             struct.pack_into("<II", image, 512 + offset + 16 + 8 * i, *entry)
-    struct.pack_into("<IIII", image, 512 + 120, 0x1100, 4, 0, 0)
-    struct.pack_into("<IIII", image, 512 + 136, 0x1104, 6, 0, 0)
-    image[768:778] = b"corescript"
+    # PE core fixture only needs a valid header and no resources; launchers
+    # can span additional raw bytes beyond the resource directory itself.
+    struct.pack_into("<IIII", image, 88 + 240 + 8, 256 + len(core) + len(uninstall),
+                     0x1000, max(512, 256 + len(core) + len(uninstall)), 512)
+    struct.pack_into("<IIII", image, 512 + 120, 0x1100, len(core), 0, 0)
+    struct.pack_into("<IIII", image, 512 + 136, 0x1100 + len(core), len(uninstall), 0, 0)
+    image[768:768 + len(core) + len(uninstall)] = core + uninstall
+    return bytes(image)
+
+
+def verify_resource_reader():
+    image = fixture_pe(0xaa64)
     assert pe_resources(image, 0xaa64, (101, 102)) == {101: b"core", 102: b"script"}
     for machine, candidate in [(0x8664, image), (0xaa64, image[:-1])]:
         try:
@@ -152,8 +161,76 @@ def verify_resource_reader():
             raise AssertionError("wrong architecture or truncated section accepted")
 
 
+
+PACKAGE_PAYLOAD = {
+    "InstallWindowsGuest.ps1", "UninstallWindowsGuest.ps1", "nanabox-guest-tool.exe",
+    "nanabox-gpu.exe", "InstallWindowsGpuTool.ps1", "UninstallWindowsGpuTool.ps1", "README.md",
+}
+SETUP = "HCSBoxGuestToolSetup.exe"
+CORE = "nanabox-guest-tool.exe"
+X64_SETUP_MEMBERS = PACKAGE_PAYLOAD | {SETUP, "arm64/" + SETUP, "arm64/" + CORE}
+
+
+def verify_x64_setup_bundle(package, expected):
+    """Verify both marketed architectures in the compatibility download."""
+    if (len(package.namelist()) != len(X64_SETUP_MEMBERS)
+            or set(package.namelist()) != X64_SETUP_MEMBERS
+            or package.namelist()[0] != SETUP
+            or package.getinfo(SETUP).compress_type != zipfile.ZIP_STORED):
+        raise ValueError("unexpected x64 setup archive layout")
+    for member in X64_SETUP_MEMBERS:
+        if package.read(member) != expected[member]:
+            raise ValueError(f"x64 setup archive member differs from build input: {member}")
+    uninstall = package.read("UninstallWindowsGuest.ps1")
+    for prefix, machine in [("", 0x8664), ("arm64/", 0xaa64)]:
+        verify_setup_payload(package.read(prefix + SETUP), machine,
+                             package.read(prefix + CORE), uninstall)
+
+
+def verify_bundle_fixture():
+    import io
+
+
+    members = {key: key.encode() for key in X64_SETUP_MEMBERS}
+    script = members["UninstallWindowsGuest.ps1"]
+    for prefix, machine in [("", 0x8664), ("arm64/", 0xaa64)]:
+        members[prefix + CORE] = fixture_pe(machine)
+        members[prefix + SETUP] = fixture_pe(machine, members[prefix + CORE], script)
+
+    def check_archive(changed, *, expected=None, method=zipfile.ZIP_STORED, launcher_first=True):
+        buffer = io.BytesIO()
+        names = sorted(changed.keys() - {SETUP})
+        names = [SETUP] + names if launcher_first else names + [SETUP]
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for key in names:
+                archive.writestr(key, changed[key], compress_type=method)
+        with zipfile.ZipFile(buffer) as archive:
+            verify_x64_setup_bundle(archive, members if expected is None else expected)
+
+    check_archive(members)
+    nested = "arm64/" + SETUP
+    wrong_machine = dict(members, **{nested: fixture_pe(0x8664, members["arm64/" + CORE], script)})
+    stale_script = dict(members, **{nested: fixture_pe(0xaa64, members["arm64/" + CORE], b"old script")})
+    for changed, options in [
+        (wrong_machine, {"expected": wrong_machine}),
+        (stale_script, {"expected": stale_script}),
+        ({key: value for key, value in members.items() if key != "arm64/" + CORE}, {}),
+        (dict(members, **{"arm64/" + SETUP: members[SETUP]}), {}),
+        (dict(members, **{"unexpected.txt": b"extra"}), {}),
+        (members, {"method": zipfile.ZIP_DEFLATED}),
+        (members, {"launcher_first": False}),
+    ]:
+        try:
+            check_archive(changed, **options)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("bad x64 setup archive accepted")
+
+
 def main():
     verify_resource_reader()
+    verify_bundle_fixture()
     parser = argparse.ArgumentParser()
     parser.add_argument("--packages", type=pathlib.Path, help="Check packaged launchers and compatibility with existing guests")
     args = parser.parse_args()
@@ -250,21 +327,20 @@ def main():
             # Verify the exact release bytes without running the GUI or installing anything.
             setup = args.packages / "WindowsGuestSetup-x64.zip"
             maintenance = args.packages / "WindowsGuestTool-x64.zip"
-            subprocess.run([binary, setup, "file", root / "GuestTool" / name], check=True)
+            subprocess.run([binary, "--x64", setup, "file", root / "GuestTool" / name], check=True)
             arm_setup = args.packages / "WindowsGuestSetup-arm64.zip"
             subprocess.run([binary, "--arm64", arm_setup, "file",
                             root / "GuestTool" / "arm64" / name], check=True)
-            for path, folder, machine in [(setup, root / "GuestTool", 0x8664),
-                                          (arm_setup, root / "GuestTool" / "arm64", 0xaa64)]:
-                with zipfile.ZipFile(path) as package:
-                    verify_setup_payload(package.read(name), machine,
-                                         (folder / "nanabox-guest-tool.exe").read_bytes(),
-                                         (root / "GuestTool" / "UninstallWindowsGuest.ps1").read_bytes())
+            inputs = root / "GuestTool"
+            expected_bundle = {member: (inputs / member).read_bytes() for member in X64_SETUP_MEMBERS}
+            with zipfile.ZipFile(setup) as package:
+                verify_x64_setup_bundle(package, expected_bundle)
             with zipfile.ZipFile(arm_setup) as package:
                 assert package.namelist() == [name] and package.getinfo(name).compress_type == zipfile.ZIP_STORED
+                verify_setup_payload(package.read(name), 0xaa64, expected_bundle["arm64/" + CORE],
+                                     expected_bundle["UninstallWindowsGuest.ps1"])
             subprocess.run([binary, maintenance, "absent"], check=True)
-            expected = {"InstallWindowsGuest.ps1", "UninstallWindowsGuest.ps1", "nanabox-guest-tool.exe",
-                        "nanabox-gpu.exe", "InstallWindowsGpuTool.ps1", "UninstallWindowsGpuTool.ps1", "README.md"}
+            expected = PACKAGE_PAYLOAD.copy()
             with zipfile.ZipFile(maintenance) as package:
                 assert len(package.namelist()) == 8 and set(package.namelist()) == expected | {"package.json"}
                 manifest = json.loads(package.read("package.json"))

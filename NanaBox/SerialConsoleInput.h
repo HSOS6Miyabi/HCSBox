@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace NanaBox
 {
@@ -12,6 +13,32 @@ namespace NanaBox
         unsigned HighRepeats=0;
 
     public:
+        enum class Navigation { Up, Down, Right, Left, Home, End, Insert, Delete, PageUp, PageDown };
+
+        bool AppendNavigation(Navigation key,unsigned repeats,std::string& queue,std::size_t limit)
+        {
+            if (!repeats) return true;
+            std::string_view bytes;
+            switch (key)
+            {
+            case Navigation::Up: bytes="\x1b[A"; break;
+            case Navigation::Down: bytes="\x1b[B"; break;
+            case Navigation::Right: bytes="\x1b[C"; break;
+            case Navigation::Left: bytes="\x1b[D"; break;
+            case Navigation::Home: bytes="\x1b[H"; break;
+            case Navigation::End: bytes="\x1b[F"; break;
+            case Navigation::Insert: bytes="\x1b[2~"; break;
+            case Navigation::Delete: bytes="\x1b[3~"; break;
+            case Navigation::PageUp: bytes="\x1b[5~"; break;
+            case Navigation::PageDown: bytes="\x1b[6~"; break;
+            default: return true;
+            }
+            Reset();
+            if(queue.size()>limit || repeats>(limit-queue.size())/bytes.size()) return false;
+            for(unsigned i=0;i<repeats;++i) queue.append(bytes);
+            return true;
+        }
+
         void Reset() noexcept {High=0;HighRepeats=0;}
 
         // Windows console records carry UTF-16 code units. Do not synthesize

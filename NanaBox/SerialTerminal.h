@@ -338,8 +338,30 @@ namespace NanaBox
                 if (records[i].EventType != KEY_EVENT || !key.bKeyDown) continue;
                 wchar_t c = key.uChar.UnicodeChar;
                 if (c == 0x1d) return 0;
-                if (!statusOrder.CanSend(false) || !c) continue;
-                if (!consoleInput.Append(static_cast<char16_t>(c), key.wRepeatCount, queued, 256 * 1024))
+                if (!statusOrder.CanSend(false)) continue;
+                bool accepted=true;
+                if(c) accepted=consoleInput.Append(static_cast<char16_t>(c),key.wRepeatCount,queued,256*1024);
+                else if (!(key.dwControlKeyState & (SHIFT_PRESSED|LEFT_CTRL_PRESSED|RIGHT_CTRL_PRESSED|
+                    LEFT_ALT_PRESSED|RIGHT_ALT_PRESSED)))
+                {
+                    // Ordinary cursor mode only; do not invent modifier or keypad sequences.
+                    using Nav=SerialConsoleInput::Navigation;
+                    auto append=[&](Nav nav){return consoleInput.AppendNavigation(nav,key.wRepeatCount,queued,256*1024);};
+                    switch(key.wVirtualKeyCode)
+                    {
+                    case VK_UP: accepted=append(Nav::Up); break;
+                    case VK_DOWN: accepted=append(Nav::Down); break;
+                    case VK_RIGHT: accepted=append(Nav::Right); break;
+                    case VK_LEFT: accepted=append(Nav::Left); break;
+                    case VK_HOME: accepted=append(Nav::Home); break;
+                    case VK_END: accepted=append(Nav::End); break;
+                    case VK_INSERT: accepted=append(Nav::Insert); break;
+                    case VK_DELETE: accepted=append(Nav::Delete); break;
+                    case VK_PRIOR: accepted=append(Nav::PageUp); break;
+                    case VK_NEXT: accepted=append(Nav::PageDown); break;
+                    }
+                }
+                if (!accepted)
                 {
                     display("\r\nSerial input queue full. Detaching.\r\n");
                     return ERROR_BUFFER_OVERFLOW;

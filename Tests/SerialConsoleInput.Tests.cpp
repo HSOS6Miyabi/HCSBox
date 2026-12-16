@@ -24,4 +24,12 @@ int main()
     assert(put(0xd83d,2)&&!put(0xde00,2,5)&&q=="B");
     assert(put(0xde00)&&q=="B"); // overflow consumed the completed code point
     assert(put(u'Z',0)&&q=="B");
+    using Nav=NanaBox::SerialConsoleInput::Navigation;
+    q.clear();
+    assert(put(0xd83d)); // An intervening navigation key discards incomplete text.
+    assert(input.AppendNavigation(Nav::Up,2,q,6)&&q=="\x1b[A\x1b[A");
+    assert(put(0xde00)&&q=="\x1b[A\x1b[A");
+    assert(!input.AppendNavigation(Nav::Delete,1,q,9)&&q=="\x1b[A\x1b[A");
+    assert(input.AppendNavigation(Nav::Delete,1,q,10)&&q=="\x1b[A\x1b[A\x1b[3~");
+    assert(input.AppendNavigation(Nav::Home,0,q,10)&&q.size()==10);
 }

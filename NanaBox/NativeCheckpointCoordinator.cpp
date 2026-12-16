@@ -449,7 +449,8 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
         throw winrt::hresult_access_denied(L"Checkpoint identity does not match this VM.");
     CheckpointStorageLocation storage(ConfigurationPath,current.HasCheckpointSettings?current.CheckpointSettings.Location:std::string(),Store.Directory());
     NativeCheckpointFreshState freshState(frozen.GuestStateFile.empty(),frozen.RuntimeStateFile.empty());
-    auto operation=Store.BeginOperation(catalog,"Restore",{{"CheckpointId",id},{"ExpectedConfigurationContent",expected},{"CreatedDisks",Json::array()},{"ArtifactReferenceProtocol",1}});
+    auto operation=Store.BeginOperation(catalog,"Restore",{{"CheckpointId",id},{"ExpectedConfigurationContent",expected},
+        {"CreatedDisks",Json::array()},{"ArtifactReferenceProtocol",1},{"RestoreDiskJournalVersion",1}});
     auto payload=operation.Value.at("Payload");
     Directory directory(storage.Path+L"\\Restore-"+winrt::to_hstring(Guid()).c_str());
     auto next=frozen;next.Name=current.Name;next.HasCheckpointSettings=current.HasCheckpointSettings;next.CheckpointSettings=current.CheckpointSettings;Json active=Json::array();
@@ -475,21 +476,29 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
             if(device.ControllerId!=disk.at("ControllerId").get<std::string>()||
                 device.Location!=disk.at("Location").get<std::uint32_t>())continue;
             auto info=ParseDisk(disk.at("ParentInfo"));auto child=directory.File(L"Current-"+std::to_wstring(i)+(info.StorageType==VIRTUAL_STORAGE_TYPE_DEVICE_VHD?L".vhd":L".vhdx"));
-            payload["CreatedDisks"].push_back({{"Parent",parent},{"Child",winrt::to_string(child)}});
+            auto binding=disk;
+            binding["Child"]=winrt::to_string(child);binding.erase("ChildInfo");
+            payload["CreatedDisks"].push_back(binding);
             operation=Store.AdvanceOperation(operation,"CreatingDisks",payload);
             try
             {
                 RequireCheckpointAvailableSpace(child,64ull*1024*1024);
                 auto creation=artifacts.BeginCreation(ConfigurationPath,operationId,storage.Path,child,CheckpointArtifactKind::VirtualDisk,{{Absolute(parent),CheckpointArtifactKind::VirtualDisk}});
-                auto created=CreateCheckpointDiskChild(Absolute(parent),child,true);(void)AcknowledgeNativeCheckpointFile(artifacts,creation,child,created.BackingIdentity);device.Path=winrt::to_string(child);
-                auto binding=disk;binding["Child"]=device.Path;binding["ChildInfo"]=DiskInfo(created);active.push_back(binding);found=true;break;
+                auto created=CreateCheckpointDiskChild(Absolute(parent),child,true);
+                (void)AcknowledgeNativeCheckpointFile(artifacts,creation,child,created.BackingIdentity);
+                binding["ChildInfo"]=DiskInfo(created);
             }
             catch(winrt::hresult_error const& error)
             {if(error.code()==HRESULT_FROM_WIN32(ERROR_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_HANDLE_DISK_FULL)||error.code()==HRESULT_FROM_WIN32(ERROR_DISK_QUOTA_EXCEEDED))(void)Store.AdvanceOperation(operation,"WaitingForSpace",payload);throw;}
+            payload["CreatedDisks"].back()=binding;
+            operation=Store.AdvanceOperation(operation,"DisksCreated",payload);
+            device.Path=winrt::to_string(child);active.push_back(std::move(binding));found=true;break;
         }
         if(!found)throw winrt::hresult_access_denied(L"Checkpoint disk address is missing from its saved configuration.");
     }
-    payload["NextConfiguration"]=Json::parse(SerializeConfiguration(next));payload["ActiveDisks"]=active;operation=Store.AdvanceOperation(operation,"PublishingConfiguration",payload);
+    payload["NextConfiguration"]=Json::parse(SerializeConfiguration(next));payload["ActiveDisks"]=active;
+    RequireNativeRestoreDiskJournal(payload,record.at("Disks"));
+    operation=Store.AdvanceOperation(operation,"PublishingConfiguration",payload);
     CheckpointArtifactStore::Guard publication;
     PublishConfiguration(ConfigurationPath,expected,next);operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
     auto updated=catalog.Value;updated["CurrentParentId"]=id;updated["ActiveDisks"]=active;auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated));
@@ -575,6 +584,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         ValidateDiskBindings(frozen,disks,false);
         if(kind=="Create"&&disks!=payload.at("CreatedDisks"))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Checkpoint creation records disagree about the new disks.");
+        if(kind=="Restore")RequireNativeRestoreDiskJournal(payload,checkpoint.at("Disks"));
         for(auto const& disk:disks)
         {
             VerifyDisk(disk.at("Parent").get<std::string>(),disk.at("ParentInfo"));

@@ -274,8 +274,39 @@ static void TestRuntimeReferencesRetainedByProtectedOnlineJournal()
     Check(PendingCheckpointJournalRetainsRuntimeReferences(&operation),"unreadable journal shape fails closed");
 }
 
+static void TestRestoreJournalExactDiskReceipts()
+{
+    using NanaBox::RequireNativeRestoreDiskJournal;
+    Json root={{"ControllerId","A"},{"Location",0},{"Parent","saved.vhdx"},{"ParentInfo",{{"BackingIdentity","1:parent"}}}};
+    auto receipt=root;receipt["Child"]="restored.vhdx";receipt["ChildInfo"]={{"BackingIdentity","2:child"}};
+    auto roots=Json::array({root});
+    Json modern={{"RestoreDiskJournalVersion",1},{"ActiveDisks",Json::array({receipt})},{"CreatedDisks",Json::array({receipt})}};
+    auto check=[&](Json const& payload){RequireNativeRestoreDiskJournal(payload,roots);};
+    Check(!Rejects([&]{check(modern);}),"exact cross-volume restore receipt matches its protected source and target");
+    auto legacy=modern;legacy.erase("RestoreDiskJournalVersion");
+    legacy["CreatedDisks"]=Json::array({Json{{"Parent","saved.vhdx"},{"Child","restored.vhdx"}}});
+    Check(!Rejects([&]{check(legacy);}),"legacy exact path pair remains recoverable through native verification");
+    auto changed=legacy;changed["CreatedDisks"][0]["Child"]="other.vhdx";
+    Check(Rejects([&]{check(changed);}),"legacy intent cannot be redirected after creation");
+    changed=modern;changed["CreatedDisks"][0].erase("ChildInfo");
+    Check(Rejects([&]{check(changed);}),"a prepared intent cannot stand in for an acknowledged child");
+    changed=modern;changed.erase("RestoreDiskJournalVersion");
+    Check(Rejects([&]{check(changed);}),"removing version does not downgrade a new receipt to legacy");
+    changed=modern;changed["RestoreDiskJournalVersion"]=1.0;
+    Check(Rejects([&]{check(changed);}),"wrong receipt version type fails closed");
+    changed=modern;changed["ActiveDisks"][0]["ParentInfo"]["BackingIdentity"]="1:other";
+    changed["CreatedDisks"]=changed["ActiveDisks"];
+    Check(Rejects([&]{check(changed);}),"matching active and creation receipts cannot substitute the saved parent");
+    changed=modern;changed["ActiveDisks"][0]["ChildInfo"]["BackingIdentity"]="1:parent";
+    changed["CreatedDisks"]=changed["ActiveDisks"];
+    Check(Rejects([&]{check(changed);}),"the parent's physical identity cannot be reused as a child");
+    changed=modern;changed["CreatedDisks"]=Json::array();
+    Check(Rejects([&]{check(changed);}),"partial multi-disk handoff cannot be published");
+}
+
 int main()
 {
+    TestRestoreJournalExactDiskReceipts();
     TestRuntimeReferencesRetainedByProtectedOnlineJournal();
     TestInitialPreparationMayBeRetired();
     TestConfirmedCutRequiresCompleteDiskState();

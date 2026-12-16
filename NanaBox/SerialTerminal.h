@@ -4,6 +4,7 @@
 #include "SerialConsoleBroker.h"
 #include "SerialPipePair.h"
 #include "SerialConsoleStatusOrder.h"
+#include "SerialConsoleInput.h"
 #include <ShlObj.h>
 #include <winrt/base.h>
 #include <string_view>
@@ -265,7 +266,7 @@ namespace NanaBox
         char buffer[8192], states[128];
         SerialConsoleStatusOrder::Status statusOrder;
         std::string sending, queued;
-        wchar_t high = 0;
+        SerialConsoleInput consoleInput;
         Transfer reader(pipe.get()), writer(pipe.get()), monitor(status.get());
         if (!reader.event || !writer.event || !monitor.event) return ERROR_NOT_ENOUGH_MEMORY;
         for (;;)
@@ -292,7 +293,7 @@ namespace NanaBox
                     writer.Cancel();
                     sending.clear();
                     queued.clear();
-                    high = 0;
+                    consoleInput.Reset();
                 }, [&](std::string_view line) -> DWORD
                 {
                     if (line == "connected")
@@ -338,19 +339,11 @@ namespace NanaBox
                 wchar_t c = key.uChar.UnicodeChar;
                 if (c == 0x1d) return 0;
                 if (!statusOrder.CanSend(false) || !c) continue;
-                if (IS_HIGH_SURROGATE(c)) { high = c; continue; }
-                wchar_t pair[] = { high, c };
-                char utf8[8];
-                int length = WideCharToMultiByte(CP_UTF8, 0, high ? pair : pair + 1,
-                    high ? 2 : 1, utf8, sizeof(utf8), nullptr, nullptr);
-                high = 0;
-                if (!length) return GetLastError();
-                if (queued.size() + length * key.wRepeatCount > 256 * 1024)
+                if (!consoleInput.Append(static_cast<char16_t>(c), key.wRepeatCount, queued, 256 * 1024))
                 {
                     display("\r\nSerial input queue full. Detaching.\r\n");
                     return ERROR_BUFFER_OVERFLOW;
                 }
-                for (WORD n = 0; n < key.wRepeatCount; ++n) queued.append(utf8, length);
             }
         }
         display("\r\n[Serial] Relay disconnected. Reopen the terminal from HCSBox; unsent input was discarded.\r\n");

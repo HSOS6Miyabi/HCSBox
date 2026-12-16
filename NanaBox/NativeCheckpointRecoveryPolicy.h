@@ -3,6 +3,8 @@
 #include <Mile.Json.h>
 #include <cstdint>
 #include <limits>
+#include <set>
+#include <utility>
 #include <stdexcept>
 #include <string>
 
@@ -30,6 +32,41 @@ namespace NanaBox
         // into an ordinary offline journal.
         return phase.rfind("Online",0)==0||phase.rfind("Continuation",0)==0||
             phase=="PivotingOnlineDisk"||phase=="SavingContinuation";
+    }
+
+    // A complete Restore must agree with the selected checkpoint's parent
+    // witnesses and its durable child-creation journal, independent of any
+    // published catalog marker. Partial preparations never enter this check.
+    inline void RequireNativeRestoreDiskJournal(nlohmann::json const& payload,nlohmann::json const& checkpointDisks)
+    {
+        auto invalid=[](){throw std::invalid_argument("Restore disk receipts do not match the selected checkpoint and creation journal");};
+        auto const& created=payload.at("CreatedDisks");auto const& active=payload.at("ActiveDisks");
+        if(!created.is_array()||!active.is_array()||!checkpointDisks.is_array()||active.size()>256||
+            created.size()!=active.size()||checkpointDisks.size()!=active.size())invalid();
+        bool versioned=payload.contains("RestoreDiskJournalVersion");
+        if(versioned&&(!payload.at("RestoreDiskJournalVersion").is_number_integer()||
+            payload.at("RestoreDiskJournalVersion")!=1||created!=active))invalid();
+        std::set<std::pair<std::string,std::uint32_t>> addresses;
+        std::set<std::string> childIdentities,parentIdentities;
+        for(std::size_t i=0;i<active.size();++i)
+        {
+            auto const& source=checkpointDisks.at(i);auto const& row=active.at(i);auto const& intent=created.at(i);
+            for(auto key:{"ControllerId","Location","Parent","ParentInfo"})
+                if(row.at(key)!=source.at(key))invalid();
+            auto controller=row.at("ControllerId").get<std::string>();auto const& lun=row.at("Location");
+            if(!lun.is_number_integer()||(!lun.is_number_unsigned()&&lun.get<std::int64_t>()<0)||
+                lun.get<std::uint64_t>()>=64||controller.empty()||!addresses.emplace(controller,lun.get<std::uint32_t>()).second)invalid();
+            auto parent=row.at("Parent").get<std::string>();auto child=row.at("Child").get<std::string>();
+            auto parentId=row.at("ParentInfo").at("BackingIdentity").get<std::string>();
+            auto childId=row.at("ChildInfo").at("BackingIdentity").get<std::string>();
+            if(parent.empty()||child.empty()||parent==child||parentId.empty()||childId.empty()||
+                !childIdentities.emplace(childId).second)invalid();
+            parentIdentities.emplace(parentId);
+            // Older writers recorded only the exact Parent/Child intent pair.
+            // Do not treat a malformed versioned receipt as a legacy intent.
+            if(!versioned&&(!intent.is_object()||intent.size()!=2||intent.at("Parent")!=parent||intent.at("Child")!=child))invalid();
+        }
+        for(auto const& childId:childIdentities)if(parentIdentities.count(childId))invalid();
     }
 
     // A LastOperationId match alone is insufficient: a crash can leave the

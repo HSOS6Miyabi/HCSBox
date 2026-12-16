@@ -1464,6 +1464,7 @@ void NanaBox::MainWindow::LayoutDisplayViewport()
     const int Top = Manual ? (std::max)(0, (static_cast<int>(View.bottom) - Height) / 2) - this->m_DisplayScrollY : 0;
     this->m_RdpClientWindow.SetWindowPos(nullptr, Left, Top,
         Manual ? Width : View.right, Manual ? Height : View.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+    this->RefreshConsolePointerClip();
 }
 
 LRESULT CALLBACK NanaBox::MainWindow::DisplayViewportSubclass(HWND Window, UINT Message, WPARAM WParam,
@@ -1514,6 +1515,7 @@ void NanaBox::MainWindow::OnSize(
 
     if (nType == SIZE_MINIMIZED)
     {
+        this->ReleaseConsolePointerClip();
         return;
     }
 
@@ -1606,6 +1608,7 @@ void NanaBox::MainWindow::OnActivate(
 
     if (bMinimized || nState == WA_INACTIVE)
     {
+        this->ReleaseConsolePointerClip();
         return;
     }
 
@@ -1852,6 +1855,7 @@ void NanaBox::MainWindow::OnDestroy()
     // Invalidate asynchronous transport callbacks before child controls and
     // XAML content begin teardown. Closing a console must leave its owner VM running.
     this->m_ConsoleClosing = true;
+    this->ReleaseConsolePointerClip();
     this->m_RdpControlCallbacks.Revoke();
     for (auto& terminal : this->m_SerialTerminals) terminal.Close();
     try { this->RdpClientUninitialize(); }
@@ -2263,13 +2267,12 @@ void NanaBox::MainWindow::RdpClientOnLoginComplete()
 void NanaBox::MainWindow::RdpClientOnDisconnected(
     _In_ LONG DisconnectReason)
 {
+    this->ReleaseConsolePointerClip();
     this->m_ClassicResolutionProbe.ResetConnection();
     if (this->m_ConsoleClosing) return;
     ++this->m_RdpConnectionEpoch;
     if (this->m_RdpClientMode == RdpClientMode::BasicSession) this->UpdateDisplayZoomControl();
     this->SetConsoleState(L"ConsoleDisconnected");
-    this->m_MouseCaptureMode = false;
-    ::ClipCursor(nullptr);
 
     auto connector=std::move(this->m_RdpNamedPipe);
     if (connector) connector->TerminateInstance();
@@ -2434,25 +2437,98 @@ void NanaBox::MainWindow::RdpClientOnConfirmClose(
     this->PostMessageW(WM_CLOSE);
 }
 
+namespace
+{
+    std::optional<NanaBox::ConsolePointer::ScreenRect> ClientScreenArea(HWND Window) noexcept
+    {
+        RECT Area{};
+        if (!::IsWindowVisible(Window) || !::GetClientRect(Window, &Area)) return {};
+        // Zero is also a valid displacement when a client starts at screen origin.
+        ::SetLastError(ERROR_SUCCESS);
+        if (!::MapWindowPoints(Window, nullptr, reinterpret_cast<POINT*>(&Area), 2) &&
+            ::GetLastError() != ERROR_SUCCESS) return {};
+        return NanaBox::ConsolePointer::ScreenRect{Area.left, Area.top, Area.right, Area.bottom};
+    }
+
+    std::optional<NanaBox::ConsolePointer::ScreenRect> CurrentPointerClip() noexcept
+    {
+        RECT Area{};
+        if (!::GetClipCursor(&Area)) return {};
+        return NanaBox::ConsolePointer::ScreenRect{Area.left, Area.top, Area.right, Area.bottom};
+    }
+}
+
+void NanaBox::MainWindow::RefreshConsolePointerClip(bool Acquire) noexcept
+{
+    auto& Lease = this->m_ConsolePointerClip;
+    if (!Lease.Active() && !Acquire) return;
+    if (this->m_ConsoleClosing || this->IsIconic() || !::IsWindowEnabled(this->m_hWnd) ||
+        ::GetForegroundWindow() != this->m_hWnd)
+    {
+        this->ReleaseConsolePointerClip();
+        return;
+    }
+
+    auto Image = ClientScreenArea(this->m_RdpClientWindow);
+    auto Viewport = ClientScreenArea(this->m_DisplayViewport);
+    const long Left = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const long Top = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+    auto Clip = Image && Viewport ? ConsolePointer::VisibleClip(*Image, *Viewport,
+        {Left, Top, Left + ::GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            Top + ::GetSystemMetrics(SM_CYVIRTUALSCREEN)}) : std::nullopt;
+    if (!Clip)
+    {
+        this->ReleaseConsolePointerClip();
+        return;
+    }
+
+    if (Lease.Active())
+    {
+        auto Actual = CurrentPointerClip();
+        if (!Actual) return;
+        if (!Lease.Matches(Actual))
+        {
+            Lease.Forget();
+            return;
+        }
+        if (Lease.Matches(Clip)) return;
+    }
+    RECT Area{Clip->Left, Clip->Top, Clip->Right, Clip->Bottom};
+    if (::ClipCursor(&Area)) Lease.Record(*Clip);
+    else this->ReleaseConsolePointerClip();
+}
+
+void NanaBox::MainWindow::ReleaseConsolePointerClip() noexcept
+{
+    if (this->m_ConsolePointerClip.Active())
+        this->m_ConsolePointerClip.ReleaseIfOwned(CurrentPointerClip(), [] { return ::ClipCursor(nullptr) != FALSE; });
+}
+
+LRESULT NanaBox::MainWindow::OnConsolePointerMessage(UINT Message, WPARAM, LPARAM, BOOL& Handled)
+{
+    if (Message == WM_MOVE) this->RefreshConsolePointerClip();
+    else this->ReleaseConsolePointerClip();
+    Handled = FALSE; // Keep the normal move and cancel-mode processing.
+    return 0;
+}
+
 void NanaBox::MainWindow::RdpClientOnFocusReleased(
     _In_ INT Direction)
 {
     UNREFERENCED_PARAMETER(Direction);
-
-    this->m_MouseCaptureMode = !this->m_MouseCaptureMode;
-
-    if (this->m_MouseCaptureMode)
+    if (this->m_ConsolePointerClip.Active())
     {
-        RECT WindowRect;
-        if (this->m_RdpClientWindow.GetWindowRect(&WindowRect))
-        {
-            ::ClipCursor(&WindowRect);
-        }
+        this->ReleaseConsolePointerClip();
+        return;
     }
-    else
+    auto Client = this->m_RdpClient;
+    const auto Epoch = this->m_RdpConnectionEpoch;
+    try
     {
-        ::ClipCursor(nullptr);
+        if (Client && Client->Connected() == 1 && Epoch == this->m_RdpConnectionEpoch)
+            this->RefreshConsolePointerClip(true);
     }
+    catch (...) {}
 }
 
 void NanaBox::MainWindow::RdpClientInitialize()
@@ -2690,6 +2766,7 @@ void NanaBox::MainWindow::RdpClientInitialize()
 
 void NanaBox::MainWindow::RdpClientUninitialize()
 {
+    this->ReleaseConsolePointerClip();
     this->m_RdpControlCallbacks.Revoke();
     ++this->m_RdpConnectionEpoch;
     auto connector=std::move(this->m_RdpNamedPipe);

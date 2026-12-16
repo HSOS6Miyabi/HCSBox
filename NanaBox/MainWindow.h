@@ -20,6 +20,7 @@
 #include "MainWindowControl.h"
 #include "ClassicResolutionProbe.h"
 #include "ConsoleReconnectPolicy.h"
+#include "ConsolePointerConfinement.h"
 #include <optional>
 #include "SerialTerminal.h"
 #include "VirtualMachineCapture.h"
@@ -74,6 +75,8 @@ namespace NanaBox
             MSG_WM_COMMAND(OnCommand)
             MSG_WM_TIMER(OnTimer)
             MSG_WM_SIZE(OnSize)
+            MESSAGE_HANDLER(WM_MOVE, OnConsolePointerMessage)
+            MESSAGE_HANDLER(WM_CANCELMODE, OnConsolePointerMessage)
             MSG_WM_SETFOCUS(OnSetFocus)
             MSG_WM_ACTIVATE(OnActivate)
             MSG_WM_CLOSE(OnClose)
@@ -236,7 +239,10 @@ namespace NanaBox
         std::wstring m_WindowTitle;
         std::wstring m_ConsoleState;
         HRESULT m_LastConnectorFailure = S_OK;
-        bool m_MouseCaptureMode = false;
+        ConsolePointer::ClipLease m_ConsolePointerClip;
+        void RefreshConsolePointerClip(bool Acquire = false) noexcept;
+        void ReleaseConsolePointerClip() noexcept;
+        LRESULT OnConsolePointerMessage(UINT Message, WPARAM, LPARAM, BOOL& Handled);
         bool m_VirtualMachineNeverConnected = false;
         bool m_VmmsCertificateCreationAttempted = false;
         std::future<std::wstring> m_ClipboardInput;

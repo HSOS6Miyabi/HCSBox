@@ -16,6 +16,8 @@ on:
       - 'Tests/HcnLiveInventoryEvidence.Tests.cpp'
       - 'Tests/HcnInventoryRowEvidence.Tests.cpp'
       - 'Tests/GuestFilesystemSessionReadiness.Tests.cpp'
+      - 'Tests/WindowsPlan9StartupPolicy.Tests.cpp'
+      - 'GuestTool/WindowsPlan9StartupPolicy.h'
       - 'GuestTool/GuestFilesystemSessionReadiness.h'
       - 'NanaBox/HcnInventoryRowEvidence.h'
       - 'NanaBox/HcnLiveInventoryEvidence.h'
@@ -84,6 +86,8 @@ on:
       - 'Tests/HcnLiveInventoryEvidence.Tests.cpp'
       - 'Tests/HcnInventoryRowEvidence.Tests.cpp'
       - 'Tests/GuestFilesystemSessionReadiness.Tests.cpp'
+      - 'Tests/WindowsPlan9StartupPolicy.Tests.cpp'
+      - 'GuestTool/WindowsPlan9StartupPolicy.h'
       - 'GuestTool/GuestFilesystemSessionReadiness.h'
       - 'NanaBox/HcnInventoryRowEvidence.h'
       - 'NanaBox/HcnLiveInventoryEvidence.h'
@@ -193,6 +197,7 @@ jobs:
             HcnLiveInventoryEvidence
             HcnInventoryRowEvidence
             GuestFilesystemSessionReadiness
+            WindowsPlan9StartupPolicy
             HcsMigrationStorageGroup
             NativeDirectBootEditor
             GuestIPv4ObservationUi

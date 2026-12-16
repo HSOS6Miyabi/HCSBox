@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
+#include "WindowsPlan9StartupPolicy.h"
 #include <cstdint>
 
 #pragma comment(lib, "ws2_32.lib")

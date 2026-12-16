@@ -1,4 +1,5 @@
 // Included inside the Windows guest service implementation namespace.
+namespace Plan9Startup=NanaBox::WindowsPlan9StartupPolicy;
 struct WindowsPlan9Share
 {
     std::string Name;
@@ -105,6 +106,7 @@ class WindowsPlan9Process
 {
     NativeHandle Job,Process,StopEvent,BusyEvent;
     DWORD Pid=0;
+    Plan9Startup::Startup Startup;
 public:
     WindowsPlan9Share Share;
     fs::path Target;
@@ -142,9 +144,19 @@ public:
             auto error=GetLastError();TerminateProcess(Process.Get(),1);WaitForSingleObject(Process.Get(),5000);
             SetLastError(error);Error("Start managed Plan 9 process");
         }
+        Startup.Begin(Plan9Startup::Clock::now());
     }
-    bool Alive() const {return WaitForSingleObject(Process.Get(),0)==WAIT_TIMEOUT;}
-    bool Ready() const
+    Plan9Startup::Child ObserveChild() const
+    {
+        auto state=WaitForSingleObject(Process.Get(),0);
+        if(state==WAIT_TIMEOUT)return Plan9Startup::Child::Running;
+        if(state==WAIT_OBJECT_0)return Plan9Startup::Child::Exited;
+        return Plan9Startup::Child::Unknown;
+    }
+    bool Alive() const {return ObserveChild()==Plan9Startup::Child::Running;}
+    bool ExitConfirmed() const {return ObserveChild()==Plan9Startup::Child::Exited;}
+    bool CancellationPending() const {return Startup.CancellationPending();}
+    bool Ready()
     {
         if(!Alive()) return false;
         auto label=L"NanaBox9P-"+std::to_wstring(Pid);
@@ -157,23 +169,44 @@ public:
             FILE_FLAG_BACKUP_SEMANTICS,nullptr));
         if(!directory.Valid()) return false;
         wchar_t volume[MAX_PATH]{},filesystem[MAX_PATH]{};
-        return GetVolumeInformationByHandleW(directory.Get(),volume,MAX_PATH,nullptr,nullptr,nullptr,filesystem,MAX_PATH) &&
-            Equal(volume,label) && Equal(filesystem,L"FUSE-NanaBox9P");
+        bool ready=GetVolumeInformationByHandleW(directory.Get(),volume,MAX_PATH,nullptr,nullptr,nullptr,filesystem,MAX_PATH) &&
+            Equal(volume,label) && Equal(filesystem,L"FUSE-NanaBox9P") && Alive();
+        if(ready)Startup.ReadyWasObserved();
+        return ready;
     }
     void Signal() const {if(Alive()) SetEvent(StopEvent.Get());}
+    Plan9Startup::Decision CheckStartup(bool allowStop=true)
+    {
+        auto child=ObserveChild();
+        auto ready=child==Plan9Startup::Child::Running&&!CancellationPending()&&Ready();
+        auto decision=Startup.Observe(Plan9Startup::Clock::now(),child,ready);
+        if(decision!=Plan9Startup::Decision::RequestCooperativeStop||!allowStop)return decision;
+        // The exact child owns this stop event. The decoder still refuses
+        // graceful unmount if a mount raced readiness and opened files.
+        if(!SetEvent(StopEvent.Get()))Error("Request stop for timed-out Plan 9 startup");
+        Startup.StopWasRequested();
+        return Plan9Startup::Decision::StopPending;
+    }
     void WaitReady()
     {
-        auto end=std::chrono::steady_clock::now()+std::chrono::seconds(12);
-        while(!Stop && Alive() && std::chrono::steady_clock::now()<end)
+        auto end=Plan9Startup::Clock::now()+Plan9Startup::StartupBudget;
+        while(!Stop)
         {
-            if(Ready()) return;
-            if(WaitForSingleObject(Process.Get(),100)!=WAIT_TIMEOUT) break;
+            auto decision=CheckStartup();
+            if(decision==Plan9Startup::Decision::Ready)return;
+            if(decision==Plan9Startup::Decision::StopPending)
+                throw std::runtime_error("WinFsp Plan 9 startup timed out; waiting for the owned client to exit");
+            if(decision==Plan9Startup::Decision::Retired||decision==Plan9Startup::Decision::Unknown||
+                Plan9Startup::Clock::now()>=end)break;
+            if(WaitForSingleObject(Process.Get(),100)!=WAIT_TIMEOUT)break;
         }
-        if(!Ready()) throw std::runtime_error("WinFsp Plan 9 mount did not become ready");
+        throw std::runtime_error("WinFsp Plan 9 mount did not become ready");
     }
     void Unmount()
     {
-        if(!Alive()) return;
+        auto child=ObserveChild();
+        if(child==Plan9Startup::Child::Exited)return;
+        if(child!=Plan9Startup::Child::Running)throw std::runtime_error("Cannot verify the owned Plan 9 client state");
         ResetEvent(BusyEvent.Get());
         if(!SetEvent(StopEvent.Get())) Error("Request Plan 9 unmount");
         HANDLE events[]={Process.Get(),BusyEvent.Get()};
@@ -208,7 +241,7 @@ class WindowsPlan9Mounts
     }
     void RefreshActive()
     {
-        Active(std::any_of(Processes.begin(),Processes.end(),[](auto const& p){return p->Alive();}));
+        Active(std::any_of(Processes.begin(),Processes.end(),[](auto const& p){return !p->ExitConfirmed();}));
     }
     void Load()
     {
@@ -291,12 +324,17 @@ public:
         auto append=[&](WindowsPlan9Share const& share,bool available,WindowsPlan9Process* process)
         {
             auto row=share.Identity();
-            auto ready=process && process->Ready();
+            auto child=process?process->ObserveChild():Plan9Startup::Child::Exited;
+            bool stopping=process&&process->CancellationPending()&&child!=Plan9Startup::Child::Exited;
+            auto ready=process&&!stopping&&child==Plan9Startup::Child::Running&&process->Ready();
             row["Available"]=available;row["Mounted"]=ready;
-            row["Starting"]=process && process->Alive() && !ready;
+            row["Starting"]=child==Plan9Startup::Child::Running&&!stopping&&!ready;
+            row["StartupCancellationPending"]=stopping;
             row["Suppressed"]=available && !Wanted(share);
             row["MountPoint"]=Utf8((process?process->Target:Target(share)).wstring());
             if(Executable.empty()) row["Error"]="WinFsp Plan 9 integration is disabled";
+            else if(stopping)row["Error"]="WinFsp Plan 9 startup timed out; waiting for the owned client to exit";
+            else if(child==Plan9Startup::Child::Unknown)row["Error"]="The owned WinFsp Plan 9 client state could not be verified";
             else if(auto e=Errors.find(share.Name);e!=Errors.end()) row["Error"]=e->second;
             rows.push_back(std::move(row));
         };
@@ -345,21 +383,26 @@ public:
         {
             auto& p=**it;
             auto s=FindShare(p.Share.WideName);
-            if(!p.Alive())
+            if(p.ExitConfirmed())
             {
-                Errors[p.Share.Name]="WinFsp Plan 9 client exited";
+                Errors[p.Share.Name]=p.CancellationPending()?"WinFsp Plan 9 client exited after startup timeout":"WinFsp Plan 9 client exited";
                 Retry[p.Share.Name]=now+std::chrono::seconds(15);
                 it=Processes.erase(it);continue;
             }
             try
             {
+                const bool stopAlreadyPending=p.CancellationPending();
+                auto startup=p.CheckStartup(!removalAttempted);
+                if(startup==Plan9Startup::Decision::StopPending&&!stopAlreadyPending)removalAttempted=true;
+                if(startup==Plan9Startup::Decision::StopPending||startup==Plan9Startup::Decision::RequestCooperativeStop||
+                    startup==Plan9Startup::Decision::Unknown||startup==Plan9Startup::Decision::Retired){++it;continue;}
                 if(!removalAttempted && (s==Shares.end() || s->Identity()!=p.Share.Identity() ||
                     !Wanted(*s) || !Equal(Target(*s).wstring(),p.Target.wstring())))
                 {
                     removalAttempted=true;
                     p.Unmount();Errors.erase(p.Share.Name);it=Processes.erase(it);continue;
                 }
-                if(p.Ready()) Errors.erase(p.Share.Name);
+                if(startup==Plan9Startup::Decision::Ready) Errors.erase(p.Share.Name);
             }
             catch(std::exception const& e){Errors[p.Share.Name]=e.what();}
             ++it;
@@ -388,7 +431,7 @@ public:
         {
             auto target=WindowsPlan9Target(Root,*share,settings.at("Target").get<std::string>());
             auto p=FindProcess(wide);
-            if(p!=Processes.end() && (!(*p)->Alive() || (*p)->Share.Identity()!=share->Identity() ||
+            if(p!=Processes.end() && ((*p)->ExitConfirmed() || (*p)->Share.Identity()!=share->Identity() ||
                 !Equal((*p)->Target.wstring(),target.wstring())))
             {
                 Drop(wide);p=Processes.end();

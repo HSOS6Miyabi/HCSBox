@@ -32,6 +32,39 @@ namespace NanaBox
         if(expectedIdentity&&identity!=*expectedIdentity)throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));file.close();
         return registry.AcknowledgeCreation(intent,identity);
     }
+    // Caller retains the artifact policy guard and the returned pins across
+    // publication. This observes existing files only; there is no repair or
+    // repeat of state creation when a path/identity has changed.
+    inline std::vector<winrt::handle> PinNativeRestoreStateArtifacts(CheckpointArtifactStore::Guard const& guard,
+        std::wstring const& configuration,std::string const& operation,VirtualMachineConfiguration const& next,bool memoryExpected)
+    {
+        if(next.GuestStateFile.empty()||next.RuntimeStateFile.empty()||memoryExpected!=(!next.SaveStateFile.empty()))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Restored state file presence does not match the checkpoint.");
+        auto ledger=CheckpointArtifactStore().Read(guard);
+        auto const& artifacts=ledger.Value.at("Artifacts");
+        auto owner=winrt::to_string(::GetAbsolutePath(configuration));
+        std::vector<winrt::handle> pins;std::set<std::string> identities;
+        auto samePath=[](std::string const& first,std::string const& second)
+        {return !::_wcsicmp(winrt::to_hstring(first).c_str(),winrt::to_hstring(second).c_str());};
+        auto pin=[&](std::string const& configured,char const* kind)
+        {
+            auto path=CheckpointArtifacts::Canonical(configured);
+            auto parents=CheckpointArtifacts::PinAncestors(path);
+            winrt::handle file(::CreateFileW(path.c_str(),GENERIC_READ|READ_CONTROL,FILE_SHARE_READ,
+                nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+            if(file.get()==INVALID_HANDLE_VALUE)winrt::throw_last_error();
+            auto observed=CheckpointArtifacts::Inspect(file.get());CheckpointArtifacts::PrivateAcl(file.get());
+            if(!identities.emplace(observed.Identity).second||
+                !MatchesCheckpointStateCreation(artifacts,operation,owner,winrt::to_string(path),
+                    winrt::to_string(CheckpointArtifacts::VolumePath(file.get())),kind,observed.Identity,observed.Creation,samePath))
+                throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"A restored state file does not match its protected creation record.");
+            for(auto& parent:parents)pins.push_back(std::move(parent));
+            pins.push_back(std::move(file));
+        };
+        pin(next.GuestStateFile,"GuestState");pin(next.RuntimeStateFile,"RuntimeState");
+        if(memoryExpected)pin(next.SaveStateFile,"MemoryState");
+        return pins;
+    }
     inline std::vector<CheckpointArtifactReference> ExistingCheckpointConfigurationReferences(VirtualMachineConfiguration const& configuration,
         std::wstring const& workingDirectory)
     {

@@ -21,6 +21,31 @@ namespace NanaBox
         std::uint64_t CreationTime=0,RetiredWriteTime=0,RetiredChangeTime=0,RetiredLength=0,AllocatedBytes=0;
         bool CreationFlushed=false;
     };
+    // File identity alone can select an old/imported/wrong-kind object. A
+    // restore publication must bind one live, flushed creation row to its
+    // exact protected owner, transaction, path and stable volume path.
+    template<typename SamePath>
+    bool MatchesCheckpointStateCreation(nlohmann::json const& rows,std::string const& operation,
+        std::string const& owner,std::string const& path,std::string const& volumePath,char const* kind,
+        std::string const& identity,std::uint64_t creation,SamePath samePath)
+    {
+        if(!rows.is_array()||identity.empty()||!creation||operation.empty()||owner.empty()||path.empty()||volumePath.empty())
+            return false;
+        bool matched=false;
+        for(auto const& row:rows)
+        {
+            if(row.at("BackingIdentity")!=identity||row.at("State")=="Deleted")continue;
+            if(matched||row.at("State")!="Live"||row.at("Origin")!="AcknowledgedCreation"||
+                row.at("Exposure")!="ClosedManaged"||row.at("CreationFlushed")!=true||
+                row.at("CreationOperation")!=operation||row.at("Kind")!=kind||row.at("CreationTime")!=creation||
+                !samePath(row.at("OwnerConfiguration").get<std::string>(),owner)||
+                !samePath(row.at("Path").get<std::string>(),path)||
+                !samePath(row.at("VolumePath").get<std::string>(),volumePath))return false;
+            matched=true;
+        }
+        return matched;
+    }
+
     // The backend builds this from pinned protected catalogs/configurations,
     // actual SDK disk chains, live owner leases, journals and enrolled external
     // consumers. A management request cannot supply a Complete claim or these

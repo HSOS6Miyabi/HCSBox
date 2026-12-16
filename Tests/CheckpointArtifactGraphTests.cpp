@@ -165,6 +165,24 @@ int main()
         [&](std::string const& id){attempted.push_back(id);return failure(id);},failure);
     Check(attempted.empty()&&results.size()==5&&results.at(4).at("Outcome")=="NotAttemptedDeadline",
         "deadline before first attempt still produces one outcome per admitted ID");
+    using Json=nlohmann::json;
+    auto exactState=Json{{"BackingIdentity","1:state"},{"State","Live"},{"Origin","AcknowledgedCreation"},
+        {"Exposure","ClosedManaged"},{"CreationFlushed",true},{"CreationOperation",Id(400)},
+        {"Kind","MemoryState"},{"CreationTime",42},{"OwnerConfiguration","config"},
+        {"Path","output"},{"VolumePath","volume-output"}};
+    auto stateReceipt=[&](Json const& rows)
+    {return MatchesCheckpointStateCreation(rows,Id(400),"config","output","volume-output","MemoryState",
+        "1:state",42,[](auto const& first,auto const& second){return first==second;});};
+    Check(stateReceipt(Json::array({exactState})),"exact flushed state artifact may remain pinned for publication");
+    Check(!stateReceipt(Json::array({exactState,exactState})),"ambiguous physical ownership blocks state publication");
+    for(auto const& bad:{Json{{"CreationOperation",Id(401)}},Json{{"Kind","RuntimeState"}},
+        Json{{"Origin","Imported"}},Json{{"State","PendingDelete"}},Json{{"CreationFlushed",false}},
+        Json{{"OwnerConfiguration","another VM"}},Json{{"Path","relocated"}},Json{{"VolumePath","another volume"}},
+        Json{{"CreationTime",43}},Json{{"BackingIdentity","1:replaced"}},Json{{"Exposure","Unknown"}}})
+    {
+        auto alternate=exactState;alternate.update(bad);
+        Check(!stateReceipt(Json::array({alternate})),"state publication refuses mismatched or incomplete artifact provenance");
+    }
     std::cout<<"Checkpoint artifact graph tests: "<<checks<<" checks, "<<failures<<" failures\n";
     return failures?1:0;
 }

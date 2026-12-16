@@ -450,7 +450,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
     CheckpointStorageLocation storage(ConfigurationPath,current.HasCheckpointSettings?current.CheckpointSettings.Location:std::string(),Store.Directory());
     NativeCheckpointFreshState freshState(frozen.GuestStateFile.empty(),frozen.RuntimeStateFile.empty());
     auto operation=Store.BeginOperation(catalog,"Restore",{{"CheckpointId",id},{"ExpectedConfigurationContent",expected},
-        {"CreatedDisks",Json::array()},{"ArtifactReferenceProtocol",1},{"RestoreDiskJournalVersion",1}});
+        {"CreatedDisks",Json::array()},{"ArtifactReferenceProtocol",1},{"RestoreDiskJournalVersion",1},{"RestoreStateArtifactProtocol",1}});
     auto payload=operation.Value.at("Payload");
     Directory directory(storage.Path+L"\\Restore-"+winrt::to_hstring(Guid()).c_str());
     auto next=frozen;next.Name=current.Name;next.HasCheckpointSettings=current.HasCheckpointSettings;next.CheckpointSettings=current.CheckpointSettings;Json active=Json::array();
@@ -500,6 +500,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RestoreSto
     RequireNativeRestoreDiskJournal(payload,record.at("Disks"));
     operation=Store.AdvanceOperation(operation,"PublishingConfiguration",payload);
     CheckpointArtifactStore::Guard publication;
+    auto statePins=PinNativeRestoreStateArtifacts(publication,ConfigurationPath,operationId,next,!frozen.SaveStateFile.empty());
     PublishConfiguration(ConfigurationPath,expected,next);operation=Store.AdvanceOperation(operation,"ConfigurationPublished",payload);
     auto updated=catalog.Value;updated["CurrentParentId"]=id;updated["ActiveDisks"]=active;auto published=PublishCheckpointArtifactOperation(ConfigurationPath,Store,catalog,operation,std::move(updated));
     return {id,published.Value,std::move(next)};
@@ -572,6 +573,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
     if(next.Name!=current.Name || !SameHcsNamespaceIdentity(next.HcsIdentity,current.HcsIdentity) ||
         next.HcsIdentity.KernelName(next.Name)!=current.HcsIdentity.KernelName(current.Name))
         throw winrt::hresult_access_denied(L"Recovered checkpoint configuration changed the VM identity.");
+    std::optional<bool> restoreMemoryExpected;
     if(payload.contains("NextConfiguration")&&(kind=="Create"||kind=="Restore"))
     {
         auto const& disks=kind=="Create"?payload.at("Checkpoint").at("Disks"):payload.at("ActiveDisks");
@@ -584,16 +586,33 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         ValidateDiskBindings(frozen,disks,false);
         if(kind=="Create"&&disks!=payload.at("CreatedDisks"))
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Checkpoint creation records disagree about the new disks.");
-        if(kind=="Restore")RequireNativeRestoreDiskJournal(payload,checkpoint.at("Disks"));
+        if(kind=="Restore")
+        {
+            RequireNativeRestoreDiskJournal(payload,checkpoint.at("Disks"));
+            if(payload.contains("RestoreStateArtifactProtocol"))
+            {
+                auto const& protocol=payload.at("RestoreStateArtifactProtocol");
+                if(!protocol.is_number_integer()||protocol!=1)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_INVALID_DATA),L"Invalid restore state-artifact protocol.");
+                restoreMemoryExpected=!frozen.SaveStateFile.empty();
+            }
+        }
         for(auto const& disk:disks)
         {
             VerifyDisk(disk.at("Parent").get<std::string>(),disk.at("ParentInfo"));
             VerifyDisk(disk.at("Child").get<std::string>(),disk.at("ChildInfo"));
         }
     }
+    auto pinRestoredState=[&](CheckpointArtifactStore::Guard const& publication)
+    {
+        if(!restoreMemoryExpected.has_value())return std::vector<winrt::handle>{};
+        auto operationId=CanonicalNativeCheckpointId(operation.Value.at("Id").get<std::string>());
+        return PinNativeRestoreStateArtifacts(publication,ConfigurationPath,operationId,next,*restoreMemoryExpected);
+    };
     if(publicationState == NativePublicationState::Committed)
     {
         CheckpointArtifactStore::Guard publication;
+        auto statePins=pinRestoredState(publication);
         if (::ReadAllTextFromUtf8TextFile(ConfigurationPath) != content)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
         if(!payload.value("ContinuationCapture",false))
@@ -632,6 +651,7 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         next=beforeConfig;
     }
     CheckpointArtifactStore::Guard publication;
+    auto statePins=pinRestoredState(publication);
     if(kind=="Create"&&payload.contains("Checkpoint"))
         CheckpointMaintenance::RequireConfigurationAllowed(DeserializeConfiguration(payload.at("Checkpoint").at("Configuration").dump()),CheckpointArtifactWorkingDirectory());
     if (content != nextContent) PublishConfiguration(ConfigurationPath,content,next);

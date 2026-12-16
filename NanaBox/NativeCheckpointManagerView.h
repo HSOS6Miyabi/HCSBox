@@ -476,7 +476,12 @@ namespace NanaBox
                         state->Text(L"Production journal reconciled. The VM remains stopped.",L"已协调生产检查点日志，虚拟机仍处于停止状态。"):
                         (action=="InspectPendingProductionSave"||(result.contains("RecoveryContextAvailable")&&!result.value("RecoveryContextAvailable",true)))?state->Text(L"Native save inspection (original execution remains fenced):\n",L"原生保存检查（原执行继续保持隔离）：\n")+std::wstring(winrt::to_hstring(result.dump(2)).c_str()):result.contains("FenceRequired")?state->Text(result.value("FenceRequired",true)?L"Original execution or guest thaw remains unconfirmed. Keep the process open and inspect again.":L"Original guest execution continued and thaw was confirmed. Recovery created no new checkpoint.",result.value("FenceRequired",true)?L"原执行或客体解冻仍未确认。请保持进程运行并再次检查。":L"原客体执行已继续并确认解冻，恢复未创建新检查点。"):
                         result.contains("Requirements")?state->Text(L"Saved processor requirements (this is not a host compatibility test):\n",L"保存的处理器要求（此项不是宿主兼容性测试）：\n")+std::wstring(winrt::to_hstring(result.at("Requirements").dump(2)).c_str()):
-                        result.value("ArtifactMaintenancePending",false)?state->Text(L"The checkpoint operation completed. Storage retirement remains pending verification; review checkpoint storage maintenance.",L"检查点操作已完成。存储退役仍待验证，请审查检查点存储维护。"):
+                        result.value("ArtifactMaintenancePending",false)?
+                            (action=="RetryOnlineThaw"&&result.value("GuestThawConfirmed",false)?
+                                state->Text(L"Guest thaw confirmed and the disk cut journal completed. Storage retirement remains pending verification; review checkpoint storage maintenance.",
+                                    L"已确认客体解冻，切点日志已完成。存储退役仍待验证，请审查检查点存储维护。"):
+                                state->Text(L"The checkpoint operation completed. Storage retirement remains pending verification; review checkpoint storage maintenance.",
+                                    L"检查点操作已完成。存储退役仍待验证，请审查检查点存储维护。")):
                         result.value("FellBackToStandard",false)?state->Text(L"Created using Standard fallback; RAM was captured.",L"已回退为标准检查点，并保存了内存。"):
                         action=="RetryOnlineThaw"?state->Text(L"Guest thaw confirmed and the disk cut journal completed.",L"已确认客体解冻，切点日志已完成。"):
                         action=="Rename"?state->Text(L"Checkpoint renamed.",L"检查点已重命名。"):

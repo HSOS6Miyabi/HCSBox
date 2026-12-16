@@ -586,8 +586,14 @@ NanaBox::NativeCheckpointResult NanaBox::NativeCheckpointCoordinator::RecoverSto
         CheckpointArtifactStore::Guard publication;
         if (::ReadAllTextFromUtf8TextFile(ConfigurationPath) != content)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
-        if(!payload.value("ContinuationCapture",false)){Store.CompleteOperation(operation);CompleteCheckpointArtifactPublication(ConfigurationPath,operation);}
-        return {id,catalog.Value,std::move(current)};}
+        if(!payload.value("ContinuationCapture",false))
+        {
+            Store.CompleteOperation(operation);
+            if(!CompleteCheckpointArtifactPublication(ConfigurationPath,operation))
+                catalog.Value["ArtifactMaintenancePending"]=true;
+        }
+        return {id,catalog.Value,std::move(current)};
+    }
     auto updated=catalog.Value;
     if(kind=="Delete")
         throw winrt::hresult_not_implemented(

@@ -237,6 +237,27 @@ namespace
         Check(stable.at("OnlineProductionStateSupported")==false&&stable.at("Checkpoints").size()==33,
             "stable capability is retained across a complete multi-page listing");
     }
+    void TestRecoveryResultArtifactMaintenance()
+    {
+        for(auto const& outcome:{Json{{"Started",false}},Json{{"GuestThawConfirmed",true}}})
+        {
+            auto response=outcome;response["Success"]=true;
+            response["Catalog"]={{"Revision",13},{"PrivatePath","never serialized"}};
+            auto clean=NanaBox::SummarizeNativeCheckpointRecoveryResult(response);
+            auto expected=outcome;expected["Success"]=true;expected["Version"]=1;expected["CatalogRevision"]=13;
+            Check(clean==expected,"clean recovery reports success without serializing the catalog");
+            response["Catalog"]["ArtifactMaintenancePending"]=false;
+            Check(NanaBox::SummarizeNativeCheckpointRecoveryResult(response)==expected,
+                "an explicit false does not produce a maintenance warning");
+            response["Catalog"]["ArtifactMaintenancePending"]="true";
+            Check(NanaBox::SummarizeNativeCheckpointRecoveryResult(response)==expected,
+                "untyped catalog data does not become a maintenance result");
+            response["Catalog"]["ArtifactMaintenancePending"]=true;
+            expected["ArtifactMaintenancePending"]=true;
+            Check(NanaBox::SummarizeNativeCheckpointRecoveryResult(response)==expected,
+                "retained storage maintenance is reported without changing recovery or thaw success");
+        }
+    }
     Json LostHostThawReceipt()
     {
         return {{"Id","00000000-0000-4000-8000-000000000001"},{"Kind","Create"},
@@ -309,6 +330,7 @@ int main()
         TestSafePreparedRetirementAndBounds();
         TestStateCaptureAndCapabilityListing();
         TestLostHostProductionThawReceipt();
+        TestRecoveryResultArtifactMaintenance();
     }
     catch(std::exception const& error){++Failures;std::cerr<<"UNEXPECTED: "<<error.what()<<'\n';}
     std::cout<<"Native checkpoint recovery view checks: "<<Checks<<" checks, "<<Failures<<" failures\n";

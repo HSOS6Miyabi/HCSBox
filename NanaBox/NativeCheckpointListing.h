@@ -57,6 +57,19 @@ namespace NanaBox
         if(next==offset&&next<entries.size())throw std::invalid_argument("A checkpoint tree entry exceeds the management transport budget");
         return result;
     }
+    // Recovery responses expose a bounded summary, not the protected catalog.
+    inline nlohmann::json SummarizeNativeCheckpointRecoveryResult(nlohmann::json result)
+    {
+        auto const& catalog=result.at("Catalog");
+        auto const pending=catalog.find("ArtifactMaintenancePending");
+        bool const maintenancePending=pending!=catalog.end()&&pending->is_boolean()&&pending->get<bool>();
+        result["CatalogRevision"]=catalog.at("Revision");
+        if(maintenancePending)result["ArtifactMaintenancePending"]=true;
+        result.erase("Catalog");
+        result["Version"]=1;
+        return result;
+    }
+
     // Caller supplies a fixed authenticated configuration/runtime operation.
     // An exact revision binds all pages; the transport must additionally bind
     // a live instance and apply one shared end-to-end deadline.
@@ -67,11 +80,14 @@ namespace NanaBox
         for(unsigned page=0;page<4096;++page)
         {
             auto remaining=checkDeadline();Json input={{"Version",1},{"Action","List"},{"Offset",offset},{"TimeoutMilliseconds",remaining}};
-            if(page)input["ExpectedRevision"]=revision;auto response=request(input);checkDeadline();
+            if(page)input["ExpectedRevision"]=revision;
+            auto response=request(input);
+            checkDeadline();
             auto number=[](Json const& value)->std::uint64_t
             {
                 if(!value.is_number_integer()||(!value.is_number_unsigned()&&value.template get<std::int64_t>()<0))
-                    throw std::invalid_argument("Invalid checkpoint listing integer");return value.template get<std::uint64_t>();
+                    throw std::invalid_argument("Invalid checkpoint listing integer");
+                return value.template get<std::uint64_t>();
             };
             if(!response.is_object()||!response.at("Success").is_boolean()||!response.at("Success").template get<bool>()||
                 number(response.at("Version"))!=1||number(response.at("ListingVersion"))!=1||number(response.at("Offset"))!=offset)
@@ -99,7 +115,8 @@ namespace NanaBox
                 if(next!=total)throw std::invalid_argument("An incomplete checkpoint tree was marked complete");
                 (void)BuildCheckpointTree(ParseCheckpointTreeEntries(combined.at("Checkpoints")),combined.value("CurrentParentId",std::string()));return combined;
             }
-            if(next<=offset)throw std::invalid_argument("Checkpoint management pagination made no progress");offset=static_cast<std::uint32_t>(next);
+            if(next<=offset)throw std::invalid_argument("Checkpoint management pagination made no progress");
+            offset=static_cast<std::uint32_t>(next);
         }
         throw std::invalid_argument("Checkpoint management pagination exceeded its bounded range");
     }

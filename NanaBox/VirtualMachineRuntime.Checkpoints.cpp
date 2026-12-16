@@ -559,7 +559,7 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
         return ReconcilePendingProductionSave(request.ExpectedRuntimeEpoch,request.ExpectedRevision,std::move(exited));
     HostedSystems::ParentMutationGuard hostedMutation(this->m_Configuration,this->m_ConfigurationFilePath);
     if (request.Action == NativeCheckpointAction::RetryOnlineThaw)
-        return summary({{"Success", true}, {"GuestThawConfirmed", true},
+        return SummarizeNativeCheckpointRecoveryResult({{"Success", true}, {"GuestThawConfirmed", true},
             {"Catalog", RetryOnlineCheckpointThaw(request.ExpectedRuntimeEpoch, request.ExpectedRevision)}});
     if(m_PowerTransitionPending||(m_PendingProductionState&&m_PendingProductionState->Recovery))
         throw winrt::hresult_error(E_PENDING,L"Only listing and the original pending-save Inspect/Reconcile actions are available during this recovery fence.");
@@ -595,7 +595,8 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
         this->m_OnlineCheckpointThaw.reset();
         this->m_Configuration=std::move(result.Configuration);
         this->m_PersistedConfigurationContent=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
-        return summary({{"Success",true},{"Catalog",std::move(result.Catalog)},{"Started",false}});
+        return SummarizeNativeCheckpointRecoveryResult(
+            {{"Success",true},{"Catalog",std::move(result.Catalog)},{"Started",false}});
     }
     if(request.Action==NativeCheckpointAction::DeleteGraph)
     {

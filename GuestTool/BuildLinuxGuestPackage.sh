@@ -15,6 +15,22 @@ done
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repository=$(dirname -- "$source_dir")
 for tool in g++ go python3 readelf sha256sum; do command -v "$tool" >/dev/null || { echo "Missing build dependency: $tool" >&2; exit 1; }; done
+# Refuse a wrong executable or an older local Go before creating the
+# output tree or compiling C++. The version probe cannot download a toolchain.
+go_version=$(GOTOOLCHAIN=local GO111MODULE=off GOWORK=off GOENV=off go env GOVERSION 2>/dev/null) || {
+    echo 'A local Go toolchain is required; the go command did not report GOVERSION.' >&2
+    exit 1
+}
+python3 - "$source_dir/FilesystemServer/go.mod" "$go_version" <<'PY'
+import pathlib, re, sys
+module = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')
+required = re.search(r'^go[ \t]+([0-9]+)\.([0-9]+)(?:\.([0-9]+))?[ \t]*(?://[^\n]*)?$', module, re.M)
+actual = re.fullmatch(r'go([0-9]+)\.([0-9]+)(?:\.([0-9]+))?', sys.argv[2])
+def number(version):
+    return tuple(int(part or 0) for part in version.groups())
+if not required or not actual or number(actual) < number(required):
+    raise SystemExit('Use a local Go release at least as new as the FilesystemServer go.mod requirement.')
+PY
 case "$(uname -m)" in
     x86_64|amd64) architecture=amd64; baseline='-march=x86-64 -mtune=generic' ;;
     aarch64|arm64) architecture=arm64; baseline='-march=armv8-a' ;;

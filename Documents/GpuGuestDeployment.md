@@ -154,9 +154,14 @@ guest Plan 9 tool's fixed cache-refresh action. New processes/login sessions are
 required to inherit changed environment. Existing processes keep their mapped
 libraries. A durable transaction records old/new package identities before
 registration changes. Recovery accepts only exact old/new owned content and the
-matching immutable package; customized or foreign files are preserved. Failure
-retains the journal and package files. Deactivation removes owned registration,
-refreshes the loader cache and retains package generations because running
+matching immutable package. Before projection and again before publication, the
+tool checks all three files, including the private service `environment` file.
+A customized value, unsafe link or empty loader/profile file stops recovery
+without replacing that entry. A never-activated store has no service file;
+deactivation leaves an empty service file and removes the owned loader and
+profile. All three results are read back before advancing the active marker.
+Failure retains the journal and package files. Deactivation removes owned
+registration, refreshes the loader cache and retains generations because running
 processes can still map them. It never kills GPU workloads or deletes a vendor's
 system driver files.
 
@@ -198,7 +203,12 @@ It reads eight package generations per page, their metadata revisions, active
 registration and retained transaction status. Explicit file verification uses
 the selected immutable manifest revision and a bounded control-channel budget;
 an interrupted verification never reports complete hashes. Local root can use
-`--verify-active-gpu-package` without entering a package identifier.
+`--verify-active-gpu-package` without entering a package identifier. It also
+checks the loader, shell and service files against the active manifest and reports
+`EnvironmentFilesVerified:true` only with no pending transaction. The separate
+revision-bound package verification action still checks package files alone.
+Registration readback does not verify the loader cache, running processes,
+projected DriverStore links, vendor ABI or a GPU workload.
 
 Remote recovery, rollback, deactivation and projection retirement require `AllowGpuManagement` in the protected
 installation profile (or the explicit guest service `--allow-gpu-management`

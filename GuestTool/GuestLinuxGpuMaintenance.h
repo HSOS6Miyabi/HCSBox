@@ -326,7 +326,17 @@ class LinuxPackageMaintenance
             throw std::runtime_error("No active GPU package is registered");
         auto directory = Store::Child(view.Packages.Value, id);
         auto manifest = Store::ReadManifest(directory.Value);
-        return Verify(id, Digest(manifest.Describe().dump()), 30000);
+        if (Store::Exists(view.Root.Value, "journal.json"))
+            throw std::runtime_error("Resolve the pending GPU registration before verifying the active package");
+        Store::GuestArchitecture(manifest);
+        auto expected = PlanLinuxEnvironment(manifest);
+        auto result = Verify(id, Digest(manifest.Describe().dump()), 30000);
+        auto loader = Store::OpenDirectory("/etc/ld.so.conf.d"), profile = Store::OpenDirectory("/etc/profile.d");
+        Store::Registration(loader.Value, profile.Value, view.Root.Value, expected, expected).Verify();
+        if (view.Active() != id || Store::Exists(view.Root.Value, "journal.json"))
+            throw std::runtime_error("GPU registration changed during active package verification");
+        result["EnvironmentFilesVerified"] = true;
+        return result;
     }
     static Json Verify(std::string const &id, std::string const &revision, unsigned budgetMilliseconds = 15000)
     {

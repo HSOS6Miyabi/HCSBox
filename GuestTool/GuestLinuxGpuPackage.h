@@ -5,6 +5,7 @@
 #include "GpuGuestEnvironment.h"
 #include "GuestLinuxGpuDependencies.h"
 #include "GuestLinuxRandom.h"
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <dirent.h>
@@ -373,10 +374,76 @@ class LinuxPackageStore
             throw std::runtime_error("The installed GPU manifest identity changed");
         return PlanLinuxEnvironment(manifest);
     }
-    static std::string Optional(int directory, char const *name)
+    // The three registrations form one journaled operation. Inactive loader
+    // and profile entries are absent, never empty files. The private service
+    // environment starts absent and is cleared to zero bytes on deactivation.
+    struct Registration
     {
-        return Exists(directory, name) ? Read(directory, name, 256 * 1024) : std::string();
-    }
+        struct Entry
+        {
+            int Parent;
+            char const *Name;
+            std::string const &Prior, &Wanted;
+            bool Service = false;
+
+            // Only exact journal endpoints may be replayed, in either direction.
+            bool AtTarget() const
+            {
+                if (!Exists(Parent, Name))
+                {
+                    if (Service && Exists(Parent, "active.json"))
+                        throw std::runtime_error("The registered GPU service environment is missing");
+                    if (Wanted.empty())
+                        return !Service;
+                    if (Prior.empty())
+                        return false;
+                }
+                else
+                {
+                    auto current = Read(Parent, Name, (std::max)(Prior.size(), Wanted.size()));
+                    if (current == Wanted && (Service || !current.empty()))
+                        return true;
+                    if (current == Prior && (!current.empty() || (Service && Exists(Parent, "active.json"))))
+                        return false;
+                }
+                throw std::runtime_error(std::string("GPU registration changed; preserve and review ") + Name);
+            }
+            void Publish() const
+            {
+                if (AtTarget())
+                    return;
+                if (Service || !Wanted.empty())
+                    Atomic(Parent, Name, Wanted);
+                else if (::unlinkat(Parent, Name, 0) || ::fsync(Parent))
+                    Fail("Cannot retire owned GPU environment");
+            }
+        };
+        Entry Files[3];
+        Registration(int loader, int profile, int root, LinuxEnvironment const &old, LinuxEnvironment const &next)
+            : Files{{loader, Loader, old.LoaderConfiguration, next.LoaderConfiguration},
+                    {profile, Profile, old.ShellProfile, next.ShellProfile},
+                    {root, "environment", old.LaunchEnvironment, next.LaunchEnvironment, true}}
+        {
+        }
+        void Preflight() const
+        {
+            for (auto const &file : Files)
+                (void)file.AtTarget();
+        }
+        void Verify() const
+        {
+            for (auto const &file : Files)
+                if (!file.AtTarget())
+                    throw std::runtime_error("GPU registration readback differs from the intended environment");
+        }
+        void Publish() const
+        {
+            Preflight();
+            for (auto const &file : Files)
+                file.Publish();
+            Verify();
+        }
+    };
     static void RefreshLoader()
     {
         auto directory = OpenDirectory("/opt/nanabox-gns");
@@ -429,22 +496,8 @@ class LinuxPackageStore
         auto loader = OpenDirectory("/etc/ld.so.conf.d"), profile = OpenDirectory("/etc/profile.d");
         auto old = oldId.empty() ? LinuxEnvironment{} : Environment(oldId);
         auto next = newId.empty() ? LinuxEnvironment{} : Environment(newId);
-        auto write = [&](int directory, char const *name, std::string const &prior, std::string const &wanted) {
-            auto current = Optional(directory, name);
-            if (current != prior && current != wanted)
-                throw std::runtime_error("A GPU environment file changed; preserve it and recover explicitly");
-            if (current == wanted)
-                return;
-            if (wanted.empty())
-            {
-                if (Exists(directory, name) && ::unlinkat(directory, name, 0))
-                    Fail("Cannot retire owned GPU environment");
-                if (::fsync(directory))
-                    Fail("Cannot flush GPU environment retirement");
-            }
-            else
-                Atomic(directory, name, wanted);
-        };
+        Registration files(loader.Value, profile.Value, Directory.Value, old, next);
+        files.Preflight();
         if (!newId.empty())
         {
             ActivationPreflight();
@@ -455,18 +508,9 @@ class LinuxPackageStore
             RequireDependencies(Dependencies(package.Value, manifest));
             Project(newId);
         }
-        // Check both files before writing either. The durable journal also
-        // accepts exact old/new contents after a partial publication.
-        auto currentLoader = Optional(loader.Value, Loader), currentProfile = Optional(profile.Value, Profile);
-        if (oldId.empty() && ((Exists(loader.Value, Loader) && currentLoader != next.LoaderConfiguration) ||
-                              (Exists(profile.Value, Profile) && currentProfile != next.ShellProfile)))
-            throw std::runtime_error("An unowned GPU environment file occupies the registration name");
-        if ((currentLoader != old.LoaderConfiguration && currentLoader != next.LoaderConfiguration) ||
-            (currentProfile != old.ShellProfile && currentProfile != next.ShellProfile))
-            throw std::runtime_error("GPU environment ownership/content changed");
-        write(loader.Value, Loader, old.LoaderConfiguration, next.LoaderConfiguration);
-        write(profile.Value, Profile, old.ShellProfile, next.ShellProfile);
-        Atomic(Directory.Value, "environment", next.LaunchEnvironment);
+        // Recheck the complete set after projection. Read it back before
+        // advancing the active marker or control revision.
+        files.Publish();
         Atomic(Directory.Value, "active.json", Json{{"Version", 1}, {"PackageId", newId}}.dump() + "\n");
         Atomic(Directory.Value, "control-revision", Nonce() + "\n", 0600);
     }

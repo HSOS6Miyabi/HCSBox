@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 namespace NanaBox::GpuDeployment
 {
@@ -13,6 +14,7 @@ struct LinuxProjectionTestAccess
 {
     using Store=LinuxPackageStore;
     using Fd=Store::Fd;
+    using Registration = Store::Registration;
     static std::unique_ptr<Store> Create(int root,int packages)
     {return std::unique_ptr<Store>(new Store(Fd(::fcntl(root,F_DUPFD_CLOEXEC,3)),Fd(::fcntl(packages,F_DUPFD_CLOEXEC,3))));}
     static void ProjectAt(Store& store,std::string const& id,int root){store.ProjectAt(id,root);}
@@ -113,6 +115,103 @@ namespace
     {return Fs::read_symlink(path).string();}
     int PinLink(Fs::path const& path)
     {int fd=::open(path.c_str(),O_PATH|O_NOFOLLOW|O_CLOEXEC);if(fd<0)throw std::runtime_error("pin symlink failed");return fd;}
+    void TestRegistrationRecovery()
+    {
+        using Access = NanaBox::GpuDeployment::LinuxProjectionTestAccess;
+        using Registration = Access::Registration;
+        Fixture f;
+        MakeDirectory(f.Base / "loader");
+        MakeDirectory(f.Base / "profile");
+        Access::Fd loader(OpenDirectory(f.Base / "loader")), profile(OpenDirectory(f.Base / "profile"));
+        auto config = f.Base / "loader/90-nanabox-gpu-package.conf";
+        auto shell = f.Base / "profile/nanabox-gpu-package.sh";
+        auto service = f.Base / "environment";
+        auto write = [](Fs::path const &path, std::string const &value) {
+            std::ofstream output(path, std::ios::binary | std::ios::trunc);
+            if (!(output << value) || ::chmod(path.c_str(), 0600))
+                throw std::runtime_error("Cannot seed GPU registration fixture");
+        };
+        auto read = [](Fs::path const &path) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input)
+                throw std::runtime_error("Cannot read GPU registration fixture");
+            return std::string(std::istreambuf_iterator<char>(input), {});
+        };
+        using NanaBox::GpuDeployment::LinuxEnvironment;
+        LinuxEnvironment empty, a, b;
+        a.LoaderConfiguration = "loader A\n";
+        a.ShellProfile = "profile A\n";
+        a.LaunchEnvironment = "service A\n";
+        b.LoaderConfiguration = "loader B\n";
+        b.ShellProfile = "profile B\n";
+        b.LaunchEnvironment = "service B\n";
+        auto matches = [&](LinuxEnvironment const &env) {
+            return read(config) == env.LoaderConfiguration && read(shell) == env.ShellProfile &&
+                   read(service) == env.LaunchEnvironment;
+        };
+        Registration activate(loader.Value, profile.Value, f.Root, empty, a);
+        Registration deactivate(loader.Value, profile.Value, f.Root, a, empty);
+        Registration upgrade(loader.Value, profile.Value, f.Root, a, b);
+        Registration rollback(loader.Value, profile.Value, f.Root, b, a);
+        write(service, "");
+        Check(Rejects([&] { activate.Publish(); }) && !Fs::exists(config) && !Fs::exists(shell),
+              "an empty service file without a prior activation is not an owned inactive registration");
+        Fs::remove(service);
+        activate.Files[0].Publish();
+        Check(Rejects([&] { activate.Verify(); }), "a partially written registration is not verified");
+        deactivate.Publish();
+        Check(!Fs::exists(config) && !Fs::exists(shell) && read(service).empty(),
+              "first activation can roll back before a service file or active marker was written");
+        Access::SetActive(*f.Store, "");
+        activate.Publish();
+        Access::SetActive(*f.Store, PackageA);
+        auto inode = Identity(service).Inode;
+        activate.Publish();
+        Check(matches(a) && Identity(service).Inode == inode, "replay keeps the already published service file");
+
+        // Seed all partial old/new combinations, including the reverse journal.
+        for (unsigned mask = 0; mask < 8; ++mask)
+        {
+            for (bool reverse : {false, true})
+            {
+                write(config, (mask & 1 ? b : a).LoaderConfiguration);
+                write(shell, (mask & 2 ? b : a).ShellProfile);
+                write(service, (mask & 4 ? b : a).LaunchEnvironment);
+                (reverse ? rollback : upgrade).Publish();
+                Check(matches(reverse ? a : b), "all registration endpoints resume exactly in either direction");
+            }
+        }
+        Access::SetPending(*f.Store);
+        upgrade.Preflight();
+        write(service, "custom\n");
+        Check(Rejects([&] { upgrade.Publish(); }) && Rejects([&] { rollback.Publish(); }) &&
+                  Rejects([&] { deactivate.Publish(); }) && read(config) == a.LoaderConfiguration &&
+                  read(shell) == a.ShellProfile && read(service) == "custom\n" && Fs::exists(f.Base / "journal.json"),
+              "a late foreign service edit preserves the other files and the pending journal in either direction");
+        Check(Rejects([&] { activate.Verify(); }), "registration readback rejects an edited service file");
+        Fs::remove(service);
+        Check(Rejects([&] { deactivate.Publish(); }) && Fs::exists(config) && Fs::exists(shell),
+              "a missing service file after activation is not an inactive placeholder");
+        Fs::create_symlink(config, service);
+        Check(Rejects([&] { upgrade.Publish(); }) && Fs::is_symlink(service) && read(config) == a.LoaderConfiguration,
+              "a service symlink is not read through or replaced");
+        Fs::remove(service);
+        write(service, a.LaunchEnvironment);
+        Fs::create_hard_link(service, f.Base / "alias");
+        Check(Rejects([&] { upgrade.Publish(); }) && Fs::equivalent(service, f.Base / "alias") && matches(a),
+              "a service hard link cannot be silently replaced");
+        Fs::remove(f.Base / "alias");
+        write(shell, "");
+        Check(Rejects([&] { deactivate.Publish(); }) && read(shell).empty() && read(config) == a.LoaderConfiguration,
+              "a zero-byte foreign profile is not equivalent to an absent profile");
+        write(shell, a.ShellProfile);
+        deactivate.Publish();
+        Check(!Fs::exists(config) && !Fs::exists(shell) && read(service).empty(),
+              "deactivation retires only the owned loader and profile and clears the service data");
+        Access::SetActive(*f.Store, "");
+        activate.Publish();
+        Check(matches(a), "reactivation accepts the exact inactive service placeholder");
+    }
     void TestProjectReceiptRecoveryRetire()
     {
         Fixture f;auto content=Elf(GuestMachine()=="aarch64"?183:62);f.AddPackage(PackageA,{{"linux/drivers/vendor/a.ko",content}});
@@ -225,6 +324,7 @@ int main()
 {
     try
     {
+        TestRegistrationRecovery();
         TestProjectReceiptRecoveryRetire();TestActiveAndPendingRetirementFailClosed();TestForeignAndCrossPackageNoOverwrite();
         TestPartialRecoveryAndWrongHash();TestIdentityRollbackAndParentReplacement();
     }

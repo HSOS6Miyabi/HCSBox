@@ -33,3 +33,9 @@ The live executor now serializes work through the owned runtime queue, reuses na
 | Durable live operation journal and metadata settlement | Source draft | Native once, retained unknown outcome and metadata-only retry design; see independent validation report |
 
 Independent mock and source-contract verification covered the model, parser, schema, identity admission and provider. Native197 produced a verified complete package after correcting the unrelated Native196 management-script literal error. No local DDA, native device assignment, live Modify or guest driver readiness was tested. Unsupported local hardware is recorded rather than probed.
+
+## Independent Linux guest observation
+
+Guest Tool Linux lifecycle diagnostics may report `DeviceCapabilities.NonDisplayPciInventory`: a read-only list of non-display PCI functions from the Linux guest's sysfs. It reports the guest BDF, class, vendor/device IDs, and an optional driver basename. The GPU/display diagnostic remains separate. A missing inventory is distinct from an observed empty list; invalid rows, enumeration errors and limits are reported separately. At most 64 functions are listed after scanning at most 1,024 entries.
+
+The inventory does not associate a guest BDF or vendor/device ID with a host devnode or a Virtual PCI record. It does not verify driver readiness, authorize an operation, or settle an unresolved HCS transition. Older Guest Tool builds, Windows, and the narrower shutdown readiness query omit the field.

@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <string>
 #include "GuestLinuxDevices.h"
+#include "GuestLinuxPciInventory.h"
+#include <exception>
+#include <utility>
 #ifdef __GLIBC__
 #include <gnu/libc-version.h>
 #endif
@@ -58,7 +61,19 @@ namespace NanaBox::GuestLinux
 #endif
         result["ShutdownConfirmed"]=false;
         if (includeDeviceDiagnostics)
-            result["DeviceCapabilities"] = Devices::Inspect();
+        {
+            auto diagnostics=Devices::Inspect();
+            try
+            {
+                namespace Pci=NanaBox::GuestLinuxPciInventory;
+                diagnostics["NonDisplayPciInventory"]=Pci::Describe<Json>(Pci::Inspect());
+            }
+            catch(std::exception const&)
+            {
+                // Optional enumeration must not hide the existing GPU diagnostic.
+            }
+            result["DeviceCapabilities"]=std::move(diagnostics);
+        }
         return result;
     }
 }

@@ -4,6 +4,7 @@
 #include "ConfigurationManager.h"
 #include "GuestMemoryTelemetryClient.h"
 #include "DynamicMemoryPolicy.h"
+#include "DynamicMemoryObservation.h"
 #include "HcsNamespaceApi.h"
 #include "WcowParentMutationGuard.h"
 #include <algorithm>
@@ -50,6 +51,7 @@ namespace NanaBox
         bool Suspended = true;
         std::uint64_t Revision = 0;
         std::uint64_t SpaceBudgetMiB;
+        DynamicMemoryObservation AssignmentObservation;
         Json State = {{"Enabled", true}, {"State", "Starting"}};
         std::atomic<bool> Stopping{false};
         std::thread Worker;
@@ -160,8 +162,7 @@ namespace NanaBox
                     HotAddCoverageVerified = false;
                     ReclaimConfirmed = false;
                     ReclaimCoverageInvalidated = true;
-                    State.erase("AssignedMiB");
-                    ClearGuestSample();
+                    ClearAssignmentSample();
                     winrt::check_hresult(Result);
                 }
             }
@@ -199,6 +200,13 @@ namespace NanaBox
         {
             ClearGuestSample();
             State.erase("AssignedMiB");
+            AssignmentObservation.Clear();
+        }
+
+        void RecordAssignment(std::uint64_t assigned, Clock::time_point observedAt)
+        {
+            State["AssignedMiB"] = assigned;
+            AssignmentObservation.Record(observedAt);
         }
 
         void InvalidateCoverage()
@@ -219,6 +227,7 @@ namespace NanaBox
                 SampleRevision = Revision;
             }
             auto Assigned = ReadAssignment();
+            auto const ObservedAt = Clock::now();
             {
                 std::lock_guard Lock(Gate);
                 if (Stopping) return;
@@ -239,7 +248,7 @@ namespace NanaBox
                                 // Native completion and a settled assignment are known.
                                 // Stop adjusting this epoch, but leave other lifecycle actions available.
                                 ClearGuestSample();
-                                State["AssignedMiB"] = *Assigned;
+                                RecordAssignment(*Assigned, ObservedAt);
                                 LastSettledAssignmentMiB = *Assigned;
                                 PendingTarget = 0;
                             }
@@ -252,7 +261,7 @@ namespace NanaBox
                     if (GuestKind == GuestType::Linux && !ReclaimCoverageInvalidated && UnreclaimedGuestTotalBytes &&
                         *Assigned < LastSettledAssignmentMiB)
                         ReclaimConfirmed = true;
-                    State["AssignedMiB"] = *Assigned;
+                    RecordAssignment(*Assigned, ObservedAt);
                     LastSettledAssignmentMiB = *Assigned;
                     // Only an exact readback of our own request extends the backed range.
                     if (*Assigned > CoverageMiB) UnreclaimedGuestTotalBytes = 0;
@@ -283,12 +292,13 @@ namespace NanaBox
                 }
                 if (PreviousAssignment != *Assigned)
                     ClearGuestSample();
-                State["AssignedMiB"] = *Assigned;
+                RecordAssignment(*Assigned, ObservedAt);
                 LastSettledAssignmentMiB = *Assigned;
             }
             auto Guest = QueryGuestMemoryTelemetry(RuntimeId, Stopping);
             std::optional<std::uint64_t> Readback;
             if (Guest && !Stopping) Readback = ReadAssignment();
+            auto const ReadbackAt = Clock::now();
             std::unique_lock Lock(Gate);
             if (Stopping || Revision != SampleRevision || Suspended) return;
             if (Guest && !DynamicMemoryDemandAssignmentIsCurrent(*Assigned, Readback))
@@ -301,6 +311,7 @@ namespace NanaBox
                 State["State"] = "WaitingForHcsAssignment";
                 return;
             }
+            if (Readback) AssignmentObservation.Record(ReadbackAt);
             auto Usable = Guest ? DynamicMemoryUsableGuestBytes(*Assigned, Guest->TotalBytes,
                 Guest->AvailableBytes, ReclaimConfirmed ? CoverageMiB : 0, UnreclaimedGuestTotalBytes) : std::nullopt;
             if (!Usable)
@@ -447,6 +458,11 @@ namespace NanaBox
             Snapshot["Enabled"] = Policy.Enabled;
             if (!Policy.Enabled) Snapshot["State"] = "Disabled";
             else if (Suspended && !PendingTarget && !Halted) Snapshot["State"] = "Suspended";
+            auto const Evidence = AssignmentObservation.Describe(Clock::now(), Policy.Enabled, Suspended,
+                PendingTarget != 0, Halted);
+            Snapshot["AssignmentEvidence"] = {{"Condition", Evidence.Condition}};
+            if (Evidence.AgeSeconds) Snapshot["AssignmentEvidence"]["AgeSeconds"] = *Evidence.AgeSeconds;
+            if (PendingTarget) Snapshot["PendingTargetMiB"] = PendingTarget;
             return Snapshot;
         }
 

@@ -145,7 +145,18 @@ class NativeRuntimeLifecycleView : public std::enable_shared_from_this<NativeRun
                     if(!state.empty())description+=L" · "+std::wstring(winrt::to_hstring(state));
                     auto appendMiB=[&](char const* key,wchar_t const* en,wchar_t const* zh)
                     {if(memory.contains(key)&&memory.at(key).is_number_unsigned())description+=L"\n"+std::wstring(Text(en,zh))+std::to_wstring(memory.at(key).get<std::uint64_t>())+L" MiB";};
-                    appendMiB("AssignedMiB",L"Assigned: ",L"已分配：");appendMiB("TargetMiB",L"Target: ",L"目标：");
+                    if(memory.contains("AssignedMiB")&&memory.at("AssignedMiB").is_number_unsigned())
+                    {
+                        appendMiB("AssignedMiB",L"Last HCS assignment observed: ",L"最近一次 HCS 观测到的分配量：");
+                        auto evidence=memory.find("AssignmentEvidence");
+                        if(evidence!=memory.end()&&evidence->is_object()&&evidence->contains("AgeSeconds")&&
+                            evidence->at("AgeSeconds").is_number_unsigned())
+                            description+=L" ("+std::to_wstring(evidence->at("AgeSeconds").get<std::uint64_t>())+
+                                Text(L" s old when refreshed)",L" 秒前观测，按刷新时计)");
+                        else description+=Text(L" (observation age unknown)",L"（观测时间未知）");
+                    }
+                    else description+=Text(L"\nNo settled HCS memory assignment observed.",L"\n尚未观测到稳定的 HCS 内存分配。");
+                    appendMiB("PendingTargetMiB",L"Requested but not confirmed: ",L"已请求但尚未确认：");
                     auto lastError=memory.value("LastError",std::string());if(!lastError.empty())description+=L"\n"+std::wstring(Text(L"Last result: ",L"上次结果："))+std::wstring(winrt::to_hstring(lastError));
                     MemoryStatus.Text(winrt::hstring(description));
                 }

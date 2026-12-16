@@ -44,6 +44,19 @@ Run these in the same disposable lab; they do not add a host restart or a separa
 2. On an authenticated Windows x64 guest that advertises native registration inspection, compare the displayed service pair outcome with SCM readback. Verify the version 1 path with an old agent and the optional version 2 ACL evidence with the matching agent. Older, partial, and customized registrations must not be shown as remotely installable. The ACL outcome is about the service objects only, not payload identity, file ACLs, legacy tasks, or ability to update.
 3. With a recorded DVD from verified media, suppress only its successful acknowledgment in the lab and select **Check installer DVD**. For the same runtime and exact staged disc, compare the recovered instructions with the initial acknowledgment path; the guest must still confirm the disc is visible. For an unrelated disc, replacement runtime or uncertain eject, do not show the earlier package's instructions or retry eject or mount automatically. Keep exact observation and a cleanup receipt for any test media.
 
+## Manual native uninstall ownership
+
+On disposable guests, verify uninstallation of the default graphical install and
+a CLI install with every supported opt-in (default exchange path, clock,
+Unicode, checkpoint quiesce, DNS tunneling). Test a single owned native service
+remnant; it should be removable without the other service. Test a mixed owned
+and foreign pair, an unknown argument or different exchange path, an untrusted
+directory ACL, and reparse directories or payloads. Refusal at initial preflight
+must leave both registrations and all files untouched. Compare service
+registration and files after the supported removal; exchange data must remain.
+This is a default-path/known-command ownership check, not executable-signature
+verification or an atomic lock over changes made externally to SCM.
+
 The ZIP member fixture checks extraction logic in isolation, not SCM, Explorer,
 UAC, the hypervisor's DVD device, or a host-to-guest result. Record unsupported
 or unavailable combinations as not verified. Do not publish a new release from

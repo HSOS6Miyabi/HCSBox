@@ -37,3 +37,13 @@ static_assert([]{
     return evidence.AppliesTo(7);
 }());
 int main() {}
+
+static_assert(OpticalMediaState(Kind::Dvd, true, Evidence::ConfiguredOnly) == "ConfiguredWithImage"sv);
+static_assert(OpticalMediaState(Kind::Dvd, false, Evidence::ConfiguredOnly) == "ConfiguredEmpty"sv);
+static_assert(OpticalMediaState(Kind::Dvd, true, Evidence::RuntimeAcknowledged) == "OwnerAcknowledgedImage"sv);
+static_assert(OpticalMediaState(Kind::Dvd, false, Evidence::RuntimeAcknowledged) == "OwnerAcknowledgedEmpty"sv);
+static_assert(OpticalMediaState(Kind::Dvd, true, Evidence::TransitionUnverified) == "Unverified"sv);
+static_assert(OpticalMediaState(Kind::Dvd, false, Evidence::TransitionUnverified) == "Unverified"sv);
+static_assert(OpticalMediaState(Kind::Dvd, true, Evidence::NotApplicable) == "NotApplicable"sv);
+static_assert(OpticalMediaState(Kind::VirtualDisk, true, Evidence::RuntimeAcknowledged) == "NotApplicable"sv);
+static_assert(OpticalMediaState(Kind::Dvd, true, SelectEvidence(false,true,false,true)) == "Unverified"sv);

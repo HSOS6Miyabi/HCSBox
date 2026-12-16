@@ -414,7 +414,8 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
                 }
                 scsiSlots.push_back({{"ControllerId", device.ControllerId}, {"Location", device.Location},
                     {"Kind", ScsiInventory::KindName(kind)}, {"Origin", ScsiInventory::OriginName(origin)},
-                    {"OpticalMedia", ScsiInventory::OpticalMedia(kind, !device.Path.empty())}});
+                    {"OpticalMedia", ScsiInventory::OpticalMedia(kind, !device.Path.empty())},
+                    {"OpticalMediaState", ScsiInventory::OpticalMediaState(kind, !device.Path.empty(), scsiEvidence)}});
             };
             if (scsiEvidence != ScsiInventory::Evidence::NotApplicable)
             {

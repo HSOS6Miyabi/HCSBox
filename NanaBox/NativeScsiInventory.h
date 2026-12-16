@@ -69,6 +69,20 @@ namespace NanaBox::NativeScsiInventory
         return value != Kind::Dvd ? "NotApplicable" : hasBacking ? "Mounted" : "Empty";
     }
 
+    // OpticalMedia is a legacy retained-record label, not HCS/guest
+    // readback. Spell out the backing evidence on each slot for consumers
+    // that display rows without their containing inventory.
+    constexpr const char* OpticalMediaState(Kind kind, bool hasBacking, Evidence evidence) noexcept
+    {
+        if(kind!=Kind::Dvd||evidence==Evidence::NotApplicable)return "NotApplicable";
+        switch(evidence)
+        {
+        case Evidence::ConfiguredOnly:return hasBacking?"ConfiguredWithImage":"ConfiguredEmpty";
+        case Evidence::RuntimeAcknowledged:return hasBacking?"OwnerAcknowledgedImage":"OwnerAcknowledgedEmpty";
+        default:return "Unverified";
+        }
+    }
+
     constexpr const char* OriginName(Origin value) noexcept
     {
         return value == Origin::GuestTools ? "GuestTools" : "Configured";

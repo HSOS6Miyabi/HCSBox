@@ -240,8 +240,13 @@ loaded by every existing worker.
 
 The authenticated worker `Status` response includes `ScsiInventory` version 1.
 Each row identifies a slot by `ControllerId` and `Location` (LUN), not a list
-index. `Kind` names the virtual disk, DVD or physical disk; `OpticalMedia` is
-`Empty`, `Mounted`, or `NotApplicable`. A DVD with no ISO remains an empty
+index. `Kind` names the virtual disk, DVD or physical disk. The legacy
+`OpticalMedia` field (`Empty`, `Mounted`, or `NotApplicable`) describes the
+retained backing record, not a live media observation. Prefer the per-slot
+`OpticalMediaState`: `ConfiguredWithImage`/`ConfiguredEmpty`,
+`OwnerAcknowledgedImage`/`OwnerAcknowledgedEmpty`, `Unverified` during an
+uncertain transition, or `NotApplicable` for non-DVD devices. Older
+version 1 replies may omit the new field. A DVD with no ISO remains an empty
 drive at its address, not a deleted slot. Temporary guest-tool ISO attachment
 is labeled `Origin: GuestTools`; ejecting that temporary media removes its
 temporary slot. Backing paths and physical device identifiers are not exported.

@@ -6,6 +6,7 @@
         using namespace NanaBox;
         namespace Migration=NanaBox::HcsMigration;
         namespace Offline=Migration::OfflineSource;
+        static_assert(Offline::DefaultStageSymbolicController==DefaultScsiControllerId);
         for(auto const& [key,value]:request.items())
             if(key!="Action"&&key!="Root"&&key!="ServiceName"&&key!="Id"&&key!="TargetId")
                 throw winrt::hresult_invalid_argument(L"Unexpected offline migration preflight argument.");

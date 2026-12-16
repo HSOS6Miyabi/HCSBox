@@ -114,6 +114,35 @@ class CopyTests(unittest.TestCase):
             self.assertNotEqual(self.copy(**argument).returncode, 0)
             self.assertFalse(self.stage.exists())
 
+    def test_trusted_manifest_metadata_mismatch_does_not_create_stage(self):
+        original = json.loads(self.raw)
+        mutations = [(None, key, str(uuid.uuid4())) for key in
+                     ("SessionId", "SourceRuntimeId", "TargetNamespaceId", "TargetKernelId")]
+        mutations += [(None, "Version", 2), (None, "Version", True), (None, "Unexpected", 1),
+                      (0, "Role", "Vmgs"), (3, "ControllerId", str(uuid.uuid4())),
+                      (3, "Lun", False), (3, "Depth", 1), (3, "ControllerKind", "HcsSymbolic")]
+        for index, field, replacement in mutations:
+            with self.subTest(index=index, field=field, value=replacement):
+                data = json.loads(self.raw)
+                row = data if index is None else data["Members"][index]
+                row[field] = replacement
+                raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                result = self.copy(raw=raw)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(result.stdout)
+                self.assertFalse(self.stage.exists())
+        reordered = dict(original, Members=list(reversed(original["Members"])))
+        raw = (json.dumps(reordered, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        result = self.copy(raw=raw)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(result.stdout)
+        self.assertFalse(self.stage.exists())
+        noncanonical = json.dumps(original, indent=2).encode()
+        result = self.copy(raw=noncanonical)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(result.stdout)
+        self.assertFalse(self.stage.exists())
+
     def test_atomic_marker_does_not_overwrite_competing_file(self):
         native_rename = copier.no_replace_renamer()
 

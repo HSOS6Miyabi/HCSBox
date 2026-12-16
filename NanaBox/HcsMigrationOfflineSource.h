@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcsMigrationStoragePlan.h"
+#include <string_view>
 
 namespace NanaBox::HcsMigration::OfflineSource
 {
@@ -50,6 +51,9 @@ namespace NanaBox::HcsMigration::OfflineSource
         std::string Session, TargetNamespace, TargetKernel;
     };
 
+    // This is the actual native key after normalizing an ordinary legacy VM.
+    // It is not a GUID alias, and its spelling must match the staged role.
+    inline constexpr std::string_view DefaultStageSymbolicController = "NanaBox Scsi Controller";
     // A read-only, path-free expectation of the shape seen during this probe.
     // BackingGroup identifies equal backing objects only within this report.
     // The source runtime ID belongs to the enrollment, not a running VM.
@@ -65,11 +69,21 @@ namespace NanaBox::HcsMigration::OfflineSource
             Json{{"Role","Configuration"},{"BackingGroup",group(plan.Configuration)}},
             Json{{"Role","Vmgs"},{"BackingGroup",group(plan.Vmgs)}},
             Json{{"Role","RuntimeState"},{"BackingGroup",group(plan.RuntimeState)}}});
+        bool hasSymbolic=false;
         for(auto const& [slot,disk]:plan.Disks)
+        {
+            auto const symbolic=slot.first==DefaultStageSymbolicController;
+            Require(symbolic||Guid(slot.first));
+            hasSymbolic=hasSymbolic||symbolic;
             for(std::size_t depth=0;depth<disk.Chain.size();++depth)
-                members.push_back({{"Role","Scsi"},{"ControllerId",slot.first},{"Lun",slot.second},
-                    {"Depth",depth},{"BackingGroup",group(disk.Chain.at(depth))}});
-        return {{"Version",1},{"SessionId",scope.Session},{"SourceRuntimeId",plan.Source.Runtime},
+            {
+                Json member={{"Role","Scsi"},{"ControllerId",slot.first},{"Lun",slot.second},
+                    {"Depth",depth},{"BackingGroup",group(disk.Chain.at(depth))}};
+                if(symbolic)member["ControllerKind"]="HcsSymbolic";
+                members.push_back(std::move(member));
+            }
+        }
+        return {{"Version",hasSymbolic?2:1},{"SessionId",scope.Session},{"SourceRuntimeId",plan.Source.Runtime},
             {"SourceRuntimeScope","EnrolledHistorical"},{"TargetNamespaceId",scope.TargetNamespace},
             {"TargetKernelId",scope.TargetKernel},{"ConfigurationSha256",plan.ConfigurationDigest},
             {"Members",std::move(members)}};

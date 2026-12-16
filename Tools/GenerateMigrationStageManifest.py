@@ -14,7 +14,7 @@ from contextlib import ExitStack, nullcontext
 
 sys.dont_write_bytecode = True
 from VerifyMigrationStage import (
-    IDS, LEAF, LIMIT, SHA256, SINGLE, identity, opened, regular, require, unique_object,
+    IDS, LEAF, LIMIT, SHA256, SINGLE, identity, opened, regular, require, require_windows_destination_leaf, scsi_coordinate, unique_object,
 )
 
 LAYOUT = "source-layout.json"
@@ -43,7 +43,8 @@ def check_leaf(value):
             "invalid mapped leaf name")
 
 
-def generate(root, expected, *, max_bytes=None, begin=None, copy_member=None, expected_members=None):
+def generate(root, expected, *, max_bytes=None, begin=None, copy_member=None, expected_members=None, expected_header=None,
+             windows_destination_names=False):
     require(sys.platform == "linux" and hasattr(os, "O_PATH"), "Linux descriptor pinning required")
     require(SHA256.fullmatch(expected), "invalid expected layout digest")
     with ExitStack() as stack:
@@ -56,23 +57,25 @@ def generate(root, expected, *, max_bytes=None, begin=None, copy_member=None, ex
         require(hashlib.sha256(raw).hexdigest() == expected, "layout digest mismatch")
         data = json.loads(raw, object_pairs_hook=unique_object)
         require(type(data) is dict and data.keys() == IDS | {"Version", "Members"} and
-                type(data["Version"]) is int and data["Version"] == 1, "invalid layout schema")
+                type(data["Version"]) is int and data["Version"] in {1, 2}, "invalid layout schema")
         result = {key: canonical_id(data[key]) for key in IDS}
+        header = dict(result, Version=data["Version"])
+        if expected_header is not None:
+            require(type(expected_header.get("Version")) is int and expected_header == header,
+                    "manifest version or selected identity does not match pinned source layout")
         members = data["Members"]
         require(type(members) is list and 4 <= len(members) <= LIMIT, "invalid member count")
         sources, destinations = {LAYOUT}, {"stage.json"}
         objects = {(layout_state.st_dev, layout_state.st_ino)}
         roles, chains, planned = set(), {}, []
+        has_symbolic = False
         for row in members:
             require(type(row) is dict and type(row.get("Role")) is str, "invalid member")
             role = row["Role"]
             fields = {"Role", "File", "SourceFile"}
             if role == "Scsi":
-                require(row.keys() == fields | {"ControllerId", "Lun", "Depth"}, "invalid SCSI member")
-                controller = canonical_id(row["ControllerId"])
-                lun, depth = row["Lun"], row["Depth"]
-                require(type(lun) is int and 0 <= lun <= 255 and type(depth) is int and
-                        0 <= depth < LIMIT, "invalid slot or chain depth")
+                controller, lun, depth, symbolic = scsi_coordinate(row, data["Version"], fields)
+                has_symbolic = has_symbolic or symbolic
                 depths = chains.setdefault((controller, lun), set())
                 require(depth not in depths, "duplicate chain member")
                 depths.add(depth)
@@ -83,6 +86,8 @@ def generate(root, expected, *, max_bytes=None, begin=None, copy_member=None, ex
             source, destination = row["SourceFile"], row["File"]
             check_leaf(source)
             check_leaf(destination)
+            if windows_destination_names:
+                require_windows_destination_leaf(destination)
             require(source.lower() not in sources and destination.lower() not in destinations,
                     "duplicate mapped leaf")
             sources.add(source.lower())
@@ -94,16 +99,19 @@ def generate(root, expected, *, max_bytes=None, begin=None, copy_member=None, ex
             planned.append((row, fd, state))
         require(roles == SINGLE and chains and all(v == set(range(len(v))) for v in chains.values()),
                 "required role or parent depth missing")
+        require((data["Version"] == 2) == has_symbolic, "wrong version for controller vocabulary")
         total = sum(state.st_size for _, _, state in planned)
         require(max_bytes is None or total <= max_bytes, "source exceeds logical byte limit")
         if expected_members is not None:
-            require(len(expected_members) == len(planned), "manifest member mapping mismatch")
+            require(tuple(expected_members) == tuple(row["File"] for row, _, _ in planned),
+                    "manifest member order or mapping mismatch")
             for row, _, state in planned:
                 fields = {key: value for key, value in row.items() if key != "SourceFile"}
                 entry = expected_members.get(row["File"], {})
                 require(type(entry.get("Size")) is int and entry["Size"] == state.st_size and
                         isinstance(entry.get("Sha256"), str) and SHA256.fullmatch(entry["Sha256"]) and
-                        {k: v for k, v in entry.items() if k not in ("Size", "Sha256")} == fields,
+                        entry.keys() == fields.keys() | {"Size", "Sha256"} and
+                        all(type(entry[k]) is type(v) and entry[k] == v for k, v in fields.items()),
                         "manifest mapping or size mismatch")
         if begin is not None:
             begin(total)
@@ -132,16 +140,18 @@ def generate(root, expected, *, max_bytes=None, begin=None, copy_member=None, ex
                     "source changed during manifest generation")
         require(identity(os.fstat(directory)) == directory_state ==
                 identity(os.fstat(open_root(stack, root))), "export directory changed")
-        return dict(result, Version=1, Members=output)
+        return dict(header, Members=output)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("offline_export")
     parser.add_argument("expected_layout_sha256")
+    parser.add_argument("--windows-destination-names", action="store_true")
     args = parser.parse_args()
     try:
-        print(json.dumps(generate(args.offline_export, args.expected_layout_sha256),
+        print(json.dumps(generate(args.offline_export, args.expected_layout_sha256,
+                                 windows_destination_names=args.windows_destination_names),
                          sort_keys=True, separators=(",", ":")))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         print("Offline source manifest failed; no cut, lease or migration is authorized.", file=sys.stderr)

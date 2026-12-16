@@ -15,6 +15,12 @@ count `Size`, and lowercase hexadecimal `Sha256`. Include exactly
 one each of `Configuration`, `Vmgs`, and `RuntimeState`. Each
 `Scsi` member also has a canonical `ControllerId`, integer `Lun`, and
 zero-based `Depth`: 0 is the active leaf, 1 its parent, and so on.
+Use version 1 for GUID-only SCSI layouts. Version 2 uses the same shape but
+requires at least one SCSI member whose controller ID is exactly
+`NanaBox Scsi Controller` and whose `ControllerKind` is exactly `HcsSymbolic`.
+Every depth on that controller must declare this kind. GUID controller rows
+keep the version 1 fields, and custom labels and aliases are refused.
+The same rules apply to the source layout and extracted native expectation.
 Enter the expected manifest digest obtained independently from the trusted
 source; deriving it from the local manifest would not validate provenance.
 
@@ -60,8 +66,8 @@ source configuration, so a reserialized or destination-rewritten config does
 not match. Repeated source parent groups must resolve to equal staged byte
 receipts; this does not establish physical file identity or VHDX parent metadata.
 The expectation identifies the historical enrolled source runtime, not a live
-runtime. Both formats must carry the same canonical GUID controller spelling.
-Non-GUID native labels such as `scsi0` are refused; there is no guessed mapping.
+runtime. The expected and staged formats must use the same version and exact
+controller IDs and kinds. There is no guessed mapping for custom labels.
 A passing expectation comparison still authorizes neither a migration nor a
 writer or destination start.
 
@@ -83,6 +89,20 @@ after hashing and omits all source names from the output. Transfer the
 manifest digest over a trusted channel distinct from the staged files.
 This step does not make an active source quiescent, prove the layout is
 complete, or fence any writer.
+
+## Check Windows destination filenames
+
+For a Windows-bound stage, pass the same optional
+`--windows-destination-names` flag to the generator, copier, and verifier.
+It rejects reserved Win32 device basenames such as `CON` and `COM1`
+regardless of capitalization or extension. It applies only to manifest member
+destination names, not to Linux source names or the enclosing directory.
+The trusted manifest bytes and hash format are unchanged. Use the flag again
+when verifying; a legacy byte-only receipt does not check these names.
+A positive result does not validate NTFS path lengths, filesystem support,
+VHD parent locators, or destination import eligibility.
+
+See [Windows file naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file).
 
 ## Copy into a new private local stage
 

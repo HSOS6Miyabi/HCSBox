@@ -65,6 +65,7 @@ namespace NanaBox
                 if(!Catalog.contains("PendingOperation")||Catalog.at("PendingOperation").is_null())return nullptr;
                 auto const& pending=Catalog.at("PendingOperation");
                 if(pending.contains("Recovery"))return pending.at("Recovery");
+                if(IsNativeStoppedDeletionJournal(pending))return DescribeNativeStoppedDeletionReadback(Catalog,pending);
                 if(pending.contains("Payload")&&pending.at("Payload").is_object()&&(pending.at("Payload").value("OnlineCapture",false)||pending.at("Payload").value("ContinuationCapture",false)))
                     return BuildNativeCheckpointPendingRecovery(pending);
                 return nullptr;
@@ -75,7 +76,29 @@ namespace NanaBox
                 if(recovery.is_null()){RecoveryDetails.Text(L"");return;}
                 auto const& pending=Catalog.at("PendingOperation");
                 std::wstring report=Text(L"Pending operation: ",L"未完成操作：")+std::wstring(winrt::to_hstring(pending.at("Id").get<std::string>()).c_str());
-                report+=Text(L"\nLast journal phase: ",L"\n日志最后阶段：")+std::wstring(winrt::to_hstring(recovery.value("LastPhase",std::string())).c_str());
+                report+=Text(L"\nLast journal phase: ",L"\n日志最后阶段：")+
+                    std::wstring(winrt::to_hstring(recovery.value("LastPhase",pending.value("Phase",std::string()))).c_str());
+                if(recovery.value("StoppedDeletionReadback",false))
+                {
+                    auto status=recovery.value("Status",std::string());
+                    if(status=="LegacyDeletionRetained")
+                        report+=Text(L"\nThis older deletion has no exact merge-completion record. Keep all disk files and the journal. Recovery will not retry the merge.",
+                            L"此旧删除操作没有可精确核验的合并完成记录。请保留所有磁盘文件和日志。恢复不会重试合并。");
+                    else if(status=="ExactDeletionPublication")
+                        report+=Text(L"\nProtected catalog and configuration match the published removal. Recover can verify target identities and finish the journal after the VM exits; this view did not verify disk contents.",
+                            L"受保护目录和配置与已发布的删除一致。虚拟机退出后，可通过恢复核对目标身份并结束日志；此处未验证磁盘内容。");
+                    else if(status=="DeletionConfigurationOnly")
+                        report+=Text(L"\nThe new configuration is present, but the catalog is still at the original revision. Publication is incomplete. Stopped recovery must verify the retained files before completing it.",
+                            L"新配置已写入，但目录仍处于原修订版。发布未完成。离线恢复必须先核验保留的文件。");
+                    else if(status=="DeletionPublicationIncomplete")
+                        report+=Text(L"\nThe original configuration and catalog revision are still present. Removal publication is incomplete; prepared copies may remain. Stopped recovery revalidates its journal and files.",
+                            L"配置和目录仍处于原版本。删除发布未完成，可能仍有预备副本。离线恢复会重新核验日志和文件。");
+                    else if(status=="DeletionMetadataConflict")
+                        report+=Text(L"\nThe protected metadata does not agree. Preserve the journal and every file; do not infer that removal finished.",
+                            L"受保护元数据不匹配。请保留日志和所有文件，不要推断删除已完成。");
+                    else report+=Text(L"\nThis peer did not report removal publication evidence.",L"此对端未报告删除发布证据。");
+                    RecoveryDetails.Text(report);return;
+                }
                 if(recovery.value("StoppedJournalReconcileAvailable",false))
                 {
                     report+=Text(L"\nGuest thaw and catalog publication were confirmed. Once the runtime has exited, select Reconcile production journal to finish metadata recovery.",
@@ -205,7 +228,8 @@ namespace NanaBox
                 if (retryOnlineThaw)
                     Dialog.IsPrimaryButtonEnabled(!Busy && onlineFence && recovery.value("CanRetryOnlineThaw", false) &&
                         !recovery.value("SourceRuntimeEpoch", std::string()).empty());
-                if (onlineFence && onlineRunning && action == "Recover") Dialog.IsPrimaryButtonEnabled(false);
+                if ((onlineFence||(!recovery.is_null()&&recovery.value("StoppedDeletionReadback",false))) &&
+                    onlineRunning && action=="Recover") Dialog.IsPrimaryButtonEnabled(false);
                 RunButton.IsEnabled(Dialog.IsPrimaryButtonEnabled());
                 auto label=retryOnlineThaw?Text(L"Retry guest thaw",L"重试客体解冻"):action=="InspectPendingProductionSave"?Text(L"Inspect pending production save",L"检查待完成生产保存"):
                     action=="ReconcilePendingProductionSave"?

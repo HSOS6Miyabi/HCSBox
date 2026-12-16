@@ -534,7 +534,12 @@ nlohmann::json NanaBox::VirtualMachineRuntime::ExecuteNativeCheckpointRequest(nl
     };
     if(request.Action==NativeCheckpointAction::List)
     {
-        auto result=BuildNativeCheckpointManagementPage(this->ListNativeCheckpoints(),request.Offset,request.ListingRevision);
+        auto catalog=this->ListNativeCheckpoints();
+        std::optional<std::string> deletionConfig;
+        if(IsNativeStoppedDeletionJournal(catalog.at("PendingOperation")))
+            deletionConfig=::ReadAllTextFromUtf8TextFile(this->m_ConfigurationFilePath);
+        auto result=BuildNativeCheckpointManagementPage(catalog,request.Offset,request.ListingRevision,
+            deletionConfig?&*deletionConfig:nullptr);
         result["Instance"]=nullptr;
         if(this->m_VirtualMachineRunning)
         {

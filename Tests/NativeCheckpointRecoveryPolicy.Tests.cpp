@@ -304,8 +304,44 @@ static void TestRestoreJournalExactDiskReceipts()
     Check(Rejects([&]{check(changed);}),"partial multi-disk handoff cannot be published");
 }
 
+static void TestStoppedDeletionReadback()
+{
+    using NanaBox::DescribeNativeStoppedDeletionReadback;
+    Json original={{"Settings","original private config"}},next={{"Settings","new private config"}};
+    auto originalBytes=original.dump(),nextBytes=next.dump(),drift=Json{{"Settings","drift"}}.dump();
+    Json before={{"Revision",8},{"LastOperationId","previous"},{"CurrentParentId","old"},{"Checkpoints",Json::array()}};
+    auto expected=before;expected["CurrentParentId"]="new";
+    Json deletion={{"Id","remove-id"},{"Kind","RemoveGraph"},{"BaseRevision",8},{"Phase","ConfigurationPublished"},
+        {"Payload",{{"ExpectedConfigurationContent",originalBytes},{"NextConfiguration",next},{"NextCatalog",expected}}}};
+    auto after=expected;after["Revision"]=9;after["LastOperationId"]="remove-id";
+    auto report=DescribeNativeStoppedDeletionReadback(before,deletion,&originalBytes);
+    Check(report.at("Status")=="DeletionPublicationIncomplete","base revision and original bytes show incomplete publication");
+    Check(report.at("TargetIdentitiesVerified")==false&&!report.at("LegacyMergeReplayAllowed").get<bool>(),
+        "readback does not verify targets or authorize a legacy replay");
+    Check(DescribeNativeStoppedDeletionReadback(before,deletion,&nextBytes).at("Status")=="DeletionConfigurationOnly",
+        "matching changed configuration with original revision is not committed");
+    auto listing=after;listing["PendingOperation"]=deletion;listing["RuntimeRunning"]=false;listing["Policy"]=Json::object();
+    report=DescribeNativeStoppedDeletionReadback(listing,deletion,&nextBytes);
+    Check(report.at("Status")=="ExactDeletionPublication"&&report.dump().find("private")==std::string::npos,
+        "exact modern metadata readback excludes private configuration bytes");
+    deletion["Kind"]="Consolidate";
+    Check(DescribeNativeStoppedDeletionReadback(after,deletion,&nextBytes).at("Status")=="ExactDeletionPublication",
+        "consolidation uses the same exact published snapshot proof");
+    report=DescribeNativeStoppedDeletionReadback(after,deletion,&originalBytes);
+    Check(report.at("Status")=="DeletionMetadataConflict"&&report.at("CanAttemptStoppedRecovery")==false,
+        "matching marker cannot override a reverted configuration");
+    auto wrong=after;wrong["CurrentParentId"]="different";
+    Check(DescribeNativeStoppedDeletionReadback(wrong,deletion,&nextBytes).at("Status")=="DeletionMetadataConflict"&&
+        DescribeNativeStoppedDeletionReadback(before,deletion,&drift).at("Status")=="DeletionMetadataConflict",
+        "mismatched catalog or modified source config fails closed");
+    deletion["Kind"]="Delete";report=DescribeNativeStoppedDeletionReadback(after,deletion,&nextBytes);
+    Check(report.at("Status")=="LegacyDeletionRetained"&&report.at("CanAttemptStoppedRecovery")==false,
+        "even an exact-looking catalog marker cannot settle a legacy merge");
+}
+
 int main()
 {
+    TestStoppedDeletionReadback();
     TestRestoreJournalExactDiskReceipts();
     TestRuntimeReferencesRetainedByProtectedOnlineJournal();
     TestInitialPreparationMayBeRetired();

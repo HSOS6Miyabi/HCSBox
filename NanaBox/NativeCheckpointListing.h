@@ -14,7 +14,7 @@ namespace NanaBox
     // operation payloads. Project approved recovery diagnostics into the bounded
     // existing control transport; never truncate a name or hide an entry.
     inline nlohmann::json BuildNativeCheckpointManagementPage(nlohmann::json const& catalog,std::uint32_t offset,
-        std::optional<std::uint64_t> expectedRevision={})
+        std::optional<std::uint64_t> expectedRevision={},std::string const* currentConfiguration=nullptr)
     {
         using Json=nlohmann::json;auto revision=catalog.at("Revision").get<std::uint64_t>();
         if(expectedRevision&&*expectedRevision!=revision)throw std::invalid_argument("The checkpoint tree changed between pages");
@@ -26,7 +26,9 @@ namespace NanaBox
         {
             auto const& operation=catalog.at("PendingOperation");pending={{"Id",operation.at("Id")},{"Kind",operation.at("Kind")},
                 {"Phase",operation.at("Phase")},{"BaseRevision",operation.at("BaseRevision")}};
-            if(operation.contains("Payload")&&operation.at("Payload").is_object()&&
+            if(IsNativeStoppedDeletionJournal(operation))
+                pending["Recovery"]=DescribeNativeStoppedDeletionReadback(catalog,operation,currentConfiguration);
+            else if(operation.contains("Payload")&&operation.at("Payload").is_object()&&
                 (operation.at("Payload").value("OnlineCapture",false)||operation.at("Payload").value("ContinuationCapture",false)))
                 pending["Recovery"]=BuildNativeCheckpointPendingRecovery(operation,&catalog);
         }

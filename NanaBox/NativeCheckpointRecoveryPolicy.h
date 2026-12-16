@@ -134,6 +134,47 @@ namespace NanaBox
         return State::Conflict;
     }
 
+    inline bool IsNativeStoppedDeletionJournal(nlohmann::json const& operation)
+    {
+        if(!operation.is_object()||!operation.contains("Kind"))return false;
+        auto const& kind=operation.at("Kind");
+        return kind=="Delete"||kind=="Consolidate"||kind=="RemoveGraph";
+    }
+
+    // Readback of protected metadata only. An old Delete journal has no
+    // exact merge-completion contract and must never be replayed or retired
+    // from an operation marker alone.
+    inline nlohmann::json DescribeNativeStoppedDeletionReadback(nlohmann::json const& listingCatalog,
+        nlohmann::json const& operation,std::string const* content=nullptr)
+    {
+        if(!IsNativeStoppedDeletionJournal(operation))return nullptr;
+        auto result=[](char const* status,bool allowExistingRecovery)
+        {
+            return nlohmann::json{{"Version",1},{"StoppedDeletionReadback",true},{"Status",status},
+                {"RequiresStoppedRecovery",true},{"CanAttemptStoppedRecovery",allowExistingRecovery},
+                {"TargetIdentitiesVerified",false},{"LegacyMergeReplayAllowed",false}};
+        };
+        if(operation.at("Kind")=="Delete")return result("LegacyDeletionRetained",false);
+        if(!content)return result("PublicationNotReported",true); // Preserve older listing behavior for modern journals.
+        try
+        {
+            auto catalog=listingCatalog;
+            for(auto key:{"PendingOperation","Policy","RuntimeRunning","OnlineStandardStateSupported","OnlineProductionStateSupported"})
+                catalog.erase(key);
+            auto publication=NativeCheckpointPublicationState(catalog,operation,*content);
+            if(publication==NativePublicationState::Committed)return result("ExactDeletionPublication",true);
+            if(publication==NativePublicationState::Conflict)return result("DeletionMetadataConflict",false);
+            auto const& payload=operation.at("Payload");
+            if(payload.at("ExpectedConfigurationContent")==*content)return result("DeletionPublicationIncomplete",true);
+            if(payload.contains("NextConfiguration")&&payload.at("NextConfiguration").is_object()&&
+                payload.contains("NextCatalog")&&payload.at("NextCatalog").is_object()&&
+                nlohmann::json::parse(*content)==payload.at("NextConfiguration"))
+                return result("DeletionConfigurationOnly",true);
+        }
+        catch(std::exception const&){}
+        return result("DeletionMetadataConflict",false);
+    }
+
     // A journal is evidence of submitted work, never the actual HCS attachment.
     // Only a wholly unsubmitted preparation or a fully confirmed cut is safe
     // to pass to the stopped owner's subsequent file/configuration verification.

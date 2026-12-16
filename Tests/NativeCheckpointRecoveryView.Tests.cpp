@@ -322,6 +322,23 @@ namespace
         Check(evidence.at("SavedStateWitness")=="Mismatch"&&evidence.at("KnownBlockers")==Json::array({"SavedStateWitnessMismatch"}),
             "an inconsistent witness is reported, never treated as a legacy checkpoint");
     }
+    void TestStoppedDeletionListing()
+    {
+        Json config={{"Secret","private configuration bytes"}};
+        auto bytes=config.dump();
+        Json expected={{"Revision",8},{"LastOperationId","previous"},{"CurrentParentId",""},{"Checkpoints",Json::array()}};
+        Json catalog=expected;catalog["Revision"]=9;catalog["LastOperationId"]="deletion";
+        catalog["PendingOperation"]={{"Id","deletion"},{"Kind","RemoveGraph"},{"Phase","ConfigurationPublished"},{"BaseRevision",8},
+            {"Payload",{{"NextConfiguration",config},{"NextCatalog",expected},{"ExpectedConfigurationContent","previous private bytes"}}}};
+        auto page=NanaBox::BuildNativeCheckpointManagementPage(catalog,0,9,&bytes);
+        auto evidence=page.at("Catalog").at("PendingOperation").at("Recovery");
+        Check(evidence.at("Status")=="ExactDeletionPublication"&&page.dump().find("private")==std::string::npos,
+            "listing contains exact readback summary, not protected contents");
+        catalog["PendingOperation"]["Kind"]="Delete";
+        page=NanaBox::BuildNativeCheckpointManagementPage(catalog,0,9);
+        Check(page.at("Catalog").at("PendingOperation").at("Recovery").at("CanAttemptStoppedRecovery")==false,
+            "legacy ambiguous delete is held even when configuration readback is not supplied");
+    }
     Json LostHostThawReceipt()
     {
         return {{"Id","00000000-0000-4000-8000-000000000001"},{"Kind","Create"},
@@ -394,6 +411,7 @@ int main()
         TestSafePreparedRetirementAndBounds();
         TestStateCaptureAndCapabilityListing();
         TestLostHostProductionThawReceipt();
+        TestStoppedDeletionListing();
         TestRestorePreflight();
         TestExplicitArtifactSelection();
         TestRecoveryResultArtifactMaintenance();

@@ -323,49 +323,59 @@ namespace NanaBox
                 if (!writer.Finish(count)) break;
                 sending.erase(0, count);
             }
+            if (WaitForSingleObject(in, 0) == WAIT_OBJECT_0)
+            {
+                INPUT_RECORD records[128];
+                if (!ReadConsoleInputW(in, records, 128, &count)) return GetLastError();
+                auto result = VisitSerialInputBatch(records, count, [](INPUT_RECORD const& record)
+                {
+                    return record.EventType == KEY_EVENT && record.Event.KeyEvent.bKeyDown &&
+                        record.Event.KeyEvent.uChar.UnicodeChar == 0x1d;
+                }, [&](INPUT_RECORD const& record)
+                {
+                    if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown ||
+                        !statusOrder.CanSend(false)) return true;
+                    auto const& key = record.Event.KeyEvent;
+                    auto c = key.uChar.UnicodeChar;
+                    bool accepted=true;
+                    if(c) accepted=consoleInput.Append(static_cast<char16_t>(c),key.wRepeatCount,queued,256*1024);
+                    else if (!(key.dwControlKeyState & (SHIFT_PRESSED|LEFT_CTRL_PRESSED|RIGHT_CTRL_PRESSED|
+                        LEFT_ALT_PRESSED|RIGHT_ALT_PRESSED)))
+                    {
+                        // Ordinary cursor mode only; do not invent modifier or keypad sequences.
+                        using Nav=SerialConsoleInput::Navigation;
+                        auto append=[&](Nav nav){return consoleInput.AppendNavigation(nav,key.wRepeatCount,queued,256*1024);};
+                        switch(key.wVirtualKeyCode)
+                        {
+                        case VK_UP: accepted=append(Nav::Up); break;
+                        case VK_DOWN: accepted=append(Nav::Down); break;
+                        case VK_RIGHT: accepted=append(Nav::Right); break;
+                        case VK_LEFT: accepted=append(Nav::Left); break;
+                        case VK_HOME: accepted=append(Nav::Home); break;
+                        case VK_END: accepted=append(Nav::End); break;
+                        case VK_INSERT: accepted=append(Nav::Insert); break;
+                        case VK_DELETE: accepted=append(Nav::Delete); break;
+                        case VK_PRIOR: accepted=append(Nav::PageUp); break;
+                        case VK_NEXT: accepted=append(Nav::PageDown); break;
+                        }
+                    }
+                    return accepted;
+                });
+                if (result == SerialInputBatchResult::Detach) return 0;
+                if (result == SerialInputBatchResult::Rejected)
+                {
+                    display("\r\nSerial input queue full. Detaching.\r\n");
+                    return ERROR_BUFFER_OVERFLOW;
+                }
+            }
+
+            // Poll the console first when both input and the next write are
+            // ready. Ctrl+] must not submit already queued bytes on its way out.
             if (!writer.pending && statusOrder.CanSend(WaitForSingleObject(monitor.event.get(), 0) == WAIT_OBJECT_0))
             {
                 if (sending.empty()) sending.swap(queued);
                 if (!sending.empty() && !writer.Submitted(WriteFile(pipe.get(), sending.data(),
                     static_cast<DWORD>(sending.size()), nullptr, writer.Begin()))) break;
-            }
-            if (WaitForSingleObject(in, 0) != WAIT_OBJECT_0) continue;
-            INPUT_RECORD records[128];
-            if (!ReadConsoleInputW(in, records, 128, &count)) return GetLastError();
-            for (DWORD i = 0; i < count; ++i)
-            {
-                auto const& key = records[i].Event.KeyEvent;
-                if (records[i].EventType != KEY_EVENT || !key.bKeyDown) continue;
-                wchar_t c = key.uChar.UnicodeChar;
-                if (c == 0x1d) return 0;
-                if (!statusOrder.CanSend(false)) continue;
-                bool accepted=true;
-                if(c) accepted=consoleInput.Append(static_cast<char16_t>(c),key.wRepeatCount,queued,256*1024);
-                else if (!(key.dwControlKeyState & (SHIFT_PRESSED|LEFT_CTRL_PRESSED|RIGHT_CTRL_PRESSED|
-                    LEFT_ALT_PRESSED|RIGHT_ALT_PRESSED)))
-                {
-                    // Ordinary cursor mode only; do not invent modifier or keypad sequences.
-                    using Nav=SerialConsoleInput::Navigation;
-                    auto append=[&](Nav nav){return consoleInput.AppendNavigation(nav,key.wRepeatCount,queued,256*1024);};
-                    switch(key.wVirtualKeyCode)
-                    {
-                    case VK_UP: accepted=append(Nav::Up); break;
-                    case VK_DOWN: accepted=append(Nav::Down); break;
-                    case VK_RIGHT: accepted=append(Nav::Right); break;
-                    case VK_LEFT: accepted=append(Nav::Left); break;
-                    case VK_HOME: accepted=append(Nav::Home); break;
-                    case VK_END: accepted=append(Nav::End); break;
-                    case VK_INSERT: accepted=append(Nav::Insert); break;
-                    case VK_DELETE: accepted=append(Nav::Delete); break;
-                    case VK_PRIOR: accepted=append(Nav::PageUp); break;
-                    case VK_NEXT: accepted=append(Nav::PageDown); break;
-                    }
-                }
-                if (!accepted)
-                {
-                    display("\r\nSerial input queue full. Detaching.\r\n");
-                    return ERROR_BUFFER_OVERFLOW;
-                }
             }
         }
         display("\r\n[Serial] Relay disconnected. Reopen the terminal from HCSBox; unsent input was discarded.\r\n");

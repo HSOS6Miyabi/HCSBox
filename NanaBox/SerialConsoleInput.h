@@ -7,6 +7,21 @@
 
 namespace NanaBox
 {
+    enum class SerialInputBatchResult { Accepted, Detach, Rejected };
+
+    // Treat detach as an instruction about the whole batch, not as a
+    // character to encounter after processing earlier keys in the batch.
+    template <typename Record, typename IsDetach, typename Visit>
+    SerialInputBatchResult VisitSerialInputBatch(Record const* records, std::size_t count,
+        IsDetach isDetach, Visit visit)
+    {
+        for (std::size_t i = 0; i < count; ++i)
+            if (isDetach(records[i])) return SerialInputBatchResult::Detach;
+        for (std::size_t i = 0; i < count; ++i)
+            if (!visit(records[i])) return SerialInputBatchResult::Rejected;
+        return SerialInputBatchResult::Accepted;
+    }
+
     class SerialConsoleInput
     {
         char16_t High=0;

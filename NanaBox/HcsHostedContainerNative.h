@@ -75,6 +75,39 @@ inline ParentIdentity RequireHostedDependencyBinding(HcsContainers::HcsContainer
     return parent;
 }
 
+// Owned catalog selection and exact native observation are supplied by Status.
+// Expose only bounded readback, never protected provider identifiers or paths.
+inline Json ReadAttachmentStatus(HcsLayers::Store& store, HcsContainers::HcsContainerConfiguration const& config,
+    Json const& item, bool exactChildAbsent)
+{
+    try
+    {
+        auto dependencies=Dependencies::Read(store);
+        for (auto const& child:dependencies.Snapshot().at("Children"))
+        {
+            if (child.at("ChildId")!=item.at("Id")) continue;
+            if (child.at("ChildEpoch")!=item.at("Epoch"))
+            {
+                if (child.at("Phase")=="Released" && exactChildAbsent && item.at("RuntimeId")=="")
+                    break; // receipt belongs to a previous incarnation
+                return {{"Evidence","BindingUnverified"},{"NeedsAttention",true}};
+            }
+            (void)RequireHostedDependencyBinding(config,item,child);
+            auto action=child.at("Action").get<std::string>(), phase=child.at("Phase").get<std::string>();
+            auto diagnosis=DescribeHostedAttachment(action,phase,exactChildAbsent);
+            return {{"Evidence",diagnosis.Evidence},{"NeedsAttention",diagnosis.NeedsAttention},
+                {"RetainedAction",action},{"RetainedPhase",phase}};
+        }
+        if (!exactChildAbsent || item.at("RuntimeId")!="")
+            return {{"Evidence","BindingUnverified"},{"NeedsAttention",true}};
+        return {{"Evidence","NoCurrentAttachmentRecorded"},{"NeedsAttention",false}};
+    }
+    catch (winrt::hresult_error const&)
+    {return {{"Evidence","BindingUnverified"},{"NeedsAttention",true}};}
+    catch (Json::exception const&)
+    {return {{"Evidence","BindingUnverified"},{"NeedsAttention",true}};}
+}
+
 template<class Native> void DeleteNative(HcsLayers::Store& store,HcsContainers::HcsContainerConfiguration const& config,
     Json const& item,Native& native,bool recoverCleanup=false)
 {

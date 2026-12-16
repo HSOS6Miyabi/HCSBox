@@ -505,9 +505,13 @@ inline Json Execute(Json const& input)
     if(status)
     {
         auto observed=api.Observe(item,item.at("RuntimeId")!="");
-        return WithForwardingLedger(Json{{"Version",1},{"Success",true},{"Container",item},{"Observation",observed},{"Revision",catalog.Revision()},
+        Json response={{"Version",1},{"Success",true},{"Container",item},{"Observation",observed},{"Revision",catalog.Revision()},
             {"RecoveryRequired",item.at("Phase")=="Pending"||item.at("Phase")=="Uncertain"||
-                (observed.is_null()&&(item.at("Phase")=="Running"||item.at("Phase")=="Created"))}},store,item);
+                (observed.is_null()&&(item.at("Phase")=="Running"||item.at("Phase")=="Created"))}};
+        auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));
+        if (configuration.IsHosted())
+            response["HostedAttachment"]=HostedSystems::ReadAttachmentStatus(store,configuration,item,observed.is_null());
+        return WithForwardingLedger(std::move(response),store,item);
     }
     auto configuration=HcsContainerConfiguration::Parse(item.at("Configuration"));RequireNamespace(configuration.NamespaceId);
     auto phase=item.at("Phase").get<std::string>();

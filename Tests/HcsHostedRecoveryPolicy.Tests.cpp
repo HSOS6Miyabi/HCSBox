@@ -34,6 +34,23 @@ int main()
     check(!CanResumeHostedRelease("Create","Uncertain"),"create is not authorized to release");
     check(!CanResumeHostedRelease("Stop","Released"),"completed receipt is read back, not replayed");
     check(!CanResumeHostedRelease("Stop","Absent"),"settled absence is not an in-flight cleanup transaction");
+    auto evidence = [&](std::string_view action, std::string_view phase, bool absent,
+        std::string_view expected, bool attention)
+    {
+        auto status=DescribeHostedAttachment(action,phase,absent);
+        check(expected==status.Evidence && attention==status.NeedsAttention,status.Evidence);
+    };
+    evidence("Create","Pending",true,"CreationOutcomeUnverified",true);
+    evidence("Create","Uncertain",false,"IntentUnsettled",true);
+    evidence("Stop","Cleaning",true,"CleanupIncomplete",true);
+    evidence("Stop","Cleaning",false,"ObservationConflict",true);
+    evidence("Attach","Absent",true,"ChildAbsentReleaseUnproven",true);
+    evidence("Attach","Pending",false,"ObservationConflict",true);
+    evidence("Create","Live",false,"ChildPresent",false);
+    evidence("Create","Live",true,"ChildAbsentReleaseUnproven",true);
+    evidence("Stop","Released",true,"ReleaseRecorded",false);
+    evidence("Stop","Released",false,"ObservationConflict",true);
+    evidence("Delete","Pending",false,"ObservationConflict",true);
     std::cout << "Hosted dependency recovery: " << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

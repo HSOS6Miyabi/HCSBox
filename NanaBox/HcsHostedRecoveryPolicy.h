@@ -13,6 +13,34 @@ namespace NanaBox::HostedSystems
     { return IsHostedReleaseAction(action) &&
         (phase == "Pending" || phase == "Uncertain" || phase == "Cleaning"); }
 
+    struct HostedAttachmentStatus
+    {
+        char const* Evidence;
+        bool NeedsAttention;
+    };
+
+    // Readback only: no status grants cleanup or mutation authority. A stopped
+    // object that is still in inventory is Present, not Absent.
+    inline HostedAttachmentStatus DescribeHostedAttachment(std::string_view action,
+        std::string_view phase, bool exactChildAbsent) noexcept
+    {
+        if (phase == "Released")
+            return exactChildAbsent && IsHostedReleaseAction(action) ?
+                HostedAttachmentStatus{"ReleaseRecorded",false} : HostedAttachmentStatus{"ObservationConflict",true};
+        if ((phase == "Cleaning" || phase == "Absent" || action == "Attach" || action == "Delete") && !exactChildAbsent)
+            return {"ObservationConflict",true};
+        if (phase == "Cleaning")
+            return IsHostedReleaseAction(action) ?
+                HostedAttachmentStatus{"CleanupIncomplete",true} : HostedAttachmentStatus{"ObservationConflict",true};
+        if (phase == "Pending" || phase == "Uncertain")
+            return action == "Create" && exactChildAbsent ?
+                HostedAttachmentStatus{"CreationOutcomeUnverified",true} : HostedAttachmentStatus{"IntentUnsettled",true};
+        if ((phase == "Absent" || phase == "Live") && exactChildAbsent)
+            return {"ChildAbsentReleaseUnproven",true};
+        if (phase == "Live") return {"ChildPresent",false};
+        return {"ObservationConflict",true};
+    }
+
     // Absence proves neither terminal Create nor guest storage release. A
     // prior durable release receipt may be read back, never inferred.
     inline RecoveryObservation ClassifyHostedRecovery(std::string_view action, std::string_view phase,

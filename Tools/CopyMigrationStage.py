@@ -17,7 +17,8 @@ from contextlib import ExitStack, contextmanager
 
 sys.dont_write_bytecode = True
 from GenerateMigrationStageManifest import check_leaf, generate
-from VerifyMigrationStage import IDS, LIMIT, SHA256, opened, require, require_windows_destination_leaf, unique_object
+from VerifyMigrationStage import (IDS, LIMIT, SHA256, identity, opened, require,
+                                  require_windows_destination_leaf, unique_object, verify_closed_set)
 
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -81,6 +82,7 @@ def copy_stage(source, stage_name, layout_hash, manifest_hash, max_bytes, raw, *
         directory = protected_parent(stack, parent)
         parent_node = node(os.fstat(directory))
         stage = None
+        destination_witnesses = {}
         source_dir = opened(stack, source_name, DIRECTORY, dir_fd=directory)
         source_node = node(os.fstat(source_dir))
         require(source_node[:2] != parent_node[:2], "source aliases stage parent")
@@ -106,11 +108,22 @@ def copy_stage(source, stage_name, layout_hash, manifest_hash, max_bytes, raw, *
                 stream.flush()
                 os.fchmod(stream.fileno(), 0o400)
                 os.fsync(stream.fileno())
+                destination_witnesses[name] = identity(os.fstat(stream.fileno()))
 
         def check_names():
             require(node(os.fstat(protected_parent(stack, parent))) == parent_node and
                     node(os.stat(stage_name, dir_fd=directory, follow_symlinks=False)) == node(os.fstat(stage)),
                     "stage path changed")
+
+        def check_contents(marker):
+            verify_closed_set(stage, {*members, marker})
+            for name, witness in destination_witnesses.items():
+                is_marker = name == ".stage.incomplete"
+                actual = identity(os.stat(marker if is_marker else name, dir_fd=stage, follow_symlinks=False))
+                # Renaming the same marker may advance its ctime, but not its
+                # file identity, link count, mode, size or modification time.
+                require(actual[:-1] == witness[:-1] if is_marker and marker == "stage.json" else actual == witness,
+                        "staged destination changed")
 
         data = generate(source, layout_hash, max_bytes=max_bytes, begin=begin, copy_member=destination,
                         expected_members=members, expected_header=header,
@@ -123,6 +136,7 @@ def copy_stage(source, stage_name, layout_hash, manifest_hash, max_bytes, raw, *
         with destination(".stage.incomplete") as stream:
             require(stream.write(raw) == len(raw), "short manifest write")
         check_names()
+        check_contents(".stage.incomplete")
         os.fsync(stage)
         # Atomic completion name; no replacement even if a competing name appeared.
         if rename(stage, b".stage.incomplete", stage, b"stage.json", 1) != 0:  # RENAME_NOREPLACE
@@ -131,6 +145,7 @@ def copy_stage(source, stage_name, layout_hash, manifest_hash, max_bytes, raw, *
         os.fsync(stage)
         os.fsync(directory)
         check_names()
+        check_contents("stage.json")
         return dict(OfflineStageCopied=True, ManifestSha256=manifest_hash, Members=len(data["Members"]),
                     WindowsDestinationLeafNamesVerified=windows_destination_names, StorageConsistencyVerified=False, ForwardMigrationEligible=False, WriterAuthorized=False)
 

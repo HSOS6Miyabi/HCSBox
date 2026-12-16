@@ -180,6 +180,27 @@ class CopyTests(unittest.TestCase):
                                   sha(self.raw), 28, self.raw)
         self.assertFalse((self.stage / "stage.json").exists())
 
+    def test_destination_checked_before_marker_publication(self):
+        original = copier.verify_closed_set
+        for kind in ("extra", "replacement"):
+            with self.subTest(kind=kind):
+                stage = self.parent / kind
+                def inject(directory, names):
+                    if ".stage.incomplete" in names:
+                        if kind == "extra":
+                            (stage / "unlisted").write_bytes(b"fixture")
+                        else:
+                            target = stage / "out0"
+                            target.unlink()
+                            target.write_bytes(b"fixture")
+                            target.chmod(0o400)
+                    original(directory, names)
+                with patch.object(copier, "verify_closed_set", side_effect=inject):
+                    with self.assertRaises(ValueError):
+                        copier.copy_stage(str(self.source), kind, self.layout_hash,
+                                          sha(self.raw), 28, self.raw)
+                self.assertFalse((stage / "stage.json").exists())
+
     def test_nonprivate_parent_refused(self):
         self.parent.chmod(0o755)
         self.assertNotEqual(self.copy().returncode, 0)

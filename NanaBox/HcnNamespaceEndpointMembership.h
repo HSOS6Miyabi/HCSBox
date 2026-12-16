@@ -134,6 +134,10 @@ namespace NanaBox::HcnNamespaceEndpointMembership
         {
             VerifyNamespace(id, current.Properties, current.Registered);
             Require(current.Properties == expected, "Namespace changed after inspection; inspect again.");
+            auto const freshEndpoint = ReadEndpoint(request.Endpoint, queryEndpoint(request.Endpoint));
+            Require(freshEndpoint.Network == endpoint.Network && freshEndpoint.Namespace == endpoint.Namespace &&
+                freshEndpoint.Location == endpoint.Location,
+                "Endpoint changed during namespace preflight; inspect again.");
             expectedMembers = Members(current.Properties);
             if (request.Add)
             {

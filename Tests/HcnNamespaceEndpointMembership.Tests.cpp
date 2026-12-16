@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #include "HcnNamespaceEndpointMembership.h"
 #include <iostream>
+#include <optional>
 #include <string>
 
 namespace
@@ -28,6 +29,7 @@ namespace
         Observation Current{{{"ID", Space}, {"Type", "Host"}, {"Owner", "same namespace owner"}}, true};
         Observation BeforeEndpoint{{{"ID", Peer}, {"Owner", "NanaBox.ResourceManager"}, {"HostComputeNetwork", Network}}, true};
         Observation After, AfterEndpoint;
+        std::optional<Observation> DuringEndpoint;
         unsigned Applies = 0, EndpointReads = 0, NamespaceReads = 0;
         bool ReadFailed = false, ApplyFailed = false;
 
@@ -62,7 +64,8 @@ namespace
                 {
                     Check(id == Peer, "only exact canonical endpoint is queried");
                     ++EndpointReads;
-                    return Applies ? AfterEndpoint : BeforeEndpoint;
+                    if (Applies) return AfterEndpoint;
+                    return EndpointReads > 1 && DuringEndpoint ? *DuringEndpoint : BeforeEndpoint;
                 },
                 [&](Json const& payload, auto verify)
                 {
@@ -157,6 +160,15 @@ int main()
     preflight("does not move an endpoint out of another namespace", [](auto& f) { f.BeforeEndpoint.Properties["HostComputeNamespace"] = Other; });
     preflight("misleading empty association blocks Add", [](auto& f) { f.Current.Properties["Resources"].push_back(Member(BracedPeer)); });
     preflight("malformed namespace association does not imply no association", [](auto& f) { f.BeforeEndpoint.Properties["HostComputeNamespace"] = 0; });
+    for (auto key : {"HostComputeNetwork","HostComputeNamespace","Owner","Flags"})
+    {
+        Fixture f;
+        f.Ready(true);
+        f.DuringEndpoint = f.BeforeEndpoint;
+        if (std::string_view(key) == "Flags") f.DuringEndpoint->Properties[key] = 1;
+        else f.DuringEndpoint->Properties[key] = Other;
+        Reject(f, f.Current.Properties, "endpoint change during preflight blocks native submission");
+    }
     Fixture remove; remove.Ready(false); remove.BeforeEndpoint.Properties.erase("HostComputeNamespace");
     Reject(remove, remove.Current.Properties, "one-sided removal is refused", Settings("Remove"));
 

@@ -29,7 +29,11 @@ if [ -e /etc/nanabox-guest/owner ] || [ -L /etc/nanabox-guest/owner ]; then
     exec /bin/sh "$portable_script" "$@"
 fi
 filesystem_unit=/etc/systemd/system/nanabox-guest-files.service
-if systemctl cat nanabox-guest-files.service >/dev/null 2>&1; then
+# A failed systemctl cat does not prove the optional service is absent.
+# A local unit entry (even a dangling symlink) still needs the identity
+# check before any core Guest Tool cleanup proceeds.
+if [ -e "$filesystem_unit" ] || [ -L "$filesystem_unit" ] ||
+    systemctl cat nanabox-guest-files.service >/dev/null 2>&1; then
     for filesystem_directory in / /etc /etc/systemd /etc/systemd/system /opt /opt/nanabox-gns; do
         if [ -L "$filesystem_directory" ] || [ ! -d "$filesystem_directory" ] ||
             [ "$(stat -c %u -- "$filesystem_directory")" != 0 ]; then

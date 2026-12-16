@@ -11,6 +11,7 @@
 #include "HcsConfigurationOptions.h"
 #include "VirtualPMemPreflight.h"
 #include "VirtualPciNative.h"
+#include "GpuPciSelection.h"
 #include "CheckpointArtifactNative.h"
 #include "CheckpointArtifactFile.h"
 #include "HcsNamespaceApi.h"
@@ -210,11 +211,28 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     Report("Checking Virtual PCI admission");
     std::optional<NanaBox::VirtualPciPreparedDevices> PreparedPci;
     this->m_VirtualPciAdmissionLedger = {{"Operation", "NativeReadOnlyAdmission"}, {"Disposition", "Pending"}, {"HostDeviceMutated", false}};
+    // Resolve only explicitly selected GPU-PV interfaces. Implicit GPU
+    // placement, partition eligibility and guest support are not inferred.
+    auto observeMixedGpuSelection=[&]()
+    {
+        auto const& gpu=m_Configuration.Gpu;
+        auto const& physical=m_Configuration.VirtualPci;
+        if(gpu.AssignmentMode!=GpuAssignmentMode::List||gpu.SelectedDevices.empty()||physical.Devices.empty())
+            return GpuPciSelection::Observation{};
+        std::vector<std::string> catalog;
+        for(auto const& host:EnumeratePartitionableGpus())catalog.push_back(winrt::to_string(host.DeviceInterface));
+        return GpuPciSelection::Observe(gpu.SelectedDevices,physical,catalog,[](std::string const& path)
+        {return CaptureVirtualPciIdentity(path).PnpInstanceId;});
+    };
+    GpuPciSelection::Observation mixedGpuSelection;
     try
     {
         PreparedPci.emplace(this->m_Configuration.VirtualPci,
             (std::max)(this->m_Configuration.HcsSchemaMinor, NanaBox::RequiredHcsOptionsSchemaMinor(this->m_Configuration)));
         this->m_VirtualPciAdmissionLedger = PreparedPci->Ledger();
+        mixedGpuSelection=observeMixedGpuSelection();
+        if(!mixedGpuSelection.empty())
+            this->m_VirtualPciAdmissionLedger["MixedGpuSelection"]="NoExactPnPOverlapObserved";
     }
     catch (winrt::hresult_error const& error)
     {
@@ -507,7 +525,12 @@ void NanaBox::VirtualMachineRuntime::Start(ExitCallback Exited, std::function<vo
     Report("Revalidating native device admission");
     artifactRegistry.ExtendReferences(this->m_CheckpointArtifactRuntimeLease,ExistingCheckpointConfigurationReferences(this->m_Configuration,artifactWorkingDirectory));
     PreparedPMem.Verify();
-    try { PreparedPci->Verify(this->m_Configuration.VirtualPci); }
+    try
+    {
+        PreparedPci->Verify(this->m_Configuration.VirtualPci);
+        if(observeMixedGpuSelection()!=mixedGpuSelection)
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),L"Explicit GPU-PV host selection changed before VM creation.");
+    }
     catch (winrt::hresult_error const& error)
     {
         this->m_VirtualPciAdmissionLedger["Disposition"] = "RejectedBeforeCreate";

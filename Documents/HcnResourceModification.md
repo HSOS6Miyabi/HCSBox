@@ -43,3 +43,17 @@ local/remote classification. A missing or changed identity after a successful
 native call reports `Applied=true` and `ReadbackSucceeded=false`, without
 returning the mismatched properties or replaying the modification. This is an
 identity witness, not proof that every requested policy value took effect.
+
+### Exact DNS configuration readback
+
+For an owned Network / DNS / Update request, the existing result view now also shows
+`RequestedSettingsReadback`. After the same identity-verified native readback, it
+compares the explicitly supplied `Domain`, `Search`, `ServerList`, and `Options`
+values against the native network's `Dns` object. The result distinguishes
+`Matches`, `Differs`, `Unavailable`, and `NoExplicitFields` and lists the
+per-field status without duplicating resolver values already visible in the
+owned properties. List order and string values are compared exactly. An omitted
+or malformed provider field is unavailable, not proof that an explicit empty value
+was applied; unrequested fields are not evaluated. This is a host configuration
+snapshot, not a claim about guest DNS, resolver behavior, or reachability. A
+mismatch does not roll back or retry an already successful native call.

@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include "HcnNetworkOwnership.h"
+#include "HcnDnsReadback.h"
 #include "HcnEndpointKinds.h"
 #include <stdexcept>
 #include <initializer_list>
@@ -340,10 +341,13 @@ namespace NanaBox::HcnResourceModification
         auto payload=Build(kind, request, build, before, expected);
         apply(payload);
         Json result={{"Applied", true}, {"ReadbackSucceeded", false}};
+        bool const dns = kind=="Network" && payload.at("ResourceType")=="DNS";
+        if(dns)result["RequestedSettingsReadback"]={{"Scope","ExplicitHcnNetworkDnsFields"},{"Status","Unavailable"}};
         try
         {
             auto after = query();
             VerifyReadbackIdentity(kind, before, after);
+            if(dns)result["RequestedSettingsReadback"]=HcnDnsReadback::Compare(payload.at("Settings"),after);
             result["Properties"] = std::move(after);
             result["ReadbackSucceeded"] = true;
         }

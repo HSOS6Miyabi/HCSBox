@@ -280,6 +280,7 @@
 
     <ClInclude Include="NativeProductionSaveSettlement.h" />
     <ClInclude Include="HcnResourceModification.h" />
+    <ClInclude Include="HcnDnsReadback.h" />
     <ClInclude Include="HostNatDhcpView.h" />
     <ClInclude Include="HostDhcpLifecycle.h" />
     <ClInclude Include="HostDhcpService.h" />

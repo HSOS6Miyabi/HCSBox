@@ -2,6 +2,7 @@
 #pragma once
 #include "VirtualPciNative.h"
 #include "VirtualPciLiveWire.h"
+#include "VirtualPciInspectionPresentation.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
@@ -25,6 +26,8 @@ namespace NanaBox
             std::vector<std::shared_ptr<FunctionRow>> Rows;
             bool Removed = false;
             std::size_t NavigationId = 0;
+            std::uint64_t InspectionTicket = 0;
+            TextBlock InspectionStatus;
         };
         Panel Root, Overview, DeviceList;
         std::vector<std::shared_ptr<DeviceRow>> Rows;
@@ -34,6 +37,7 @@ namespace NanaBox
     private:
         CheckBox Enabled;
         TextBox AdmissionStatus;
+        Panel ShownDevice{nullptr};
         std::size_t NextId = 0;
         static wchar_t const* T(wchar_t const* en, wchar_t const* zh)
         { return PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE ? zh : en; }
@@ -129,6 +133,65 @@ namespace NanaBox
             catch(...) {/* The native journal remains authoritative if the page closed. */}
         }
 
+        winrt::fire_and_forget InspectSelected(std::weak_ptr<DeviceRow> weak)
+        {
+            auto ui=winrt::apartment_context();
+            LiveAction execute;std::string id;std::uint64_t ticket=0;
+            {
+                auto row=weak.lock();
+                if(!row||row->Removed||row->Container.Visibility()!=winrt::Windows::UI::Xaml::Visibility::Visible)co_return;
+                ticket=++row->InspectionTicket;
+                try
+                {
+                    id=winrt::to_string(row->InstanceId.Text());
+                    ValidateVirtualPciId(id);
+                    if(!BindLive)throw winrt::hresult_illegal_method_call();
+                    execute=BindLive();
+                    row->InspectionStatus.Text(T(L"Reading the runtime owner’s PCI ledger…",L"正在读取运行时所有者的 PCI 台账…"));
+                }
+                catch(...)
+                {
+                    row->InspectionStatus.Text(T(L"Enter an exact PCI instance ID and select an owned runtime.",L"请输入准确的 PCI 实例 ID，并选择已有所有权的运行时。"));
+                    co_return;
+                }
+            }
+
+            co_await winrt::resume_background();
+            namespace Presentation=VirtualPciInspectionPresentation;
+            Presentation::Summary summary;
+            try
+            {
+                auto reply=execute({{"Version",1},{"Action","Inspect"},{"InstanceId",id}});
+                summary=Presentation::Parse(reply);
+            }
+            catch(...) {/* Leave the selection unavailable; no retry or fallback query. */}
+
+            try
+            {
+                co_await ui;
+                auto row=weak.lock();
+                if(!row||!Presentation::Current(id,ticket,winrt::to_string(row->InstanceId.Text()),
+                    row->InspectionTicket,!row->Removed&&row->Container.Visibility()==winrt::Windows::UI::Xaml::Visibility::Visible))co_return;
+                using State=Presentation::LedgerState;
+                auto label=T(L"Selected-instance ledger evidence is unavailable.",L"无法取得所选实例的台账证据。");
+                switch(summary.State)
+                {
+                case State::Recorded:label=T(L"The owner ledger records this instance.",L"所有者台账记录了此实例。");break;
+                case State::NotRecorded:label=T(L"No exact instance is recorded in the owner ledger.",L"所有者台账没有此准确实例的记录。");break;
+                case State::UnknownOutcome:label=T(L"The native operation outcome for this instance is unknown.",L"此实例的本机操作结果未知。");break;
+                case State::WrongSpelling:label=T(L"The instance ID spelling does not exactly match the ledger.",L"实例 ID 的拼写与台账不完全一致。");break;
+                case State::Exited:label=T(L"This owned runtime epoch has exited.",L"此所有者运行时周期已退出。");break;
+                default:break;
+                }
+                std::wstring text(label);
+                if(summary.PublicationPending)
+                    text+=T(L" HCS reported completion, but the configuration update is not yet durably committed.",L" HCS 已报告完成，但配置更新尚未持久提交。");
+                text+=T(L" This does not verify current attachment, guest detection or workload success.",L" 此结果不验证当前挂载、来宾检测或工作负载是否成功。");
+                row->InspectionStatus.Text(winrt::hstring(text));
+            }
+            catch(...) {/* The row may have closed while the request was in flight. */}
+        }
+
         void AddFunction(std::shared_ptr<DeviceRow> const& device, VirtualPciFunctionConfiguration const& value)
         {
             auto row = std::make_shared<FunctionRow>(); row->Container.Spacing(6);
@@ -168,7 +231,16 @@ namespace NanaBox
             row->Container.Children().Append(row->Functions);
             for (auto const& function : value.Functions) AddFunction(row, function);
             std::weak_ptr<DeviceRow> weak = row;
-            row->InstanceId.TextChanged([this](auto const&, auto const&) { Changed(); });
+            row->InstanceId.TextChanged([this,weak](auto const&, auto const&)
+            {
+                if(auto item=weak.lock()){++item->InspectionTicket;item->InspectionStatus.Text(L"");}
+                Changed();
+            });
+            Button inspect;inspect.Content(winrt::box_value(T(L"Inspect this PCI instance",L"检查此 PCI 实例")));
+            inspect.Click([this,weak](auto const&,auto const&){InspectSelected(weak);});
+            row->Container.Children().Append(inspect);
+            row->InspectionStatus.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+            row->Container.Children().Append(row->InspectionStatus);
             Button add; add.Content(winrt::box_value(T(L"Add function", L"添加功能")));
             add.Click([this, weak](auto const&, auto const&) { if (auto item = weak.lock()) AddFunction(item, {}); }); row->Container.Children().Append(add);
             Button remove; remove.Content(winrt::box_value(T(L"Remove PCI instance", L"移除 PCI 实例")));
@@ -228,6 +300,14 @@ namespace NanaBox
         }
         void Show(winrt::Windows::UI::Xaml::Controls::StackPanel const& selected)
         {
+            auto const navigationChanged=ShownDevice!=selected;
+            ShownDevice=selected;
+            if(navigationChanged)
+                for(auto const& row:Rows)
+                {
+                    ++row->InspectionTicket;
+                    row->InspectionStatus.Text(L"");
+                }
             Overview.Visibility(selected ? winrt::Windows::UI::Xaml::Visibility::Collapsed : winrt::Windows::UI::Xaml::Visibility::Visible);
             for (auto const& row : Rows) row->Container.Visibility(!row->Removed && (!selected || row->Container == selected)
                 ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);

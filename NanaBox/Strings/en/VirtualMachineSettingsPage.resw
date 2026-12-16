@@ -201,7 +201,7 @@
   <data name="ConfigurationSaved" xml:space="preserve"><value>Configuration saved.</value></data>
   <data name="ConfigurationValid" xml:space="preserve"><value>Configuration is valid. No changes have been saved.</value></data>
   <data name="ConnectionBar.Content" xml:space="preserve"><value>Show connection bar in full screen</value></data>
-  <data name="ContentResizing.Content" xml:space="preserve"><value>Resize the enhanced-session desktop with the window</value></data>
+  <data name="ContentResizing.Content" xml:space="preserve"><value>Allow changing guest resolution to fit the console</value></data>
   <data name="CreateNetwork.Content" xml:space="preserve"><value>Create managed network</value></data>
   <data name="CreateTitle" xml:space="preserve"><value>Create Virtual Machine - HCSBox</value></data>
   <data name="CreatorListButton.Content" xml:space="preserve"><value>Refresh</value></data>

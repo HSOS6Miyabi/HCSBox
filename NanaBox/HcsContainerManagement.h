@@ -300,9 +300,14 @@ struct Resources
             {"ShouldTerminateOnLastHandleClosed",false},{"Container",container}};
     }
 };
-inline void References(HcsLayers::Store& store,HcsLayers::Catalog& layers,HcsContainerConfiguration const& configuration,
+inline void References(HcsLayers::Store& store,HcsContainerConfiguration const& configuration,
                        std::string const& consumer,bool acquire,std::string const& owner,std::vector<std::string> const& allowedContainers)
 {
+    // Read under the existing exclusive store lock, after any hosted provider
+    // publishes its cleanup. Resources' earlier admission snapshot may still
+    // contain mount receipts that were durably removed.
+    auto layers=store.Read();
+    auto const revision=HcsLayers::Unsigned(layers.Snapshot().at("Revision"));
     for(auto const& id:configuration.Resources())
     {
         // An interrupted Delete can have durably released its leases already.
@@ -310,10 +315,15 @@ inline void References(HcsLayers::Store& store,HcsLayers::Catalog& layers,HcsCon
         // remain alive merely to complete the registration's tombstone.
         bool owned=false;
         for(auto const& layer:layers.Snapshot().at("Layers"))
-            if(layer.at("Id")==id)for(auto const& reference:layer.at("References"))owned=owned||reference==consumer;
+            if(layer.at("Id")==id)for(auto const& reference:layer.at("References"))
+            {
+                owned=owned||reference==consumer;
+                if(acquire&&id==configuration.WritableLayerId&&reference!=consumer)
+                    throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"The writable layer belongs to another consumer.");
+            }
         if(acquire||owned)layers.Reference(id,consumer,acquire,HcsLayers::Unsigned(layers.Snapshot().at("Revision")));
     }
-    store.Publish(layers);
+    if(HcsLayers::Unsigned(layers.Snapshot().at("Revision"))!=revision)store.Publish(layers);
     if(configuration.IsHosted())
     {
         auto proof=WcowSandbox::ReadProof(store,configuration.SandboxId);
@@ -446,7 +456,7 @@ inline Json Execute(Json const& input)
         if(!configuration.IsHosted())ContainerDevices::Authorize(store,item.at("Id").get<std::string>(),owner,configuration.Describe(),configuration.Options.Extras,input.contains("DeviceInventory")?std::optional<Json>(input.at("DeviceInventory")):std::nullopt);
         auto nonce=catalog.Begin(item,"Register");catalog.Publish(store);
         HRESULT result=S_OK;
-        try{References(store,layers,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));}
+        try{References(store,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));}
         catch(...){result=Mile::WinRT::ToHResultError().code();}
         catalog.Complete(item,nonce,result,"Registered");catalog.Publish(store);
         return WithForwardingLedger(Json{{"Version",1},{"Success",SUCCEEDED(result)},{"HResult",static_cast<std::uint32_t>(result)},{"Container",item},{"Revision",catalog.Revision()}},store,item);
@@ -538,7 +548,7 @@ inline Json Execute(Json const& input)
             if(configuration.IsHosted())HostedSystems::DeleteNative(store,configuration,item,api,true);
             ContainerOptions::ReleaseAbsentMappings(item);
             HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
-            References(store,layers,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
+            References(store,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
             Controllers().erase(item.at("Id").get<std::string>());
         }
         catch(...){code=Mile::WinRT::ToHResultError().code();}
@@ -613,7 +623,7 @@ inline Json Execute(Json const& input)
             if(!api.Observe(item,item.at("RuntimeId")!="").is_null())throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_BUSY),L"A container must disappear from its scoped HCS inventory before deletion.");
             ContainerOptions::ReleaseAbsentMappings(item);
             HcnNamespaceContainers::MembershipStore(store).RetireExited(item);
-            References(store,layers,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));finalPhase="Deleted";
+            References(store,configuration,item.at("Id").get<std::string>(),false,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));finalPhase="Deleted";
             Controllers().erase(item.at("Id").get<std::string>());
         }
         else
@@ -627,7 +637,7 @@ inline Json Execute(Json const& input)
                     L"The interrupted container creation may still complete. Its resource mappings were retained.");
             // Repair only this consumer's durable references; never replay an
             // interrupted native create/start/stop/delete operation.
-            References(store,layers,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
+            References(store,configuration,item.at("Id").get<std::string>(),true,item.at("OwnerSid").get<std::string>(),ContainerNativeIds(store,item));
             if(observed.is_null())
             {
                 ContainerOptions::ReleaseAbsentMappings(item);

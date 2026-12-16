@@ -1236,24 +1236,34 @@ void NanaBox::MainWindow::InitializeDisplayZoom()
 void NanaBox::MainWindow::UpdateDisplayZoomControl()
 {
     const bool Classic = this->m_RdpClientMode == RdpClientMode::BasicSession;
-    // The user can opt in to one bounded request. API availability or S_OK
-    // alone must never be presented as verified guest support.
-    const bool ResolutionSupported = true;
+    const bool ResolutionAllowed = this->m_Configuration.VideoMonitor.EnableContentResizing;
+    auto& Probe = this->m_ClassicResolutionProbe;
+    Probe.SetResizeAllowed(ResolutionAllowed);
+    auto Mode = this->m_ClassicDisplayMode;
+    if (!ResolutionAllowed && Mode == DisplayMode::AutoResolution) Mode = DisplayMode::AutoFit;
     auto Control = winrt::get_self<winrt::NanaBox::implementation::MainWindowControl>(this->m_MainWindowControl);
-    Control->SetDisplayMode(Classic, static_cast<unsigned>(this->m_ClassicDisplayMode), ResolutionSupported);
+    Control->SetDisplayMode(Classic, static_cast<unsigned>(Mode), ResolutionAllowed, static_cast<LPARAM>(this->m_RdpConnectionEpoch));
     auto Status = this->m_DisplayZoomPreferenceStatus;
-    if (Classic && this->m_ClassicDisplayMode == DisplayMode::AutoResolution)
+    if (Classic && !ResolutionAllowed)
     {
-        const auto State = this->m_ClassicResolutionProbe.Status();
+        Status = Status + (Status.empty() ? L"" : L"\n") +
+            ConsoleUiText(L"AutoResolutionUnsupported",
+                L"Guest resolution changes are disabled for this VM. Classic scaling only changes the local view.",
+                L"此虚拟机禁用了客体分辨率变更。经典显示缩放仅调整本地画面。");
+    }
+    else if (Classic && Mode == DisplayMode::AutoResolution)
+    {
+        const auto State = Probe.Status();
         using ProbeState = ClassicResolutionProbe::State;
         auto Key = State == ProbeState::Pending ? L"MainWindow/AutoResolutionPending" :
             State == ProbeState::Confirmed ? L"MainWindow/AutoResolutionConfirmed" :
             State == ProbeState::Unavailable ? L"MainWindow/AutoResolutionFallback" :
-            L"MainWindow/AutoResolutionUnknown";
+            Probe.NeedsTick() ? L"MainWindow/AutoResolutionUnknown" : L"MainWindow/AutoResolutionNeedsOptIn";
         auto Fallback = State == ProbeState::Pending ? L"Waiting for the guest to confirm the requested resolution. Using aspect-preserving scaling meanwhile." :
             State == ProbeState::Confirmed ? L"The guest confirmed the requested resolution for this connection." :
             State == ProbeState::Unavailable ? L"The guest did not confirm the resolution change. Using aspect-preserving scaling on this and future connections until you choose Retry." :
-            L"Guest resolution support is unverified. Automatic resolution waits for the first reported desktop size before sending a bounded request.";
+            Probe.NeedsTick() ? L"Guest resolution support is unverified. Automatic resolution waits for the first reported desktop size before sending a bounded request." :
+            L"This connection is using local scaling. Choose Retry to request a guest resolution change for this connection.";
         Status = Status + (Status.empty() ? L"" : L"\n") + ::NanaBox::GetAppLocalizedString(Key, Fallback);
     }
     if (!this->m_DisplayZoomCanEnlarge && this->m_RdpClient)
@@ -1261,8 +1271,8 @@ void NanaBox::MainWindow::UpdateDisplayZoomControl()
         auto Limited = ::NanaBox::GetAppLocalizedString(L"MainWindow/DisplayZoomLimited");
         Status = Status.empty() ? Limited : Status + L"\n" + Limited;
     }
-    winrt::get_self<winrt::NanaBox::implementation::MainWindowControl>(this->m_MainWindowControl)
-        ->SetDisplayZoom(this->m_DisplayZoom, this->m_DisplayZoomCanEnlarge || !this->m_RdpClient ? 400 : 100, Status);
+    const bool CanEnlarge = this->m_DisplayZoomCanEnlarge || !this->m_RdpClient;
+    Control->SetDisplayZoom(EffectiveConsoleZoom(this->m_DisplayZoom, CanEnlarge), CanEnlarge ? 400 : 100, Status);
 }
 
 void NanaBox::MainWindow::SaveDisplayZoomPreference() noexcept
@@ -1295,11 +1305,15 @@ void NanaBox::MainWindow::RememberClassicResolutionRetry(bool Previous)
 
 void NanaBox::MainWindow::SyncClassicResolution()
 {
-    if (this->m_ConsoleClosing || this->m_ClassicDisplayMode != DisplayMode::AutoResolution ||
-        this->m_RdpClientMode != RdpClientMode::BasicSession) return;
-    const auto Now = ::GetTickCount64();
+    if (this->m_ConsoleClosing || this->m_RdpClientMode != RdpClientMode::BasicSession) return;
+    const bool ResolutionAllowed = this->m_Configuration.VideoMonitor.EnableContentResizing;
     auto& Probe = this->m_ClassicResolutionProbe;
-    if (!Probe.NeedsTick() || !this->m_RdpClient || !this->m_RdpClient->Connected()) return;
+    if (Probe.SetResizeAllowed(ResolutionAllowed)) this->UpdateDisplayZoomControl();
+    if (!ResolutionAllowed || this->m_ClassicDisplayMode != DisplayMode::AutoResolution || !Probe.NeedsTick()) return;
+    auto Client = this->m_RdpClient;
+    const auto Epoch = this->m_RdpConnectionEpoch;
+    if (!Client || Client->Connected() != 1 || Epoch != this->m_RdpConnectionEpoch || this->m_ConsoleClosing) return;
+    const auto Now = ::GetTickCount64();
     const auto PreviousRetry = Probe.RetryRequired();
     if (Probe.Poll(Now))
     {
@@ -1312,10 +1326,10 @@ void NanaBox::MainWindow::SyncClassicResolution()
     const auto Target = this->m_RecommendedDisplayResolution;
     // An already matching framebuffer needs no request and is not evidence of
     // dynamic-resolution support. Only a subsequent matching event confirms.
-    if (this->m_DisplayResolution == Target || !Probe.Begin(Target.cx, Target.cy, Now)) return;
-    this->UpdateDisplayZoomControl();
-    auto Client = this->m_RdpClient;
-    const auto Epoch = this->m_RdpConnectionEpoch;
+    if (this->m_RdpClientMode != RdpClientMode::BasicSession ||
+        !this->m_Configuration.VideoMonitor.EnableContentResizing ||
+        this->m_ClassicDisplayMode != DisplayMode::AutoResolution ||
+        this->m_DisplayResolution == Target || !Probe.Begin(Target.cx, Target.cy, Now)) return;
     try
     {
         Client->UpdateSessionDisplaySettings(Target.cx, Target.cy,
@@ -1329,16 +1343,27 @@ void NanaBox::MainWindow::SyncClassicResolution()
         if (!Probe.Fail()) return;
         this->RememberClassicResolutionRetry(PreviousRetry);
         this->LayoutDisplayViewport();
-        this->UpdateDisplayZoomControl();
     }
+    if (!this->m_ConsoleClosing && Epoch == this->m_RdpConnectionEpoch) this->UpdateDisplayZoomControl();
 }
 
-LRESULT NanaBox::MainWindow::OnDisplayModeChanged(UINT, WPARAM Mode, LPARAM, BOOL&)
+LRESULT NanaBox::MainWindow::OnDisplayModeChanged(UINT, WPARAM Mode, LPARAM PresentedEpoch, BOOL&)
 {
-    if (this->m_RdpClientMode != RdpClientMode::BasicSession) return 0;
+    if (this->m_ConsoleClosing || this->m_RdpClientMode != RdpClientMode::BasicSession) return 0;
     if (Mode > static_cast<unsigned>(DisplayMode::AutoResolution)) return 0;
+    if (Mode == static_cast<unsigned>(DisplayMode::AutoResolution) &&
+        PresentedEpoch != static_cast<LPARAM>(this->m_RdpConnectionEpoch))
+    {
+        this->UpdateDisplayZoomControl();
+        return 0; // A queued choice from the old transport cannot arm this one.
+    }
+    this->m_ClassicResolutionProbe.SetResizeAllowed(this->m_Configuration.VideoMonitor.EnableContentResizing);
     if (!this->m_ClassicResolutionProbe.Select(
-        Mode == static_cast<unsigned>(DisplayMode::AutoResolution), ::GetTickCount64())) return 0;
+        Mode == static_cast<unsigned>(DisplayMode::AutoResolution), ::GetTickCount64()))
+    {
+        this->UpdateDisplayZoomControl();
+        return 0;
+    }
     this->m_ClassicDisplayMode = static_cast<DisplayMode>(Mode);
     this->m_DisplayScrollX = this->m_DisplayScrollY = 0;
     this->LayoutDisplayViewport();
@@ -1350,9 +1375,12 @@ LRESULT NanaBox::MainWindow::OnDisplayModeChanged(UINT, WPARAM Mode, LPARAM, BOO
 
 LRESULT NanaBox::MainWindow::OnDisplayZoomChanged(UINT, WPARAM Percentage, LPARAM, BOOL&)
 {
-    if (this->m_RdpClientMode == RdpClientMode::BasicSession && this->m_ClassicDisplayMode != DisplayMode::Manual) return 0;
+    if (this->m_ConsoleClosing ||
+        (this->m_RdpClientMode == RdpClientMode::BasicSession && this->m_ClassicDisplayMode != DisplayMode::Manual)) return 0;
     if (Percentage < 25 || Percentage > 400) return 0;
-    if (!this->m_DisplayZoomCanEnlarge && this->m_RdpClient && Percentage > 100) Percentage = 100;
+    const bool CanEnlarge = this->m_DisplayZoomCanEnlarge || !this->m_RdpClient;
+    const auto PreviousZoom = EffectiveConsoleZoom(this->m_DisplayZoom, CanEnlarge);
+    Percentage = EffectiveConsoleZoom(static_cast<unsigned>(Percentage), CanEnlarge);
     try
     {
         // SmartSizing uses the control's own mouse-coordinate mapping. Never
@@ -1368,10 +1396,10 @@ LRESULT NanaBox::MainWindow::OnDisplayZoomChanged(UINT, WPARAM Percentage, LPARA
         this->m_DisplayViewport.GetClientRect(&View);
         auto Recenter = [&](int Scroll, int Extent, int Remote)
         {
-            const int OldSize = ::MulDiv(Remote, static_cast<int>(this->m_DisplayZoom), 100);
+            const int OldSize = ::MulDiv(Remote, static_cast<int>(PreviousZoom), 100);
             const int OldOrigin = (std::max)(0, (Extent - OldSize) / 2) - Scroll;
             return ::MulDiv(Extent / 2 - OldOrigin, static_cast<int>(Percentage),
-                static_cast<int>(this->m_DisplayZoom)) - Extent / 2;
+                static_cast<int>(PreviousZoom)) - Extent / 2;
         };
         this->m_DisplayScrollX = Recenter(this->m_DisplayScrollX, View.right, this->m_DisplayResolution.cx);
         this->m_DisplayScrollY = Recenter(this->m_DisplayScrollY, View.bottom, this->m_DisplayResolution.cy);
@@ -1400,7 +1428,7 @@ void NanaBox::MainWindow::LayoutDisplayViewport()
     // Unsupported remembered resolution mode uses aspect-preserving fit,
     // while retaining its desired selection and displaying the fallback status.
     const bool Manual = this->m_ManualDisplayZoom || this->m_RdpClientMode == RdpClientMode::BasicSession;
-    const unsigned Zoom = this->m_DisplayZoom;
+    const unsigned Zoom = EffectiveConsoleZoom(this->m_DisplayZoom, this->m_DisplayZoomCanEnlarge);
     int Width = (std::max)(1, ::MulDiv(this->m_DisplayResolution.cx, static_cast<int>(Zoom), 100));
     int Height = (std::max)(1, ::MulDiv(this->m_DisplayResolution.cy, static_cast<int>(Zoom), 100));
     RECT View{};
@@ -1408,16 +1436,14 @@ void NanaBox::MainWindow::LayoutDisplayViewport()
     {
         ::ShowScrollBar(this->m_DisplayViewport, SB_BOTH, FALSE);
         this->m_DisplayViewport.GetClientRect(&View);
-        const auto RemoteWidth = (std::max)(1L, this->m_DisplayResolution.cx);
-        const auto RemoteHeight = (std::max)(1L, this->m_DisplayResolution.cy);
-        const double Scale = (std::min)(static_cast<double>(View.right) / RemoteWidth,
-            static_cast<double>(View.bottom) / RemoteHeight);
-        Width = (std::max)(1, static_cast<int>(RemoteWidth * Scale));
-        Height = (std::max)(1, static_cast<int>(RemoteHeight * Scale));
+        const auto Fit = FitClassicFramebuffer({this->m_DisplayResolution.cx, this->m_DisplayResolution.cy},
+            {View.right, View.bottom}, this->m_DisplayZoomCanEnlarge);
+        Width = static_cast<int>(Fit.Width);
+        Height = static_cast<int>(Fit.Height);
     }
     // A scrollbar can make the other axis overflow. Set both ranges twice so
     // the final client dimensions include the actual non-client scrollbar area.
-    for (int Pass = 0; Pass != 2; ++Pass)
+    for (int Pass = 0; !ClassicFit && Pass != 2; ++Pass)
     {
         this->m_DisplayViewport.GetClientRect(&View);
         SCROLLINFO Horizontal{sizeof(SCROLLINFO), SIF_RANGE | SIF_PAGE | SIF_POS};
@@ -1432,8 +1458,8 @@ void NanaBox::MainWindow::LayoutDisplayViewport()
         ::SetScrollInfo(this->m_DisplayViewport, SB_VERT, &Vertical, TRUE);
     }
     this->m_DisplayViewport.GetClientRect(&View);
-    this->m_DisplayScrollX = Manual ? (std::clamp)(this->m_DisplayScrollX, 0, (std::max)(0, Width - static_cast<int>(View.right))) : 0;
-    this->m_DisplayScrollY = Manual ? (std::clamp)(this->m_DisplayScrollY, 0, (std::max)(0, Height - static_cast<int>(View.bottom))) : 0;
+    this->m_DisplayScrollX = Manual && !ClassicFit ? (std::clamp)(this->m_DisplayScrollX, 0, (std::max)(0, Width - static_cast<int>(View.right))) : 0;
+    this->m_DisplayScrollY = Manual && !ClassicFit ? (std::clamp)(this->m_DisplayScrollY, 0, (std::max)(0, Height - static_cast<int>(View.bottom))) : 0;
     const int Left = Manual ? (std::max)(0, (static_cast<int>(View.right) - Width) / 2) - this->m_DisplayScrollX : 0;
     const int Top = Manual ? (std::max)(0, (static_cast<int>(View.bottom) - Height) / 2) - this->m_DisplayScrollY : 0;
     this->m_RdpClientWindow.SetWindowPos(nullptr, Left, Top,
@@ -2170,19 +2196,18 @@ void NanaBox::MainWindow::RdpClientOnRemoteDesktopSizeChange(
     _In_ LONG Width,
     _In_ LONG Height)
 {
-    if (Width <= 0 || Height <= 0 || Width > 32768 || Height > 32768) return;
+    if (this->m_ConsoleClosing || !ValidConsoleFramebuffer(Width, Height)) return;
     // Guest pixel dimensions are independent of the local viewport. Do not
     // resize the outer window in response to client-side magnification.
     this->m_DisplayResolution = CSize(Width, Height);
     if (this->m_RdpClientMode == RdpClientMode::BasicSession)
     {
         auto& Probe = this->m_ClassicResolutionProbe;
+        const auto PolicyChanged = Probe.SetResizeAllowed(this->m_Configuration.VideoMonitor.EnableContentResizing);
         const auto PreviousRetry = Probe.RetryRequired();
-        if (Probe.Observe(Width, Height, ::GetTickCount64()))
-        {
-            this->RememberClassicResolutionRetry(PreviousRetry);
-            this->UpdateDisplayZoomControl();
-        }
+        const auto Confirmed = Probe.Observe(Width, Height, ::GetTickCount64());
+        if (Confirmed) this->RememberClassicResolutionRetry(PreviousRetry);
+        if (Confirmed || PolicyChanged) this->UpdateDisplayZoomControl();
     }
     this->LayoutDisplayViewport();
 }
@@ -2209,8 +2234,7 @@ void NanaBox::MainWindow::RdpClientOnLoginComplete()
 {
     if (this->m_RdpClientMode == RdpClientMode::BasicSession)
     {
-        this->m_ClassicResolutionProbe.Login(
-            this->m_ClassicDisplayMode == DisplayMode::AutoResolution, ::GetTickCount64());
+        this->m_ClassicResolutionProbe.Login(::GetTickCount64());
         this->UpdateDisplayZoomControl();
     }
     this->SetConsoleState(L"ConsoleConnected");
@@ -2241,11 +2265,12 @@ void NanaBox::MainWindow::RdpClientOnDisconnected(
 {
     this->m_ClassicResolutionProbe.ResetConnection();
     if (this->m_ConsoleClosing) return;
+    ++this->m_RdpConnectionEpoch;
+    if (this->m_RdpClientMode == RdpClientMode::BasicSession) this->UpdateDisplayZoomControl();
     this->SetConsoleState(L"ConsoleDisconnected");
     this->m_MouseCaptureMode = false;
     ::ClipCursor(nullptr);
 
-    ++this->m_RdpConnectionEpoch;
     auto connector=std::move(this->m_RdpNamedPipe);
     if (connector) connector->TerminateInstance();
 
@@ -2484,9 +2509,8 @@ void NanaBox::MainWindow::RdpClientInitialize()
     }
     catch (...)
     {
-        // Older controls can still shrink. Do not advertise magnification that
-        // the presenter explicitly refused; never fall back to ZoomLevel.
-        this->m_DisplayZoom = (std::min)(100u, this->m_DisplayZoom);
+        // Older controls can still shrink. Cap the effective view, not this
+        // VM's saved zoom preference. Never fall back to ZoomLevel.
     }
     this->UpdateDisplayZoomControl();
 
@@ -2660,9 +2684,7 @@ void NanaBox::MainWindow::RdpClientInitialize()
 
     this->m_RdpClient->MarkRdpSettingsSecure(true);
 
-    // Every creation/recreation path needs a real child viewport, even when
-    // the outer window has not resized since the previous RDP control.
-    this->SendMessageW(WM_SIZE);
+    if (this->m_RdpClientMode != RdpClientMode::BasicSession) this->SendMessageW(WM_SIZE);
     this->RdpClientConnect();
 }
 
@@ -2686,6 +2708,18 @@ void NanaBox::MainWindow::RdpClientConnect()
 {
     this->m_ClassicResolutionProbe.ResetConnection();
     ++this->m_RdpConnectionEpoch;
+    if (this->m_RdpClientMode == RdpClientMode::BasicSession)
+    {
+        // Do not present the next frame using dimensions or pan from an old
+        // connection. Until actual readback, use only the VM's configured size.
+        auto const& Video = this->m_Configuration.VideoMonitor;
+        const auto Frame = FirstClassicFramebuffer(Video.HorizontalResolution, Video.VerticalResolution);
+        this->m_DisplayResolution = CSize(Frame.Width, Frame.Height);
+        this->m_DisplayScrollX = this->m_DisplayScrollY = 0;
+        this->UpdateDisplayZoomControl();
+        // Lay out the child with fresh fallback metrics before transport can deliver video.
+        this->SendMessageW(WM_SIZE);
+    }
     this->m_RdpNamedPipeCallbacks.attach(
         new NanaBox::RdpNamedPipeCallbacks(this, this->m_RdpConnectionEpoch));
     this->SetConsoleState(L"ConsoleConnecting");

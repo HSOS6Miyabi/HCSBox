@@ -139,7 +139,7 @@ namespace winrt::NanaBox::implementation
 
         void SetToggleState(winrt::Windows::UI::Xaml::Controls::AppBarToggleButton const& Button, bool Checked);
         void AutoResolutionRetryClick(winrt::IInspectable const&, winrt::RoutedEventArgs const&);
-        void SetDisplayMode(bool Classic, unsigned Mode, bool ResolutionSupported);
+        void SetDisplayMode(bool Classic, unsigned Mode, bool ResolutionAllowed, LPARAM Epoch);
         void DisplayModeChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void SetDisplayZoom(unsigned Percentage, unsigned Maximum, winrt::hstring const& Status = {});
         void DisplayZoomChanged(winrt::IInspectable const&, winrt::Windows::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
@@ -151,6 +151,7 @@ namespace winrt::NanaBox::implementation
         bool m_TogglesReady = false;
         bool m_SynchronizingToggle = false;
         bool m_SynchronizingZoom = false;
+        LPARAM m_DisplayConnectionEpoch = 0;
 
     };
 }

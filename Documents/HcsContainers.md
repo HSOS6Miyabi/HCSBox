@@ -65,8 +65,12 @@ Interrupted Stop/Delete cleanup can continue only for the same protected
 operation, receipt and exact running parent. A durable `Cleaning` marker
 precedes provider effects and cannot be rewritten as a live child after
 contradictory readback. Each provider still refuses an ambiguous native result. Child absence is verified before and after cleanup;
-no recovery submits another native create/start/stop. Absent observation alone
-does not clear an unacknowledged Create or release its resource references.
+no recovery submits another native create/start/stop. The enclosing
+registration updates only its own references using the latest protected
+layer catalog, after provider cleanup has published. It does not restore an
+older catalog snapshot with guest mount receipts that were already released.
+Absent observation alone does not clear an unacknowledged Create or release
+its resource references.
 
 ## Rebinding an inactive hosted container
 

@@ -96,7 +96,7 @@ inline void Configure(Selection const& selected,Options const& options,std::opti
     // Publish the new desired config before acquiring/replacing endpoint leases.
     // Any failure is recovered by the existing non-replaying Recover operation.
     item["Configuration"]=config.Describe();auto nonce=catalog.Begin(item,"Configure");catalog.Publish(store);HRESULT result=S_OK;
-    try{HcsContainers::References(store,layers,config,selected.Id,true,owner,HcsContainers::ContainerNativeIds(store,item));}
+    try{HcsContainers::References(store,config,selected.Id,true,owner,HcsContainers::ContainerNativeIds(store,item));}
     catch(...){result=E_FAIL;}
     catalog.Complete(item,nonce,result,item.at("RuntimeId")==""?"Registered":"Stopped");catalog.Publish(store);
     if(FAILED(result))throw std::runtime_error("Container option references need explicit recovery");

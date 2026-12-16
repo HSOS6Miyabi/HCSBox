@@ -1169,7 +1169,7 @@
                   <TextBox x:Name="DpiScaleTextBox" AutomationProperties.AutomationId="DpiScaleTextBox" AutomationProperties.Name="Display scaling" InputScope="Number"  Grid.Column="1" Width="100" VerticalAlignment="Center" />
                 </Grid>
               </StackPanel>
-            <CheckBox x:Name="ContentResizingCheckBox" x:Uid="/VirtualMachineSettingsPage/ContentResizing" Content="Resize the enhanced-session desktop with the window" AutomationProperties.AutomationId="ContentResizingCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
+            <CheckBox x:Name="ContentResizingCheckBox" x:Uid="/VirtualMachineSettingsPage/ContentResizing" Content="Allow changing guest resolution to fit the console" AutomationProperties.AutomationId="ContentResizingCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
             <CheckBox x:Name="ConnectionBarCheckBox" x:Uid="/VirtualMachineSettingsPage/ConnectionBar" Content="Show connection bar in full screen" AutomationProperties.AutomationId="ConnectionBarCheckBox"  ContentTemplate="{StaticResource SettingsActionTextTemplate}" />
 </StackPanel>
           </StackPanel>

@@ -18,12 +18,28 @@ zero-based `Depth`: 0 is the active leaf, 1 its parent, and so on.
 Enter the expected manifest digest obtained independently from the trusted
 source; deriving it from the local manifest would not validate provenance.
 
-The verifier pins and hashes the regular files without following symlinks
-or opening a device. It returns success only for the manifest it was
+The verifier requires a closed staging directory. It rejects any unlisted
+entry, including case aliases, symlinks, directories and special files,
+without opening that entry. It pins and hashes the listed regular files
+without following symlinks or opening a device. It returns success only for the manifest it was
 given and does not create a manifest or copy, mount, merge, start or
 activate anything. It cannot infer that the source provided every actual
 disk or parent, validate VHDX parent metadata, prove a final cut, or secure
 exclusive write access. The result is not an authorization to migrate.
+
+To compare the staged bytes against independently selected source/session and
+destination identities, specify all four expected IDs:
+
+```sh
+python3 -B Tools/VerifyMigrationStage.py /absolute/staging/root EXPECTED_MANIFEST_SHA256 \
+  --expected-session-id "$SESSION_ID" --expected-source-runtime-id "$SOURCE_RUNTIME_ID" \
+  --expected-target-namespace-id "$TARGET_NAMESPACE_ID" --expected-target-kernel-id "$TARGET_KERNEL_ID"
+```
+
+Do not copy the IDs from the staged manifest. The receipt distinguishes this
+comparison (`SelectedIdentitiesVerified`) from a byte-only check. The directory
+must remain quiescent. This does not fence later writes or prove completeness
+against the original HCS storage inventory.
 
 ## Generate the destination manifest from an offline source export
 

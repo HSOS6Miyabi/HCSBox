@@ -58,9 +58,24 @@ def regular(stack, directory, name):
     return fd, state
 
 
-def verify(root, expected):
+def verify_closed_set(directory, expected_names):
+    # Names only: never open or inspect unexpected entries.
+    remaining = set(expected_names)
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            require(entry.name in remaining, "unexpected staging entry")
+            remaining.remove(entry.name)
+    require(not remaining, "missing staging entry")
+
+
+def verify(root, expected, *, expected_ids=None):
     require(sys.platform == "linux" and hasattr(os, "O_PATH"), "Linux descriptor pinning required")
     require(SHA256.fullmatch(expected), "invalid expected manifest digest")
+    if expected_ids is not None:
+        require(expected_ids.keys() == IDS, "select all four expected staging identities")
+        for value in expected_ids.values():
+            parsed = uuid.UUID(value)
+            require(parsed.int and str(parsed) == value, "invalid expected staging identity")
     parts = root.split("/")
     require(parts[0] == "" and 2 <= len(parts) <= 65 and all(p not in ("", ".", "..") for p in parts[1:]),
             "use a canonical absolute staging directory")
@@ -81,10 +96,13 @@ def verify(root, expected):
         for key in IDS:
             value = uuid.UUID(data[key])
             require(value.int and str(value) == data[key], "noncanonical identity")
+            if expected_ids is not None:
+                require(data[key] == expected_ids[key], "selected identity differs from manifest")
         members = data["Members"]
         require(type(members) is list and 4 <= len(members) <= LIMIT, "invalid member count")
         roles, chains = set(), {}
         names, objects = {"stage.json"}, {(mstate.st_dev, mstate.st_ino)}
+        expected_names, planned = {"stage.json"}, []
         witnesses = [("stage.json", manifest, identity(mstate))]
         for entry in members:
             require(type(entry) is dict and "Role" in entry, "invalid member")
@@ -108,6 +126,12 @@ def verify(root, expected):
             require(type(size) is int and 0 < size <= 1 << 50 and
                     type(digest) is str and SHA256.fullmatch(digest), "invalid file receipt")
             names.add(name.lower())
+            expected_names.add(name)
+            planned.append((name, size, digest))
+        require(roles == SINGLE and chains and all(v == set(range(len(v))) for v in chains.values()),
+                "required member or parent depth missing")
+        verify_closed_set(directory, expected_names)
+        for name, size, digest in planned:
             fd, state = regular(stack, directory, name)
             key = state.st_dev, state.st_ino
             require(key not in objects and state.st_size == size, "aliased member or size mismatch")
@@ -121,8 +145,7 @@ def verify(root, expected):
                 h.update(chunk)
                 remaining -= len(chunk)
             require(not os.read(fd, 1) and h.hexdigest() == digest, "member digest mismatch")
-        require(roles == SINGLE and chains and all(v == set(range(len(v))) for v in chains.values()),
-                "required member or parent depth missing")
+        verify_closed_set(directory, expected_names)
         for name, fd, before in witnesses:
             named = os.stat(name, dir_fd=directory, follow_symlinks=False)
             require(identity(os.fstat(fd)) == before == identity(named), "member changed during verification")
@@ -133,7 +156,8 @@ def verify(root, expected):
         for part in parts[1:]:
             named_directory = opened(stack, part, flags, dir_fd=named_directory)
         require(identity(os.fstat(named_directory)) == directory_state, "staging path changed")
-        return dict({key: data[key] for key in sorted(IDS)}, OfflineBytesVerified=True,
+        return dict({key: data[key] for key in sorted(IDS)}, OfflineBytesVerified=True, ClosedStageVerified=True,
+                    SelectedIdentitiesVerified=expected_ids is not None,
                     ManifestSha256=expected, Members=len(members), StorageConsistencyVerified=False,
                     ForwardMigrationEligible=False, WriterAuthorized=False)
 
@@ -142,9 +166,19 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("stage")
     cli.add_argument("expected_manifest_sha256")
+    identity_options = {
+        "SessionId": "session_id", "SourceRuntimeId": "source_runtime_id",
+        "TargetNamespaceId": "target_namespace_id", "TargetKernelId": "target_kernel_id",
+    }
+    for field in identity_options.values():
+        cli.add_argument("--expected-" + field.replace("_", "-"))
     arguments = cli.parse_args()
+    expected_ids = {key: getattr(arguments, "expected_" + field)
+                    for key, field in identity_options.items()}
+    if all(value is None for value in expected_ids.values()):
+        expected_ids = None
     try:
-        print(json.dumps(verify(arguments.stage, arguments.expected_manifest_sha256), sort_keys=True))
+        print(json.dumps(verify(arguments.stage, arguments.expected_manifest_sha256, expected_ids=expected_ids), sort_keys=True))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         print("Offline staging verification failed; no writer or migration is authorized.", file=sys.stderr)
         return 1

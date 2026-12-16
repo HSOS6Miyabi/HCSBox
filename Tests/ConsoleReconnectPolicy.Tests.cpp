@@ -48,6 +48,38 @@ int main()
             << ", got " << Actual << '\n';
     }
 
+    using Gate = NanaBox::ConsoleControlCallbackGate;
+    auto require = [&](bool condition, char const* name)
+    {
+        if (condition) return;
+        ++Failures;
+        std::cerr << "FAIL: " << name << '\n';
+    };
+    Gate host;
+    auto previous = host.Replace();
+    unsigned calls = 0;
+    auto call = [&] { ++calls; };
+    require(Gate::Dispatch(previous, call), "current control dispatches");
+    bool fromOtherThread = true;
+    std::thread other([&] { fromOtherThread = Gate::Dispatch(previous, call); });
+    other.join();
+    require(!fromOtherThread, "foreign thread rejected");
+    auto current = host.Replace();
+    require(!Gate::Dispatch(previous, call), "replaced control rejected");
+    require(Gate::Dispatch(current, [&]
+    {
+        host.Revoke();
+        require(!Gate::Dispatch(current, call), "reentrant event during teardown rejected");
+    }), "current callback can initiate teardown");
+    require(!Gate::Dispatch(current, call), "revoked control rejected after teardown");
+    Gate::WeakLease orphan;
+    {
+        Gate shortLived;
+        orphan = shortLived.Replace();
+    }
+    require(!Gate::Dispatch(orphan, call), "destroyed control rejected");
+    require(calls == 1, "only the valid callback crossed the lifetime guard");
+
     std::cout << "Console reconnect policy checks: "
         << (sizeof(Cases) / sizeof(Cases[0])) << " cases, " << Failures << " failures\n";
     return Failures ? 1 : 0;

@@ -1821,6 +1821,7 @@ void NanaBox::MainWindow::OnDestroy()
     // Invalidate asynchronous transport callbacks before child controls and
     // XAML content begin teardown. Closing a console must leave its owner VM running.
     this->m_ConsoleClosing = true;
+    this->m_RdpControlCallbacks.Revoke();
     for (auto& terminal : this->m_SerialTerminals) terminal.Close();
     try { this->RdpClientUninitialize(); }
     catch (...) { ::OutputDebugStringW(L"Console teardown failed.\n"); }
@@ -2429,6 +2430,7 @@ void NanaBox::MainWindow::RdpClientInitialize()
     if (this->m_RdpClientMode == RdpClientMode::EnhancedVideoSyncedSession)
         this->m_RdpClientMode = RdpClientMode::EnhancedSession;
     this->m_AppliedDisplayScale = 0;
+    auto lease = this->m_RdpControlCallbacks.Replace();
     this->m_RdpClient = winrt::make_self<NanaBox::RdpClient>();
 
     this->m_RdpClient->EnableEventsDispatcher();
@@ -2576,22 +2578,40 @@ void NanaBox::MainWindow::RdpClientInitialize()
 
     this->m_RdpClient->AllowPromptingForCredentials(false);
 
-    this->m_RdpClient->OnRemoteDesktopSizeChange.add(
-        { this, &NanaBox::MainWindow::RdpClientOnRemoteDesktopSizeChange });
-    this->m_RdpClient->OnLoginComplete.add(
-        { this, &NanaBox::MainWindow::RdpClientOnLoginComplete });
-    this->m_RdpClient->OnDisconnected.add(
-        { this, &NanaBox::MainWindow::RdpClientOnDisconnected });
-    this->m_RdpClient->OnRequestGoFullScreen.add(
-        { this, &NanaBox::MainWindow::RdpClientOnRequestGoFullScreen });
-    this->m_RdpClient->OnRequestLeaveFullScreen.add(
-        { this, &NanaBox::MainWindow::RdpClientOnRequestLeaveFullScreen });
-    this->m_RdpClient->OnRequestContainerMinimize.add(
-        { this, &NanaBox::MainWindow::RdpClientOnRequestContainerMinimize });
-    this->m_RdpClient->OnConfirmClose.add(
-        { this, &NanaBox::MainWindow::RdpClientOnConfirmClose });
-    this->m_RdpClient->OnFocusReleased.add(
-        { this, &NanaBox::MainWindow::RdpClientOnFocusReleased });
+    this->m_RdpClient->OnRemoteDesktopSizeChange.add([this, lease](LONG width, LONG height)
+    {
+        ConsoleControlCallbackGate::Dispatch(lease, [&] { this->RdpClientOnRemoteDesktopSizeChange(width, height); });
+    });
+    this->m_RdpClient->OnLoginComplete.add([this, lease]()
+    {
+        ConsoleControlCallbackGate::Dispatch(lease, [&] { this->RdpClientOnLoginComplete(); });
+    });
+    this->m_RdpClient->OnDisconnected.add([this, lease](LONG reason)
+    {
+        ConsoleControlCallbackGate::Dispatch(lease, [&] { this->RdpClientOnDisconnected(reason); });
+    });
+    this->m_RdpClient->OnRequestGoFullScreen.add([this, lease]()
+    {
+        ConsoleControlCallbackGate::Dispatch(lease, [&] { this->RdpClientOnRequestGoFullScreen(); });
+    });
+    this->m_RdpClient->OnRequestLeaveFullScreen.add([this, lease]()
+    {
+        ConsoleControlCallbackGate::Dispatch(lease, [&] { this->RdpClientOnRequestLeaveFullScreen(); });
+    });
+    this->m_RdpClient->OnRequestContainerMinimize.add([this, lease]()
+    {
+        ConsoleControlCallbackGate::Dispatch(lease, [&] { this->RdpClientOnRequestContainerMinimize(); });
+    });
+    this->m_RdpClient->OnConfirmClose.add([this, lease](VARIANT_BOOL* allowClose)
+    {
+        if (!allowClose) return;
+        if (!ConsoleControlCallbackGate::Dispatch(lease, [&] { this->RdpClientOnConfirmClose(allowClose); }))
+            *allowClose = VARIANT_FALSE;
+    });
+    this->m_RdpClient->OnFocusReleased.add([this, lease](INT direction)
+    {
+        ConsoleControlCallbackGate::Dispatch(lease, [&] { this->RdpClientOnFocusReleased(direction); });
+    });
 
     this->SetTimer(
         NanaBox::MainWindowTimerEvents::SyncDisplaySettings,
@@ -2643,6 +2663,7 @@ void NanaBox::MainWindow::RdpClientInitialize()
 
 void NanaBox::MainWindow::RdpClientUninitialize()
 {
+    this->m_RdpControlCallbacks.Revoke();
     ++this->m_RdpConnectionEpoch;
     auto connector=std::move(this->m_RdpNamedPipe);
     if (connector) connector->TerminateInstance();

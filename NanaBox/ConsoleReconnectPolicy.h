@@ -1,7 +1,54 @@
 #pragma once
+#include <memory>
+#include <thread>
+#include <utility>
 
 namespace NanaBox
 {
+    // The hosted ActiveX control and its window are owned by one UI thread.
+    // Keep the callback's guard independent of the raw window pointer.
+    class ConsoleControlCallbackGate
+    {
+        struct Lease
+        {
+            std::thread::id Owner = std::this_thread::get_id();
+            bool Active = true;
+        };
+        std::shared_ptr<Lease> m_Lease;
+
+    public:
+        using WeakLease = std::weak_ptr<Lease>;
+
+        ~ConsoleControlCallbackGate() { Revoke(); }
+        ConsoleControlCallbackGate() = default;
+        ConsoleControlCallbackGate(ConsoleControlCallbackGate const&) = delete;
+        ConsoleControlCallbackGate& operator=(ConsoleControlCallbackGate const&) = delete;
+
+        void Revoke() noexcept
+        {
+            // Only the UI owner thread creates or revokes a control lease.
+            if (m_Lease) m_Lease->Active = false;
+            m_Lease.reset();
+        }
+
+        WeakLease Replace()
+        {
+            Revoke();
+            m_Lease = std::make_shared<Lease>();
+            return m_Lease;
+        }
+
+        template<class Callback>
+        static bool Dispatch(WeakLease const& weak, Callback&& callback)
+        {
+            auto lease = weak.lock();
+            if (!lease || lease->Owner != std::this_thread::get_id() || !lease->Active)
+                return false;
+            std::forward<Callback>(callback)();
+            return true;
+        }
+    };
+
     // Values follow Microsoft's IMsTscAxEvents::OnDisconnected and
     // ExtendedDisconnectReasonCode documentation. Kept independent of COM
     // headers so the retry policy can be checked without an ActiveX control.

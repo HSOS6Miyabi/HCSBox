@@ -19,6 +19,7 @@
 
 #include "MainWindowControl.h"
 #include "ClassicResolutionProbe.h"
+#include "ConsoleReconnectPolicy.h"
 #include <optional>
 #include "SerialTerminal.h"
 #include "VirtualMachineCapture.h"
@@ -145,6 +146,7 @@ namespace NanaBox
     public:
 
         winrt::com_ptr<NanaBox::RdpClient> m_RdpClient;
+        ConsoleControlCallbackGate m_RdpControlCallbacks;
         ATL::CWindow m_RdpClientWindow;
 
         void ReloadVirtualMachineSettings(std::function<void(winrt::hstring)> Completion);

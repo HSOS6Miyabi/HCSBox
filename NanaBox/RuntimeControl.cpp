@@ -498,8 +498,9 @@ int NanaBox::RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstrin
     }
 }
 
-bool NanaBox::RuntimeControlSelfTest()
+bool NanaBox::RuntimeControlSelfTest(void (*ReportPhase)(char const*) noexcept)
 {
+    auto Phase = [&](char const* Label) noexcept { if (ReportPhase) ReportPhase(Label); };
     try
     {
         // Exercise the same startup wrapper and one-line supervisor marker
@@ -607,18 +608,51 @@ bool NanaBox::RuntimeControlSelfTest()
             {
                 try
                 {
-                    winrt::handle ServerPipe(::CreateNamedPipeW(Name.c_str(), PIPE_ACCESS_DUPLEX,
+                    winrt::handle ServerPipe(::CreateNamedPipeW(Name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                         1, MaximumMessage, MaximumMessage, 0, nullptr));
                     if (ServerPipe.get() == INVALID_HANDLE_VALUE) winrt::throw_last_error();
+                    auto ConnectedEvent = MakeEvent();
+                    OVERLAPPED Connect{};
+                    Connect.hEvent = ConnectedEvent.get();
+                    const BOOL Connected = ::ConnectNamedPipe(ServerPipe.get(), &Connect);
+                    const auto ConnectError = Connected ? ERROR_SUCCESS : ::GetLastError();
+                    if (ConnectError != ERROR_SUCCESS && ConnectError != ERROR_PIPE_CONNECTED &&
+                        ConnectError != ERROR_IO_PENDING)
+                        winrt::throw_hresult(HRESULT_FROM_WIN32(ConnectError));
+                    // The rejected client can open and close immediately. Post
+                    // the server connection before allowing that client to run.
                     ::SetEvent(Ready.get());
-                    BOOL Connected = ::ConnectNamedPipe(ServerPipe.get(), nullptr);
-                    if (!Connected && ::GetLastError() != ERROR_PIPE_CONNECTED) winrt::throw_last_error();
-                    unsigned char Byte = 0; DWORD Read = 0;
-                    if (::ReadFile(ServerPipe.get(), &Byte, sizeof(Byte), &Read, nullptr) && Read) ReceivedBytes.store(true);
+                    if (ConnectError == ERROR_IO_PENDING)
+                    {
+                        const auto ConnectWait = ::WaitForSingleObject(ConnectedEvent.get(), 5000);
+                        DWORD Ignored = 0;
+                        if (ConnectWait != WAIT_OBJECT_0)
+                        {
+                            const auto WaitError = ConnectWait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ::GetLastError();
+                            ::CancelIoEx(ServerPipe.get(), &Connect);
+                            ::GetOverlappedResult(ServerPipe.get(), &Connect, &Ignored, TRUE);
+                            winrt::throw_hresult(HRESULT_FROM_WIN32(WaitError));
+                        }
+                        winrt::check_bool(::GetOverlappedResult(ServerPipe.get(), &Connect, &Ignored, FALSE));
+                    }
+                    unsigned char Byte = 0;
+                    try
+                    {
+                        Transfer(ServerPipe.get(), &Byte, 1, false, ::GetTickCount64() + 5000);
+                        ReceivedBytes.store(true);
+                    }
+                    catch (winrt::hresult_error const& Error)
+                    {
+                        if (Error.code() != HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE) &&
+                            Error.code() != HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED) &&
+                            Error.code() != HRESULT_FROM_WIN32(ERROR_NO_DATA))
+                            throw;
+                    }
                 }
                 catch (...) { PassiveError = std::current_exception(); }
             });
+            auto JoinPassive = Mile::ScopeExitTaskHandler([&]() { if (Passive.joinable()) Passive.join(); });
             auto Wait = ::WaitForSingleObject(Ready.get(), 5000);
             bool CorrectRevisionError = false;
             if (Wait == WAIT_OBJECT_0)
@@ -636,9 +670,12 @@ bool NanaBox::RuntimeControlSelfTest()
         };
         auto CurrentOwner = RuntimeControlOwner{::GetCurrentProcessId(), CurrentIdentity.at("ProcessCreationTime").get<std::uint64_t>()};
         auto WrongPipePid = CurrentOwner; ++WrongPipePid.ProcessId;
+        Phase("runtime-control-passive-pid");
         if (!ClientRejectsOwnerMismatch(WrongPipePid, nullptr, PipeName + L".Pid")) return false;
         auto WrongPipeCreation = CurrentOwner; ++WrongPipeCreation.ProcessCreationTime;
+        Phase("runtime-control-passive-creation");
         if (!ClientRejectsOwnerMismatch(WrongPipeCreation, nullptr, PipeName + L".Creation")) return false;
+        Phase("runtime-control-passive-conflict");
         if (!ClientRejectsOwnerMismatch(WrongPipePid, &CurrentIdentity, PipeName + L".Conflict")) return false;
 
         std::exception_ptr ServerError;
@@ -661,6 +698,7 @@ bool NanaBox::RuntimeControlSelfTest()
             catch (...) { ServerError = std::current_exception(); }
         });
         auto Join = Mile::ScopeExitTaskHandler([&]() { ::SetEvent(Exited.get()); if (Server.joinable()) Server.join(); });
+        Phase("runtime-control-framed-requests");
         auto RawCall = [&](Json const& Request)
         {
             auto Pipe = OpenPipe(PipeName, ::GetTickCount64() + 10000);

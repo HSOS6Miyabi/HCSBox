@@ -584,6 +584,8 @@ jobs:
         $process = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
         if ($process.ExitCode -ne 0) {
           if (Test-Path $env:NANABOX_SELF_TEST_LOG) { Get-Content $env:NANABOX_SELF_TEST_LOG }
+          $phaseLog = "$($env:NANABOX_SELF_TEST_LOG).phases.log"
+          if (Test-Path $phaseLog) { Get-Content $phaseLog }
           throw "NanaBox self-test failed: $($process.ExitCode)"
         }
     - name: Report deferred privileged acceptance

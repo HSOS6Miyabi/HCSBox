@@ -27,5 +27,5 @@ namespace NanaBox
     int RunRuntimeWorker(std::wstring const& ConfigurationPath, std::wstring const& WorkingDirectory = {},
         std::wstring const& ReadyEvent = {}, std::wstring const& SerialDesktopSid = {}, std::wstring const& DelegatedTicket = {}) noexcept;
     unsigned long QueryRuntimeControlProcessId(std::wstring const& ConfigurationPath, unsigned long TimeoutMilliseconds = 1000);
-    bool RuntimeControlSelfTest();
+    bool RuntimeControlSelfTest(void (*ReportPhase)(char const*) noexcept = nullptr);
 }

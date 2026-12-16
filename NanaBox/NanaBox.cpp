@@ -1036,7 +1036,7 @@ int WINAPI wWinMain(
             SelfTestPhase("runtime-service");
             if (!NanaBox::RuntimeServiceSelfTest()) return 74;
             SelfTestPhase("runtime-control");
-            if (!NanaBox::RuntimeControlSelfTest()) return 73;
+            if (!NanaBox::RuntimeControlSelfTest(SelfTestPhase)) return 73;
             SelfTestPhase("guest-tools");
             if (!NanaBox::GuestToolsSelfTest()) return 33;
             SelfTestPhase("host-management");

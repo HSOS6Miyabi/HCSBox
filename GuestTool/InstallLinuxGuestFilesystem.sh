@@ -13,6 +13,14 @@ systemd_property() (
     printf '%s\n' "$value"
 )
 if [ "$(id -u)" -ne 0 ]; then echo 'Run as root inside the guest.' >&2; exit 1; fi
+# The portable supervisor and the legacy service share installed binaries.
+# Never overlay a portable or interrupted portable installation with legacy units.
+for portable_metadata in /etc/nanabox-guest/owner /etc/nanabox-guest/install-state.json; do
+    if [ -e "$portable_metadata" ] || [ -L "$portable_metadata" ]; then
+        echo 'A portable Guest Tool installation is present. Use the portable package installer to update or repair it.' >&2
+        exit 1
+    fi
+done
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 executable="$source_dir/nanabox-guest-files"
 case "$(uname -m)" in

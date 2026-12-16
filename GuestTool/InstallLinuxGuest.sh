@@ -18,6 +18,14 @@ if [ "$portable" = 1 ]; then
     done
     exec /bin/sh "$portable_script" "$@"
 fi
+# The portable supervisor and the legacy service share installed binaries.
+# Never overlay a portable or interrupted portable installation with legacy units.
+for portable_metadata in /etc/nanabox-guest/owner /etc/nanabox-guest/install-state.json; do
+    if [ -e "$portable_metadata" ] || [ -L "$portable_metadata" ]; then
+        echo 'A portable Guest Tool installation is present. Use the portable package installer to update or repair it.' >&2
+        exit 1
+    fi
+done
 if ! command -v systemctl >/dev/null || [ ! -d /run/systemd/system ]; then
     echo 'Use --offline-package DIRECTORY with the portable guest package on this init system.' >&2; exit 1
 fi

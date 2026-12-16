@@ -95,6 +95,10 @@ owned files and directories, and publishes `Installed` before startup. An
 interrupted installation cannot start the bundle; rerun the trusted installer to
 repair it. Uninstall removes fixed owned startup entries and files, preserves
 unrelated files and guest exchange data, and does not recursively erase logs.
+The legacy core and standalone filesystem installers refuse to write over a
+portable installation or incomplete portable metadata. Use the portable
+package installer for updates and optional filesystem settings; do not run
+the standalone legacy filesystem installer over a managed portable bundle.
 
 ## Shutdown diagnostics
 

@@ -21,5 +21,14 @@ int main()
         }
         catch(std::runtime_error const&) { caught=true; }
         assert(caught && !adapter.Connected);
+        adapter.Connected=logical;
+        try
+        {
+            auto wanted=NanaBox::TakeNetworkAttachmentIntent(adapter);
+            assert(wanted==logical && !adapter.Connected);
+            throw std::runtime_error("live admission refused before native attach");
+        }
+        catch(std::runtime_error const&) {}
+        assert(!adapter.Connected);
     }
 }

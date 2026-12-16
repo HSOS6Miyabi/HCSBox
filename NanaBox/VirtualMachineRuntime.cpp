@@ -1249,11 +1249,10 @@ bool NanaBox::VirtualMachineRuntime::CompleteRetainedExit()
 
 void NanaBox::VirtualMachineRuntime::AttachNetworkAdapter(NetworkAdapterConfiguration& Adapter)
 {
+    bool logicalConnection = NanaBox::TakeNetworkAttachmentIntent(Adapter);
     NanaBox::RequireRunningNetworkDeviceChange(this->m_VirtualMachinePaused);
-    bool logicalConnection = Adapter.Connected;
     bool guarded = NanaBox::RequireSafeNetworkAdmission(this->m_NetworkAdmissionSchemaMinor,
         logicalConnection, Adapter.PortSettings.Configured);
-    Adapter.Connected = false;
     auto AttachedConfiguration = Adapter;
     AttachedConfiguration.Connected = true;
     NanaBox::ComputeSystemAddNetworkAdapter(this->m_VirtualMachine, AttachedConfiguration, guarded);

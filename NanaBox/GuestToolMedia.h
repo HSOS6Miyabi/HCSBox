@@ -99,21 +99,25 @@ inline bool CreateGuestToolMedia(std::filesystem::path const& package,
             nativeLauncher = true;
         }
         addText(L"install.cmd", R"cmd(@echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
 if not exist "%ProgramFiles%\PowerShell\7\pwsh.exe" (
     echo Install PowerShell 7 x64 in its default location first.
     pause
     exit /b 1
 )
+rem Do not allow an inherited environment variable to shadow cmd status.
+set "ERRORLEVEL="
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference='Stop'; $p=Start-Process -FilePath (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe') -Verb RunAs -Wait -PassThru -ArgumentList ('-NoProfile -File '+[char]34+(Join-Path $PWD 'setup.ps1')+[char]34); exit $p.ExitCode"
-if errorlevel 1 (
-    echo Installation failed or cancelled.
+set "NanaBoxSetupExit=%ERRORLEVEL%"
+if not "%NanaBoxSetupExit%"=="0" (
+    echo Installation failed or cancelled. Setup exit code: %NanaBoxSetupExit%.
     pause
-    exit /b 1
+    exit /b %NanaBoxSetupExit%
 )
-echo Installation complete.
+echo Installation complete. This launcher does not verify service readiness.
 pause
+exit /b 0
 )cmd");
         addText(L"setup.ps1", R"ps(#requires -Version 7.0
 #requires -RunAsAdministrator

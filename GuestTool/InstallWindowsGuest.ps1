@@ -382,7 +382,7 @@ if ($task) {
     Unregister-ScheduledTask -TaskName $legacyTaskName -TaskPath $legacyTaskPath -Confirm:$false -ErrorAction Stop
     if (Get-OwnedLegacyGuestTask) { throw 'The replacement services started, but legacy task removal was not confirmed.' }
 }
-Write-Host 'NanaBox guest service installed and started.'
 if ($EnableGuestFilesystem) {
     & (Join-Path $PSScriptRoot 'InstallWindowsGuestFilesystem.ps1') -Executable $FilesystemExecutable -AllowWrite:$AllowGuestFilesystemWrite
 }
+Write-Host 'NanaBox Guest Tool setup completed. Service and host connection readiness are not verified by this installer.'

@@ -21,6 +21,11 @@ IDS = {"SessionId", "SourceRuntimeId", "TargetNamespaceId", "TargetKernelId"}
 LIMIT = 256
 MAX_SOURCE_EXPECTATION = 256 * 1024
 HCS_DEFAULT_SCSI = "NanaBox Scsi Controller"
+# Native Plan::Describe and RequireExactEnrolledFiles bound this report.
+# These caps are not limits on ordinary manifests without a native expectation.
+NATIVE_MAX_SCSI_SLOTS = 32
+NATIVE_MAX_SCSI_BACKINGS = 128
+NATIVE_MAX_ENROLLED_FILES = 64
 
 
 def require(condition, message):
@@ -160,6 +165,13 @@ def compare_source_expectation(data, expectation_bytes, expected_digest):
             groups[group] = leaf, content
     require(seen == staged.keys() and (source["Version"] == 2) == has_symbolic,
             "native source member or symbolic controller mismatch")
+    slots = {(controller, lun) for controller, lun, _ in scsi_groups}
+    # One of these distinct groups is Configuration, bound separately by the
+    # native enrollment. Shared ancestors count once in that enrollment.
+    require(1 <= len(slots) <= NATIVE_MAX_SCSI_SLOTS and
+            len(scsi_groups) <= NATIVE_MAX_SCSI_BACKINGS and
+            1 <= len(groups) - 1 <= NATIVE_MAX_ENROLLED_FILES,
+            "native source expectation exceeds producer topology or enrollment limits")
     # Byte equality of a repeated parent is not a coherent history when its
     # next backing group (or the fact that it is a base) differs across slots.
     parents = {}

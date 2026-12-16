@@ -314,6 +314,18 @@ def main():
                 package.writestr(script, script_body, compress_type=zipfile.ZIP_DEFLATED)
             command = [binary, "--x64-companion", archive, expected]
             subprocess.run(command + ([source_x64] if expected == "file" else []), check=True)
+        # A seekable packager's script record must agree with its local header.
+        # Use a tiny ordinary ZIP and model a partially written metadata record.
+        arm_zip(source_x64.read_bytes())
+        with zipfile.ZipFile(archive, "a") as package:
+            package.writestr("InstallWindowsGuest.ps1", "installer", compress_type=zipfile.ZIP_STORED)
+            local = package.getinfo("InstallWindowsGuest.ps1").header_offset
+        subprocess.run([binary, "--x64-companion", archive, "file", source_x64], check=True)
+        inconsistent = bytearray(archive.read_bytes())
+        struct.pack_into("<I", inconsistent, local + 22, 1)
+        archive.write_bytes(inconsistent)
+        subprocess.run([binary, "--x64-companion", archive, "invalid"], check=True)
+        subprocess.run([binary, "--x64", archive, "file", source_x64], check=True)
         for duplicate in ("nested/installwindowsguest.ps1", "INSTALLWINDOWSGUEST.PS1"):
             arm_zip(source_x64.read_bytes())
             with zipfile.ZipFile(archive, "a") as package:

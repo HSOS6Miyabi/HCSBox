@@ -68,7 +68,21 @@ namespace NanaBox
                     same=lower(leaf[n])==lower(script[n]);
                 if (same)
                 {
-                    require(!fallbackScript && name==script && u32(c + 20) > 0 && u32(c + 24) > 0);
+                    const auto flags = u16(c + 8), method = u16(c + 10);
+                    const auto crc = u32(c + 16);
+                    const std::size_t compressed = u32(c + 20), size = u32(c + 24), l = u32(c + 42);
+                    // The official companion packager uses a seekable ZIP.
+                    // Check the script's record and byte range, not the
+                    // decoded script or integrity of its compressed stream.
+                    require(!fallbackScript && name==script && compressed && size &&
+                        (method==0 || method==8) && (flags & ~(method==8 ? 0x806u : 0x800u))==0 &&
+                        (method!=0 || compressed==size) && l<=central && central-l>=localSize);
+                    require(u32(l)==0x04034b50 && u16(l+6)==flags && u16(l+8)==method &&
+                        u32(l+14)==crc && u32(l+18)==compressed && u32(l+22)==size && u16(l+26)==nameSize);
+                    const auto localVariable = nameSize + u16(l+28);
+                    require(localVariable<=central-l-localSize &&
+                        std::string_view(reinterpret_cast<char const*>(package.data()+l+localSize),nameSize)==script &&
+                        compressed<=central-l-localSize-localVariable);
                     fallbackScript = true;
                 }
             }

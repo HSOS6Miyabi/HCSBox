@@ -77,10 +77,10 @@ namespace
     {
         if (!service.value) return true;
         SERVICE_STATUS status{};
-        ControlService(service.value, SERVICE_CONTROL_STOP, &status);
-        bool const stopped = WaitForService(service.value, SERVICE_STOPPED);
-        bool const deleted = DeleteService(service.value) != FALSE;
-        return stopped && deleted;
+        return NanaBox::GuestToolSetup::RemoveCreatedServiceAfterStop(
+            [&]{ControlService(service.value,SERVICE_CONTROL_STOP,&status);},
+            [&]{return WaitForService(service.value,SERVICE_STOPPED);},
+            [&]{return DeleteService(service.value)!=FALSE;});
     }
 
     NanaBox::GuestToolSetup::ServiceState ReadServiceState(SC_HANDLE manager,bool network)
@@ -118,9 +118,9 @@ namespace
 
         CreateInstallDirectory(directory);
         bool binaryCreated = false, uninstallCreated = false;
+        FileHandle lock;
         try
         {
-            FileHandle lock;
             LockNativeSetup(lock,directory);
             WritePayload(module, 101, binary, binaryCreated);
             WritePayload(module, 102, uninstaller, uninstallCreated);
@@ -133,13 +133,23 @@ namespace
         }
         catch (...)
         {
-            bool clean = RemoveCreatedService(tool);
-            clean = RemoveCreatedService(network) && clean;
+            // Keep the same exclusive setup lock through rollback. If
+            // acquiring it failed, do not touch files without ownership.
+            bool clean = lock.value!=INVALID_HANDLE_VALUE;
             if (clean)
             {
-                if (uninstallCreated) clean = DeleteFileW(uninstaller.c_str()) && clean;
-                if (binaryCreated) clean = DeleteFileW(binary.c_str()) && clean;
-                clean = RemoveDirectoryW(directory.c_str()) && clean;
+                clean = RemoveCreatedService(tool);
+                clean = RemoveCreatedService(network) && clean;
+                if (clean)
+                {
+                    if (uninstallCreated) clean = DeleteFileW(uninstaller.c_str()) && clean;
+                    if (binaryCreated) clean = DeleteFileW(binary.c_str()) && clean;
+                    if (clean)
+                    {
+                        CloseHandle(lock.value);lock.value=INVALID_HANDLE_VALUE;
+                        clean = RemoveDirectoryW(directory.c_str()) != FALSE;
+                    }
+                }
             }
             if (!clean)
                 throw Failure{L"Setup failed and could not fully roll back its changes. Use the administrator CLI to inspect the Guest Tool installation before retrying."};

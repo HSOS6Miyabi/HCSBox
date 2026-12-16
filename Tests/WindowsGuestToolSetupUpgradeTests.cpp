@@ -6,6 +6,15 @@
 using NanaBox::GuestToolSetup::UpgradeOwnedPair;
 int main()
 {
+    for(bool stopped:{false,true})
+    {
+        unsigned calls=0;
+        auto removed=NanaBox::GuestToolSetup::RemoveCreatedServiceAfterStop(
+            [&]{assert(calls++==0);},[&]{assert(calls++==1);return stopped;},
+            [&]{assert(calls++==2);return true;});
+        assert(removed==stopped&&calls==(stopped?3u:2u));
+    }
+    assert(!NanaBox::GuestToolSetup::RemoveCreatedServiceAfterStop([]{},[]{return true;},[]{return false;}));
     using NanaBox::GuestToolSetup::SameFileIdentity;
     static_assert(SameFileIdentity({1,2,3},{1,2,3}));
     static_assert(!SameFileIdentity({1,2,3},{2,2,3}));

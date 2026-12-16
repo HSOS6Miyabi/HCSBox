@@ -13,6 +13,15 @@ namespace NanaBox::GuestToolSetup
         return left.Volume==right.Volume&&left.IndexHigh==right.IndexHigh&&left.IndexLow==right.IndexLow;
     }
 
+    // A stop request is not proof. If the service is still running or its
+    // state is unavailable, retain its registration and installed payload.
+    template<class RequestStop,class Stopped,class Remove>
+    bool RemoveCreatedServiceAfterStop(RequestStop requestStop,Stopped stopped,Remove remove)
+    {
+        requestStop();
+        return stopped()&&remove();
+    }
+
     // Slot order: network then core, and binary then uninstaller. The caller
     // stages and backs up both files before entering, under its setup lock.
     template<class Stop, class Replace, class Restore, class Start, class RollbackFailure>

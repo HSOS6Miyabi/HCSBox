@@ -14,6 +14,8 @@ on:
       - 'Tests/NativeCheckpointCatalogEvidence.Tests.cpp'
       - 'Tests/NativeScsiInventory.Tests.cpp'
       - 'Tests/HcnLiveInventoryEvidence.Tests.cpp'
+      - 'Tests/HcnInventoryRowEvidence.Tests.cpp'
+      - 'NanaBox/HcnInventoryRowEvidence.h'
       - 'NanaBox/HcnLiveInventoryEvidence.h'
       - 'NanaBox/NativeScsiInventory.h'
       - 'NanaBox/NativeCheckpointCatalogEvidence.h'
@@ -78,6 +80,8 @@ on:
       - 'Tests/NativeCheckpointCatalogEvidence.Tests.cpp'
       - 'Tests/NativeScsiInventory.Tests.cpp'
       - 'Tests/HcnLiveInventoryEvidence.Tests.cpp'
+      - 'Tests/HcnInventoryRowEvidence.Tests.cpp'
+      - 'NanaBox/HcnInventoryRowEvidence.h'
       - 'NanaBox/HcnLiveInventoryEvidence.h'
       - 'NanaBox/NativeScsiInventory.h'
       - 'NanaBox/NativeCheckpointCatalogEvidence.h'
@@ -183,6 +187,7 @@ jobs:
             NativeCheckpointCatalogEvidence
             NativeScsiInventory
             HcnLiveInventoryEvidence
+            HcnInventoryRowEvidence
             HcsMigrationStorageGroup
             NativeDirectBootEditor
             GuestIPv4ObservationUi

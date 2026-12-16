@@ -313,6 +313,7 @@ namespace winrt::NanaBox::implementation
             std::shared_ptr<::NanaBox::SettingsHostOperations> Operations,
             std::string Kind, std::uint64_t Generation, std::uint64_t Revision, std::uint64_t Notification);
         void InvalidateHcnInventory();
+        void UpdateHcnDependentPickers(nlohmann::json const& Parents, nlohmann::json const& Endpoints);
         void UpdateHcnResourcePicker(nlohmann::json const& Items, std::string const& Preferred, bool PreserveSelection);
         winrt::fire_and_forget RunHcnResourceOperation(winrt::hstring Action, std::string Arguments);
         std::uint64_t m_VmmsSelectionGeneration = 0, m_VmmsNicGeneration = 0;

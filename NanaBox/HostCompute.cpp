@@ -28,6 +28,7 @@
 #include "HostComputeCpuGroupManagement.h"
 #include "HcsVmGroupFileAccessManagement.h"
 #include "HcnDiagnosticManagement.h"
+#include "HcnInventoryRowEvidence.h"
 #include "HcnLoadBalancerCapability.h"
 #include "Utils.h"
 #include "../GuestTool/WddmMapping.h"
@@ -3424,9 +3425,11 @@ namespace
                 auto Id = ResourceId(Value);
                 auto IdText = winrt::to_string(winrt::hstring(HcnGuidName(Id)));
                 HcnJson Item = {{"Id", IdText}, {"Kind", Kind}};
+                bool PropertiesRead=false;
                 try
                 {
                     auto Properties = Api.Properties(Id);
+                    PropertiesRead=true;
                     auto Name = Properties.value("Name", Kind);
                     bool Managed = Kind == "Network"
                         ? OwnedNetwork(Id, Properties)
@@ -3434,12 +3437,16 @@ namespace
                     if (Kind == "Endpoint") Item["EndpointClassification"] = NanaBox::HcnEndpointKinds::Describe(Properties);
                     Item["Managed"] = Managed;
                     Item["Name"] = Name + (Managed ? " [managed]" : " [read-only]");
+                    Item["InventoryState"] = "Verified";
                 }
                 catch (winrt::hresult_error const& Error)
                 {
                     Item["Name"] = Kind + " [unavailable]";
                     Item["Managed"] = false;
-                    Item["Error"] = winrt::to_string(Error.message());
+                    const auto Code=static_cast<std::uint32_t>(static_cast<std::int32_t>(Error.code()));
+                    Item["InventoryState"]=NanaBox::HcnInventoryRowEvidence::Failure(Kind,Code,!PropertiesRead);
+                    Item["ReadHResult"]=Code;
+                    Item["Error"]="HCN resource properties or ownership could not be verified.";
                 }
                 Items.push_back(std::move(Item));
             }

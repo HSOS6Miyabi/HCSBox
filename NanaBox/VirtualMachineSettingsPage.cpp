@@ -41,6 +41,7 @@
 #include "HcnNamespaceContainerView.h"
 #include "HcnLoadBalancerSettings.h"
 #include "HcnLiveInventoryEvidence.h"
+#include "HcnInventoryRowEvidence.h"
 #include "HcnResourceModification.h"
 #include "HcnServiceCallbackApi.h"
 #include "NativeCheckpointPolicyView.h"
@@ -5630,15 +5631,23 @@ namespace winrt::NanaBox::implementation
     {
         winrt::apartment_context Foreground;
         using Json = nlohmann::json;
-        Json Items;
+        Json Items,Parents,Endpoints;
         try
         {
             co_await winrt::resume_background();
-            auto Arguments = winrt::to_hstring(Json{{"Kind", Kind}}.dump());
-            auto Result = Json::parse(winrt::to_string(Operations->Manage(L"HcnList", Arguments)));
-            if (Result.value("Success", true)) Items = Result.at("Items");
+            auto Read=[&](std::string const& ResourceKind)
+            {
+                auto Arguments=winrt::to_hstring(Json{{"Kind",ResourceKind}}.dump());
+                auto Result=Json::parse(winrt::to_string(Operations->Manage(L"HcnList",Arguments)));
+                if(!Result.value("Success",true)||!Result.at("Items").is_array())
+                    throw std::invalid_argument("Cannot verify HCN inventory.");
+                return Result.at("Items");
+            };
+            Items=Read(Kind);
+            if(Kind=="Endpoint")Parents=Read("Network");
+            if(Kind=="Namespace"||Kind=="LoadBalancer"||Kind=="Route")Endpoints=Read("Endpoint");
         }
-        catch (...) {}
+        catch (...) {Items=nullptr;}
         try
         {
             co_await Foreground;
@@ -5664,6 +5673,7 @@ namespace winrt::NanaBox::implementation
             case Evidence::Result::ApplyInventory:
                 try
                 {
+                    Page->UpdateHcnDependentPickers(Parents,Endpoints);
                     Page->UpdateHcnResourcePicker(Items, {}, true);
                     Subscription.FailedReads=0;
                     Page->HcnLiveStatus().Text(::GetSettingsString(L"HcnLiveActive"));
@@ -5727,8 +5737,9 @@ namespace winrt::NanaBox::implementation
         using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
         auto Selected = [](winrt::ComboBox const& Box)
         {
-            if (!Box.SelectedItem()) throw winrt::hresult_invalid_argument(L"Select an item first.");
-            return winrt::to_string(winrt::unbox_value<winrt::hstring>(Box.SelectedItem().as<Item>().Tag()));
+            auto Choice=Box.SelectedItem().try_as<Item>();
+            if(!Choice||!Choice.IsEnabled())throw winrt::hresult_invalid_argument(L"Select an available item first.");
+            return winrt::to_string(winrt::unbox_value<winrt::hstring>(Choice.Tag()));
         };
         try
         {
@@ -5956,14 +5967,63 @@ namespace winrt::NanaBox::implementation
         }
     }
 
+    void VirtualMachineSettingsPage::UpdateHcnDependentPickers(
+        nlohmann::json const& Parents,nlohmann::json const& Endpoints)
+    {
+        using ComboItem=winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
+        using ListItem=winrt::Windows::UI::Xaml::Controls::ListViewItem;
+        auto id=[](auto const& item){return winrt::unbox_value<winrt::hstring>(item.Tag());};
+        if(Parents.is_array())
+        {
+            auto box=this->HcnParentNetworkComboBox();
+            auto selected=box.SelectedItem().try_as<ComboItem>();
+            auto wanted=selected?id(selected):winrt::hstring();
+            box.Items().Clear();
+            std::int32_t targetIndex=-1;
+            for(auto const& row:Parents)
+            {
+                if(!::NanaBox::HcnInventoryRowEvidence::Selectable(row)||!row.value("Managed",false))continue;
+                auto value=winrt::to_hstring(row.at("Id").get<std::string>());
+                ::AddPickerItem(box,winrt::to_hstring(row.at("Name").get<std::string>()),value);
+                if(value==wanted)targetIndex=static_cast<std::int32_t>(box.Items().Size()-1);
+            }
+            box.SelectedIndex(targetIndex);
+        }
+        if(Endpoints.is_array())
+        {
+            auto list=this->HcnEndpointReferencesList();
+            std::set<std::wstring> wanted;
+            for(auto const& selected:list.SelectedItems())
+                if(auto item=selected.try_as<ListItem>())wanted.emplace(id(item).c_str());
+            list.Items().Clear();
+            for(auto const& row:Endpoints)
+            {
+                if(!::NanaBox::HcnInventoryRowEvidence::Selectable(row)||!row.value("Managed",false))continue;
+                auto value=winrt::to_hstring(row.at("Id").get<std::string>());
+                ListItem item;
+                item.Content(winrt::box_value(winrt::to_hstring(row.at("Name").get<std::string>())));
+                item.Tag(winrt::box_value(value));
+                winrt::AutomationProperties::SetAutomationId(item,L"HcnEndpointReference");
+                list.Items().Append(item);
+                if(wanted.erase(std::wstring(value.c_str())))list.SelectedItems().Append(item);
+            }
+            if(!wanted.empty())
+            {
+                this->m_HcnLoadBalancerId.clear();
+                this->m_HcnLoadBalancerProperties.clear();
+            }
+        }
+    }
+
     void VirtualMachineSettingsPage::UpdateHcnResourcePicker(
         nlohmann::json const& Items, std::string const& Preferred, bool PreserveSelection)
     {
         using Item = winrt::Windows::UI::Xaml::Controls::ComboBoxItem;
         auto Box = this->HcnResourceComboBox();
         auto Choices = Box.Items();
-        auto Selected = Box.SelectedItem();
+        auto Selected = Box.SelectedItem().try_as<Item>();
         auto IdOf = [](Item const& Choice) { return winrt::to_string(winrt::unbox_value<winrt::hstring>(Choice.Tag())); };
+        auto const DesiredId=Preferred.empty()&&Selected?IdOf(Selected):Preferred;
         std::map<std::string, Item> Existing;
         if (PreserveSelection)
             for (auto const& Choice : Choices)
@@ -5977,8 +6037,9 @@ namespace winrt::NanaBox::implementation
         std::set<std::string> CurrentIds;
         for (auto const& Entry : Items)
         {
+            if(!::NanaBox::HcnInventoryRowEvidence::Selectable(Entry))continue;
             auto Id = Entry.at("Id").get<std::string>();
-            CurrentIds.insert(Id);
+            if(!CurrentIds.insert(Id).second)continue;
             auto Name = Entry.at("Name").get<std::string>();
             if (Entry.value("Kind", std::string()) == "Endpoint")
             {
@@ -6002,7 +6063,7 @@ namespace winrt::NanaBox::implementation
                 winrt::AutomationProperties::SetAutomationId(NewItem, winrt::hstring(
                     std::wstring(winrt::AutomationProperties::GetAutomationId(Box).c_str()) + L"_" + winrt::to_hstring(Id).c_str()));
                 Choices.Append(NewItem);
-                if (Id == Preferred) PreferredItem = NewItem;
+                if (Id == DesiredId) PreferredItem = NewItem;
             }
         }
         if (PreserveSelection)
@@ -6012,11 +6073,10 @@ namespace winrt::NanaBox::implementation
             for (auto Index = Choices.Size(); Index > 0; --Index)
                 if (!CurrentIds.contains(IdOf(Choices.GetAt(Index - 1).as<Item>())))
                     Choices.RemoveAt(Index - 1);
-            auto Desired = Selected && CurrentIds.contains(IdOf(Selected.as<Item>())) ? Selected : winrt::IInspectable{nullptr};
+            winrt::IInspectable Desired = Selected && CurrentIds.contains(IdOf(Selected)) ? Selected : Item{nullptr};
             if (Box.SelectedItem() != Desired) Box.SelectedItem(Desired);
         }
-        else if (PreferredItem) Box.SelectedItem(PreferredItem);
-        else if (Choices.Size()) Box.SelectedIndex(0);
+        else Box.SelectedItem(PreferredItem);
 
         Box.PlaceholderText(Choices.Size() ? winrt::hstring() : ::GetSettingsString(L"HcnResourcesEmpty"));
     }
@@ -6053,14 +6113,29 @@ namespace winrt::NanaBox::implementation
             }
             if (Action == L"HcnList")
             {
+                if(!Result.value("Success",true)||!Result.at("Items").is_array())
+                    throw std::invalid_argument("Cannot verify HCN inventory.");
                 Items = Result.at("Items");
                 auto Kind = Data.at("Kind").get<std::string>();
                 try
                 {
+                    auto ReadReferences=[&](char const* ReferenceKind)
+                    {
+                        auto response=Run(L"HcnList", Json{{"Kind", ReferenceKind}});
+                        if(!response.value("Success",true)||!response.at("Items").is_array())
+                            throw std::invalid_argument("Cannot verify HCN reference inventory.");
+                        return response.at("Items");
+                    };
                     if (Kind == "Endpoint")
-                        ParentNetworks = Run(L"HcnList", Json{{"Kind", "Network"}}).at("Items");
+                    {
+                        ParentNetworks=Json::array();
+                        ParentNetworks=ReadReferences("Network");
+                    }
                     if (Kind == "Namespace" || Kind == "LoadBalancer" || Kind == "Route")
-                        EndpointReferences = Run(L"HcnList", Json{{"Kind", "Endpoint"}}).at("Items");
+                    {
+                        EndpointReferences=Json::array();
+                        EndpointReferences=ReadReferences("Endpoint");
+                    }
                 }
                 catch (...) { Result["ReferenceRefreshError"] = winrt::to_string(Mile::WinRT::ToHResultError().message()); }
             }
@@ -6078,34 +6153,14 @@ namespace winrt::NanaBox::implementation
         try
         {
             if (!ErrorText.empty())
+            {
+                if(Action==L"HcnList")this->InvalidateHcnInventory();
                 Result = {{"Success", false}, {"Error", winrt::to_string(ErrorText)}};
+            }
             else
             {
                 Result["Success"] = true;
-                if (ParentNetworks.is_array())
-                {
-                    auto ParentChoice = this->HcnParentNetworkComboBox();
-                    ParentChoice.Items().Clear();
-                    for (auto const& Parent : ParentNetworks)
-                        if (Parent.value("Managed", false))
-                            ::AddPickerItem(ParentChoice, winrt::to_hstring(Parent.at("Name").get<std::string>()),
-                                winrt::to_hstring(Parent.at("Id").get<std::string>()));
-                    if (ParentChoice.Items().Size()) ParentChoice.SelectedIndex(0);
-                }
-                if (EndpointReferences.is_array())
-                {
-                    auto ReferenceList = this->HcnEndpointReferencesList();
-                    ReferenceList.Items().Clear();
-                    for (auto const& Reference : EndpointReferences)
-                    {
-                        if (!Reference.value("Managed", false)) continue;
-                        winrt::Windows::UI::Xaml::Controls::ListViewItem ReferenceItem;
-                        ReferenceItem.Content(winrt::box_value(winrt::to_hstring(Reference.at("Name").get<std::string>())));
-                        ReferenceItem.Tag(winrt::box_value(winrt::to_hstring(Reference.at("Id").get<std::string>())));
-                        winrt::AutomationProperties::SetAutomationId(ReferenceItem, L"HcnEndpointReference");
-                        ReferenceList.Items().Append(ReferenceItem);
-                    }
-                }
+                this->UpdateHcnDependentPickers(ParentNetworks,EndpointReferences);
                 if (Items.is_array())
                 {
                     this->UpdateHcnResourcePicker(Items, Result.value("Id", std::string()), false);

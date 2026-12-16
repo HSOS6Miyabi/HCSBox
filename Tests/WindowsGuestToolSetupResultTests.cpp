@@ -5,6 +5,22 @@ int main()
 {
     using namespace NanaBox::GuestToolSetup;
     using S=ServiceState;
+    constexpr std::wstring_view confirmation{SetupConfirmation};
+    static_assert(confirmation.find(L"installs and starts the Guest Tool and Guest Network services") != confirmation.npos);
+    static_assert(confirmation.find(L"preserve the existing service settings and running state") != confirmation.npos);
+    static_assert(confirmation.find(L"media README") != confirmation.npos);
+    static_assert(ParseSetupMode(L"") == SetupMode::Interactive);
+    static_assert(ParseSetupMode(L" \t") == SetupMode::Interactive);
+    static_assert(ParseSetupMode(L"--quiet") == SetupMode::Quiet);
+    static_assert(ParseSetupMode(L" \t--quiet\t ") == SetupMode::Quiet);
+    static_assert(ParseSetupMode(L"--quiet --extra") == SetupMode::Invalid);
+    static_assert(ParseSetupMode(L"--quiet --quiet") == SetupMode::Invalid);
+    static_assert(ParseSetupMode(L"--QUIET") == SetupMode::Invalid);
+    static_assert(ParseSetupMode(L"\"--quiet\"") == SetupMode::Invalid);
+    static_assert(ParseSetupMode(L"/quiet") == SetupMode::Invalid);
+    static_assert(CompletionExitCode(SetupMode::Interactive, true) == 0);
+    static_assert(CompletionExitCode(SetupMode::Quiet, false) == 0);
+    static_assert(CompletionExitCode(SetupMode::Quiet, true) == 2);
     auto check=[](bool updated,S core,S network,bool warn)
     {
         unsigned queries=0;

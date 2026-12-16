@@ -1,9 +1,33 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 #include <string>
+#include <string_view>
 
 namespace NanaBox::GuestToolSetup
 {
+    inline constexpr wchar_t SetupConfirmation[] =
+        L"Install or update HCSBox Guest Tool on this Windows guest?\n\n"
+        L"Initial setup installs and starts the Guest Tool and Guest Network services with default permissions. "
+        L"Updates preserve the existing service settings and running state.\n\n"
+        L"For legacy or customized installations and optional features, see the media README for manual setup.";
+
+    enum class SetupMode { Interactive, Quiet, Invalid };
+    constexpr SetupMode ParseSetupMode(std::wstring_view commandLine) noexcept
+    {
+        const auto first = commandLine.find_first_not_of(L" \t");
+        if (first == std::wstring_view::npos) return SetupMode::Interactive;
+        const auto last = commandLine.find_last_not_of(L" \t");
+        return commandLine.substr(first, last - first + 1) == L"--quiet"
+            ? SetupMode::Quiet : SetupMode::Invalid;
+    }
+
+    // A committed transaction with unreadable service state is not a failure.
+    constexpr int CommittedServiceStatusUnconfirmed = 2;
+    constexpr int CompletionExitCode(SetupMode mode, bool warning) noexcept
+    {
+        return mode == SetupMode::Quiet && warning ? CommittedServiceStatusUnconfirmed : 0;
+    }
+
     enum class ServiceState { Running, Stopped, Transitioning, Unavailable };
     constexpr wchar_t const* StateLabel(ServiceState state) noexcept
     {

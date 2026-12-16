@@ -150,18 +150,17 @@ namespace
 
 int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR commandLine, int)
 {
+    using namespace NanaBox::GuestToolSetup;
+    const auto mode = ParseSetupMode(commandLine ? std::wstring_view{commandLine} : std::wstring_view{});
+    const bool interactive = mode != SetupMode::Quiet;
     try
     {
+        if (mode == SetupMode::Invalid) return ERROR_INVALID_PARAMETER;
         if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))
             Fail(L"Could not restrict setup DLL loading to Windows system directories");
-        if (commandLine && *commandLine)
-            throw Failure{L"This setup has no command-line options. Use InstallWindowsGuest.ps1 for unattended installation or optional features."};
         RequireNativeArchitecture();
-        if (MessageBoxW(nullptr,
-            L"Install or update the HCSBox Guest Tool on this Windows guest?\n\n"
-            L"New installations use default permissions. An update preserves existing service settings and running state. "
-            L"Use the administrator CLI for legacy or customized installations and optional features.",
-            title, MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) return ERROR_CANCELLED;
+        if (interactive && MessageBoxW(nullptr, SetupConfirmation, title,
+            MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) return ERROR_CANCELLED;
         const auto updated=Install(module);
         // The transaction has committed. A status-read failure is not an
         // install failure and must not trigger rollback or encourage a retry.
@@ -171,23 +170,28 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR commandLine, int)
             manager.value=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
             const auto result=NanaBox::GuestToolSetup::ReadCompletion(updated,
                 [&](bool network){return ReadServiceState(manager.value,network);});
-            MessageBoxW(nullptr,result.Text.c_str(),title,
-                MB_OK|(result.Warning?MB_ICONWARNING:MB_ICONINFORMATION));
+            if (interactive)
+                MessageBoxW(nullptr,result.Text.c_str(),title,
+                    MB_OK|(result.Warning?MB_ICONWARNING:MB_ICONINFORMATION));
+            return CompletionExitCode(mode, result.Warning);
         }
         catch (...)
         {
-            MessageBoxW(nullptr,L"Setup completed, but service status could not be verified. Check Services before retrying setup.",
-                title,MB_OK|MB_ICONWARNING);
+            if (interactive)
+                MessageBoxW(nullptr,L"Setup completed, but service status could not be verified. Check Services before retrying setup.",
+                    title,MB_OK|MB_ICONWARNING);
+            return CompletionExitCode(mode, true);
         }
-        return 0;
     }
     catch (Failure const& error)
     {
-        MessageBoxW(nullptr, error.text.c_str(), title, MB_OK | MB_ICONERROR);
+        if (interactive)
+            MessageBoxW(nullptr, error.text.c_str(), title, MB_OK | MB_ICONERROR);
     }
     catch (...)
     {
-        MessageBoxW(nullptr, L"Setup failed. No successful installation is being reported.", title, MB_OK | MB_ICONERROR);
+        if (interactive)
+            MessageBoxW(nullptr, L"Setup failed. No successful installation is being reported.", title, MB_OK | MB_ICONERROR);
     }
     return 1;
 }

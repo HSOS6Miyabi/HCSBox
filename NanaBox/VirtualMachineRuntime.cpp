@@ -5,6 +5,7 @@
 #include "PowerTransition.h"
 #include "RuntimeControl.h"
 #include "NetworkReconciliation.h"
+#include "NetworkAttachmentPreparation.h"
 #include "Plan9Reconciliation.h"
 #include "ScsiReconciliation.h"
 #include "NativeCheckpointCoordinator.h"
@@ -1640,9 +1641,11 @@ void NanaBox::VirtualMachineRuntime::ApplyDeviceConfiguration(VirtualMachineConf
             },
             [&](NanaBox::NetworkAdapterConfiguration& Adapter, bool LogicalConnection)
             {
-                Adapter.Connected = LogicalConnection;
-                NanaBox::ComputeNetworkDeleteEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
-                NanaBox::ComputeNetworkCreateEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter, Adapter.RetainDisconnectedDevice);
+                NanaBox::PrepareNetworkAttachment(Adapter, LogicalConnection, [&]
+                {
+                    NanaBox::ComputeNetworkDeleteEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter);
+                    NanaBox::ComputeNetworkCreateEndpoint(this->m_Configuration.HcsIdentity.KernelName(this->m_Configuration.Name), Adapter, Adapter.RetainDisconnectedDevice);
+                });
                 try
                 {
                     this->AttachNetworkAdapter(Adapter);

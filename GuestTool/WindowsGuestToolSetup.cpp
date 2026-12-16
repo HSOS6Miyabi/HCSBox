@@ -99,14 +99,20 @@ namespace
         return State::Transitioning;
     }
 
-    bool Install(HINSTANCE module,NanaBox::GuestToolSetup::SetupIntent intent)
+    bool Install(HINSTANCE module,NanaBox::GuestToolSetup::SetupIntent intent,
+        NanaBox::GuestToolSetup::ExpectedServiceState& expected)
     {
         using namespace NanaBox::GuestToolOwnedUpdate;
+        std::array<bool,2> priorRunning{};
         if(TryUpgradeExisting([&](PayloadSlot slot,std::wstring const& target)
         {
             bool created=false;
             WritePayload(module,slot==PayloadSlot::Core?101:102,target,created);
-        },intent))return true;
+        },intent,&priorRunning))
+        {
+            expected={priorRunning[1],priorRunning[0]}; // Update transaction orders network before core.
+            return true;
+        }
 
         ScHandle manager, tool, network;
         manager.value = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
@@ -181,14 +187,15 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR commandLine, int)
             if (MessageBoxW(nullptr,prompt,title,MB_OKCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDOK)
                 return ERROR_CANCELLED;
         }
-        const auto updated=Install(module,intent);
+        ExpectedServiceState expected;
+        const auto updated=Install(module,intent,expected);
         // The transaction has committed. A status-read failure is not an
         // install failure and must not trigger rollback or encourage a retry.
         try
         {
             ScHandle manager;
             manager.value=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
-            const auto result=NanaBox::GuestToolSetup::ReadCompletion(updated,
+            const auto result=NanaBox::GuestToolSetup::ReadCompletion(updated,expected,
                 [&](bool network){return ReadServiceState(manager.value,network);});
             if (interactive)
                 MessageBoxW(nullptr,result.Text.c_str(),title,

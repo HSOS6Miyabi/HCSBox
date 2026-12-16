@@ -53,16 +53,19 @@ namespace NanaBox::GuestToolSetup
         default: return L"could not be verified";
         }
     }
+    struct ExpectedServiceState { bool CoreRunning=true, NetworkRunning=true; };
     struct Result { std::wstring Text; bool Warning; };
     template<class ReadState>
-    Result ReadCompletion(bool updated,ReadState read)
+    Result ReadCompletion(bool updated,ExpectedServiceState expected,ReadState read)
     {
         const auto core=read(false);
         const auto network=read(true);
         const bool unavailable=core==ServiceState::Unavailable||network==ServiceState::Unavailable;
         const bool transitioning=core==ServiceState::Transitioning||network==ServiceState::Transitioning;
         const bool notRunning=core!=ServiceState::Running||network!=ServiceState::Running;
-        const bool needsAttention=unavailable||transitioning||(!updated&&notRunning);
+        const bool needsAttention=unavailable||transitioning||
+            ((core==ServiceState::Running)!=expected.CoreRunning)||
+            ((network==ServiceState::Running)!=expected.NetworkRunning);
         std::wstring text=updated?L"HCSBox Guest Tool files were updated. Existing service settings were preserved."
                                  :L"HCSBox Guest Tool was installed.";
         text+=L"\n\nGuest Tool service: ";

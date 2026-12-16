@@ -264,7 +264,7 @@ namespace NanaBox::GuestToolOwnedUpdate
         }
     
         template<class StageVerified>
-        inline void Upgrade(StageVerified const& stageVerified,ScHandle const& tool,ScHandle const& network,
+        inline std::array<bool,2> Upgrade(StageVerified const& stageVerified,ScHandle const& tool,ScHandle const& network,
             std::wstring const& directory,std::wstring const& binary,std::wstring const& uninstaller)
         {
             auto const parent=directory.substr(0,directory.find_last_of(L'\\'));
@@ -370,6 +370,7 @@ namespace NanaBox::GuestToolOwnedUpdate
                 throw;
             }
             clean();
+            return running;
         }
     }
 
@@ -377,7 +378,8 @@ namespace NanaBox::GuestToolOwnedUpdate
     // updates must treat that outcome as refusal, not install new services.
     template<class StageVerified>
     bool TryUpgradeExisting(StageVerified const& stageVerified,
-        GuestToolSetup::SetupIntent intent=GuestToolSetup::SetupIntent::Automatic)
+        GuestToolSetup::SetupIntent intent=GuestToolSetup::SetupIntent::Automatic,
+        std::array<bool,2>* priorRunning=nullptr)
     {
         using namespace Detail;
         ScHandle manager,tool,network;
@@ -392,8 +394,9 @@ namespace NanaBox::GuestToolOwnedUpdate
         RequireMissingLegacyTask();
         if(!toolExists)return false;
         const auto directory=InstallDirectory();
-        Upgrade(stageVerified,tool,network,directory,directory+L"\\nanabox-guest-tool.exe",
+        const auto running=Upgrade(stageVerified,tool,network,directory,directory+L"\\nanabox-guest-tool.exe",
             directory+L"\\UninstallWindowsGuest.ps1");
+        if(priorRunning)*priorRunning=running;
         return true;
     }
 }

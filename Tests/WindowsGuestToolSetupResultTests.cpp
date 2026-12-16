@@ -1,6 +1,7 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #include "../GuestTool/WindowsGuestToolSetupResult.h"
 #include <cassert>
+#include <stdexcept>
 int main()
 {
     using namespace NanaBox::GuestToolSetup;
@@ -33,10 +34,10 @@ int main()
     static_assert(CompletionExitCode(SetupMode::Interactive, true) == 0);
     static_assert(CompletionExitCode(SetupMode::Quiet, false) == 0);
     static_assert(CompletionExitCode(SetupMode::Quiet, true) == 2);
-    auto check=[](bool updated,S core,S network,bool warn)
+    auto check=[](bool updated,S core,S network,bool warn,ExpectedServiceState expected={})
     {
         unsigned queries=0;
-        const auto result=ReadCompletion(updated,[&](bool net)
+        const auto result=ReadCompletion(updated,expected,[&](bool net)
         {
             assert(net==(queries==1));
             ++queries;
@@ -49,11 +50,20 @@ int main()
     assert(fresh.find(L"installed")!=std::wstring::npos&&fresh.find(L"service: running")!=std::wstring::npos);
     auto degraded=check(false,S::Running,S::Stopped,true);
     assert(degraded.find(L"Guest Network service: stopped")!=std::wstring::npos);
-    auto upgrade=check(true,S::Stopped,S::Running,false);
+    auto upgrade=check(true,S::Stopped,S::Running,false,{false,true});
     assert(upgrade.find(L"files were updated")!=std::wstring::npos&&upgrade.find(L"Guest Tool service: stopped")!=std::wstring::npos);
     auto uncertain=check(true,S::Unavailable,S::Transitioning,true);
     assert(uncertain.find(L"could not be verified")!=std::wstring::npos&&
         uncertain.find(L"not yet stable")!=std::wstring::npos&&uncertain.find(L"reboot")==std::wstring::npos);
-    check(true,S::Stopped,S::Stopped,false);
+    check(true,S::Stopped,S::Stopped,false,{false,false});
+    check(true,S::Stopped,S::Running,true,{true,true});
+    check(true,S::Running,S::Stopped,true,{true,true});
+    check(true,S::Running,S::Running,true,{false,true});
     check(false,S::Transitioning,S::Running,true);
+    try
+    {
+        (void)ReadCompletion(true,{},[](bool)->S {throw std::runtime_error("readback failed");});
+        assert(false);
+    }
+    catch(std::runtime_error const&){}
 }

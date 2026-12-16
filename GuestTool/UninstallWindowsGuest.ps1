@@ -64,6 +64,61 @@ function Assert-NativeGuestDirectory {
 $ownedNetwork = Get-OwnedNativeGuestService 'NanaBoxGuestNetwork' $networkCommands
 $ownedCore = Get-OwnedNativeGuestService 'NanaBoxGuestTool' $coreCommands
 if ($ownedNetwork -or $ownedCore -or (Test-Path -LiteralPath $nativeDir)) { Assert-NativeGuestDirectory }
+$legacyTaskName = 'NanaBox Guest Network Service'
+$legacyTaskPath = '\'
+$legacyDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) $legacyTaskName
+$legacyScript = Join-Path $legacyDir 'gns.py'
+$legacyArguments = @('-I "{0}" serve' -f $legacyScript)
+foreach ($suffix in @((' --exchange-root "{0}"' -f $exchange), ' --allow-clock-set', ' --dns-tunnel')) {
+    $legacyArguments += @($legacyArguments | ForEach-Object { $_ + $suffix })
+}
+
+function Get-OwnedLegacyGuestTask {
+    # Enumerate with errors surfaced, then select the exact historical root task.
+    $taskMatches = @(Get-ScheduledTask -ErrorAction Stop | Where-Object {
+        $_.TaskPath -eq $legacyTaskPath -and $_.TaskName -eq $legacyTaskName
+    })
+    if (!$taskMatches.Count) { return }
+    if ($taskMatches.Count -ne 1) { throw 'The legacy root Guest Tool task is ambiguous.' }
+    $task = $taskMatches[0]
+    $actions = @($task.Actions)
+    $triggers = @($task.Triggers)
+    if ($actions.Count -ne 1 -or $triggers.Count -ne 1 -or
+        $triggers[0].CimClass.CimClassName -ne 'MSFT_TaskBootTrigger' -or $task.Principal.UserId -notin @('SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18') -or
+        $task.Principal.LogonType -ne 'ServiceAccount' -or $task.Principal.RunLevel -ne 'Highest') {
+        throw 'The legacy root Guest Tool task is foreign or customized.'
+    }
+    $action = $actions[0]
+    $execute = [string]$action.Execute
+    $programDirs = @([Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86')) |
+        Where-Object { $_ }
+    if (!$execute -or -not [IO.Path]::IsPathRooted($execute) -or
+        -not [string]::Equals([IO.Path]::GetFullPath($execute), $execute, [StringComparison]::OrdinalIgnoreCase) -or
+        -not @($programDirs | Where-Object { $execute.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }).Count -or
+        -not [string]::Equals($action.WorkingDirectory, $legacyDir, [StringComparison]::OrdinalIgnoreCase) -or
+        $action.Arguments -cnotin $legacyArguments) {
+        throw 'The legacy root Guest Tool task does not match the original installer command.'
+    }
+    return $task
+}
+
+function Assert-LegacyGuestPayload {
+    if (Test-Path -LiteralPath $legacyDir) {
+        $item = Get-Item -LiteralPath $legacyDir -Force
+        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unsafe legacy Guest Tool directory.'
+        }
+    }
+    if (Test-Path -LiteralPath $legacyScript) {
+        $file = Get-Item -LiteralPath $legacyScript -Force
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unsafe legacy Guest Tool script.'
+        }
+    }
+}
+$ownedLegacy = Get-OwnedLegacyGuestTask
+if ($ownedLegacy) { Assert-LegacyGuestPayload }
+
 $filesystem = Get-Service -Name 'NanaBoxGuestFiles' -ErrorAction SilentlyContinue
 if ($filesystem) {
     $filesystemDirectory = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'NanaBox GuestTool'
@@ -132,27 +187,26 @@ if (Test-Path -LiteralPath $nativeDir) {
     if (Test-Path -LiteralPath $removeTarget -PathType Leaf) { Remove-Item -LiteralPath $removeTarget -Force }
     if (-not (Get-ChildItem -LiteralPath $nativeDir -Force)) { Remove-Item -LiteralPath $nativeDir }
 }
-$taskName = 'NanaBox Guest Network Service'
-$task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($null -ne $task) {
+if ($ownedLegacy) {
+    $task = Get-OwnedLegacyGuestTask
+    if (!$task) { throw 'The owned legacy task disappeared during uninstall. Its script was retained.' }
     if ($task.State -eq 'Running') {
-        Stop-ScheduledTask -TaskName $taskName
+        Stop-ScheduledTask -TaskName $legacyTaskName -TaskPath $legacyTaskPath -ErrorAction Stop
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        while ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') {
-            if ([DateTime]::UtcNow -ge $deadline) { throw 'Guest service did not stop' }
+        do {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'Legacy guest service did not stop.' }
             Start-Sleep -Milliseconds 200
-        }
+            $task = Get-OwnedLegacyGuestTask
+            if (!$task) { throw 'The owned legacy task disappeared during stop. Its script was retained.' }
+        } while ($task.State -eq 'Running')
     }
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
-}
-$dir = Join-Path $env:ProgramFiles $taskName
-if (Test-Path -LiteralPath $dir) {
-    $item = Get-Item -LiteralPath $dir -Force
-    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "Unsafe installation directory: $dir"
-    }
-    $script = Join-Path $dir 'gns.py'
-    if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script -Force }
-    if (@(Get-ChildItem -LiteralPath $dir -Force).Count -eq 0) { Remove-Item -LiteralPath $dir }
+    if ($task.State -notin @('Ready','Disabled')) { throw 'Legacy guest task is not confirmed stopped.' }
+    Assert-LegacyGuestPayload
+    Unregister-ScheduledTask -TaskName $legacyTaskName -TaskPath $legacyTaskPath -Confirm:$false -ErrorAction Stop
+    if (Get-OwnedLegacyGuestTask) { throw 'Legacy Guest Tool task removal was not confirmed. Its script was retained.' }
+    Assert-LegacyGuestPayload
+    if (Test-Path -LiteralPath $legacyScript -PathType Leaf) { Remove-Item -LiteralPath $legacyScript -Force }
+    if ((Test-Path -LiteralPath $legacyDir -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $legacyDir -Force).Count -eq 0) { Remove-Item -LiteralPath $legacyDir }
 }
 Write-Host 'Guest service removed. Exchanged files remain in ProgramData\NanaBox Guest Exchange.'

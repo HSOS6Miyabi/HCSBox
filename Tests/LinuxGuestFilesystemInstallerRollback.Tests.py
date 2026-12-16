@@ -22,7 +22,11 @@ case "$1" in
    fi;;
  stop)
    if [ "$FAIL" = rollback-stop ] && grep -Fq 'After=local-fs.target' "$UNIT"; then exit 4; fi
-   echo inactive > "$STATE/active";;
+   echo inactive > "$STATE/active"
+   case "$FAIL" in
+     stop-HUP|stop-INT|stop-TERM) kill -s "${FAIL#stop-}" "$PPID";;
+     stop-error) exit 8;;
+   esac;;
  disable) echo disabled > "$STATE/enabled"; echo inactive > "$STATE/active";;
  daemon-reload)
    if [ "$FAIL" = reload ] && [ ! -e "$STATE/reload-failed" ]; then
@@ -78,7 +82,16 @@ class Installer(unittest.TestCase):
                        PATH=str(binpath) + os.pathsep + os.environ["PATH"])
             result = subprocess.run(["/bin/sh", str(script), "--executable", str(source)],
                                     env=env, capture_output=True, text=True, timeout=10)
-            if failure == "rollback-stop":
+            if failure.startswith("stop-"):
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(unit.read_text(), original_unit)
+                self.assertEqual(target.read_text(), "old binary\n")
+                self.assertEqual((state / "enabled").read_text().strip(), enabled)
+                self.assertEqual((state / "active").read_text().strip(), activity)
+                self.assertIn("restarted the unchanged prior service", result.stderr)
+                self.assertEqual((state / "actions").read_text().splitlines()[-2:],
+                                 ["stop nanabox-guest-files.service", "start nanabox-guest-files.service"])
+            elif failure == "rollback-stop":
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("rollback requires repair", result.stderr)
                 self.assertNotIn("restored the prior installation", result.stderr)
@@ -89,7 +102,7 @@ class Installer(unittest.TestCase):
                 self.assertIn("new binary", target.read_text())
                 self.assertIn("After=local-fs.target", unit.read_text())
                 return
-            if failure == "unsupported-state":
+            elif failure == "unsupported-state":
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("Cannot preserve the existing filesystem enablement state", result.stderr)
                 self.assertEqual(unit.read_text(), original_unit)
@@ -139,6 +152,14 @@ class Installer(unittest.TestCase):
 
     def test_unsupported_enablement_refuses_before_mutation(self):
         self.install(True, "masked", "inactive", "unsupported-state")
+
+    def test_signal_after_stop_side_effect_preserves_prior_service(self):
+        for signal in ("HUP", "INT", "TERM"):
+            with self.subTest(signal=signal):
+                self.install(True, "enabled", "active", "stop-" + signal)
+
+    def test_failed_stop_after_side_effect_preserves_prior_service(self):
+        self.install(True, "disabled", "active", "stop-error")
 
     def test_success_keeps_new_binary_and_readonly_unit(self):
         self.install(True, "enabled", "active")

@@ -72,6 +72,7 @@ previous_binary=
 previous_unit=
 previous_enabled=disabled
 previous_active=inactive
+stopping_previous=0
 replacing=0
 committed=0
 restore_filesystem() {
@@ -116,6 +117,14 @@ cleanup() {
             echo 'Guest filesystem installation failed and rollback requires repair.' >&2
             if [ -n "$previous_binary" ]; then printf 'Preserved binary backup: %s\n' "$previous_binary" >&2; fi
             if [ -n "$previous_unit" ]; then printf 'Preserved service backup: %s\n' "$previous_unit" >&2; fi
+        fi
+    elif [ "$stopping_previous" -eq 1 ] && [ "$previous_active" = active ]; then
+        # A signal or failed stop can arrive after systemd stopped the old
+        # process but before the first replacement. Its files are untouched.
+        if systemctl start "$service"; then
+            echo 'Guest filesystem installation failed; restarted the unchanged prior service.' >&2
+        else
+            echo 'Guest filesystem installation stopped before replacing any files; restart the prior service manually.' >&2
         fi
     fi
     if [ -n "$staged_binary" ]; then rm -f -- "$staged_binary"; fi
@@ -163,12 +172,15 @@ if [ -e "$target" ]; then
     previous_binary=$(mktemp /opt/nanabox-gns/.guest-files-backup.XXXXXXXX)
     cp -p -- "$target" "$previous_binary"
 fi
-if [ -e "$unit" ] && ! systemctl stop "$service"; then
-    if [ "$previous_active" = active ]; then systemctl start "$service" || true; fi
-    echo 'Could not stop the existing filesystem service; did not replace its files.' >&2
-    exit 1
+if [ -e "$unit" ]; then
+    stopping_previous=1
+    if ! systemctl stop "$service"; then
+        echo 'Could not stop the existing filesystem service; did not replace its files.' >&2
+        exit 1
+    fi
 fi
 replacing=1
+stopping_previous=0
 # Both moves replace directory entries on the same filesystem, avoiding writes
 # through an existing hard link. Do not remove exported guest data on failure.
 mv -f -- "$staged_binary" "$target"

@@ -188,7 +188,9 @@ namespace NanaBox
                 result["CatalogCutEvidence"]=OnlineCheckpointCatalogEvidenceName(evidence);
                 result["GuestThawReceiptRecorded"]=phase==NativeOnlineThawRecordedPhase&&flag(payload,"GuestThawConfirmed");
                 result["SourceRuntimeEpoch"] = text(payload, "RuntimeEpoch", 38);
-                result["CanRetryOnlineThaw"] = flag(payload, "OnlineThawRetryAvailable");
+                result["CanRetryOnlineThaw"] = evidence == OnlineCheckpointCatalogEvidence::PublishedEntry &&
+                    flag(payload, "OnlineThawRetryAvailable");
+                result["CanAttemptStoppedRecovery"] = evidence != OnlineCheckpointCatalogEvidence::Conflict;
                 result["Status"] = phase == NativeOnlineThawRecordedPhase ?
                     "OnlineGuestThawRecorded" : "OnlineThawAwaitingAcknowledgement";
                 result["Reason"] = "ExactLiveOwnerOrStoppedRecoveryRequired";
@@ -197,8 +199,8 @@ namespace NanaBox
             {
                 result["Status"]="ConfirmedCutAwaitingPublication";
                 result["Reason"]="StoppedRecoveryMayValidateAndPublishConfirmedCut";
+                result["CanAttemptStoppedRecovery"] = true;
             }
-            result["CanAttemptStoppedRecovery"] = true;
         }
         else if(!confirmed&&!cut&&valid&&!payload.contains("NextConfiguration"))
         {result["Status"]="NoPivotRecorded";result["Reason"]="StoppedRecoveryMayRetirePreparationWithoutCreatingCheckpoint";result["CanAttemptStoppedRecovery"]=true;}

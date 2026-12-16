@@ -99,28 +99,40 @@ namespace
     {
         auto operation=ValidOperation();
         operation["Phase"]=NanaBox::NativeOnlineThawPendingPhase;
+        operation["Payload"]["OnlineThawRetryAvailable"]=true;
         auto const& record=operation.at("Payload").at("Checkpoint");
         Json catalog={{"Revision",7},{"LastOperationId","older-operation"},
             {"CurrentParentId",""},{"Checkpoints",Json::array()},{"ActiveDisks",Json::array()}};
         auto before=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&catalog);
         Check(before.at("CatalogCutEvidence")=="AtBaseRevision"&&before.at("OnlineThawFence")==true&&
             before.at("GuestThawReceiptRecorded")==false,"thaw phase can precede catalog publication");
+        Check(before.at("CanRetryOnlineThaw")==false&&before.at("CanAttemptStoppedRecovery")==true,
+            "base catalog forbids live retry and allows only stopped validation");
         catalog["Revision"]=8;catalog["LastOperationId"]=operation.at("Id");
         catalog["CurrentParentId"]=record.at("Id");catalog["Checkpoints"].push_back(record);
         catalog["ActiveDisks"]=record.at("Disks");
         auto after=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&catalog);
         Check(after.at("CatalogCutEvidence")=="PublishedEntry"&&after.at("GuestThawReceiptRecorded")==false&&
             after.at("CurrentAttachmentsVerified")==false,"published catalog does not prove guest thaw or live attachments");
+        Check(after.at("CanRetryOnlineThaw")==true&&after.at("CanAttemptStoppedRecovery")==true,
+            "published catalog plus owner evidence permits the qualified retry");
+        auto noOwner=operation;
+        noOwner["Payload"]["OnlineThawRetryAvailable"]=false;
+        Check(NanaBox::BuildNativeCheckpointPendingRecovery(noOwner,&catalog).at("CanRetryOnlineThaw")==false,
+            "published catalog without owner evidence does not offer retry");
         auto foreign=catalog;
         foreign["Checkpoints"][0]["Name"]="replaced";
         auto conflicting=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&foreign);
-        Check(conflicting.at("CatalogCutEvidence")=="Conflict","same revisions with differing entry show conflict");
+        Check(conflicting.at("CatalogCutEvidence")=="Conflict"&&conflicting.at("CanRetryOnlineThaw")==false&&
+            conflicting.at("CanAttemptStoppedRecovery")==false,"known catalog conflict offers neither recovery action");
         operation["Phase"]=NanaBox::NativeOnlineThawRecordedPhase;
         operation["Payload"]["GuestThawConfirmed"]=true;
         auto recorded=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&catalog);
         Check(recorded.at("CatalogCutEvidence")=="PublishedEntry"&&recorded.at("GuestThawReceiptRecorded")==true&&
             recorded.at("OnlineThawFence")==true,"receipt and cleanup are separate");
-        Check(Diagnostic(operation).at("CatalogCutEvidence")=="NotReported","an older projection has no publication evidence");
+        auto unknown=Diagnostic(operation);
+        Check(unknown.at("CatalogCutEvidence")=="NotReported"&&unknown.at("CanRetryOnlineThaw")==false&&
+            unknown.at("CanAttemptStoppedRecovery")==true,"unknown evidence permits only stopped validation");
     }
     void TestMissingCutFieldsFailClosed()
     {
@@ -180,7 +192,7 @@ namespace
         Json entry={{"Id",id},{"ParentId",""},{"Name","checkpoint"},{"CreatedUtc","2026-01-01T00:00:00Z"},
             {"Mode","Production"},{"PrivateConfiguration","do-not-project"}};
         if(withWitness)entry["StateCapture"]={{"Version",1},{"GuestState","Transient"},
-            {"RuntimeState","Transient"},{"MemoryState","Absent"},{"PrivateWitnessDetail","witness-secret"}};
+            {"RuntimeState","Transient"},{"MemoryState","Absent"}};
         return entry;
     }
     Json StateCatalog(unsigned count,bool supported,bool witness=true)
@@ -208,6 +220,10 @@ namespace
             "runtime production-state capability is preserved in the listing projection");
         Check(projected.at("StateCaptureStatus")=="Recorded"&&!projected.contains("StateCapture"),
             "checkpoint witness presence is projected as status without returning its payload");
+        catalog["Checkpoints"][0]["StateCapture"]["PrivateWitnessDetail"]="witness-secret";
+        auto malformed=NanaBox::BuildNativeCheckpointManagementPage(catalog,0);
+        Check(malformed.at("Catalog").at("Checkpoints").at(0).at("StateCaptureStatus")=="Malformed"&&
+            malformed.dump().find("witness-secret")==std::string::npos,"malformed witness is labeled without leaking its extra fields");
         Check(page.dump().find("do-not-project")==std::string::npos&&page.dump().find("witness-secret")==std::string::npos,
             "listing omits saved configuration and private witness details");
 

@@ -20,6 +20,23 @@ namespace NanaBox::WorkspaceRefresh
         return resultReady ? VisibleAction::AwaitingObservation : VisibleAction::Submitting;
     }
 
+    // A whole refresh failed: retain workspace/configuration identity, not any
+    // previously observed power state or foreground runtime identity.
+    template <typename Rows>
+    bool InvalidateRuntimeObservations(Rows& rows)
+    {
+        bool changed = false;
+        for (auto& row : rows)
+        {
+            changed = changed || row.RuntimeState != "Unknown";
+            row.RuntimeState = "Unknown";
+            row.ForegroundRuntimeId.clear();
+            row.RuntimeDiagnostic.clear();
+            row.RuntimeBuildDiagnostic.clear();
+        }
+        return changed;
+    }
+
     // Keep the per-worker RPC within the shared discovery budget.
     constexpr std::uint32_t StatusBudget(std::uint64_t now, std::uint64_t deadline) noexcept
     {

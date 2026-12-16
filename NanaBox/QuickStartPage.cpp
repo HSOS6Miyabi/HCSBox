@@ -391,6 +391,17 @@ namespace winrt::NanaBox::implementation
         try { if (this->m_Timer) this->m_Timer.Stop(); } catch (...) {}
     }
 
+    void QuickStartPage::InvalidateWorkspaceObservations()
+    {
+        this->m_ServiceInventoryComplete = false;
+        this->m_LastManagedRefresh = 0;
+        if (::NanaBox::WorkspaceRefresh::InvalidateRuntimeObservations(this->m_Workspaces))
+            this->RenderWorkspaces();
+        else
+            this->UpdateWorkspaceActions();
+        this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceHistoryError"));
+    }
+
     winrt::fire_and_forget QuickStartPage::RefreshWorkspaces(bool Force)
     {
         if (this->m_Refreshing)
@@ -408,7 +419,7 @@ namespace winrt::NanaBox::implementation
         }
         catch (...)
         {
-            this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceHistoryError"));
+            this->InvalidateWorkspaceObservations();
             co_return;
         }
         bool FoldersChanged = Folders != this->m_FolderPaths;
@@ -641,6 +652,7 @@ namespace winrt::NanaBox::implementation
             co_await Foreground;
             if (!::IsWindow(this->m_WindowHandle)) co_return;
             this->m_Refreshing = false;
+            bool const refreshPending = std::exchange(this->m_RefreshPending, false);
             if (Scope != this->m_ActiveFolder)
             {
                 this->RefreshWorkspaces(true);
@@ -648,10 +660,8 @@ namespace winrt::NanaBox::implementation
             }
             if (Failed)
             {
-                this->m_HistoryPaths.clear();
-                this->m_ServiceInventoryComplete = false;
-                this->UpdateWorkspaceActions();
-                this->WorkspaceStatusText().Text(::WelcomeText(L"WorkspaceHistoryError"));
+                this->InvalidateWorkspaceObservations();
+                if (refreshPending) this->RefreshWorkspaces(true);
                 co_return;
             }
             this->m_HistoryPaths = HistoryPaths;
@@ -726,11 +736,7 @@ namespace winrt::NanaBox::implementation
                     actionStatus == VisibleAction::AwaitingObservation ? L"WorkspaceAwaitingObservation" : L"WorkspaceReady") :
                 winrt::hstring(InventoryDiagnostic));
             this->UpdateWorkspaceActions();
-            if (this->m_RefreshPending)
-            {
-                this->m_RefreshPending = false;
-                this->RefreshWorkspaces(true);
-            }
+            if (refreshPending) this->RefreshWorkspaces(true);
         }
         catch (...) { /* The window may close while a refresh is in progress. */ }
     }
@@ -963,7 +969,7 @@ namespace winrt::NanaBox::implementation
         if (Selected && !Found->RuntimeDiagnostic.empty()) diagnostic = Found->RuntimeDiagnostic;
         else if (Selected && !Found->LastError.empty() && Found->RuntimeState == "Stopped")
             diagnostic = std::wstring(::WelcomeText(L"WorkspaceActionFailed").c_str()) + winrt::to_hstring(Found->LastError).c_str();
-        else if (Managed && Found->RuntimeState == "Unknown")
+        else if (Selected && Found->RuntimeState == "Unknown")
             diagnostic = ::WelcomeText(L"WorkspaceSelectedStateUnavailable").c_str();
         else if (Managed && !Found->PendingAction.empty())
             diagnostic = ::WelcomeText(L"WorkspaceServiceActionQueued").c_str();
@@ -1058,6 +1064,10 @@ namespace winrt::NanaBox::implementation
         if (this->m_DefaultDesktopFilesystemBackend && !this->m_ServiceInventoryComplete)
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),
                 ::WelcomeText(::IsUserAnAdmin() ? L"WorkspaceRuntimeUnavailable" : L"WorkspaceRuntimePermission"));
+
+        if (selected != this->m_Workspaces.end() && selected->RuntimeState == "Unknown")
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),
+                ::WelcomeText(L"WorkspaceConnectStateUnavailable"));
 
         auto identity = ::NanaBox::WorkspaceLaunchAdmission::Identity(Path);
         if (!this->m_LaunchAdmission.Acquire(identity)) return;

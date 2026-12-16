@@ -7,7 +7,38 @@ SOURCE = (Path(__file__).resolve().parents[1] / "GuestTool" /
           "UninstallWindowsGuest.ps1").read_text(encoding="utf-8-sig")
 
 
+INSTALL = (Path(__file__).resolve().parents[1] / "GuestTool" /
+           "InstallWindowsGuest.ps1").read_text(encoding="utf-8-sig")
+
+
 class LegacyTaskOwnership(unittest.TestCase):
+    def test_install_and_uninstall_recognize_same_historical_task(self):
+        def ownership(source):
+            return source.split("function Get-OwnedLegacyGuestTask", 1)[1].split("return $task", 1)[0]
+        self.assertEqual(ownership(INSTALL), ownership(SOURCE))
+        self.assertIn("' --allow-clock-set', ' --dns-tunnel'", INSTALL)
+        self.assertIn("$legacyArguments += @($legacyArguments | ForEach-Object { $_ + $suffix })", INSTALL)
+
+    def test_migration_is_bounded_and_keeps_task_through_native_start(self):
+        fresh = INSTALL.split("function Get-ReviewedLegacyGuestTask", 1)[1]
+        admit = "$reviewedLegacy = Get-OwnedLegacyGuestTask"
+        stop = "Stop-ScheduledTask -TaskName $legacyTaskName -TaskPath $legacyTaskPath"
+        retire = "Unregister-ScheduledTask -TaskName $legacyTaskName -TaskPath $legacyTaskPath"
+        order = (
+            admit, "Initialize-ProtectedDirectory $nativeDir",
+            "$task = Get-ReviewedLegacyGuestTask $reviewedLegacy", stop,
+            "Start-Service -Name 'NanaBoxGuestNetwork'", "WaitForStatus('Running'",
+            "Start-Service -Name 'NanaBoxGuestTool'", "WaitForStatus('Running'",
+            "$task = Get-ReviewedLegacyGuestTask $reviewedLegacy", retire,
+        )
+        offset = -1
+        for element in order:
+            offset = fresh.index(element, offset + 1)
+        self.assertIn("$before.Arguments -cne $after.Arguments", fresh)
+        self.assertIn("$task.State -notin @('Ready','Disabled')", fresh)
+        preserve = INSTALL.split("if ($PreserveServiceArguments) {", 1)[1].split(
+            "$legacyTaskName =", 1)[0]
+        self.assertNotIn("ScheduledTask", preserve)
     def test_historical_root_and_single_action(self):
         # Historical producer ecf6121 installed a root SYSTEM startup task.
         before = SOURCE.split("$filesystem = Get-Service", 1)[0]

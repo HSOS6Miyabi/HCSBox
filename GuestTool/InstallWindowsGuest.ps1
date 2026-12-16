@@ -217,7 +217,6 @@ function Invoke-PreservedServiceUpgrade([string]$Binary, [string]$Uninstaller, [
     }
 }
 
-$taskName = 'NanaBox Guest Network Service'
 $nativeDir = Join-Path $env:ProgramFiles 'NanaBox GuestTool'
 $nativeTarget = Join-Path $nativeDir 'nanabox-guest-tool.exe'
 if ($PreserveServiceArguments) {
@@ -243,6 +242,61 @@ if ($PreserveServiceArguments) {
     Write-Host 'NanaBox Guest Tool upgraded; existing service settings retained.'
     return
 }
+$legacyTaskName = 'NanaBox Guest Network Service'
+$legacyTaskPath = '\'
+$legacyDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) $legacyTaskName
+$legacyScript = Join-Path $legacyDir 'gns.py'
+$legacyExchange = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'NanaBox Guest Exchange'
+$legacyArguments = @('-I "{0}" serve' -f $legacyScript)
+foreach ($suffix in @((' --exchange-root "{0}"' -f $legacyExchange), ' --allow-clock-set', ' --dns-tunnel')) {
+    $legacyArguments += @($legacyArguments | ForEach-Object { $_ + $suffix })
+}
+
+function Get-OwnedLegacyGuestTask {
+    # Enumerate with errors surfaced, then select the exact historical root task.
+    $taskMatches = @(Get-ScheduledTask -ErrorAction Stop | Where-Object {
+        $_.TaskPath -eq $legacyTaskPath -and $_.TaskName -eq $legacyTaskName
+    })
+    if (!$taskMatches.Count) { return }
+    if ($taskMatches.Count -ne 1) { throw 'The legacy root Guest Tool task is ambiguous.' }
+    $task = $taskMatches[0]
+    $actions = @($task.Actions)
+    $triggers = @($task.Triggers)
+    if ($actions.Count -ne 1 -or $triggers.Count -ne 1 -or
+        $triggers[0].CimClass.CimClassName -ne 'MSFT_TaskBootTrigger' -or $task.Principal.UserId -notin @('SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18') -or
+        $task.Principal.LogonType -ne 'ServiceAccount' -or $task.Principal.RunLevel -ne 'Highest') {
+        throw 'The legacy root Guest Tool task is foreign or customized.'
+    }
+    $action = $actions[0]
+    $execute = [string]$action.Execute
+    $programDirs = @([Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86')) |
+        Where-Object { $_ }
+    if (!$execute -or -not [IO.Path]::IsPathRooted($execute) -or
+        -not [string]::Equals([IO.Path]::GetFullPath($execute), $execute, [StringComparison]::OrdinalIgnoreCase) -or
+        -not @($programDirs | Where-Object { $execute.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }).Count -or
+        -not [string]::Equals($action.WorkingDirectory, $legacyDir, [StringComparison]::OrdinalIgnoreCase) -or
+        $action.Arguments -cnotin $legacyArguments) {
+        throw 'The legacy root Guest Tool task does not match the original installer command.'
+    }
+    return $task
+}
+
+function Get-ReviewedLegacyGuestTask($PreviouslyReviewed) {
+    $current = Get-OwnedLegacyGuestTask
+    if (($null -eq $current) -ne ($null -eq $PreviouslyReviewed)) {
+        throw 'The legacy Guest Tool registration changed after review; it was retained.'
+    }
+    if ($current) {
+        $before = @($PreviouslyReviewed.Actions)[0]
+        $after = @($current.Actions)[0]
+        if (-not [string]::Equals($before.Execute, $after.Execute, [StringComparison]::OrdinalIgnoreCase) -or
+            $before.Arguments -cne $after.Arguments) {
+            throw 'The legacy Guest Tool action changed after review; it was retained.'
+        }
+    }
+    return $current
+}
+$reviewedLegacy = Get-OwnedLegacyGuestTask
 Initialize-ProtectedDirectory $nativeDir -UserExecute:$EnableUnicodeInput
 $uninstaller = Join-Path $PSScriptRoot 'UninstallWindowsGuest.ps1'
 $removeTarget = Join-Path $nativeDir 'UninstallWindowsGuest.ps1'
@@ -268,14 +322,18 @@ if ($networkService -and $networkService.Status -ne 'Stopped') {
     Stop-Service -Name 'NanaBoxGuestNetwork'
     (Get-Service -Name 'NanaBoxGuestNetwork').WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
 }
-$task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($null -ne $task -and $task.State -eq 'Running') {
-    Stop-ScheduledTask -TaskName $taskName
+$task = Get-ReviewedLegacyGuestTask $reviewedLegacy
+if ($task -and $task.State -eq 'Running') {
+    Stop-ScheduledTask -TaskName $legacyTaskName -TaskPath $legacyTaskPath -ErrorAction Stop
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
-    while ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') {
-        if ([DateTime]::UtcNow -ge $deadline) { throw 'Previous guest service did not stop' }
+    do {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Previous guest service did not stop; the legacy task was retained.' }
         Start-Sleep -Milliseconds 200
-    }
+        $task = Get-ReviewedLegacyGuestTask $reviewedLegacy
+    } while ($task.State -eq 'Running')
+}
+if ($task -and $task.State -notin @('Ready','Disabled')) {
+    throw 'The legacy Guest Tool task is not confirmed stopped; it was retained.'
 }
 $nativeService = Get-Service -Name 'NanaBoxGuestTool' -ErrorAction SilentlyContinue
 if ($nativeService -and $nativeService.Status -ne 'Stopped') {
@@ -299,7 +357,6 @@ if (!$PreserveServiceArguments) {
 }
 & sc.exe failure NanaBoxGuestTool reset= 86400 actions= restart/5000/restart/10000/restart/30000
 if ($LASTEXITCODE -ne 0) { throw 'Native GuestTool recovery configuration failed.' }
-if ($task) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false }
 $networkImage = '"' + $nativeTarget + '" --service --network'
 if ($EnableDnsTunnel) { $networkImage += ' --dns-tunnel' }
 if (!$PreserveServiceArguments) {
@@ -316,6 +373,15 @@ Start-Service -Name 'NanaBoxGuestNetwork'
 (Get-Service -Name 'NanaBoxGuestNetwork').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
 Start-Service -Name 'NanaBoxGuestTool'
 (Get-Service -Name 'NanaBoxGuestTool').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+# Retain the reviewed registration until both native services are Running.
+$task = Get-ReviewedLegacyGuestTask $reviewedLegacy
+if ($task) {
+    if ($task.State -notin @('Ready','Disabled')) {
+        throw 'The replacement services started, but the legacy task is not confirmed stopped; it was retained.'
+    }
+    Unregister-ScheduledTask -TaskName $legacyTaskName -TaskPath $legacyTaskPath -Confirm:$false -ErrorAction Stop
+    if (Get-OwnedLegacyGuestTask) { throw 'The replacement services started, but legacy task removal was not confirmed.' }
+}
 Write-Host 'NanaBox guest service installed and started.'
 if ($EnableGuestFilesystem) {
     & (Join-Path $PSScriptRoot 'InstallWindowsGuestFilesystem.ps1') -Executable $FilesystemExecutable -AllowWrite:$AllowGuestFilesystemWrite

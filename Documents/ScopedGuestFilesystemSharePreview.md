@@ -84,11 +84,11 @@ mount, guest export root binding, or request enforcement in this slice.
 
 For a registered VM, use **Settings → Guest Files → Manage authorization →
 Configure scoped sharing**. The dialog checks the protected stage, lets
-you pick one approved local account and enter a relative guest subfolder,
+you select up to 64 approved local accounts (none selected by default) and enter a relative guest subfolder,
 and defaults to read and write only when the existing approval allows it.
-Select **Read-only** to opt out. Review the exact account, folder and mode,
+Select **Read-only** to opt out. Review the exact accounts, folder and mode,
 then separately confirm saving the configuration. To revoke the staging
 record, choose **Remove configuration** and confirm. Cancel leaves the
 record unchanged. If a result cannot be confirmed, reopen this dialog to
-inspect it instead of repeating the change. The CLI continues to support
+inspect it instead of repeating the change. The CLI also supports
 multiple approved accounts. Neither entry point enables mounting or access.

@@ -1492,7 +1492,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
     <value>只读</value>
   </data>
   <data name="ScopedShareAccount" xml:space="preserve">
-    <value>选择一个已获批准的本地 Windows 帐户</value>
+    <value>选择最多 64 个已获批准的本地 Windows 帐户</value>
   </data>
   <data name="ScopedSharePreview" xml:space="preserve">
     <value>检查所选配置</value>
@@ -1504,7 +1504,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
     <value>没有可用于新配置的已获批准的本地帐户。</value>
   </data>
   <data name="ScopedShareNoSelection" xml:space="preserve">
-    <value>请选择一个已获批准的本地 Windows 帐户。</value>
+    <value>请选择 1 至 64 个已获批准的本地 Windows 帐户。</value>
   </data>
   <data name="ScopedShareBadFolder" xml:space="preserve">
     <value>请输入由有效路径段组成的来宾相对子文件夹。</value>

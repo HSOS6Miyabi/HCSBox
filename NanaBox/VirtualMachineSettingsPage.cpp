@@ -4368,16 +4368,19 @@ namespace winrt::NanaBox::implementation
                 Controls::TextBox folder;folder.Header(winrt::box_value(text(L"ScopedShareFolder")));folder.MaxLength(2063);
                 Controls::CheckBox readOnly;readOnly.Content(winrt::box_value(text(L"ScopedShareReadOnly")));readOnly.IsChecked(winrt::box_value(approved.ReadOnly).as<winrt::Windows::Foundation::IReference<bool>>());
                 readOnly.IsEnabled(!approved.ReadOnly);
-                Controls::ComboBox account;account.Header(winrt::box_value(text(L"ScopedShareAccount")));
+                paragraph(text(L"ScopedShareAccount"));
+                Controls::ListView account;
+                account.SelectionMode(Controls::ListViewSelectionMode::Multiple);
+                account.MaxHeight(180);
+                winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(account,text(L"ScopedShareAccount"));
                 for(auto const& user:candidates)
                 {
                     auto const& sids=approved.AuthorizedUserSids;
                     if(std::find(sids.begin(),sids.end(),user.Sid)==sids.end())continue;
-                    Controls::ComboBoxItem item;item.Content(winrt::box_value(winrt::hstring(user.Name)));
+                    Controls::ListViewItem item;item.Content(winrt::box_value(winrt::hstring(user.Name)));
                     item.Tag(winrt::box_value(winrt::to_hstring(user.Sid)));
                     account.Items().Append(item);
                 }
-                account.SelectedIndex(-1);
                 panel.Children().Append(folder);panel.Children().Append(account);panel.Children().Append(readOnly);
                 if(account.Items().Size())dialog.PrimaryButtonText(text(L"ScopedSharePreview"));
                 else paragraph(text(L"ScopedShareNoAccounts"));
@@ -4388,15 +4391,25 @@ namespace winrt::NanaBox::implementation
                 if(answer==Controls::ContentDialogResult::None){reset();co_return;}
                 bool const revoke=answer==Controls::ContentDialogResult::Secondary;
                 Json share;
+                std::vector<std::wstring> reviewedAccounts;
                 if(!revoke)
                 {
-                    auto item=account.SelectedItem().try_as<Controls::ComboBoxItem>();
-                    if(!item)
+                    auto const picked=account.SelectedItems();
+                    if(!picked.Size()||picked.Size()>64)
                     {
                         localInputError=text(L"ScopedShareNoSelection");
                         throw winrt::hresult_invalid_argument();
                     }
-                    auto sid=winrt::to_string(winrt::unbox_value<winrt::hstring>(item.Tag()));
+                    Json users=Json::array();
+                    for(auto const& value:picked)
+                    {
+                        auto const item=value.as<Controls::ListViewItem>();
+                        auto const sid=winrt::unbox_value<winrt::hstring>(item.Tag());
+                        auto const name=winrt::unbox_value<winrt::hstring>(item.Content());
+                        users.push_back(winrt::to_string(sid));
+                        reviewedAccounts.push_back(std::wstring(name.c_str())+L" ("+sid.c_str()+L")");
+                    }
+                    auto const canonicalUsers=Scoped::CanonicalSettingsAccounts(users);
                     bool const ro=readOnly.IsChecked().Value();
                     auto entered=winrt::to_string(folder.Text());Json components=Json::array();
                     for(std::size_t start=0;;)
@@ -4413,7 +4426,7 @@ namespace winrt::NanaBox::implementation
                         start=end+1;
                     }
                     share={{"Version",1},{"Enabled",true},{"VmId",managedId},{"Alias",approved.Alias},
-                        {"ExpectedRevision",selection.Revision},{"Folder",components},{"Users",Json::array({sid})},{"ReadOnly",ro}};
+                        {"ExpectedRevision",selection.Revision},{"Folder",components},{"Users",canonicalUsers},{"ReadOnly",ro}};
                     co_await winrt::resume_background();
                     Scoped::ConfirmSettingsPreview(run(Json{{"Action","PreviewScopedGuestFilesystemShare"},{"Share",share}}),share);
                     co_await Foreground;
@@ -4424,8 +4437,8 @@ namespace winrt::NanaBox::implementation
                 if(!revoke)
                 {
                     confirm+=L"\n"+std::wstring(folder.Text().c_str())+L"\n"+
-                        std::wstring(winrt::to_hstring(share.at("Users").at(0).get<std::string>()).c_str())+L"\n"+
                         std::wstring(text(share.at("ReadOnly")==true?L"ScopedShareReadOnly":L"ScopedShareWarning").c_str());
+                    for(auto const& accountLabel:reviewedAccounts)confirm+=L"\n"+accountLabel;
                     share["AcknowledgeGuestDataChanges"]=true;
                 }
                 auto accepted=co_await ::ShowModernMessageBoxAsync(this->m_WindowHandle,confirm.c_str(),L"NanaBox",MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2);

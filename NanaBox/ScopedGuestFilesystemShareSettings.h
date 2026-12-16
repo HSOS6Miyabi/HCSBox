@@ -25,13 +25,27 @@ namespace NanaBox::ScopedGuestFilesystemShare
         return {revision,staged==true,current==true};
     }
 
+    template<class Json> Json CanonicalSettingsAccounts(Json const& input)
+    {
+        Require(input.is_array()&&!input.empty()&&input.size()<=64,"Choose between one and 64 approved local accounts");
+        std::set<std::string> accounts;
+        for (auto const& value:input)
+        {
+            Require(value.is_string(),"Invalid scoped share account");
+            auto sid=value.template get<std::string>();
+            Require(!sid.empty()&&sid.size()<=192&&accounts.emplace(std::move(sid)).second,
+                "Choose distinct approved local accounts");
+        }
+        return accounts;
+    }
+
     template<class Json> void ConfirmSettingsPreview(Json const& reply, Json const& selected)
     {
         RequireInert(reply);
         Require(reply.at("RequestedEnabled")==true&&reply.at("PreviewOnly")==true&&
             reply.at("VmId")==selected.at("VmId")&&reply.at("Alias")==selected.at("Alias")&&
             reply.at("ApprovalRevision")==selected.at("ExpectedRevision")&&reply.at("Folder")==selected.at("Folder")&&
-            reply.at("Users")==selected.at("Users")&&reply.at("ReadOnly")==selected.at("ReadOnly")&&
+            CanonicalSettingsAccounts(reply.at("Users"))==CanonicalSettingsAccounts(selected.at("Users"))&&reply.at("ReadOnly")==selected.at("ReadOnly")&&
             reply.at("RequestedOperations")== (selected.at("ReadOnly")==true?Json::array({"Read"}):Json::array({"Read","Write","Append"})),
             "The scoped preview did not match the selected folder, account or mode");
     }

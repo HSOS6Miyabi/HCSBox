@@ -1492,7 +1492,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
     <value>Read-only</value>
   </data>
   <data name="ScopedShareAccount" xml:space="preserve">
-    <value>Choose one approved local Windows account</value>
+    <value>Choose up to 64 approved local Windows accounts</value>
   </data>
   <data name="ScopedSharePreview" xml:space="preserve">
     <value>Review selection</value>
@@ -1504,7 +1504,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
     <value>No approved local account is available for a new selection.</value>
   </data>
   <data name="ScopedShareNoSelection" xml:space="preserve">
-    <value>Select one approved local Windows account.</value>
+    <value>Select between one and 64 approved local Windows accounts.</value>
   </data>
   <data name="ScopedShareBadFolder" xml:space="preserve">
     <value>Enter a relative guest subfolder with valid components.</value>
@@ -1513,7 +1513,7 @@ UseExtendedMaxVpPerSocketLimit</value></data>
     <value>Remove this staged configuration? This does not change existing guest file permissions.</value>
   </data>
   <data name="ScopedShareStageConfirm" xml:space="preserve">
-    <value>Save this staged configuration without enabling access? Review the selected folder, account and mode.</value>
+    <value>Save this staged configuration without enabling access? Review the selected folder, accounts and mode.</value>
   </data>
   <data name="ScopedShareRevoked" xml:space="preserve">
     <value>Staged configuration removed. Existing file permissions were not changed.</value>

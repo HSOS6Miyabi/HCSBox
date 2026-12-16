@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,6 +39,31 @@ namespace NanaBox::HostNatDhcp::LeaseEvidence
             else { ++Retained; if(quarantined) ++Quarantined; }
         }
     };
+
+    template<class Json>
+    std::optional<StartupSummary> ReadStartupReport(Json const& record)
+    {
+        try
+        {
+            if(record.at("State")!="DhcpRunning")return std::nullopt;
+            auto const& startup=record.at("DhcpLeaseStartup");
+            auto const maxRevision=(std::numeric_limits<std::uint64_t>::max)();
+            auto const maxCount=(std::numeric_limits<std::uint32_t>::max)();
+            if(Unsigned(record.at("Revision"),maxRevision)!=Unsigned(startup.at("Revision"),maxRevision)||
+                !startup.at("Restored").is_boolean())return std::nullopt;
+            auto const restored=startup.at("Restored").template get<bool>();
+            auto const retained=Unsigned(startup.at("Retained"),maxCount);
+            auto const expired=Unsigned(startup.at("Expired"),maxCount);
+            auto const quarantined=Unsigned(startup.at("Quarantined"),maxCount);
+            if(quarantined>retained||(!restored&&(retained||expired||quarantined)))return std::nullopt;
+            return StartupSummary{restored,static_cast<std::uint32_t>(retained),
+                static_cast<std::uint32_t>(expired),static_cast<std::uint32_t>(quarantined)};
+        }
+        catch(std::exception const&)
+        {
+            return std::nullopt;
+        }
+    }
 
     struct Row { std::uint32_t Address; std::string Mac; std::uint64_t Expires; std::string State; };
     template<class Json>

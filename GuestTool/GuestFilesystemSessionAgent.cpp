@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include "GuestFilesystemSessionSupport.h"
 #include "GuestFilesystemSessionReadiness.h"
+#include "GuestFilesystemReconcileGeneration.h"
 #include "../NanaBox/GuestFilesystemInventoryRpc.h"
 #include <atomic>
 #include <thread>
@@ -174,9 +175,12 @@ namespace
             Session::OrdinaryDesktop();
             try
             {
-                Session::RequireActiveAgent();
-                auto inventory=NanaBox::GuestFilesystemInventoryRpc::RequestAll(L"NanaBox.Runtime");
-                std::lock_guard lock(Gate);DiscoveryError.clear();Reconcile(inventory);
+                if(!NanaBox::GuestFilesystemReconcileGeneration::InspectThenApply(
+                    Session::RequireActiveAgent,
+                    [] {return NanaBox::GuestFilesystemInventoryRpc::RequestAll(L"NanaBox.Runtime");},
+                    [&](auto inspectAndApply){std::lock_guard lock(Gate);return inspectAndApply();},
+                    [&](auto const& inventory){DiscoveryError.clear();Reconcile(inventory);}))
+                    throw Hosted::Failure("Host support generation changed during guest filesystem discovery",ERROR_RETRY);
                 return true;
             }
             catch(std::exception const& error){std::lock_guard lock(Gate);DiscoveryError=error.what();}

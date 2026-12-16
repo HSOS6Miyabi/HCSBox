@@ -215,6 +215,11 @@ namespace NanaBox::GuestFilesystemSession
     struct Installation
     {
         std::wstring Host,Frontend,Agent,Root,Service,Manifest;
+        bool operator==(Installation const& other) const
+        {
+            return Equal(Host,other.Host)&&Equal(Frontend,other.Frontend)&&Equal(Agent,other.Agent)&&
+                Equal(Root,other.Root)&&Equal(Service,other.Service)&&Manifest==other.Manifest;
+        }
     };
     inline Installation ParseInstallation(nlohmann::json const& value)
     {
@@ -297,11 +302,12 @@ namespace NanaBox::GuestFilesystemSession
         if(result.Service!=L"NanaBox.Runtime"||PendingInstallation()||OptionalRead(key,L"ActiveInstallation")!=active||UninstallPending(key)!=removing)throw Hosted::Failure("Host support installation changed",ERROR_RETRY);
         return result;
     }
-    inline void RequireActiveAgent()
+    inline Installation RequireActiveAgent()
     {
         auto installation=Installed();
         if(!Equal(installation.Agent,Hosted::Image(::GetCurrentProcess())))
             throw Hosted::Failure("The desktop agent belongs to another installation generation",ERROR_RETRY);
+        return installation;
     }
     inline std::wstring Account()
     {

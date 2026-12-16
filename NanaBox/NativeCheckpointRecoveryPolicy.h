@@ -19,6 +19,11 @@ namespace NanaBox
     {
         if(!operation)return false; // The protected store proved no journal exists.
         if(!operation->is_object()||!operation->contains("Payload")||!operation->at("Payload").is_object())return true;
+        // Unknown and malformed operation records are not proof of an
+        // ordinary offline operation; leave their runtime references fenced.
+        if(!operation->contains("Kind")||!operation->at("Kind").is_string())return true;
+        auto const& kind=operation->at("Kind").get_ref<std::string const&>();
+        if(kind!="Create"&&kind!="Restore"&&kind!="Consolidate"&&kind!="RemoveGraph")return true;
         auto const& payload=operation->at("Payload");
         for(auto const* key:{"OnlineCapture","ContinuationCapture"})
         {
@@ -28,6 +33,7 @@ namespace NanaBox
         }
         if(!operation->contains("Phase")||!operation->at("Phase").is_string())return true;
         auto const& phase=operation->at("Phase").get_ref<std::string const&>();
+        if(phase.find_first_not_of(" \t\r\n")==std::string::npos)return true;
         // Legacy/inconsistent flags cannot turn a recognizable online phase
         // into an ordinary offline journal.
         return phase.rfind("Online",0)==0||phase.rfind("Continuation",0)==0||

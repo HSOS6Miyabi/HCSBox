@@ -5,7 +5,9 @@
 inline constexpr char LinuxGuestDesktopEntry[] = R"desktop([Desktop Entry]
 Type=Application
 Name=Install HCSBox Guest Tool (Terminal)
-Name[zh_CN]=安装 HCSBox 客体工具（终端）
+Name[zh_CN]=)desktop"
+    "\xE5\xAE\x89\xE8\xA3\x85 HCSBox \xE5\xAE\xA2\xE4\xBD\x93\xE5\xB7\xA5\xE5\x85\xB7\xEF\xBC\x88\xE7\xBB\x88\xE7\xAB\xAF\xEF\xBC\x89"
+    R"desktop(
 Comment=Install or update Guest Tool from the mounted HCSBox installer
 Terminal=true
 Exec=/bin/sh -c "case \\"\\$1\\" in /*) exec /bin/sh \\"\\$(dirname -- \\"\\$1\\")/launch-install.sh\\" ;; *) echo 'Open the launcher from the mounted installer, or run sudo sh install.sh there.' >&2; exit 1 ;; esac" hcsbox-guest-tool %k
@@ -14,7 +16,9 @@ Exec=/bin/sh -c "case \\"\\$1\\" in /*) exec /bin/sh \\"\\$(dirname -- \\"\\$1\\
 inline constexpr char LinuxGuestGraphicalDesktopEntry[] = R"desktop([Desktop Entry]
 Type=Application
 Name=Install HCSBox Guest Tool (Graphical)
-Name[zh_CN]=安装 HCSBox 客体工具（图形界面）
+Name[zh_CN]=)desktop"
+    "\xE5\xAE\x89\xE8\xA3\x85 HCSBox \xE5\xAE\xA2\xE4\xBD\x93\xE5\xB7\xA5\xE5\x85\xB7\xEF\xBC\x88\xE5\x9B\xBE\xE5\xBD\xA2\xE7\x95\x8C\xE9\x9D\xA2\xEF\xBC\x89"
+    R"desktop(
 Comment=Install or update Guest Tool from the mounted HCSBox installer
 Terminal=false
 Exec=/bin/sh -c "case \\"\\$1\\" in /*) exec /bin/sh \\"\\$(dirname -- \\"\\$1\\")/launch-install.sh\\" --gui ;; *) echo 'Open the launcher from the mounted installer, or run sudo sh install.sh there.' >&2; exit 1 ;; esac" hcsbox-guest-tool %k

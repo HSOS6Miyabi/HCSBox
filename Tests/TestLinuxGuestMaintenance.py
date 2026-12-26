@@ -101,7 +101,13 @@ class MaintenanceTest(unittest.TestCase):
     def test_desktop_launcher_refuses_copied_media(self):
         source = (ROOT / "LinuxGuestDesktopInstaller.h").read_text()
         name = "Install-Guest-Tool.desktop"
-        (self.root / name).write_text(source.split('R"desktop(', 1)[1].split(')desktop"', 1)[0])
+        before, rest = source.split('R"desktop(', 1)[1].split(')desktop"', 1)
+        locale, rest = rest.strip().split('R"desktop(', 1)
+        locale = locale.strip()
+        self.assertTrue(locale.startswith('"') and locale.endswith('"'))
+        localized = bytes(locale[1:-1], "ascii").decode("unicode_escape").encode("latin1").decode("utf-8")
+        self.assertEqual(localized, "\u5b89\u88c5 HCSBox \u5ba2\u4f53\u5de5\u5177\uff08\u7ec8\u7aef\uff09")
+        (self.root / name).write_text(before + localized + rest.split(')desktop"', 1)[0])
         if shutil.which("desktop-file-validate"):
             subprocess.run(["desktop-file-validate", str(self.root / name)], check=True)
         launcher = self.root / "launch-install.sh"

@@ -126,7 +126,7 @@ namespace NanaBox::SettingsText
         {L"GuestFilesystemAccessMode", L"Access permission", L"访问权限"},
         {L"GuestFilesystemAccessReadOnly", L"Read-only (recommended)", L"只读（推荐）"},
         {L"GuestFilesystemAccessReadWrite", L"Read and write", L"读取和写入"},
-        {L"GuestFilesystemAccessWriteNote", L"Writes must also be explicitly allowed by the service inside the guest.", L"写入操作还需要客体内的服务明确允许。"},
+        {L"GuestFilesystemAccessWriteNote", L"Writes must also be explicitly allowed by the service inside the guest. Write access permits data writes and append; deletion requires safe opened-object deletion support. Linux and older guests do not provide it, so deletion is denied while writes remain available.", L"写入操作还需要客体内的服务明确允许。写入权限允许写入和追加数据；删除需要安全的已打开对象删除能力。Linux 和旧版客体不提供此能力，因此仍可写入，但拒绝删除。"},
         {L"GuestFilesystemAccessAlias", L"Name in the UNC path", L"UNC 路径中的名称"},
         {L"GuestFilesystemAccessUsersTitle", L"Allowed Windows users", L"允许访问的 Windows 用户"},
         {L"GuestFilesystemAccessUserPicker", L"Choose a Windows account", L"选择 Windows 账户"},

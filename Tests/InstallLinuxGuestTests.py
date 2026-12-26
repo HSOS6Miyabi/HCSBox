@@ -94,10 +94,24 @@ case "$1" in
             --property=DropInPaths) printf 'DropInPaths=%s\n' "${INSTALL_TEST_DROPIN_PATHS:-}" ;;
             *) exit 1 ;;
         esac ;;
+    is-enabled)
+        [ "$#" -eq 2 ] || exit 1
+        enabled=${INSTALL_TEST_ENABLED:-disabled}
+        printf '%s\n' "$enabled"
+        [ "$enabled" = enabled ] ;;
     is-active)
-        [ -f "$INSTALL_TEST_ACTIVE_FILE" ] || exit 1
-        while IFS= read -r service; do [ "$service" = "$3" ] && exit 0; done < "$INSTALL_TEST_ACTIVE_FILE"
-        exit 1 ;;
+        shift
+        quiet=0
+        if [ "$1" = --quiet ]; then quiet=1; shift; fi
+        [ "$#" -eq 1 ] || exit 1
+        active=inactive
+        if [ -f "$INSTALL_TEST_ACTIVE_FILE" ]; then
+            while IFS= read -r service; do
+                if [ "$service" = "$1" ]; then active=active; break; fi
+            done < "$INSTALL_TEST_ACTIVE_FILE"
+        fi
+        [ "$quiet" -eq 1 ] || printf '%s\n' "$active"
+        if [ "$active" = active ]; then exit 0; else exit 3; fi ;;
     enable)
         last=
         for last do :; done
@@ -213,6 +227,8 @@ case "$1" in "$INSTALL_TEST_SOURCE"/*) exec /bin/sh "$@" ;; *) exit 101 ;; esac
         path = self.source / script
         shell = os.environ.get("NANABOX_INSTALL_TEST_SHELL", "/bin/sh")
         script_path = self.posix_path(path) if self.windows_shell else str(path)
+        if "INSTALL_TEST_ACTIVE" in extra_env:
+            self.state.write_text(extra_env["INSTALL_TEST_ACTIVE"] + "\n", encoding="utf-8", newline="\n")
         return subprocess.run([shell, script_path, *args], cwd=self.source, env=self.env(**extra_env),
                               capture_output=True, text=True, timeout=30)
 
@@ -416,12 +432,18 @@ class InstallLinuxGuestFilesystemTests(unittest.TestCase):
         exported = exchange / "must-survive.img"
         exported.write_bytes(b"guest data sentinel")
         result = case.run("InstallLinuxGuestFilesystem.sh", INSTALL_TEST_FAIL_MV_AT="2",
-                          INSTALL_TEST_FRAGMENT=str(unit), INSTALL_TEST_ACTIVE="nanabox-guest-files.service")
+                          INSTALL_TEST_FRAGMENT=str(unit), INSTALL_TEST_ACTIVE="nanabox-guest-files.service",
+                          INSTALL_TEST_ENABLED="enabled")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(unit.read_text(encoding="utf-8"), "# Managed by NanaBox Guest Filesystem\nold-unit\n")
         self.assertEqual(target.read_text(encoding="utf-8"), "old-server\n")
         self.assertIn("restored the prior installation", result.stderr)
-        self.assertIn("systemctl start nanabox-guest-files.service", case.calls())
+        calls = case.calls()
+        self.assertEqual(sum(line.startswith("mv ") for line in calls), 4)
+        self.assertIn("systemctl is-enabled nanabox-guest-files.service", calls)
+        self.assertIn("systemctl is-active nanabox-guest-files.service", calls)
+        self.assertIn("systemctl enable nanabox-guest-files.service", calls)
+        self.assertIn("systemctl start nanabox-guest-files.service", calls)
         self.assertEqual(exported.read_bytes(), b"guest data sentinel")
         self.assertFalse(list(unit.parent.glob(".nanabox-guest-files.*")))
 

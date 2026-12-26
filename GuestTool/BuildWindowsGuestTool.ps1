@@ -3,6 +3,7 @@
     [string]$OutputDirectory = $PSScriptRoot,
     [string]$JsonIncludeDirectory,
     [switch]$RunTests,
+    [switch]$RunPortableTests,
     [switch]$IncludeCheckpointProvider
 )
 $ErrorActionPreference = 'Stop'
@@ -30,7 +31,7 @@ function Remove-OwnedGuestBuildScratch([string]$Path) {
         }
     }
 }
-if ($RunTests -and $Architecture -ne 'x64') { throw 'Cross-compiled ARM64 binaries must be tested on ARM64 Windows.' }
+if (($RunTests -or $RunPortableTests) -and $Architecture -ne 'x64') { throw 'Cross-compiled ARM64 binaries must be tested on ARM64 Windows.' }
 $vswhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'MSVC was not found.' }
@@ -73,10 +74,10 @@ try {
         $cmd = 'call "' + $vc + '" && cl /nologo /EHsc /std:c++17 /W4 /O2 /MT /I"' + $inc + '" "' + $source + '" /Fe:"' + $target + '"'
         cmd /c $cmd
         if ($LASTEXITCODE -ne 0) { throw "GuestTool compilation failed: $($item[0])" }
-        if ($RunTests) {
+        if ($RunTests -or $RunPortableTests) {
             & $target --self-test
             if ($LASTEXITCODE -ne 0) { throw "GuestTool test failed: $($item[0])" }
-            if ($item[0] -eq 'WddmGuest.cpp') {
+            if ($RunTests -and $item[0] -eq 'WddmGuest.cpp') {
                 & $target --bind-filter-self-test
                 if ($LASTEXITCODE -ne 0) { throw 'Native Bind Filter integration test failed.' }
             }

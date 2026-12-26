@@ -23,7 +23,7 @@ concurrency:
 
 # Branch and PR validation must not install drivers or run privileged acceptance.
 env:
-  HCSBOX_PRIVILEGED_ACCEPTANCE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true) || (github.event_name == 'push' && github.ref != 'refs/heads/codex/complete-vm-management') || (github.event_name == 'pull_request' && github.head_ref != 'codex/complete-vm-management' && github.base_ref != 'codex/complete-vm-management')) && 'true' || 'false' }}
+  HCSBOX_PRIVILEGED_ACCEPTANCE: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true) && 'true' || 'false' }}
 
 jobs:
   configuration-schema:
@@ -435,9 +435,17 @@ jobs:
       if: ${{ !cancelled() && steps.guest_go.outcome == 'success' }}
       shell: pwsh
       run: |
-        .\GuestTool\BuildWindowsGuestTool.ps1 -RunTests
-        & .\GuestTool\nanabox-guest-tool.exe --unicode-input-ui-test
-        if ($LASTEXITCODE -ne 0) { throw 'Windows Unicode input UI test failed.' }
+        if ($env:HCSBOX_PRIVILEGED_ACCEPTANCE -eq 'true') {
+          .\GuestTool\BuildWindowsGuestTool.ps1 -RunTests
+        } else {
+          .\GuestTool\BuildWindowsGuestTool.ps1 -RunPortableTests
+        }
+        if ($env:HCSBOX_PRIVILEGED_ACCEPTANCE -eq 'true') {
+          & .\GuestTool\nanabox-guest-tool.exe --unicode-input-ui-test
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Unicode input UI test failed.' }
+        } else {
+          Write-Host '::notice::Local Bind Filter and LocalSystem Unicode input integration deferred; portable guest self-tests still run.'
+        }
         .\GuestTool\BuildWindowsGuestTool.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
         .\GuestTool\BuildGuestFilesystemServer.ps1
         .\GuestTool\BuildGuestFilesystemServer.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')

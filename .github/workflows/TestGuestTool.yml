@@ -52,7 +52,7 @@ on:
 
 # Branch and PR validation must not install drivers or run privileged acceptance.
 env:
-  HCSBOX_PRIVILEGED_ACCEPTANCE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true) || (github.event_name == 'push' && github.ref != 'refs/heads/codex/complete-vm-management') || (github.event_name == 'pull_request' && github.head_ref != 'codex/complete-vm-management' && github.base_ref != 'codex/complete-vm-management')) && 'true' || 'false' }}
+  HCSBOX_PRIVILEGED_ACCEPTANCE: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true) && 'true' || 'false' }}
 
 jobs:
   test:
@@ -136,7 +136,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          .\GuestTool\BuildWindowsGuestTool.ps1 -RunTests
+          if ($env:HCSBOX_PRIVILEGED_ACCEPTANCE -eq 'true') {
+            .\GuestTool\BuildWindowsGuestTool.ps1 -RunTests
+          } else {
+            .\GuestTool\BuildWindowsGuestTool.ps1 -RunPortableTests
+          }
           $vswhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw 'MSVC was not found for GuestNetworkInventory tests.' }
@@ -148,8 +152,12 @@ jobs:
           $cmd = 'call "' + $vc + '" && cl /nologo /EHsc /std:c++17 /W4 /O2 /MT /I"' + $inc + '" /I"GuestTool" "Tests\GuestNetworkInventory.Tests.cpp" /Fe:"' + $exe + '" && "' + $exe + '"'
           cmd /c $cmd
           if ($LASTEXITCODE -ne 0) { throw 'GuestNetworkInventory tests failed.' }
-          & .\GuestTool\nanabox-guest-tool.exe --unicode-input-ui-test
-          if ($LASTEXITCODE -ne 0) { throw 'Windows Unicode input UI test failed.' }
+          if ($env:HCSBOX_PRIVILEGED_ACCEPTANCE -eq 'true') {
+            & .\GuestTool\nanabox-guest-tool.exe --unicode-input-ui-test
+            if ($LASTEXITCODE -ne 0) { throw 'Windows Unicode input UI test failed.' }
+          } else {
+            Write-Host '::notice::Local Bind Filter and LocalSystem Unicode input integration deferred; portable guest self-tests still run.'
+          }
           .\GuestTool\BuildWindowsGuestTool.ps1 -Architecture arm64 -OutputDirectory (Join-Path $PWD 'GuestTool\arm64')
       - name: Build and test native Linux GuestTool
         if: runner.os == 'Linux'

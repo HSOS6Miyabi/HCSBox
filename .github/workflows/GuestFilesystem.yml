@@ -202,7 +202,7 @@ permissions:
 
 # Branch and PR validation must not install drivers or run privileged acceptance.
 env:
-  HCSBOX_PRIVILEGED_ACCEPTANCE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true) || (github.event_name == 'push' && github.ref != 'refs/heads/codex/complete-vm-management') || (github.event_name == 'pull_request' && github.head_ref != 'codex/complete-vm-management' && github.base_ref != 'codex/complete-vm-management')) && 'true' || 'false' }}
+  HCSBOX_PRIVILEGED_ACCEPTANCE: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_privileged_acceptance == true) && 'true' || 'false' }}
 
 jobs:
   test:

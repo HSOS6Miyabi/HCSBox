@@ -32,6 +32,12 @@ int main()
     denied([&]{BuildUpdate(draft,two,"scope2",mac,"");});
     auto duplicate=records;duplicate.push_back(records.at(0));
     denied([&]{Capture(duplicate,"scope1",mac);});
+    denied([&]{Capture(records,"scope",mac);});
+    denied([&]{Capture(records,"",mac);});
+    auto wrongType=records;wrongType[0]["Id"]=42;
+    denied([&]{Capture(wrongType,"42",mac);});
+    wrongType[0]["Id"]=nullptr;
+    denied([&]{Capture(wrongType,"scope1",mac);});
 
     auto later=records;later[0]["Revision"]=next;
     later[0]["Settings"]["Reservations"][0]["Address"]="192.168.50.18";

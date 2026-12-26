@@ -29,7 +29,8 @@ namespace NanaBox::HostNatDhcp::ReservationEdit
     {
         if(id.empty()||!records.is_array())throw std::invalid_argument("Select an exact managed switch");
         Json const* result=nullptr;
-        for(auto const& record:records)if(record.at("Id")==id)
+        Json const exactId=std::string(id);
+        for(auto const& record:records)if(record.at("Id")==exactId)
         {
             if(result)throw std::invalid_argument("Managed switch identity is ambiguous");
             result=&record;

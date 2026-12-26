@@ -119,7 +119,7 @@ echo Installation complete. This launcher does not verify service readiness.
 pause
 exit /b 0
 )cmd");
-        addText(L"setup.ps1", R"ps(#requires -Version 7.0
+        addText(L"setup.ps1", winrt::to_string(std::wstring_view(LR"ps(#requires -Version 7.0
 #requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) ('NanaBox-' + [guid]::NewGuid())
@@ -142,7 +142,7 @@ try {
         Write-Warning -WarningAction Continue ("Setup staging cleanup failed; review this folder manually: {0}.  安装暂存清理失败，请手动检查此目录。 {1}" -f $dir, $_.Exception.Message)
     }
 }
-)ps");
+)ps")));
         std::wstring instructions;
         if (nativeLauncher)
             instructions = L"Windows x64: Open HCSBoxGuestToolSetup.exe for a new installation. An update-capable launcher can update an eligible default installation; use the manual path if it declines.\n"

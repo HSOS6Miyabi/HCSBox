@@ -4,7 +4,7 @@ import re
 
 source = (pathlib.Path(__file__).resolve().parents[1] / "NanaBox" / "GuestToolMedia.h").read_text(
     encoding="utf-8-sig")
-body = re.search(r'addText\(L"setup\.ps1", R"ps\((.*?)\)ps"\);', source, re.S).group(1)
+body = re.search(r'addText\(L"setup\.ps1", winrt::to_string\(std::wstring_view\(LR"ps\((.*?)\)ps"\)\)\);', source, re.S).group(1)
 install, cleanup = body.split("} finally {", 1)
 assert "$ErrorActionPreference = 'Stop'" in install
 assert "catch" not in install, "The installer exception must propagate"

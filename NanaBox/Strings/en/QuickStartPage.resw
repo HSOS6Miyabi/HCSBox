@@ -203,4 +203,10 @@
   <data name="WorkspaceStartInventoryBlocked" xml:space="preserve">
     <value>Start is unavailable because the runtime service inventory could not be fully read. Refresh the workspace before starting.</value>
   </data>
+  <data name="WorkspaceAwaitingObservation" xml:space="preserve">
+    <value>Action returned; waiting for a fresh runtime observation…</value>
+  </data>
+  <data name="WorkspaceServiceActionQueued" xml:space="preserve">
+    <value>The runtime service reports a queued action for this VM.</value>
+  </data>
 </root>

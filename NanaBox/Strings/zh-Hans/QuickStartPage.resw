@@ -203,4 +203,10 @@
   <data name="WorkspaceStartInventoryBlocked" xml:space="preserve">
     <value>无法完整读取运行时服务清单，暂不能启动。请先刷新工作区。</value>
   </data>
+  <data name="WorkspaceAwaitingObservation" xml:space="preserve">
+    <value>操作已返回，正在等待最新的运行状态…</value>
+  </data>
+  <data name="WorkspaceServiceActionQueued" xml:space="preserve">
+    <value>运行服务报告此虚拟机有待处理操作。</value>
+  </data>
 </root>

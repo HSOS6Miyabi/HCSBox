@@ -45,6 +45,15 @@ function global:Get-Service {
 function global:Get-ScheduledTask { param([string]$TaskName, [string]$ErrorAction) return $null }
 function global:Get-CimInstance {
     param([string]$ClassName, [string]$Filter)
+    if ($null -ne $global:HarnessCimByService) {
+        if ($ClassName -ne 'Win32_Service' -or $Filter -notmatch "^Name='([^']+)'$") { throw 'Unexpected synthetic service query.' }
+        $serviceName = $Matches[1]
+        if ($serviceName -notin @('NanaBoxGuestNetwork', 'NanaBoxGuestTool', 'NanaBoxGuestFiles')) { throw 'Unexpected synthetic service name.' }
+        if ($global:HarnessCimByService.ContainsKey($serviceName)) {
+            return [pscustomobject]@{ PathName = $global:HarnessCimByService[$serviceName] }
+        }
+        return $null
+    }
     if ($global:HarnessCimPath) { return [pscustomobject]@{ PathName = $global:HarnessCimPath } }
     return $null
 }
@@ -109,6 +118,7 @@ function Reset-InstallHarness {
     $global:HarnessFilesStatus = 'Stopped'
     $global:HarnessServiceStatuses = @{ NanaBoxGuestTool = 'Running' }
     $global:HarnessCimPath = $null
+    $global:HarnessCimByService = $null
     $global:HarnessCimReturnValue = 0
     $global:HarnessCimChangeCall = $null
     $global:HarnessNewServiceCall = $null
@@ -304,7 +314,7 @@ try {
     $target = Join-Path $global:HarnessDirectory 'nanabox-guest-files.exe'
     [IO.File]::WriteAllBytes($target, [byte[]](7,7,7))
     $global:HarnessServiceStatuses = @{ NanaBoxGuestFiles = 'Running' }
-    $global:HarnessCimPath = '"' + $target + '" -service -all-roots'
+    $global:HarnessCimByService = @{ NanaBoxGuestFiles = '"' + $target + '" -service -all-roots' }
     $exportSentinel = Join-Path $validation 'export-must-remain.txt'
     [IO.File]::WriteAllText($exportSentinel, 'preserve')
     & $uninstallCopy
@@ -319,7 +329,7 @@ try {
     $target = Join-Path $global:HarnessDirectory 'nanabox-guest-files.exe'
     [IO.File]::WriteAllBytes($target, [byte[]](8,8,8))
     $global:HarnessServiceStatuses = @{ NanaBoxGuestFiles = 'Running' }
-    $global:HarnessCimPath = '"C:\Foreign\service.exe" -service'
+    $global:HarnessCimByService = @{ NanaBoxGuestFiles = '"C:\Foreign\service.exe" -service' }
     Invoke-ExpectedFailure { & $uninstallCopy } 'foreign service uninstall refusal'
     if ($global:HarnessStops -or $global:HarnessScCalls.Count -or -not (Test-Path -LiteralPath $target)) {
         throw 'Uninstaller mutated or stopped a foreign service before rejecting it.'
@@ -331,7 +341,7 @@ try {
         $target = Join-Path $global:HarnessDirectory 'nanabox-guest-files.exe'
         [IO.File]::WriteAllBytes($target, [byte[]](6,6,6))
         $global:HarnessServiceStatuses = @{ NanaBoxGuestFiles = 'Running' }
-        $global:HarnessCimPath = '"' + $target + '" -service -all-roots'
+        $global:HarnessCimByService = @{ NanaBoxGuestFiles = '"' + $target + '" -service -all-roots' }
         if ($case -eq 'untrusted-owner') { $global:HarnessOwner = 'S-1-5-21-11-22-33-1001' }
         if ($case -eq 'untrusted-acl') {
             $global:HarnessRules = @([pscustomobject]@{ AccessControlType = 'Allow'; FileSystemRights = [Security.AccessControl.FileSystemRights]'Delete'; IdentityReference = [pscustomobject]@{ Value = 'S-1-5-21-11-22-33-1001' } })

@@ -19,10 +19,10 @@ namespace NanaBox::GpuPciSelection
         std::set<std::string> dda;
         for(auto const& [id,device]:physical.Devices)
             for(auto const& function:device.Functions)dda.insert(VirtualPciFold(function.DeviceInstancePath));
-        for(auto const& [interface,partition]:selected)
+        for(auto const& [interfaceId,partition]:selected)
         {
-            VirtualPciText(interface,"GPU-PV interface");
-            auto key=VirtualPciFold(interface);
+            VirtualPciText(interfaceId,"GPU-PV interface");
+            auto key=VirtualPciFold(interfaceId);
             auto found=indexes.find(key);
             if(found==indexes.end()||found->second.size()!=1)
                 throw std::invalid_argument("A configured GPU-PV interface is not uniquely present in the host catalogue.");

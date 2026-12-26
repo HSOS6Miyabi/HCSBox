@@ -30,7 +30,7 @@ template<class Native> class NativeChildEffects final:public ChildEffects
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_IO_PENDING),L"The retained guest mount was not acknowledged.");
         auto admission=Storage.ReadAdmission(receipt);
         if(!admission.Parent.Same(Parent.Get())||admission.Receipt!=receipt||
-            admission.Child!=Item.at("Id")||admission.Epoch!=Item.at("Epoch")||
+            Json(admission.Child)!=Item.at("Id")||Json(admission.Epoch)!=Item.at("Epoch")||
             admission.ScratchId!=Configuration.SandboxId||admission.Layers.size()!=Configuration.LayerIds.size())
             throw winrt::hresult_access_denied();
         for(size_t i=0;i<admission.Layers.size();++i)

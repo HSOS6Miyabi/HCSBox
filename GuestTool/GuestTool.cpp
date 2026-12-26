@@ -79,6 +79,8 @@
 #include "GuestMemoryTelemetry.h"
 #include "GuestCacheReclaim.h"
 #include "GuestNetworkInventory.h"
+// This reusable header declares ::NanaBox and must precede the anonymous namespace.
+#include "GuestPackageUploadStatus.h"
 #ifndef _WIN32
 #include "GuestBindLeaseEvidence.h"
 #include "GuestLinuxCpuTopology.h"

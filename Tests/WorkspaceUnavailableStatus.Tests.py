@@ -3,7 +3,12 @@ from pathlib import Path
 src = (Path(__file__).resolve().parents[1] / "NanaBox/QuickStartPage.cpp").read_text(encoding="utf-8-sig")
 actions = src.split("void QuickStartPage::UpdateWorkspaceActions()", 1)[1].split("std::wstring QuickStartPage::BrowseWorkspace", 1)[0]
 assert 'bool Stopped = Managed && Found->RuntimeState == "Stopped";' in actions
-assert 'else if (Managed && Found->RuntimeState == "Unknown")' in actions
+# A failed inventory refresh invalidates managed and standalone observations.
+assert 'else if (Selected && Found->RuntimeState == "Unknown")' in actions
+assert 'bool Connect = Selected && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused");' in actions
+assert 'WorkspaceConnectButton().IsEnabled(Connect && Valid)' in actions
+assert 'Managed ? Stopped && Found->PendingAction.empty() :' in actions
+assert 'Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr' in actions
 assert actions.index("!Found->RuntimeDiagnostic.empty()") < actions.index("WorkspaceSelectedStateUnavailable")
 assert 'this->m_DefaultDesktopFilesystemBackend &&\n            !this->m_ServiceInventoryComplete)' in actions
 assert "WorkspaceStartInventoryBlocked" in actions
@@ -11,7 +16,7 @@ connect = src.split("void QuickStartPage::ConnectWorkspaceButtonClick", 1)[1].sp
 assert 'found->RuntimeState == "Stopped" ? L"WorkspaceConnectStopped"' in connect
 assert 'L"WorkspaceConnectTransition" : L"WorkspaceConnectStateUnavailable"' in connect
 assert connect.index("WorkspaceConnectStateUnavailable") < connect.index("return;") < connect.index("this->LaunchWorkspace(path);")
-print("8 workspace unavailable-state source checks passed")
+print("12 workspace unavailable-state source checks passed")
 
 # Exercise the contracts between the portable policy, discovery and the actual page.
 import xml.etree.ElementTree as ET
@@ -36,6 +41,11 @@ assert refresh.index("ManagedConfigurationPaths.push_back(entry.SourcePath)") < 
 assert 'entry.RuntimeState = "Unknown";' in refresh and "InventoryDiagnostic.empty()) entry.RuntimeDiagnostic" not in refresh
 launch = src.split("void QuickStartPage::LaunchWorkspace(", 1)[1].split("void QuickStartPage::OpenWorkspaceSettings", 1)[0]
 assert launch.index("this->m_ManagedConfigurationPaths.begin()") < launch.index("!this->m_ServiceInventoryComplete") < launch.index("this->m_LaunchAdmission.Acquire")
+# Direct launch through Browse also fails closed for a selected unknown card.
+unknown = launch.index('if (selected != this->m_Workspaces.end() && selected->RuntimeState == "Unknown")')
+assert launch.index("!this->m_ServiceInventoryComplete") < unknown < launch.index("this->m_LaunchAdmission.Acquire")
+assert "throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY)" in launch[unknown:launch.index("this->m_LaunchAdmission.Acquire")]
+assert 'if (!found->Valid || found->RuntimeState != "Stopped" || !found->PendingAction.empty()) return;' in start
 service = (root / "RuntimeService.cpp").read_text(encoding="utf-8-sig").split("NanaBox::DiscoverRuntimeServiceMachines()", 1)[1]
 assert service.index("WorkspaceRefresh::StatusBudget(") < service.index("if (!budget)") < service.index('Control(worker, "Status", budget)') < service.index('row["StateVerified"] = true')
 for language in ("en", "zh-Hans"):

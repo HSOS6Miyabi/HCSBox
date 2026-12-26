@@ -7,6 +7,8 @@ $viewPath = Join-Path $repository 'NanaBox\NativeCheckpointManagerView.h'
 $confirmationPath = Join-Path $repository 'NanaBox\CheckpointConfirmation.cpp'
 $view = (Get-Content -LiteralPath $viewPath -Raw) -replace '\r?\n', ' '
 $confirmation = (Get-Content -LiteralPath $confirmationPath -Raw) -replace '\r?\n', ' '
+$candidate = (Get-Content -LiteralPath (Join-Path $repository 'NanaBox\CheckpointManagerTreeCandidate.h') -Raw) -replace '\r?\n', ' '
+$tree = (Get-Content -LiteralPath (Join-Path $repository 'NanaBox\CheckpointTree.h') -Raw) -replace '\r?\n', ' '
 $checks = 0
 $failures = 0
 
@@ -23,8 +25,12 @@ Assert-Contract ($view -match '\{L"DeleteCurrentLeaf"\s*,\s*Chinese\?L"删除当
     'Delete current leaf is a visible manager action'
 Assert-Contract ($view -match 'bool selected=action=="DeleteCurrentLeaf"\s*\?\s*!CurrentLeaf\.empty\(\)\s*:\s*!Selected\.empty\(\);') `
     'current-leaf action enablement uses CurrentLeaf, not the tree selection'
-Assert-Contract ($view -match 'if\(!layout\.CurrentParentId\.empty\(\)&&layout\.Entries\.count\(layout\.CurrentParentId\)\).*?auto children=layout\.Children\.find\(layout\.CurrentParentId\);\s*if\(children==layout\.Children\.end\(\)\|\|children->second\.empty\(\)\)CurrentLeaf=layout\.CurrentParentId;') `
-    'CurrentLeaf is set only for an existing current parent with no children'
+Assert-Contract ($view -match 'auto staged=StageCheckpointManagerTree\(value\);.*?CurrentLeaf=std::move\(staged\.CurrentLeaf\);') `
+    'CurrentLeaf is projected only from the staged validated catalog'
+Assert-Contract ($candidate -match 'BuildCheckpointTree\(ParseCheckpointTreeEntries\(rows\),catalog\.value\("CurrentParentId",std::string\(\)\)\).*?auto const& current=staged\.Layout\.CurrentParentId;\s*auto children=staged\.Layout\.Children\.find\(current\);\s*if\(!current\.empty\(\)&&\(children==staged\.Layout\.Children\.end\(\)\|\|children->second\.empty\(\)\)\)\s*staged\.CurrentLeaf=current;') `
+    'CurrentLeaf candidate requires a current parent with no children'
+Assert-Contract ($tree -match 'if\s*\(!Result\.CurrentParentId\.empty\(\)\s*&&\s*!Result\.Entries\.count\(Result\.CurrentParentId\)\)\s*throw std::invalid_argument\("The current checkpoint parent is missing"\);') `
+    'staged tree rejects a missing nonempty current parent'
 Assert-Contract ($view -match 'else if\(action=="DeleteCurrentLeaf"\)request\["Id"\]=state->CurrentLeaf;') `
     'request targets the catalog current leaf even when another node is selected'
 Assert-Contract ($view -match 'if\(!state\|\|state->Closed\|\|state->Busy\|\|!state->RunButton\.IsEnabled\(\)\)co_return;') `

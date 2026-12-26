@@ -182,8 +182,14 @@ namespace
         Check(view.at("OnlineThawFence")==true && view.at("CanRetryOnlineThaw")==false &&
             view.at("CanAttemptStoppedRecovery")==true,"on-disk journal alone cannot advertise online thaw");
         operation["Payload"]["OnlineThawRetryAvailable"]=true;
-        auto projected=NanaBox::BuildNativeCheckpointPendingRecovery(operation);
-        Check(projected.at("CanRetryOnlineThaw")==true && projected.at("SourceRuntimeEpoch")==epoch &&
+        auto missingCatalog=NanaBox::BuildNativeCheckpointPendingRecovery(operation);
+        Check(missingCatalog.at("CatalogCutEvidence")=="NotReported" &&
+            missingCatalog.at("CanRetryOnlineThaw")==false &&
+            !missingCatalog.contains("Payload") && !missingCatalog.contains("Token"),
+            "owner evidence alone cannot advertise live retry without catalog publication evidence");
+        auto projected=NanaBox::BuildNativeCheckpointPendingRecovery(operation,&catalog);
+        Check(projected.at("CatalogCutEvidence")=="PublishedEntry" &&
+            projected.at("CanRetryOnlineThaw")==true && projected.at("SourceRuntimeEpoch")==epoch &&
             !projected.contains("Payload") && !projected.contains("Token"),
             "only the owner's non-secret retry capability is projected");
         Json request={{"Version",1},{"Action","RetryOnlineThaw"},{"ExpectedRevision",4},{"ExpectedRuntimeEpoch",epoch}};

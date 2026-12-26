@@ -19,7 +19,18 @@ supervisor = service.split('if (Action == "DelegatedStart")', 1)[1]
 assert supervisor.index(token) < supervisor.index("auto vm = Launch")
 assert worker.split("int NanaBox::RunRuntimeWorker", 1)[1].index(token) < worker.split(
     "int NanaBox::RunRuntimeWorker", 1)[1].index("delegatedConfig.emplace")
-branch = ui.split('L"--authorized-start"', 1)[1].split('L"--authorized-shutdown"', 1)[0]
+# Bound the check to the next full CLI dispatch condition, not a particular
+# later option name. The shutdown-status branch has its own operation.
+dispatch = list(re.finditer(
+    r'(?m)^\s*if \(Count > 1 && 0 == ::_wcsicmp\(Arguments\[1\], L"(--[^"]+)"\)\)',
+    ui,
+))
+matches = [i for i, match in enumerate(dispatch) if match.group(1) == "--authorized-start"]
+assert len(matches) == 1 and matches[0] + 1 < len(dispatch)
+index = matches[0]
+branch = ui[dispatch[index].end():dispatch[index + 1].start()]
+assert branch.strip().endswith("}")
+assert re.search(r'return ERROR_NOT_SUPPORTED;[^\n]*\n\s*}\s*$', branch)
 assert branch.index(token) < branch.index("return ERROR_NOT_SUPPORTED")
 assert "GuestFilesystemInventoryRpc::" not in branch
 

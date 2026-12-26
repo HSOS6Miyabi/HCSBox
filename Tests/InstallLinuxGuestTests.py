@@ -419,7 +419,9 @@ class InstallLinuxGuestFilesystemTests(unittest.TestCase):
                           INSTALL_TEST_FRAGMENT=str(unit), INSTALL_TEST_ACTIVE="nanabox-guest-files.service")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(unit.read_text(encoding="utf-8"), "# Managed by NanaBox Guest Filesystem\nold-unit\n")
-        self.assertEqual(target.read_text(encoding="utf-8"), "#!/bin/sh\nprintf 'default-server\\n'\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "old-server\n")
+        self.assertIn("restored the prior installation", result.stderr)
+        self.assertIn("systemctl start nanabox-guest-files.service", case.calls())
         self.assertEqual(exported.read_bytes(), b"guest data sentinel")
         self.assertFalse(list(unit.parent.glob(".nanabox-guest-files.*")))
 
@@ -462,10 +464,11 @@ class InstallLinuxGuestFilesystemTests(unittest.TestCase):
         exported = case.system_path("var/lib/nanabox-gns/exchange/export.img")
         exported.write_bytes(b"keep this guest data")
         result = case.run("UninstallLinuxGuest.sh")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(any(line == "systemctl disable --now nanabox-guest-files.service" for line in case.calls()))
-        self.assertTrue(unit.exists(), "uninstaller removed an on-disk unit absent from systemd")
-        self.assertTrue(binary.exists(), "uninstaller removed binary for an unregistered service")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Foreign guest filesystem service unit", result.stderr)
+        self.assert_no_system_mutations(case)
+        self.assertEqual(unit.read_text(encoding="utf-8"), "# Managed by NanaBox Guest Filesystem\n")
+        self.assertEqual(binary.read_bytes(), b"installed guest server")
         self.assertEqual(exported.read_bytes(), b"keep this guest data")
 
     def test_uninstaller_rejects_untrusted_directories_before_removal(self):

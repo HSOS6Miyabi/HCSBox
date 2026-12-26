@@ -91,6 +91,10 @@ class MaintenanceTest(unittest.TestCase):
 
     def run_worker(self, operation, expect):
         (self.work / "operation").write_text(operation)
+        action = {"upgrade": "Upgrade", "uninstall": "Uninstall"}[operation]
+        # Match the synthetic job identity used by the package protocol.
+        (self.work / "receipt-v1").write_text(
+            "NanaBox.GuestPackage.Receipt.1." + ID + "." + action, encoding="ascii")
         result = subprocess.run([sys.executable, "-I", str(self.worker)], capture_output=True)
         self.assertEqual(result.returncode == 0, expect == "Success", result.stderr.decode())
         self.assertEqual((self.work / "result.txt").read_text(), expect)

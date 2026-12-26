@@ -2,6 +2,7 @@
 #pragma once
 #include <windows.h>
 #include <shlobj.h>
+#include <knownfolders.h>
 #include <string>
 #include <cstddef>
 #include <vector>

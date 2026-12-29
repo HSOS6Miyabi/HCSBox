@@ -100,7 +100,7 @@ namespace NanaBox
             auto memory=Group(Text(L"Additional memory options",L"更多内存选项"));
             Row(memory,"Memory","BackingPageSize",Text(L"Backing page size",L"后备页大小"),"choice",{{"Small",Text(L"Small (4 KB)",L"小页 (4 KB)")},{"Large",Text(L"Large (2 MB)",L"大页 (2 MB)")}});
             for(auto const& item:{std::pair{"PinBackingPages",Text(L"Pin backing pages",L"固定后备页")},
-                {"ForbidSmallBackingPages",Text(L"Prefer large backing chunks",L"优先使用较大的后备块")},
+                {"ForbidSmallBackingPages",Text(L"Forbid small backing pages",L"禁止使用小后备页")},
                 {"EnableHotHint",Text(L"Guest memory prefetch hints",L"客体内存预取提示")},
                 {"EnableColdHint",Text(L"Guest zero-page reclamation hints",L"客体零页回收提示")},
                 {"EnableColdDiscardHint",Text(L"Guest nonzero-page discard hints",L"客体非零页丢弃提示")}})

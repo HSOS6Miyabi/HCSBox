@@ -47,6 +47,8 @@ on:
       - 'Tests/UefiScsiSettingsWiring.Tests.py'
       - 'Tests/GuestSetupPlan.Tests.cpp'
       - 'Tests/GuestMaintenanceViewState.Tests.cpp'
+      - 'NanaBox/HcsComputeOptionsView.h'
+      - 'Tests/HcsComputeOptionsLabel.Tests.cpp'
       - 'Tests/GuestPackageUnconfirmed.Tests.py'
       - 'Tests/GuestSetupMedia.Tests.py'
       - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
@@ -127,6 +129,8 @@ on:
       - 'Tests/UefiScsiSettingsWiring.Tests.py'
       - 'Tests/GuestSetupPlan.Tests.cpp'
       - 'Tests/GuestMaintenanceViewState.Tests.cpp'
+      - 'NanaBox/HcsComputeOptionsView.h'
+      - 'Tests/HcsComputeOptionsLabel.Tests.cpp'
       - 'Tests/GuestPackageUnconfirmed.Tests.py'
       - 'Tests/GuestSetupMedia.Tests.py'
       - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
@@ -269,6 +273,8 @@ jobs:
             Tests/Diagnostics/WindowsD3D12/ProbeModel.Tests.cpp -o "$work/WindowsD3D12ProbeModel"
           "$work/WindowsD3D12ProbeModel"
           python3 Tests/HcsProcessReconnectWiring.Tests.py
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror Tests/HcsComputeOptionsLabel.Tests.cpp -o "$work/HcsComputeOptionsLabel"
+          "$work/HcsComputeOptionsLabel" NanaBox/HcsComputeOptionsView.h
           python3 -B Tests/ExtractWinFspSdkTests.py
           python3 Tests/UefiScsiSettingsWiring.Tests.py --json-include "$work/include"
           python3 Tests/GuestSetupMedia.Tests.py

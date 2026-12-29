@@ -580,6 +580,7 @@ jobs:
       timeout-minutes: 3
       run: |
         $exe = Join-Path $env:RUNNER_TEMP 'NanaBox-Test\NanaBox.exe'
+        & .\Tests\CommandLineHelp.Tests.ps1 -Executable $exe
         & .\Tests\ConfigurationCheckCaller.Tests.ps1 -Executable $exe
         & .\Tests\LinuxKernelDirectConfiguration.Tests.ps1 -Executable $exe
         & .\Tests\UefiScsiBootConfiguration.Tests.ps1 -Executable $exe

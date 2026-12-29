@@ -52,6 +52,61 @@ int main()
     Require(RenderedSelectableSelection(3, -1, 2, false) == -1, "background refresh never auto-selects");
     Require(RenderedSelectableSelection(3, 1, 2, true) == 1, "explicit retained unique row wins");
     Require(RenderedSelectableSelection(2, -1, 5, true) == -1, "invalid fallback rejected");
+    WorkspaceCard card{L"a",L"Title",L"Location",L"Icon",L"Description",L"Id",L"Automation",L"Tooltip",true};
+    WorkspaceCardView view{L"query",L"scope",1033,{card}};
+    std::optional<WorkspaceCardView> rendered=view;
+    Require(!RequiresCardRebuild(rendered,view,1), "unchanged projection retains row object");
+    Require(RequiresCardRebuild(std::nullopt,view,1), "no completed prior render rebuilds");
+    Require(RequiresCardRebuild(rendered,view,0), "actual item count drift rebuilds");
+    for (auto field : {&WorkspaceCard::Path,&WorkspaceCard::Title,&WorkspaceCard::Location,&WorkspaceCard::Icon,
+                       &WorkspaceCard::Description,&WorkspaceCard::AutomationId,&WorkspaceCard::AutomationName,&WorkspaceCard::Tooltip})
+    {
+        auto changed=view; changed.Cards[0].*field=L"changed";
+        Require(RequiresCardRebuild(rendered,changed,1), "every dynamic rendered field invalidates");
+    }
+    auto changed=view; changed.Cards[0].Selectable=false;
+    Require(RequiresCardRebuild(rendered,changed,1), "hidden path duplicate changes enabled state");
+    changed=view; changed.Query=L"other";
+    Require(RequiresCardRebuild(rendered,changed,1), "explicit query change rebuilds even if same rows");
+    changed=view; changed.Scope=L"other";
+    Require(RequiresCardRebuild(rendered,changed,1), "scope change rebuilds");
+    changed=view; changed.Language=2052;
+    Require(RequiresCardRebuild(rendered,changed,1), "locale change rebuilds even if same strings");
+    changed=view; changed.Cards.push_back(card); changed.Cards.back().Path=L"b";
+    Require(RequiresCardRebuild(rendered,changed,1), "new row rebuilds");
+    auto reordered=changed; std::swap(reordered.Cards[0],reordered.Cards[1]);
+    Require(RequiresCardRebuild(changed,reordered,2), "row order change rebuilds");
+    Require(!RequiresSelectionUpdate(0,0), "unchanged selection not assigned again");
+    Require(RequiresSelectionUpdate(0,1), "explicit selection changes independently of card cache");
+    Require(RequiresSelectionUpdate(0,-1), "deselection still applies");
+    // Toy presentation objects, no XAML or lifecycle operations. Compare
+    // identity tokens across actual rebuild gate and selection assignments.
+    std::optional<WorkspaceCardView> toyRendered;
+    std::vector<unsigned> tokens;
+    unsigned nextToken=0;
+    int toySelection=-1;
+    auto present=[&](WorkspaceCardView const& wanted,int selection)
+    {
+        if (RequiresCardRebuild(toyRendered,wanted,tokens.size()))
+        {
+            tokens.clear();
+            for (auto const& row : wanted.Cards) { (void)row; tokens.push_back(++nextToken); }
+            toyRendered=wanted;
+        }
+        if (RequiresSelectionUpdate(toySelection,selection)) toySelection=selection;
+    };
+    auto two=view;two.Cards.push_back(card);two.Cards.back().Path=L"b";
+    present(two,0);auto originalTokens=tokens;
+    present(two,0);
+    Require(tokens==originalTokens && nextToken==2, "identical refresh preserves synthetic row identities");
+    present(two,1);
+    Require(tokens==originalTokens && toySelection==1, "explicit selection updates without row replacement");
+    auto translated=two;translated.Language=2052;
+    present(translated,1);
+    Require(tokens!=originalTokens && toySelection==1 && nextToken==4, "locale rebuild preserves requested selection");
+    auto changedTooltip=translated;changedTooltip.Cards[1].Tooltip=L"new error";
+    present(changedTooltip,1);
+    Require(nextToken==6 && toySelection==1, "changed hover text invalidates previously rendered card");
     std::vector<int> const paths{1, 2, 2, 3};
     struct ToyRow { int path; std::string_view name; };
     std::vector<ToyRow> const toy{{1,"First"},{1,"Second"},{2,"Unique"}};

@@ -110,6 +110,7 @@ namespace winrt::NanaBox::implementation
         bool m_RebuildingScopes = false;
         void ReloadWorkspaceScopes();
         std::vector<Workspace> m_Workspaces;
+        std::optional<::NanaBox::WorkspaceRefresh::WorkspaceCardView> m_RenderedWorkspaceCards;
         ::NanaBox::WorkspaceLaunchAdmission m_LaunchAdmission;
         winrt::Windows::UI::Xaml::DispatcherTimer m_Timer{nullptr};
         winrt::handle m_SettingsThread;

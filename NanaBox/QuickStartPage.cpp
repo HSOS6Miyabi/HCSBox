@@ -259,6 +259,7 @@ namespace winrt::NanaBox::implementation
 
     void QuickStartPage::InitializeComponent()
     {
+        this->m_RenderedWorkspaceCards.reset();
         QuickStartPageT::InitializeComponent();
         using namespace winrt::Windows::UI::Xaml::Controls;
         using Automation = winrt::Windows::UI::Xaml::Automation::AutomationProperties;
@@ -861,9 +862,12 @@ namespace winrt::NanaBox::implementation
             ::NanaBox::WorkspaceRefresh::FindUniqueMatch(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& Entry)
             { return ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous); }) == this->m_Workspaces.end())
             Previous.clear();
-        auto Search = ::Lowercase(this->WorkspaceSearchBox().Text().c_str());
+        ::NanaBox::WorkspaceRefresh::WorkspaceCardView desired;
+        desired.Query = this->WorkspaceSearchBox().Text().c_str();
+        desired.Scope = this->m_ActiveFolder;
+        desired.Language = ::GetUserDefaultUILanguage();
+        auto Search = ::Lowercase(desired.Query);
         auto List = this->WorkspaceList();
-        List.Items().Clear();
         // Count the full population before applying the search filter; a
         // hidden matching path must still make its visible twin ambiguous.
         auto pathLess = [](std::wstring const& left, std::wstring const& right)
@@ -878,39 +882,19 @@ namespace winrt::NanaBox::implementation
             if (!Search.empty() && ::Lowercase(Entry.Name).find(Search) == std::wstring::npos &&
                 ::Lowercase(Entry.Path).find(Search) == std::wstring::npos &&
                 ::Lowercase(Entry.Guest).find(Search) == std::wstring::npos) continue;
-            auto Index = List.Items().Size();
-            ListViewItem Item;
-            Item.Tag(winrt::box_value(winrt::hstring(Entry.Path)));
-            auto const selectable = !Entry.Path.empty() && pathCounts.at(Entry.Path) == 1;
-            Item.IsEnabled(selectable);
-            if (selectable && FirstSelectableIndex < 0) FirstSelectableIndex = static_cast<int>(Index);
-            Automation::SetAutomationId(Item, winrt::hstring(L"RecentWorkspace" + std::to_wstring(Index)));
-            Automation::SetName(Item, winrt::hstring(Entry.Name + L" — " + (Entry.Managed ? Entry.SourcePath : Entry.Path)));
-            ToolTipService::SetToolTip(Item, winrt::box_value(winrt::hstring(Entry.Managed ? Entry.SourcePath : Entry.Path)));
-            Grid Row;
-            Row.ColumnSpacing(12);
-            ColumnDefinition IconColumn;
-            IconColumn.Width(winrt::Windows::UI::Xaml::GridLengthHelper::FromPixels(32));
-            Row.ColumnDefinitions().Append(IconColumn);
-            Row.ColumnDefinitions().Append(ColumnDefinition());
-            FontIcon Icon;
-            Icon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily(L"Segoe MDL2 Assets"));
-            Icon.Glyph(!Entry.Managed && Entry.RuntimeState.empty() ? L"\uE7F4" : Entry.RuntimeState == "Running" ? L"\uE768" :
-                Entry.RuntimeState == "Paused" ? L"\uE769" : Entry.RuntimeState == "Stopped" ? L"\uE71A" : L"\uE9CE");
-            Icon.VerticalAlignment(winrt::Windows::UI::Xaml::VerticalAlignment::Top);
-            Icon.Margin(winrt::Windows::UI::Xaml::ThicknessHelper::FromLengths(0, 4, 0, 0));
-            Row.Children().Append(Icon);
-            StackPanel Info;
-            Info.Spacing(4);
-            Grid::SetColumn(Info, 1);
-            TextBlock Title;
-            Title.Text(winrt::hstring(Entry.Name));
-            Title.FontSize(16);
-            Title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-            Title.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
-            Info.Children().Append(Title);
-            TextBlock Meta;
-            std::wstring Description;
+            auto Index = desired.Cards.size();
+            ::NanaBox::WorkspaceRefresh::WorkspaceCard card;
+            card.Path = Entry.Path;
+            card.Title = Entry.Name;
+            card.Location = Entry.Managed ? Entry.SourcePath : Entry.Path;
+            card.Selectable = !Entry.Path.empty() && pathCounts.at(Entry.Path) == 1;
+            if (card.Selectable && FirstSelectableIndex < 0) FirstSelectableIndex = static_cast<int>(Index);
+            card.AutomationId = L"RecentWorkspace" + std::to_wstring(Index);
+            card.AutomationName = card.Title + L" — " + card.Location;
+            card.Tooltip = card.Location;
+            card.Icon = !Entry.Managed && Entry.RuntimeState.empty() ? L"\uE7F4" : Entry.RuntimeState == "Running" ? L"\uE768" :
+                Entry.RuntimeState == "Paused" ? L"\uE769" : Entry.RuntimeState == "Stopped" ? L"\uE71A" : L"\uE9CE";
+            auto& Description = card.Description;
             if (Entry.Valid)
             {
                 Description = Entry.Guest.empty() ? std::wstring(::WelcomeText(L"WorkspaceUnknown").c_str()) : Entry.Guest;
@@ -919,8 +903,7 @@ namespace winrt::NanaBox::implementation
             }
             else Description = ::WelcomeText(Entry.Exists ? L"WorkspaceInvalid" : L"WorkspaceMissing").c_str();
             if (!Entry.LastError.empty() && Entry.RuntimeState == "Stopped")
-                ToolTipService::SetToolTip(Item, winrt::box_value(winrt::hstring(Entry.SourcePath + L"\n" +
-                    ::WelcomeText(L"WorkspaceActionFailed").c_str() + winrt::to_hstring(Entry.LastError).c_str())));
+                card.Tooltip = Entry.SourcePath + L"\n" + ::WelcomeText(L"WorkspaceActionFailed").c_str() + winrt::to_hstring(Entry.LastError).c_str();
             if (Entry.Managed || !Entry.RuntimeState.empty())
             {
                 auto key = Entry.RuntimeState == "Running" ? L"WorkspaceRunning" : Entry.RuntimeState == "Paused" ? L"WorkspacePaused" :
@@ -929,31 +912,72 @@ namespace winrt::NanaBox::implementation
                 if (Entry.Managed) Description += L"  ·  " + std::wstring(::WelcomeText(Entry.StartPolicy == "Start" ? L"WorkspaceAutoAlways" :
                     Entry.StartPolicy == "StartIfRunning" ? L"WorkspaceAutoResume" : L"WorkspaceRegistered").c_str());
             }
-            if (!selectable)
+            if (!card.Selectable)
             {
                 auto ambiguity = ::WelcomeText(L"WorkspaceSelectionAmbiguous");
                 Description += L"  ·  " + std::wstring(ambiguity.c_str());
-                ToolTipService::SetToolTip(Item, winrt::box_value(ambiguity));
-                Automation::SetName(Item, winrt::hstring(Entry.Name + L" — " + ambiguity.c_str()));
+                card.Tooltip = ambiguity.c_str();
+                card.AutomationName = card.Title + L" — " + ambiguity.c_str();
             }
-            Meta.FontSize(13);
-            Meta.Text(winrt::hstring(Description));
-            Meta.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
-            Info.Children().Append(Meta);
-            TextBlock Location;
-            Location.Text(winrt::hstring(Entry.Managed ? Entry.SourcePath : Entry.Path));
-            Location.FontSize(12);
-            Location.Opacity(0.7);
-            Location.TextTrimming(winrt::Windows::UI::Xaml::TextTrimming::CharacterEllipsis);
-            Info.Children().Append(Location);
-            Row.Children().Append(Info);
-            Item.Content(Row);
-            List.Items().Append(Item);
-            if (selectable && !Previous.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous))
+            if (card.Selectable && !Previous.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous))
                 SelectedIndex = static_cast<int>(Index);
+            desired.Cards.push_back(std::move(card));
         }
-        auto Count = List.Items().Size();
-        List.SelectedIndex(::NanaBox::WorkspaceRefresh::RenderedSelectableSelection(Count, SelectedIndex, FirstSelectableIndex, SelectFirstWhenMissing));
+        auto Count = desired.Cards.size();
+        auto targetSelection = ::NanaBox::WorkspaceRefresh::RenderedSelectableSelection(Count, SelectedIndex, FirstSelectableIndex, SelectFirstWhenMissing);
+        if (::NanaBox::WorkspaceRefresh::RequiresCardRebuild(this->m_RenderedWorkspaceCards, desired, List.Items().Size()))
+        {
+            // A failed/partial rebuild can never certify the old snapshot.
+            this->m_RenderedWorkspaceCards.reset();
+            List.Items().Clear();
+            for (auto const& card : desired.Cards)
+            {
+                ListViewItem Item;
+                Item.Tag(winrt::box_value(winrt::hstring(card.Path)));
+                Item.IsEnabled(card.Selectable);
+                Automation::SetAutomationId(Item, winrt::hstring(card.AutomationId));
+                Automation::SetName(Item, winrt::hstring(card.AutomationName));
+                ToolTipService::SetToolTip(Item, winrt::box_value(winrt::hstring(card.Tooltip)));
+                Grid Row;
+                Row.ColumnSpacing(12);
+                ColumnDefinition IconColumn;
+                IconColumn.Width(winrt::Windows::UI::Xaml::GridLengthHelper::FromPixels(32));
+                Row.ColumnDefinitions().Append(IconColumn);
+                Row.ColumnDefinitions().Append(ColumnDefinition());
+                FontIcon Icon;
+                Icon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily(L"Segoe MDL2 Assets"));
+                Icon.Glyph(winrt::hstring(card.Icon));
+                Icon.VerticalAlignment(winrt::Windows::UI::Xaml::VerticalAlignment::Top);
+                Icon.Margin(winrt::Windows::UI::Xaml::ThicknessHelper::FromLengths(0, 4, 0, 0));
+                Row.Children().Append(Icon);
+                StackPanel Info;
+                Info.Spacing(4);
+                Grid::SetColumn(Info, 1);
+                TextBlock Title;
+                Title.Text(winrt::hstring(card.Title));
+                Title.FontSize(16);
+                Title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+                Title.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+                Info.Children().Append(Title);
+                TextBlock Meta;
+                Meta.FontSize(13);
+                Meta.Text(winrt::hstring(card.Description));
+                Meta.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
+                Info.Children().Append(Meta);
+                TextBlock Location;
+                Location.Text(winrt::hstring(card.Location));
+                Location.FontSize(12);
+                Location.Opacity(0.7);
+                Location.TextTrimming(winrt::Windows::UI::Xaml::TextTrimming::CharacterEllipsis);
+                Info.Children().Append(Location);
+                Row.Children().Append(Info);
+                Item.Content(Row);
+                List.Items().Append(Item);
+            }
+            this->m_RenderedWorkspaceCards = std::move(desired);
+        }
+        if (::NanaBox::WorkspaceRefresh::RequiresSelectionUpdate(List.SelectedIndex(), targetSelection))
+            List.SelectedIndex(targetSelection);
         this->WorkspaceEmptyText().Visibility(Count ? winrt::Windows::UI::Xaml::Visibility::Collapsed : winrt::Windows::UI::Xaml::Visibility::Visible);
         this->WorkspaceEmptyText().Text(::WelcomeText(this->m_Workspaces.empty() ? (this->m_ActiveFolder.empty() ? L"WorkspaceEmpty" : L"WorkspaceFolderEmpty") : L"WorkspaceNoMatches"));
         this->WorkspaceClearButton().IsEnabled(this->m_ActiveFolder.empty() && !this->m_HistoryPaths.empty());

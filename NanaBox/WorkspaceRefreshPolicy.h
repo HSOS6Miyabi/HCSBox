@@ -13,6 +13,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace NanaBox::WorkspaceRefresh
 {
@@ -63,6 +64,28 @@ namespace NanaBox::WorkspaceRefresh
         if (retained >= 0) return retained;
         return selectFirstWhenMissing ? RenderedSelection(count, firstSelectable, false) : -1;
     }
+
+    // Exactly the dynamic fields consumed when building a QuickStart card.
+    // Keep this a presentation projection, never an authorization or identity cache.
+    struct WorkspaceCard
+    {
+        std::wstring Path, Title, Location, Icon, Description, AutomationId, AutomationName, Tooltip;
+        bool Selectable = false;
+        bool operator==(WorkspaceCard const&) const = default;
+    };
+    struct WorkspaceCardView
+    {
+        std::wstring Query, Scope;
+        std::uint16_t Language = 0;
+        std::vector<WorkspaceCard> Cards;
+        bool operator==(WorkspaceCardView const&) const = default;
+    };
+    inline bool RequiresCardRebuild(std::optional<WorkspaceCardView> const& rendered,
+        WorkspaceCardView const& current, std::size_t actualItems) noexcept
+    {
+        return !rendered || actualItems != current.Cards.size() || *rendered != current;
+    }
+    constexpr bool RequiresSelectionUpdate(int actual, int desired) noexcept { return actual != desired; }
 
     // A whole refresh failed: retain workspace/configuration identity, not any
     // previously observed power state or foreground runtime identity.

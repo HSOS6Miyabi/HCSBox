@@ -47,12 +47,19 @@ assert "!SelectFirstWhenMissing && !Previous.empty()" in render
 assert "FindUniqueMatch(this->m_Workspaces.begin(), this->m_Workspaces.end()" in render
 assert "Previous.clear();" in render
 assert "RenderedSelectableSelection(Count, SelectedIndex, FirstSelectableIndex, SelectFirstWhenMissing)" in render
-assert "Item.IsEnabled(selectable)" in render
+assert render.index("RequiresCardRebuild(") < render.index("m_RenderedWorkspaceCards.reset()") < render.index("List.Items().Clear()") < render.index("m_RenderedWorkspaceCards = std::move(desired)")
+assert render.index("RequiresSelectionUpdate(") > render.index("m_RenderedWorkspaceCards = std::move(desired)")
+assert render.index("UpdateWorkspaceActions()") > render.index("RequiresSelectionUpdate(")
+for projection in ("Path", "Title", "Location", "Icon", "Description", "AutomationId", "AutomationName", "Tooltip", "Selectable"):
+    assert f"card.{projection}" in render
+assert "desired.Query = this->WorkspaceSearchBox().Text().c_str()" in render
+assert "desired.Language = ::GetUserDefaultUILanguage()" in render
+assert "Item.IsEnabled(card.Selectable)" in render
 assert render.index("++pathCounts[Entry.Path]") < render.index("if (!Search.empty()")
 assert "pathCounts.at(Entry.Path) == 1" in render
 assert "CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_LESS_THAN" in render
 assert '{L"WorkspaceSelectionAmbiguous", L"Multiple workspace records share this path; selection unavailable."' in src
-assert "selectable && !Previous.empty()" in render
+assert "card.Selectable && !Previous.empty()" in render
 assert "FindUniqueMatch(this->m_Workspaces.begin(), this->m_Workspaces.end()" in actions
 assert "if (Ambiguous) diagnostic = ::WelcomeText(L\"WorkspaceSelectionAmbiguous\").c_str();" in actions
 assert "WorkspaceSelectionAmbiguous" in render

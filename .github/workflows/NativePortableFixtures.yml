@@ -49,6 +49,7 @@ on:
       - 'Tests/GuestMaintenanceViewState.Tests.cpp'
       - 'NanaBox/HcsComputeOptionsView.h'
       - 'Tests/HcsComputeOptionsLabel.Tests.cpp'
+      - 'Tests/DnsListenerPair.Tests.cpp'
       - 'Tests/GuestPackageUnconfirmed.Tests.py'
       - 'Tests/GuestSetupMedia.Tests.py'
       - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
@@ -131,6 +132,7 @@ on:
       - 'Tests/GuestMaintenanceViewState.Tests.cpp'
       - 'NanaBox/HcsComputeOptionsView.h'
       - 'Tests/HcsComputeOptionsLabel.Tests.cpp'
+      - 'Tests/DnsListenerPair.Tests.cpp'
       - 'Tests/GuestPackageUnconfirmed.Tests.py'
       - 'Tests/GuestSetupMedia.Tests.py'
       - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
@@ -275,6 +277,8 @@ jobs:
           python3 Tests/HcsProcessReconnectWiring.Tests.py
           g++ -std=c++20 -Wall -Wextra -Wshadow -Werror Tests/HcsComputeOptionsLabel.Tests.cpp -o "$work/HcsComputeOptionsLabel"
           "$work/HcsComputeOptionsLabel" NanaBox/HcsComputeOptionsView.h
+          g++ -std=c++17 -Wall -Wextra -Wshadow -Werror Tests/DnsListenerPair.Tests.cpp -o "$work/DnsListenerPair"
+          "$work/DnsListenerPair"
           python3 -B Tests/ExtractWinFspSdkTests.py
           python3 Tests/UefiScsiSettingsWiring.Tests.py --json-include "$work/include"
           python3 Tests/GuestSetupMedia.Tests.py

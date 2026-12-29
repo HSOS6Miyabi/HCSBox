@@ -118,7 +118,17 @@
 #endif
             sockaddr_in address{};address.sin_family=AF_INET;address.sin_port=htons(static_cast<unsigned short>(port));
             address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-            if(bind(s->Value,reinterpret_cast<sockaddr*>(&address),sizeof(address)))GuestFail("Cannot bind loopback DNS listener");
+            if(bind(s->Value,reinterpret_cast<sockaddr*>(&address),sizeof(address)))
+            {
+#ifdef _WIN32
+                auto error=WSAGetLastError();
+                bool conflict=error==WSAEADDRINUSE;
+#else
+                auto error=errno;
+                bool conflict=error==EADDRINUSE;
+#endif
+                throw ::NanaBox::DnsListenerBindError(kind==SOCK_DGRAM,conflict,error);
+            }
             if(kind==SOCK_STREAM&&listen(s->Value,32))GuestFail("Cannot listen on local DNS socket");
             Nonblocking(s->Value);return s;
         }
@@ -194,17 +204,24 @@
         {
             try
             {
-                Tcp=LocalSocket(SOCK_STREAM,port);
-                sockaddr_in actual{};
+                struct Pair {std::unique_ptr<Socket> Tcp,Udp; unsigned Port;};
+                auto pair=::NanaBox::AllocateDnsListenerPair(port==0&&!listenHost,[&]()
+                {
+                    auto tcp=LocalSocket(SOCK_STREAM,port);
+                    sockaddr_in actual{};
 #ifdef _WIN32
-                int length=sizeof(actual);
+                    int length=sizeof(actual);
 #else
-                socklen_t length=sizeof(actual);
+                    socklen_t length=sizeof(actual);
 #endif
-                if(getsockname(Tcp->Value,reinterpret_cast<sockaddr*>(&actual),&length))
-                    GuestFail("Cannot inspect DNS listener");
-                LocalPort=ntohs(actual.sin_port);
-                Udp=LocalSocket(SOCK_DGRAM,LocalPort);
+                    if(getsockname(tcp->Value,reinterpret_cast<sockaddr*>(&actual),&length))
+                        GuestFail("Cannot inspect DNS listener");
+                    auto selected=ntohs(actual.sin_port);
+                    auto udp=LocalSocket(SOCK_DGRAM,selected);
+                    return Pair{std::move(tcp),std::move(udp),selected};
+                });
+                LocalPort=pair.Port;
+                Tcp=std::move(pair.Tcp);Udp=std::move(pair.Udp);
                 if(listenHost)Host=OpenParentListener(27454,4);
                 TcpPool.Start(8);UdpPool.Start(8);
                 Threads.emplace_back([this](){try{AcceptTcp();}catch(...){}});

@@ -218,6 +218,7 @@ jobs:
             GuestTool/GuestCacheReclaim.h
             GuestTool/WindowsUnicodeInput.h
             GuestTool/DnsTunnel.h
+            GuestTool/DnsListenerPair.h
             GuestTool/LoopbackRouting.h
             GuestTool/BindCoordinator.h
             GuestTool/WindowsNetworkScripts.h

@@ -55,6 +55,15 @@ namespace NanaBox::WorkspaceRefresh
         return count && selectFirstWhenMissing ? 0 : -1;
     }
 
+    // An ambiguous rendered row is visible but cannot be selected by a path-only UI.
+    constexpr int RenderedSelectableSelection(std::size_t count, int matched,
+        int firstSelectable, bool selectFirstWhenMissing) noexcept
+    {
+        auto const retained = RenderedSelection(count, matched, false);
+        if (retained >= 0) return retained;
+        return selectFirstWhenMissing ? RenderedSelection(count, firstSelectable, false) : -1;
+    }
+
     // A whole refresh failed: retain workspace/configuration identity, not any
     // previously observed power state or foreground runtime identity.
     template <typename Rows>

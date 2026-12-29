@@ -2947,13 +2947,17 @@ try {
     [IO.File]::WriteAllText($config,($external | ConvertTo-Json -Depth 30),(New-Object Text.UTF8Encoding($true)))
     Set-Text 'NameTextBox' 'Stale edit'
     Invoke-Control 'ApplyButton'
+    $conflictMessages = @(Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'NanaBox\Strings') -Recurse -Filter 'VirtualMachineSettingsPage.resw' | ForEach-Object {
+        [xml]$resources = [IO.File]::ReadAllText($_.FullName)
+        $resources.SelectSingleNode('/root/data[@name="ConfigurationWriteConflict"]/value').InnerText
+    })
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         $status = Get-Text 'ConfigurationStatusTextBox'
-        if ($status -like '*changed by another editor*') { break }
+        if ($status -cin $conflictMessages) { break }
         Start-Sleep -Milliseconds 200
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($status -notlike '*changed by another editor*') { throw "Conflict was not reported: $status" }
+    if ($status -cnotin $conflictMessages) { throw "Conflict was not reported: $status" }
     Assert-Equal (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).NanaBox.Name 'External edit' 'Concurrent change preserved'
     Invoke-Control 'ReloadButton'
     Assert-Equal (Get-Text 'NameTextBox') 'External edit' 'External change reloaded'

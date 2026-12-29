@@ -199,6 +199,7 @@
   <data name="ConfigurationFileTypeName" xml:space="preserve"><value>HCSBox 虚拟机配置</value></data>
   <data name="ConfigurationLoaded" xml:space="preserve"><value>设置已加载。</value></data>
   <data name="ConfigurationSaved" xml:space="preserve"><value>配置已保存。</value></data>
+  <data name="ConfigurationWriteConflict" xml:space="preserve"><value>配置文件已被其他编辑器修改。请重新加载后再保存。</value></data>
   <data name="ConfigurationValid" xml:space="preserve"><value>配置验证通过，尚未保存修改。</value></data>
   <data name="ConnectionBar.Content" xml:space="preserve"><value>在全屏模式下显示连接栏</value></data>
   <data name="ContentResizing.Content" xml:space="preserve"><value>允许根据窗口大小调整客体分辨率</value></data>

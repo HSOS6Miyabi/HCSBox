@@ -152,6 +152,7 @@
   <data name="WorkspaceFolderUnavailable" xml:space="preserve"><value>工作区目录不可用。请恢复目录连接，或将其从管理列表移除。</value></data>
   <data name="WorkspaceScanIncomplete" xml:space="preserve"><value>部分项目未能扫描或已达到扫描上限，请选择更具体的工作区目录。</value></data>
   <data name="WorkspaceSelectMachine" xml:space="preserve"><value>选择一台虚拟机</value></data>
+  <data name="WorkspaceSelectionAmbiguous" xml:space="preserve"><value>多个工作区记录使用同一路径，无法选择。</value></data>
   <data name="WorkspaceConfigCount" xml:space="preserve"><value>个虚拟机配置</value></data>
   <data name="WorkspaceFolderCount" xml:space="preserve"><value>个工作区</value></data>
   <data name="WorkspaceFolderShort" xml:space="preserve"><value>文件夹</value></data>

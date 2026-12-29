@@ -49,6 +49,7 @@ on:
       - 'Tests/GuestMaintenanceViewState.Tests.cpp'
       - 'NanaBox/HcsComputeOptionsView.h'
       - 'Tests/HcsComputeOptionsLabel.Tests.cpp'
+      - 'Tests/ConfigurationConflictMessage.Tests.cpp'
       - 'Tests/DnsListenerPair.Tests.cpp'
       - 'Tests/GuestPackageUnconfirmed.Tests.py'
       - 'Tests/GuestSetupMedia.Tests.py'
@@ -132,6 +133,7 @@ on:
       - 'Tests/GuestMaintenanceViewState.Tests.cpp'
       - 'NanaBox/HcsComputeOptionsView.h'
       - 'Tests/HcsComputeOptionsLabel.Tests.cpp'
+      - 'Tests/ConfigurationConflictMessage.Tests.cpp'
       - 'Tests/DnsListenerPair.Tests.cpp'
       - 'Tests/GuestPackageUnconfirmed.Tests.py'
       - 'Tests/GuestSetupMedia.Tests.py'
@@ -277,6 +279,8 @@ jobs:
           python3 Tests/HcsProcessReconnectWiring.Tests.py
           g++ -std=c++20 -Wall -Wextra -Wshadow -Werror Tests/HcsComputeOptionsLabel.Tests.cpp -o "$work/HcsComputeOptionsLabel"
           "$work/HcsComputeOptionsLabel" NanaBox/HcsComputeOptionsView.h
+          g++ -std=c++20 -Wall -Wextra -Wshadow -Werror Tests/ConfigurationConflictMessage.Tests.cpp -o "$work/ConfigurationConflictMessage"
+          "$work/ConfigurationConflictMessage" .
           g++ -std=c++17 -Wall -Wextra -Wshadow -Werror Tests/DnsListenerPair.Tests.cpp -o "$work/DnsListenerPair"
           "$work/DnsListenerPair"
           python3 -B Tests/ExtractWinFspSdkTests.py

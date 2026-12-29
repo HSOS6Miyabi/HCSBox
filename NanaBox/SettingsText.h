@@ -555,6 +555,7 @@ namespace NanaBox::SettingsText
         {L"ConfigurationFileTypeName", L"HCSBox Virtual Machine Configuration", L"HCSBox \u865a\u62df\u673a\u914d\u7f6e"},
         {L"ConfigurationLoaded", L"Settings loaded.", L"\u8bbe\u7f6e\u5df2\u52a0\u8f7d\u3002"},
         {L"ConfigurationSaved", L"Configuration saved.", L"\u914d\u7f6e\u5df2\u4fdd\u5b58\u3002"},
+        {L"ConfigurationWriteConflict", L"The configuration file was changed by another editor. Reload it before saving.", L"\u914d\u7f6e\u6587\u4ef6\u5df2\u88ab\u5176\u4ed6\u7f16\u8f91\u5668\u4fee\u6539\u3002\u8bf7\u91cd\u65b0\u52a0\u8f7d\u540e\u518d\u4fdd\u5b58\u3002"},
         {L"ConfigurationValid", L"Configuration is valid. No changes have been saved.", L"\u914d\u7f6e\u9a8c\u8bc1\u901a\u8fc7\uff0c\u5c1a\u672a\u4fdd\u5b58\u4fee\u6539\u3002"},
         {L"ConnectionBar.Content", L"Show connection bar in full screen", L"\u5728\u5168\u5c4f\u6a21\u5f0f\u4e0b\u663e\u793a\u8fde\u63a5\u680f"},
         {L"ContentResizing.Content", L"Resize the enhanced-session desktop with the window", L"\u589e\u5f3a\u4f1a\u8bdd\u684c\u9762\u968f\u7a97\u53e3\u8c03\u6574\u5206\u8fa8\u7387"},

@@ -152,6 +152,7 @@
   <data name="WorkspaceFolderUnavailable" xml:space="preserve"><value>The workspace folder is unavailable. Reconnect it or remove it from the library.</value></data>
   <data name="WorkspaceScanIncomplete" xml:space="preserve"><value>Some entries could not be scanned or the scan limit was reached. Choose a more specific workspace folder.</value></data>
   <data name="WorkspaceSelectMachine" xml:space="preserve"><value>Select a virtual machine</value></data>
+  <data name="WorkspaceSelectionAmbiguous" xml:space="preserve"><value>Multiple workspace records share this path; selection unavailable.</value></data>
   <data name="WorkspaceConfigCount" xml:space="preserve"><value>configurations</value></data>
   <data name="WorkspaceFolderCount" xml:space="preserve"><value>workspaces</value></data>
   <data name="WorkspaceFolderShort" xml:space="preserve"><value>Folder</value></data>

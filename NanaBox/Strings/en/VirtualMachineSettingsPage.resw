@@ -199,6 +199,7 @@
   <data name="ConfigurationFileTypeName" xml:space="preserve"><value>HCSBox Virtual Machine Configuration</value></data>
   <data name="ConfigurationLoaded" xml:space="preserve"><value>Settings loaded.</value></data>
   <data name="ConfigurationSaved" xml:space="preserve"><value>Configuration saved.</value></data>
+  <data name="ConfigurationWriteConflict" xml:space="preserve"><value>The configuration file was changed by another editor. Reload it before saving.</value></data>
   <data name="ConfigurationValid" xml:space="preserve"><value>Configuration is valid. No changes have been saved.</value></data>
   <data name="ConnectionBar.Content" xml:space="preserve"><value>Show connection bar in full screen</value></data>
   <data name="ContentResizing.Content" xml:space="preserve"><value>Allow changing guest resolution to fit the console</value></data>

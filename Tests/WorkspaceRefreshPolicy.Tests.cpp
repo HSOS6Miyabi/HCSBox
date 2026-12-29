@@ -47,7 +47,21 @@ int main()
     Require(RenderedSelection(5, -1, true) == 0, "initial list or explicit search selects first visible row");
     Require(RenderedSelection(0, 0, true) == -1, "empty list has no selection");
     Require(RenderedSelection(2, 2, false) == -1, "out-of-range identity match cannot retarget a row");
+    Require(RenderedSelectableSelection(2, -1, -1, true) == -1, "only ambiguous visible rows remain unselected");
+    Require(RenderedSelectableSelection(3, -1, 2, true) == 2, "initial selection skips ambiguous rows");
+    Require(RenderedSelectableSelection(3, -1, 2, false) == -1, "background refresh never auto-selects");
+    Require(RenderedSelectableSelection(3, 1, 2, true) == 1, "explicit retained unique row wins");
+    Require(RenderedSelectableSelection(2, -1, 5, true) == -1, "invalid fallback rejected");
     std::vector<int> const paths{1, 2, 2, 3};
+    struct ToyRow { int path; std::string_view name; };
+    std::vector<ToyRow> const toy{{1,"First"},{1,"Second"},{2,"Unique"}};
+    std::vector<ToyRow> visible;
+    std::copy_if(toy.begin(),toy.end(),std::back_inserter(visible),[](auto const& row){return row.name=="Second";});
+    Require(visible.size()==1 && visible.front().name=="Second", "only the second duplicate is visible after search");
+    Require(FindUniqueMatch(toy.begin(),toy.end(),[&](auto const& row){return row.path==visible.front().path;})==toy.end(),
+        "hidden duplicate still prevents details from resolving to first row");
+    Require(FindUniqueMatch(toy.begin(),toy.end(),[](auto const& row){return row.path==2;})->name=="Unique",
+        "unique card still resolves as usual");
     Require(FindUniqueMatch(paths.begin(), paths.end(), [](int path) { return path == 1; }) == paths.begin(),
         "unique old path resolves only its row");
     Require(FindUniqueMatch(paths.begin(), paths.end(), [](int path) { return path == 2; }) == paths.end(),

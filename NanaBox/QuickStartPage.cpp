@@ -35,11 +35,13 @@
 #include <chrono>
 #include <winrt/Windows.UI.Text.h>
 #include <string_view>
+#include <map>
 
 namespace
 {
     struct WelcomeString { wchar_t const* Key; wchar_t const* English; wchar_t const* Chinese; };
     constexpr WelcomeString WelcomeStrings[] = {
+        {L"WorkspaceSelectionAmbiguous", L"Multiple workspace records share this path; selection unavailable.", L"多个工作区记录使用同一路径，无法选择。"},
         {L"WorkspaceConnectStateUnavailable", L"The VM state is unavailable. Refresh the workspace before trying to connect.", L"暂时无法获取虚拟机状态。请刷新工作区后再尝试连接。"},
         {L"WorkspaceConnectTransition", L"The VM is changing state. Wait for the transition to finish before connecting.", L"虚拟机正在切换状态。请等待切换完成后再连接。"},
         {L"WorkspaceSelectedStateUnavailable", L"VM state is unavailable; power and console controls are disabled until it can be read.", L"暂时无法获取虚拟机状态；电源和控制台操作已禁用。"},
@@ -862,7 +864,15 @@ namespace winrt::NanaBox::implementation
         auto Search = ::Lowercase(this->WorkspaceSearchBox().Text().c_str());
         auto List = this->WorkspaceList();
         List.Items().Clear();
-        int SelectedIndex = -1;
+        // Count the full population before applying the search filter; a
+        // hidden matching path must still make its visible twin ambiguous.
+        auto pathLess = [](std::wstring const& left, std::wstring const& right)
+        {
+            return ::CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+        };
+        std::map<std::wstring, std::size_t, decltype(pathLess)> pathCounts(pathLess);
+        for (auto const& Entry : this->m_Workspaces) ++pathCounts[Entry.Path];
+        int SelectedIndex = -1, FirstSelectableIndex = -1;
         for (auto const& Entry : this->m_Workspaces)
         {
             if (!Search.empty() && ::Lowercase(Entry.Name).find(Search) == std::wstring::npos &&
@@ -871,6 +881,9 @@ namespace winrt::NanaBox::implementation
             auto Index = List.Items().Size();
             ListViewItem Item;
             Item.Tag(winrt::box_value(winrt::hstring(Entry.Path)));
+            auto const selectable = !Entry.Path.empty() && pathCounts.at(Entry.Path) == 1;
+            Item.IsEnabled(selectable);
+            if (selectable && FirstSelectableIndex < 0) FirstSelectableIndex = static_cast<int>(Index);
             Automation::SetAutomationId(Item, winrt::hstring(L"RecentWorkspace" + std::to_wstring(Index)));
             Automation::SetName(Item, winrt::hstring(Entry.Name + L" — " + (Entry.Managed ? Entry.SourcePath : Entry.Path)));
             ToolTipService::SetToolTip(Item, winrt::box_value(winrt::hstring(Entry.Managed ? Entry.SourcePath : Entry.Path)));
@@ -916,6 +929,13 @@ namespace winrt::NanaBox::implementation
                 if (Entry.Managed) Description += L"  ·  " + std::wstring(::WelcomeText(Entry.StartPolicy == "Start" ? L"WorkspaceAutoAlways" :
                     Entry.StartPolicy == "StartIfRunning" ? L"WorkspaceAutoResume" : L"WorkspaceRegistered").c_str());
             }
+            if (!selectable)
+            {
+                auto ambiguity = ::WelcomeText(L"WorkspaceSelectionAmbiguous");
+                Description += L"  ·  " + std::wstring(ambiguity.c_str());
+                ToolTipService::SetToolTip(Item, winrt::box_value(ambiguity));
+                Automation::SetName(Item, winrt::hstring(Entry.Name + L" — " + ambiguity.c_str()));
+            }
             Meta.FontSize(13);
             Meta.Text(winrt::hstring(Description));
             Meta.TextWrapping(winrt::Windows::UI::Xaml::TextWrapping::Wrap);
@@ -929,11 +949,11 @@ namespace winrt::NanaBox::implementation
             Row.Children().Append(Info);
             Item.Content(Row);
             List.Items().Append(Item);
-            if (!Previous.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous))
+            if (selectable && !Previous.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous))
                 SelectedIndex = static_cast<int>(Index);
         }
         auto Count = List.Items().Size();
-        List.SelectedIndex(::NanaBox::WorkspaceRefresh::RenderedSelection(Count, SelectedIndex, SelectFirstWhenMissing));
+        List.SelectedIndex(::NanaBox::WorkspaceRefresh::RenderedSelectableSelection(Count, SelectedIndex, FirstSelectableIndex, SelectFirstWhenMissing));
         this->WorkspaceEmptyText().Visibility(Count ? winrt::Windows::UI::Xaml::Visibility::Collapsed : winrt::Windows::UI::Xaml::Visibility::Visible);
         this->WorkspaceEmptyText().Text(::WelcomeText(this->m_Workspaces.empty() ? (this->m_ActiveFolder.empty() ? L"WorkspaceEmpty" : L"WorkspaceFolderEmpty") : L"WorkspaceNoMatches"));
         this->WorkspaceClearButton().IsEnabled(this->m_ActiveFolder.empty() && !this->m_HistoryPaths.empty());
@@ -945,9 +965,12 @@ namespace winrt::NanaBox::implementation
         if (!this->WorkspaceStartButton() || !this->WorkspaceSettingsButton() ||
             !this->WorkspaceFolderButton() || !this->WorkspaceRemoveButton() || !this->WorkspaceConnectButton()) return;
         auto Path = this->SelectedWorkspacePath();
-        auto Found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(),
+        auto Found = ::NanaBox::WorkspaceRefresh::FindUniqueMatch(this->m_Workspaces.begin(), this->m_Workspaces.end(),
             [&](auto const& Entry) { return ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Path); });
         bool Selected = !Path.empty() && Found != this->m_Workspaces.end();
+        bool Ambiguous = !Path.empty() && !Selected &&
+            std::any_of(this->m_Workspaces.begin(), this->m_Workspaces.end(),
+                [&](auto const& Entry) { return ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Path); });
         bool Valid = Selected && Found->Valid;
         bool Managed = Selected && Found->Managed;
         bool Stopped = Managed && Found->RuntimeState == "Stopped";
@@ -984,7 +1007,8 @@ namespace winrt::NanaBox::implementation
         this->WorkspaceSelectedName().Text(Selected ? winrt::hstring(Found->Name) : ::WelcomeText(L"WorkspaceSelectMachine"));
         std::wstring detail = Selected ? (Found->Managed ? Found->SourcePath : Found->Path) : std::wstring();
         std::wstring diagnostic;
-        if (Selected && !Found->RuntimeDiagnostic.empty()) diagnostic = Found->RuntimeDiagnostic;
+        if (Ambiguous) diagnostic = ::WelcomeText(L"WorkspaceSelectionAmbiguous").c_str();
+        else if (Selected && !Found->RuntimeDiagnostic.empty()) diagnostic = Found->RuntimeDiagnostic;
         else if (Selected && !Found->LastError.empty() && Found->RuntimeState == "Stopped")
             diagnostic = std::wstring(::WelcomeText(L"WorkspaceActionFailed").c_str()) + winrt::to_hstring(Found->LastError).c_str();
         else if (Selected && Found->RuntimeState == "Unknown")

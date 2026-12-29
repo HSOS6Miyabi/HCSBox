@@ -10,6 +10,7 @@
 #include "NanaBoxResources.h"
 #include "MainWindow.h"
 #include "SettingsText.h"
+#include "ConfigurationConflictMessage.h"
 #include "NativeDirectBootEditor.h"
 #include "UefiScsiBootEditor.h"
 #include "WorkspaceHistory.h"
@@ -1628,7 +1629,16 @@ namespace winrt::NanaBox::implementation
 
     void VirtualMachineSettingsPage::ShowConfigurationError()
     {
-        this->ConfigurationStatusTextBox().Text(Mile::WinRT::ToHResultError().message());
+        auto Error = Mile::WinRT::ToHResultError();
+        auto Message = Error.message();
+        // Translate only the exact configuration writer conflict here;
+        // callers and other errors with the same HRESULT keep their original text.
+        if (::NanaBox::IsConfigurationWriteConflict(
+            Error.code() == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH),
+            std::wstring_view(Message.c_str(), Message.size())))
+            this->ConfigurationStatusTextBox().Text(::GetSettingsString(L"ConfigurationWriteConflict"));
+        else
+            this->ConfigurationStatusTextBox().Text(Message);
     }
 
     void VirtualMachineSettingsPage::UpdateWindowTitle()

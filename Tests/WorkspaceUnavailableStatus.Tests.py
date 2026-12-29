@@ -46,7 +46,16 @@ assert '!Previous.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, P
 assert "!SelectFirstWhenMissing && !Previous.empty()" in render
 assert "FindUniqueMatch(this->m_Workspaces.begin(), this->m_Workspaces.end()" in render
 assert "Previous.clear();" in render
-assert "RenderedSelection(Count, SelectedIndex, SelectFirstWhenMissing)" in render
+assert "RenderedSelectableSelection(Count, SelectedIndex, FirstSelectableIndex, SelectFirstWhenMissing)" in render
+assert "Item.IsEnabled(selectable)" in render
+assert render.index("++pathCounts[Entry.Path]") < render.index("if (!Search.empty()")
+assert "pathCounts.at(Entry.Path) == 1" in render
+assert "CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_LESS_THAN" in render
+assert '{L"WorkspaceSelectionAmbiguous", L"Multiple workspace records share this path; selection unavailable."' in src
+assert "selectable && !Previous.empty()" in render
+assert "FindUniqueMatch(this->m_Workspaces.begin(), this->m_Workspaces.end()" in actions
+assert "if (Ambiguous) diagnostic = ::WelcomeText(L\"WorkspaceSelectionAmbiguous\").c_str();" in actions
+assert "WorkspaceSelectionAmbiguous" in render
 assert "m_WorkspaceActionCompletedAt" not in src and "m_WorkspaceRpcCompleted" not in src
 worker = src.split("winrt::fire_and_forget RunManagedWorkspaceAction(", 1)[1].split("bool QuickStartPage::BeginManagedWorkspaceAction", 1)[0]
 assert "Dispatcher" not in worker and "Receipt->Publish(std::move(Reply))" in worker

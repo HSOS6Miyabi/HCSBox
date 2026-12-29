@@ -367,6 +367,7 @@
     <ClInclude Include="GuestIPv4View.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestPackageManage.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestPackageView.h"><Filter>HostCompute</Filter></ClInclude>
+    <ClInclude Include="GuestMaintenanceViewState.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestPackageFetch.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestPackageSsh.h"><Filter>HostCompute</Filter></ClInclude>
     <ClInclude Include="GuestToolMedia.h"><Filter>HostCompute</Filter></ClInclude>

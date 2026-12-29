@@ -46,6 +46,8 @@ on:
       - 'Tests/ExtractWinFspSdk*.py'
       - 'Tests/UefiScsiSettingsWiring.Tests.py'
       - 'Tests/GuestSetupPlan.Tests.cpp'
+      - 'Tests/GuestMaintenanceViewState.Tests.cpp'
+      - 'Tests/GuestPackageUnconfirmed.Tests.py'
       - 'Tests/GuestSetupMedia.Tests.py'
       - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
       - 'Tests/DynamicMemoryPolicy.Tests.cpp'
@@ -124,6 +126,8 @@ on:
       - 'Tests/ExtractWinFspSdk*.py'
       - 'Tests/UefiScsiSettingsWiring.Tests.py'
       - 'Tests/GuestSetupPlan.Tests.cpp'
+      - 'Tests/GuestMaintenanceViewState.Tests.cpp'
+      - 'Tests/GuestPackageUnconfirmed.Tests.py'
       - 'Tests/GuestSetupMedia.Tests.py'
       - 'Tests/HcsMigrationOfflineSource.Tests.cpp'
       - 'Tests/DynamicMemoryPolicy.Tests.cpp'
@@ -224,6 +228,7 @@ jobs:
             SerialPipePair
             UefiScsiBootEditor
             HcsProcessReconnectCursor
+            GuestMaintenanceViewState
           )
           for fixture in "${fixtures[@]}"; do
             echo "Building and running $fixture"
@@ -243,6 +248,7 @@ jobs:
           python3 -B Tests/NativeIntegrationEvidence.Tests.py
           python3 -B Tests/LinuxGuestDesktopLauncher.Tests.py
           python3 -B Tests/VerifyPortableCiPackage.Tests.py
+          python3 -B Tests/GuestPackageUnconfirmed.Tests.py
           python3 -B Tests/VmGenerationLabProbe.Tests.py
           python3 -B Tests/HcsLayerReferenceTransaction.Tests.py --json-include "$work/include"
           g++ -std=c++20 -Wall -Wextra -Wshadow -Werror \

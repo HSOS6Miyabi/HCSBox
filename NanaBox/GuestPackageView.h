@@ -6,6 +6,7 @@
 #include <string>
 #include <Mile.Json.h>
 #include "GuestSetupPlan.h"
+#include "GuestMaintenanceViewState.h"
 #include "GuestPackageSsh.h"
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.Foundation.h>
@@ -198,7 +199,12 @@ class GuestPackageView
             view->MaintenanceUnconfirmed |= unconfirmed;
             if (mediaStatusReturned) view->MediaUnconfirmed = mediaUnconfirmed;
             if (pendingReceipt) view->MaintenanceReceiptPending = true;
-            if (view->MaintenanceUnconfirmed || view->MaintenanceReceiptPending) view->AwaitingResult = true;
+            // A result can arrive after Unloaded or an intervening view revision.
+            // Keep positive pending evidence before discarding stale presentation.
+            // Only a current Query can replace AwaitingResult with a settled result.
+            view->AwaitingResult = RetainGuestMaintenanceWait(
+                view->AwaitingResult, success, pending,
+                view->MaintenanceUnconfirmed, view->MaintenanceReceiptPending);
             if (!view->Loaded) co_return;
             if (revision != view->Revision)
             {

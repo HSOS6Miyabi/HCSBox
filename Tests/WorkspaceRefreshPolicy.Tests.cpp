@@ -40,6 +40,12 @@ int main()
     Require(!CanLaunchStandalone("Paused"), "observed paused VM should connect instead");
     Require(!CanLaunchStandalone("Unknown"), "unknown state must not fresh-launch");
     Require(!CanLaunchStandalone("Unexpected"), "unrecognized state must not fresh-launch");
+    Require(RenderedSelection(5, 3, false) == 3, "background refresh preserves matched identity after reordering");
+    Require(RenderedSelection(5, -1, false) == -1, "background disappearance clears selection");
+    Require(RenderedSelection(1, -1, false) == -1, "later no-selection refresh stays unselected");
+    Require(RenderedSelection(5, -1, true) == 0, "initial list or explicit search selects first visible row");
+    Require(RenderedSelection(0, 0, true) == -1, "empty list has no selection");
+    Require(RenderedSelection(2, 2, false) == -1, "out-of-range identity match cannot retarget a row");
     Require(StatusBudget(0, 3000) == 200, "single-worker cap");
     Require(StatusBudget(2999, 3000) == 1, "last millisecond");
     Require(StatusBudget(3000, 3000) == 0, "deadline reached");

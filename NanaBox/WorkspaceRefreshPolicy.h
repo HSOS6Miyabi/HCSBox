@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -34,6 +35,14 @@ namespace NanaBox::WorkspaceRefresh
     constexpr bool CanLaunchStandalone(std::string_view observedState) noexcept
     {
         return observedState.empty() || observedState == "Stopped";
+    }
+
+    // A periodic refresh cannot silently retarget a selected action. Initial
+    // population and explicit search can still select the first visible row.
+    constexpr int RenderedSelection(std::size_t count, int matched, bool selectFirstWhenMissing) noexcept
+    {
+        if (matched >= 0 && static_cast<std::size_t>(matched) < count) return matched;
+        return count && selectFirstWhenMissing ? 0 : -1;
     }
 
     // A whole refresh failed: retain workspace/configuration identity, not any

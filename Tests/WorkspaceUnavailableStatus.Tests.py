@@ -26,7 +26,19 @@ import xml.etree.ElementTree as ET
 root = Path(__file__).resolve().parents[1] / "NanaBox"
 refresh = src.split("QuickStartPage::RefreshWorkspaces(bool Force)", 1)[1].split("void QuickStartPage::ReloadWorkspaceScopes", 1)[0]
 assert refresh.index("WorkspaceActionReceipt::CompletionSignal(this->m_WorkspaceAction)") < refresh.index("co_await winrt::resume_background()")
-assert refresh.index("if (Scope != this->m_ActiveFolder)") < refresh.index("if (Failed)") < refresh.index("this->RenderWorkspaces(SelectedPath)") < refresh.index("Observation.MayRetire(")
+assert refresh.index("if (Scope != this->m_ActiveFolder)") < refresh.index("if (Failed)") < refresh.index("this->RenderWorkspaces(SelectedPath, InitialPopulation)") < refresh.index("Observation.MayRetire(")
+assert "std::wstring SelectedPath;" in refresh
+assert "PreviousPath.empty()" in refresh
+assert refresh.index("InitialPopulation = ScopeChanged || !this->m_HasRenderedWorkspacePopulation") < refresh.index("this->m_Workspaces = std::move(Records)")
+assert refresh.index("this->RenderWorkspaces(SelectedPath, InitialPopulation)") < refresh.index("this->m_LastRenderedScope = Scope")
+assert "m_HasRenderedWorkspacePopulation = InitialPopulation" in refresh
+assert "if (Replacement != Records.end()) SelectedPath = Replacement->Path;" in refresh
+assert "std::none_of(std::next(registered), Records.end(), matchesSource)" in refresh
+assert "this->RenderWorkspaces(SelectedPath, InitialPopulation)" in refresh
+render = src.split("void QuickStartPage::RenderWorkspaces(", 1)[1].split("void QuickStartPage::UpdateWorkspaceActions()", 1)[0]
+assert "Previous = SelectedPath ? *SelectedPath : this->SelectedWorkspacePath()" in render
+assert '!Previous.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous)' in render
+assert "RenderedSelection(Count, SelectedIndex, SelectFirstWhenMissing)" in render
 assert "m_WorkspaceActionCompletedAt" not in src and "m_WorkspaceRpcCompleted" not in src
 worker = src.split("winrt::fire_and_forget RunManagedWorkspaceAction(", 1)[1].split("bool QuickStartPage::BeginManagedWorkspaceAction", 1)[0]
 assert "Dispatcher" not in worker and "Receipt->Publish(std::move(Reply))" in worker

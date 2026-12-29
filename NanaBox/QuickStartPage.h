@@ -7,6 +7,7 @@
 #include <Windows.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <functional>
 #include <vector>
@@ -104,7 +105,8 @@ namespace winrt::NanaBox::implementation
         bool m_DefaultDesktopFilesystemBackend = false;
         std::wstring m_HistoryKey;
         std::vector<std::wstring> m_HistoryPaths, m_FolderPaths;
-        std::wstring m_ActiveFolder;
+        std::wstring m_ActiveFolder, m_LastRenderedScope;
+        bool m_HasRenderedWorkspacePopulation = false;
         bool m_RebuildingScopes = false;
         void ReloadWorkspaceScopes();
         std::vector<Workspace> m_Workspaces;
@@ -123,7 +125,8 @@ namespace winrt::NanaBox::implementation
         ULONGLONG m_LastManagedRefresh = 0;
         winrt::fire_and_forget RefreshWorkspaces(bool Force);
         void InvalidateWorkspaceObservations();
-        void RenderWorkspaces(std::wstring const& SelectedPath = {});
+        void RenderWorkspaces(std::optional<std::wstring> const& SelectedPath = std::nullopt,
+            bool SelectFirstWhenMissing = true);
         void UpdateWorkspaceActions();
         std::wstring SelectedWorkspacePath();
         std::wstring BrowseWorkspace();

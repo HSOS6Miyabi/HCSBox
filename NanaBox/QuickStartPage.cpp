@@ -673,9 +673,14 @@ namespace winrt::NanaBox::implementation
                         ::NanaBox::WorkspaceHistory::SamePath(Left.ServiceRoot, Right.ServiceRoot);
                 return ::NanaBox::WorkspaceHistory::SamePath(Left.Path, Right.Path);
             };
-            auto SelectedPath = this->SelectedWorkspacePath();
+            auto PreviousPath = this->SelectedWorkspacePath();
+            // Resolve the current selection by exact prior identity. A reused
+            // path or vanished record must not select an unrelated new VM.
+            std::wstring SelectedPath;
+            bool const ScopeChanged = Scope != this->m_LastRenderedScope;
+            bool const InitialPopulation = ScopeChanged || !this->m_HasRenderedWorkspacePopulation;
             auto Selected = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& Entry)
-            { return ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, SelectedPath); });
+            { return !PreviousPath.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, PreviousPath); });
             if (Selected != this->m_Workspaces.end())
             {
                 auto Replacement = std::find_if(Records.begin(), Records.end(), [&](auto const& Entry)
@@ -714,7 +719,10 @@ namespace winrt::NanaBox::implementation
             this->m_ServiceInventoryComplete = Observation.ServiceInventoryComplete;
             this->m_ManagedConfigurationPaths = std::move(ManagedConfigurationPaths);
             this->m_Workspaces = std::move(Records);
-            this->RenderWorkspaces(SelectedPath);
+            this->RenderWorkspaces(SelectedPath, InitialPopulation);
+            this->m_LastRenderedScope = Scope;
+            this->m_HasRenderedWorkspacePopulation = InitialPopulation
+                ? !this->m_Workspaces.empty() : true;
             if (DiscoverManaged && Observation.MayRetire(
                 WorkspaceActionReceipt::CompletionSignal(this->m_WorkspaceAction), this->m_WorkspaceActionManaged))
                 this->m_WorkspaceAction.reset();
@@ -837,12 +845,12 @@ namespace winrt::NanaBox::implementation
         return Item ? std::wstring(winrt::unbox_value<winrt::hstring>(Item.Tag()).c_str()) : std::wstring();
     }
 
-    void QuickStartPage::RenderWorkspaces(std::wstring const& SelectedPath)
+    void QuickStartPage::RenderWorkspaces(std::optional<std::wstring> const& SelectedPath, bool SelectFirstWhenMissing)
     {
         using namespace winrt::Windows::UI::Xaml::Controls;
         using Automation = winrt::Windows::UI::Xaml::Automation::AutomationProperties;
         if (!this->WorkspaceList() || !this->WorkspaceSearchBox() || !this->WorkspaceEmptyText()) return;
-        auto Previous = SelectedPath.empty() ? this->SelectedWorkspacePath() : SelectedPath;
+        auto Previous = SelectedPath ? *SelectedPath : this->SelectedWorkspacePath();
         auto Search = ::Lowercase(this->WorkspaceSearchBox().Text().c_str());
         auto List = this->WorkspaceList();
         List.Items().Clear();
@@ -913,10 +921,11 @@ namespace winrt::NanaBox::implementation
             Row.Children().Append(Info);
             Item.Content(Row);
             List.Items().Append(Item);
-            if (::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous)) SelectedIndex = static_cast<int>(Index);
+            if (!Previous.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous))
+                SelectedIndex = static_cast<int>(Index);
         }
         auto Count = List.Items().Size();
-        List.SelectedIndex(Count ? (SelectedIndex >= 0 ? SelectedIndex : 0) : -1);
+        List.SelectedIndex(::NanaBox::WorkspaceRefresh::RenderedSelection(Count, SelectedIndex, SelectFirstWhenMissing));
         this->WorkspaceEmptyText().Visibility(Count ? winrt::Windows::UI::Xaml::Visibility::Collapsed : winrt::Windows::UI::Xaml::Visibility::Visible);
         this->WorkspaceEmptyText().Text(::WelcomeText(this->m_Workspaces.empty() ? (this->m_ActiveFolder.empty() ? L"WorkspaceEmpty" : L"WorkspaceFolderEmpty") : L"WorkspaceNoMatches"));
         this->WorkspaceClearButton().IsEnabled(this->m_ActiveFolder.empty() && !this->m_HistoryPaths.empty());

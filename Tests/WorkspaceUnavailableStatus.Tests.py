@@ -6,13 +6,16 @@ assert 'bool Stopped = Managed && Found->RuntimeState == "Stopped";' in actions
 # A failed inventory refresh invalidates managed and standalone observations.
 assert 'else if (Selected && Found->RuntimeState == "Unknown")' in actions
 assert 'bool Connect = Selected && (Found->RuntimeState == "Running" || Found->RuntimeState == "Paused");' in actions
-assert 'WorkspaceConnectButton().IsEnabled(Connect && Valid)' in actions
+assert 'WorkspaceConnectButton().IsEnabled(::NanaBox::WorkspaceRefresh::CanConnect(Valid, Busy,' in actions
 assert 'Managed ? Stopped && Found->PendingAction.empty() :' in actions
 assert 'Found->RuntimeState.empty() && this->m_ConfigurationFilePath != nullptr' in actions
 assert actions.index("!Found->RuntimeDiagnostic.empty()") < actions.index("WorkspaceSelectedStateUnavailable")
 assert 'this->m_DefaultDesktopFilesystemBackend &&\n            !this->m_ServiceInventoryComplete)' in actions
 assert "WorkspaceStartInventoryBlocked" in actions
 connect = src.split("void QuickStartPage::ConnectWorkspaceButtonClick", 1)[1].split("void QuickStartPage::StartWorkspaceButtonClick", 1)[0]
+assert 'bool pending = this->m_WorkspaceAction || (selected && found->Managed && !found->PendingAction.empty());' in connect
+assert 'CanConnect(found->Valid, pending, found->RuntimeState)' in connect
+assert 'pending ? L"WorkspaceActionPending"' in connect
 assert 'found->RuntimeState == "Stopped" ? L"WorkspaceConnectStopped"' in connect
 assert 'L"WorkspaceConnectTransition" : L"WorkspaceConnectStateUnavailable"' in connect
 assert connect.index("WorkspaceConnectStateUnavailable") < connect.index("return;") < connect.index("this->LaunchWorkspace(path);")
@@ -40,6 +43,10 @@ assert 'timeout && stage == L"WorkspaceAction" ? L"WorkspaceActionTimeout"' in s
 assert refresh.index("ManagedConfigurationPaths.push_back(entry.SourcePath)") < refresh.index("!InScope(entry.SourcePath)")
 assert 'entry.RuntimeState = "Unknown";' in refresh and "InventoryDiagnostic.empty()) entry.RuntimeDiagnostic" not in refresh
 launch = src.split("void QuickStartPage::LaunchWorkspace(", 1)[1].split("void QuickStartPage::OpenWorkspaceSettings", 1)[0]
+# Direct launch through Browse shares the same pre-connection pending/valid guard.
+assert 'bool pending = this->m_WorkspaceAction || (selected->Managed && !selected->PendingAction.empty());' in launch
+assert launch.index("CanConnect(selected->Valid, pending, selected->RuntimeState)") < launch.index("RuntimePresence::Discover()") < launch.index("CreateProcessW(")
+assert launch.index("WorkspaceActionPending") < launch.index("RuntimePresence::Discover()")
 assert launch.index("this->m_ManagedConfigurationPaths.begin()") < launch.index("!this->m_ServiceInventoryComplete") < launch.index("this->m_LaunchAdmission.Acquire")
 # Direct launch through Browse also fails closed for a selected unknown card.
 unknown = launch.index('if (selected != this->m_Workspaces.end() && selected->RuntimeState == "Unknown")')

@@ -939,7 +939,8 @@ namespace winrt::NanaBox::implementation
         this->WorkspaceStartButtonText().Text(::WelcomeText(Connect ? L"WorkspaceStop" : L"WorkspaceStart"));
         this->WorkspacePowerIcon().Glyph(Connect ? L"\uE71A" : L"\uE768");
         winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(this->WorkspaceStartButton(), ::WelcomeText(Connect ? L"WorkspaceStop" : L"WorkspaceStart"));
-        this->WorkspaceConnectButton().IsEnabled(Connect && Valid);
+        this->WorkspaceConnectButton().IsEnabled(::NanaBox::WorkspaceRefresh::CanConnect(Valid, Busy,
+            Selected ? std::string_view(Found->RuntimeState) : std::string_view{}));
         this->WorkspaceApplyConfigurationMenu().Text(::WelcomeText(L"WorkspaceApplyConfiguration"));
         this->WorkspaceApplyConfigurationMenu().Visibility(Managed ? winrt::Windows::UI::Xaml::Visibility::Visible : winrt::Windows::UI::Xaml::Visibility::Collapsed);
         this->WorkspaceApplyConfigurationMenu().IsEnabled(Stopped && Valid && !Busy);
@@ -1002,6 +1003,12 @@ namespace winrt::NanaBox::implementation
             [&](auto const& entry) { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, Path); });
         if (selected != this->m_Workspaces.end() && (selected->RuntimeState == "Running" || selected->RuntimeState == "Paused"))
         {
+            bool pending = this->m_WorkspaceAction || (selected->Managed && !selected->PendingAction.empty());
+            if (!::NanaBox::WorkspaceRefresh::CanConnect(selected->Valid, pending, selected->RuntimeState))
+            {
+                this->WorkspaceStatusText().Text(::WelcomeText(pending ? L"WorkspaceActionPending" : L"WorkspaceConnectStateUnavailable"));
+                return;
+            }
             // A foreground runtime already owns a connection window. Reuse it.
             if (!selected->Managed)
                 for (auto const& runtime : ::NanaBox::RuntimePresence::Discover())
@@ -1247,9 +1254,12 @@ namespace winrt::NanaBox::implementation
             auto path = this->SelectedWorkspacePath();
             auto found = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& entry)
             { return ::NanaBox::WorkspaceHistory::SamePath(entry.Path, path); });
-            if (found == this->m_Workspaces.end() || (found->RuntimeState != "Running" && found->RuntimeState != "Paused"))
+            bool selected = found != this->m_Workspaces.end();
+            bool pending = this->m_WorkspaceAction || (selected && found->Managed && !found->PendingAction.empty());
+            if (!selected || !::NanaBox::WorkspaceRefresh::CanConnect(found->Valid, pending, found->RuntimeState))
             {
-                auto hint = found == this->m_Workspaces.end() ? L"WorkspaceConnectStateUnavailable" :
+                auto hint = pending ? L"WorkspaceActionPending" :
+                    !selected || !found->Valid ? L"WorkspaceConnectStateUnavailable" :
                     found->RuntimeState == "Stopped" ? L"WorkspaceConnectStopped" :
                     found->RuntimeState == "Starting" || found->RuntimeState == "Stopping" ?
                         L"WorkspaceConnectTransition" : L"WorkspaceConnectStateUnavailable";

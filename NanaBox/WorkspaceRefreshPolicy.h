@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -18,6 +19,14 @@ namespace NanaBox::WorkspaceRefresh
     {
         if (!receiptPresent) return VisibleAction::Idle;
         return resultReady ? VisibleAction::AwaitingObservation : VisibleAction::Submitting;
+    }
+
+    // A connection may be offered only for a valid observed running/paused
+    // card when neither a local action nor the service's pending action is
+    // outstanding. During that window the last observation may be stale.
+    constexpr bool CanConnect(bool valid, bool actionPending, std::string_view state) noexcept
+    {
+        return valid && !actionPending && (state == "Running" || state == "Paused");
     }
 
     // A whole refresh failed: retain workspace/configuration identity, not any

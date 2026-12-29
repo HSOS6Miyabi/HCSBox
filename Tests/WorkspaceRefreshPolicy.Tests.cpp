@@ -21,6 +21,17 @@ int main()
     Require(ActionStatus(false,true)==VisibleAction::Idle, "discarded receipt cannot keep a busy label");
     Require(ActionStatus(true,false)==VisibleAction::Submitting, "transport is still submitting");
     Require(ActionStatus(true,true)==VisibleAction::AwaitingObservation, "result is not yet a fresh observation");
+    Require(CanConnect(true, false, "Running"), "known running and valid card enables Connect");
+    Require(CanConnect(true, false, "Paused"), "known paused and valid card enables Connect");
+    Require(!CanConnect(true, true, "Running"), "pending power action prevents stale running connection");
+    Require(!CanConnect(true, true, "Paused"), "pending power action prevents paused connection");
+    Require(!CanConnect(false, false, "Running"), "invalid configuration cannot connect");
+    Require(!CanConnect(false, false, "Paused"), "invalid paused configuration cannot connect");
+    Require(!CanConnect(true, false, "Unknown"), "unknown state cannot connect");
+    Require(!CanConnect(true, false, "Starting"), "starting transition cannot connect");
+    Require(!CanConnect(true, false, "Stopping"), "stopping transition cannot connect");
+    Require(!CanConnect(true, false, "Stopped"), "stopped state cannot connect");
+    Require(!CanConnect(true, false, ""), "missing runtime observation cannot connect");
     Require(StatusBudget(0, 3000) == 200, "single-worker cap");
     Require(StatusBudget(2999, 3000) == 1, "last millisecond");
     Require(StatusBudget(3000, 3000) == 0, "deadline reached");

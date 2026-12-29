@@ -32,6 +32,14 @@ int main()
     Require(!CanConnect(true, false, "Stopping"), "stopping transition cannot connect");
     Require(!CanConnect(true, false, "Stopped"), "stopped state cannot connect");
     Require(!CanConnect(true, false, ""), "missing runtime observation cannot connect");
+    Require(CanLaunchStandalone(""), "saved standalone configuration may launch");
+    Require(CanLaunchStandalone("Stopped"), "known stopped standalone may launch through Browse");
+    Require(!CanLaunchStandalone("Starting"), "starting standalone must not fresh-launch");
+    Require(!CanLaunchStandalone("Stopping"), "stopping standalone must not fresh-launch");
+    Require(!CanLaunchStandalone("Running"), "observed running VM should connect instead");
+    Require(!CanLaunchStandalone("Paused"), "observed paused VM should connect instead");
+    Require(!CanLaunchStandalone("Unknown"), "unknown state must not fresh-launch");
+    Require(!CanLaunchStandalone("Unexpected"), "unrecognized state must not fresh-launch");
     Require(StatusBudget(0, 3000) == 200, "single-worker cap");
     Require(StatusBudget(2999, 3000) == 1, "last millisecond");
     Require(StatusBudget(3000, 3000) == 0, "deadline reached");

@@ -1076,6 +1076,12 @@ namespace winrt::NanaBox::implementation
             throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),
                 ::WelcomeText(L"WorkspaceConnectStateUnavailable"));
 
+        if (selected != this->m_Workspaces.end() &&
+            !::NanaBox::WorkspaceRefresh::CanLaunchStandalone(selected->RuntimeState))
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY),
+                ::WelcomeText(selected->RuntimeState == "Starting" || selected->RuntimeState == "Stopping"
+                    ? L"WorkspaceConnectTransition" : L"WorkspaceConnectStateUnavailable"));
+
         auto identity = ::NanaBox::WorkspaceLaunchAdmission::Identity(Path);
         if (!this->m_LaunchAdmission.Acquire(identity)) return;
         bool retainAdmission = false;

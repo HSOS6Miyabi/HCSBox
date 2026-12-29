@@ -52,6 +52,9 @@ assert launch.index("this->m_ManagedConfigurationPaths.begin()") < launch.index(
 unknown = launch.index('if (selected != this->m_Workspaces.end() && selected->RuntimeState == "Unknown")')
 assert launch.index("!this->m_ServiceInventoryComplete") < unknown < launch.index("this->m_LaunchAdmission.Acquire")
 assert "throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_NOT_READY)" in launch[unknown:launch.index("this->m_LaunchAdmission.Acquire")]
+standalone = launch.index("CanLaunchStandalone(selected->RuntimeState)")
+assert unknown < standalone < launch.index("this->m_LaunchAdmission.Acquire")
+assert "WorkspaceConnectTransition" in launch[standalone:launch.index("this->m_LaunchAdmission.Acquire")]
 assert 'if (!found->Valid || found->RuntimeState != "Stopped" || !found->PendingAction.empty()) return;' in start
 service = (root / "RuntimeService.cpp").read_text(encoding="utf-8-sig").split("NanaBox::DiscoverRuntimeServiceMachines()", 1)[1]
 assert service.index("WorkspaceRefresh::StatusBudget(") < service.index("if (!budget)") < service.index('Control(worker, "Status", budget)') < service.index('row["StateVerified"] = true')

@@ -29,6 +29,13 @@ namespace NanaBox::WorkspaceRefresh
         return valid && !actionPending && (state == "Running" || state == "Paused");
     }
 
+    // The browse/open entry point must not turn a known transition or
+    // unsupported runtime state into a fresh standalone launch.
+    constexpr bool CanLaunchStandalone(std::string_view observedState) noexcept
+    {
+        return observedState.empty() || observedState == "Stopped";
+    }
+
     // A whole refresh failed: retain workspace/configuration identity, not any
     // previously observed power state or foreground runtime identity.
     template <typename Rows>

@@ -33,11 +33,19 @@ assert refresh.index("InitialPopulation = ScopeChanged || !this->m_HasRenderedWo
 assert refresh.index("this->RenderWorkspaces(SelectedPath, InitialPopulation)") < refresh.index("this->m_LastRenderedScope = Scope")
 assert "m_HasRenderedWorkspacePopulation = InitialPopulation" in refresh
 assert "if (Replacement != Records.end()) SelectedPath = Replacement->Path;" in refresh
-assert "std::none_of(std::next(registered), Records.end(), matchesSource)" in refresh
+assert "FindUniqueMatch(" in refresh
+assert "FindUniqueMatch(Records.begin(), Records.end(), matchesIdentity)" in refresh
+assert "std::none_of(Records.begin(), Records.end(), matchesIdentity)" in refresh
+assert "FindUniqueMatch(Records.begin(), Records.end(), matchesSource)" in refresh
+assert "SamePath(Entry.Path, SelectedPath)" in refresh
+assert "SelectedPath.clear();" in refresh
 assert "this->RenderWorkspaces(SelectedPath, InitialPopulation)" in refresh
 render = src.split("void QuickStartPage::RenderWorkspaces(", 1)[1].split("void QuickStartPage::UpdateWorkspaceActions()", 1)[0]
 assert "Previous = SelectedPath ? *SelectedPath : this->SelectedWorkspacePath()" in render
 assert '!Previous.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous)' in render
+assert "!SelectFirstWhenMissing && !Previous.empty()" in render
+assert "FindUniqueMatch(this->m_Workspaces.begin(), this->m_Workspaces.end()" in render
+assert "Previous.clear();" in render
 assert "RenderedSelection(Count, SelectedIndex, SelectFirstWhenMissing)" in render
 assert "m_WorkspaceActionCompletedAt" not in src and "m_WorkspaceRpcCompleted" not in src
 worker = src.split("winrt::fire_and_forget RunManagedWorkspaceAction(", 1)[1].split("bool QuickStartPage::BeginManagedWorkspaceAction", 1)[0]

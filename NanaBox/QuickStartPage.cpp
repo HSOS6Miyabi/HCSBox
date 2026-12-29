@@ -1,4 +1,4 @@
-﻿#include "pch.h"
+#include "pch.h"
 #include "RuntimeBuildIdentity.h"
 #include "RuntimePresence.h"
 #include "RuntimeControl.h"
@@ -679,22 +679,26 @@ namespace winrt::NanaBox::implementation
             std::wstring SelectedPath;
             bool const ScopeChanged = Scope != this->m_LastRenderedScope;
             bool const InitialPopulation = ScopeChanged || !this->m_HasRenderedWorkspacePopulation;
-            auto Selected = std::find_if(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& Entry)
-            { return !PreviousPath.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, PreviousPath); });
+            auto Selected = ::NanaBox::WorkspaceRefresh::FindUniqueMatch(
+                this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& Entry)
+                { return !PreviousPath.empty() && ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, PreviousPath); });
             if (Selected != this->m_Workspaces.end())
             {
-                auto Replacement = std::find_if(Records.begin(), Records.end(), [&](auto const& Entry)
-                { return SameWorkspace(*Selected, Entry); });
+                auto matchesIdentity = [&](auto const& Entry) { return SameWorkspace(*Selected, Entry); };
+                auto Replacement = ::NanaBox::WorkspaceRefresh::FindUniqueMatch(Records.begin(), Records.end(), matchesIdentity);
                 if (Replacement != Records.end()) SelectedPath = Replacement->Path;
-                else if (!Selected->Managed)
+                else if (!Selected->Managed && std::none_of(Records.begin(), Records.end(), matchesIdentity))
                 {
                     auto matchesSource = [&](Workspace const& entry)
                     { return entry.Managed && !entry.SourcePath.empty() &&
                         ::NanaBox::WorkspaceHistory::SamePath(entry.SourcePath, Selected->Path); };
-                    auto registered = std::find_if(Records.begin(), Records.end(), matchesSource);
-                    if (registered != Records.end() && std::none_of(std::next(registered), Records.end(), matchesSource))
-                        SelectedPath = registered->Path;
+                    auto registered = ::NanaBox::WorkspaceRefresh::FindUniqueMatch(Records.begin(), Records.end(), matchesSource);
+                    if (registered != Records.end()) SelectedPath = registered->Path;
                 }
+                if (!SelectedPath.empty() &&
+                    ::NanaBox::WorkspaceRefresh::FindUniqueMatch(Records.begin(), Records.end(), [&](auto const& Entry)
+                    { return ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, SelectedPath); }) == Records.end())
+                    SelectedPath.clear();
             }
             auto StatePriority = [](Workspace const& Entry)
             {
@@ -851,6 +855,10 @@ namespace winrt::NanaBox::implementation
         using Automation = winrt::Windows::UI::Xaml::Automation::AutomationProperties;
         if (!this->WorkspaceList() || !this->WorkspaceSearchBox() || !this->WorkspaceEmptyText()) return;
         auto Previous = SelectedPath ? *SelectedPath : this->SelectedWorkspacePath();
+        if (!SelectFirstWhenMissing && !Previous.empty() &&
+            ::NanaBox::WorkspaceRefresh::FindUniqueMatch(this->m_Workspaces.begin(), this->m_Workspaces.end(), [&](auto const& Entry)
+            { return ::NanaBox::WorkspaceHistory::SamePath(Entry.Path, Previous); }) == this->m_Workspaces.end())
+            Previous.clear();
         auto Search = ::Lowercase(this->WorkspaceSearchBox().Text().c_str());
         auto List = this->WorkspaceList();
         List.Items().Clear();

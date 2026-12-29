@@ -1,7 +1,9 @@
 // Copyright (c) NanaBox contributors. SPDX-License-Identifier: MIT
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <iterator>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -35,6 +37,14 @@ namespace NanaBox::WorkspaceRefresh
     constexpr bool CanLaunchStandalone(std::string_view observedState) noexcept
     {
         return observedState.empty() || observedState == "Stopped";
+    }
+
+    // The path-based row representation cannot resolve two matching identities.
+    template <typename Iterator, typename Predicate>
+    Iterator FindUniqueMatch(Iterator first, Iterator last, Predicate predicate)
+    {
+        auto match = std::find_if(first, last, predicate);
+        return match != last && std::none_of(std::next(match), last, predicate) ? match : last;
     }
 
     // A periodic refresh cannot silently retarget a selected action. Initial

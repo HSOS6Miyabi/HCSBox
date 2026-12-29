@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -46,6 +47,15 @@ int main()
     Require(RenderedSelection(5, -1, true) == 0, "initial list or explicit search selects first visible row");
     Require(RenderedSelection(0, 0, true) == -1, "empty list has no selection");
     Require(RenderedSelection(2, 2, false) == -1, "out-of-range identity match cannot retarget a row");
+    std::vector<int> const paths{1, 2, 2, 3};
+    Require(FindUniqueMatch(paths.begin(), paths.end(), [](int path) { return path == 1; }) == paths.begin(),
+        "unique old path resolves only its row");
+    Require(FindUniqueMatch(paths.begin(), paths.end(), [](int path) { return path == 2; }) == paths.end(),
+        "ambiguous old or replacement path cannot resolve");
+    Require(FindUniqueMatch(paths.begin(), paths.end(), [](int path) { return path == 4; }) == paths.end(),
+        "absent path cannot resolve");
+    Require(FindUniqueMatch(paths.begin(), paths.end(), [](int path) { return path == 3; }) == std::prev(paths.end()),
+        "unique last row resolves");
     Require(StatusBudget(0, 3000) == 200, "single-worker cap");
     Require(StatusBudget(2999, 3000) == 1, "last millisecond");
     Require(StatusBudget(3000, 3000) == 0, "deadline reached");

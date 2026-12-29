@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include "RuntimeBuildIdentity.h"
 #include "RuntimePresence.h"
 #include "RuntimeControl.h"

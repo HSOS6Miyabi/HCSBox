@@ -1,5 +1,7 @@
 # HCSBox
 
+[Current maintainer handoff / 当前维护交接与踩坑手册](Documents/Handoff-20261230.zh-CN.md) and [quick index](AGENTS.md) describe the current source and separate ordinary CI/product evidence from live acceptance.
+
 HCSBox is a Windows virtualization manager built on Host Compute System (HCS),
 Host Compute Network (HCN), Hyper-V management APIs and XAML Islands. This fork
 extends NanaBox with a persistent VM workspace, background runtime management,

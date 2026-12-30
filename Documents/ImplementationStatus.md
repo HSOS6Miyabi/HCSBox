@@ -1,5 +1,7 @@
 # Implementation and acceptance status
 
+> **2026-12-30 基线更新：** [当前维护交接与踩坑手册](Handoff-20261230.zh-CN.md) 记录 54356ab 精确 Build 52558978388 9/9、hosted Help7、普通私有父控制台产品验证及编译耗时；未实际验收真实 VM、设备、授权和安装，不将 CI 包作为正式发行。下文历史记录仍以原提交和场景为准。
+
 ## Unreleased continuation based on e6af991
 
 The [continuation ledger](ContinuationAcceptance.zh-CN.md) separates source changes, fixture results and remaining live acceptance. See [Guest Tool maintenance](GuestToolMaintenance.md), [Windows setup checks](WindowsGuestSetupAcceptance.md) and [managed serial access](ManagedSerialConsole.md). The historical entries below are not evidence for this patch.

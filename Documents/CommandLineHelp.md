@@ -1,5 +1,7 @@
 # Command-line help
 
+> Current ordinary acceptance scope (2026-12-30): see [the handoff](Handoff-20261230.zh-CN.md) for exact source 54356ab, hosted seven-case redirected test and independent standard-user private parent-console result. These exercise help only; they do not qualify normal application startup, UAC or a live VM.
+
 From a normal Windows shell, run:
 
 ```powershell

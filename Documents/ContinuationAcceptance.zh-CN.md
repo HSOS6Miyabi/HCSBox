@@ -1,5 +1,7 @@
 # HCSBox 续作验收清单
 
+> **2026-12-30 更新索引：** [当前交接与踩坑手册](Handoff-20261230.zh-CN.md) 已核对最新普通权限范围，包括 54356ab 的实际 CI Help7 与普通父控制台；下文历史测试不替代当前未验收的真实 VM、客体、权限、设备和全流程。
+
 基线：`e6af99166534c5c334c8904e83a09fa32a5faf96`，分支 `codex/complete-vm-management`。本文描述尚未发布的补丁。[维护交接](MaintainerHandoff.zh-CN.md)中的历史验收仍只对应原构建。
 
 下一批功能及完成条件见[原生功能完成清单](NativeCompletionPlan.zh-CN.md)。

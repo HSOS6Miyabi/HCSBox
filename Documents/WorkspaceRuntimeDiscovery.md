@@ -1,5 +1,7 @@
 # Registered virtual machines in the welcome page
 
+> Current QuickStart source/acceptance notes (2026-12-30): [current handoff](Handoff-20261230.zh-CN.md) describes pending-action Connect admission, transitional browse refusal, exact/ambiguous selection across refresh and the unchanged-card presentation optimization. The presentation cache is not runtime identity or permission evidence. Ordinary CI is not a live host/VM acceptance.
+
 The default **All virtual machines** view combines recent configurations with
 machines registered in verified NanaBox runtime services. A stopped machine with
 an automatic-start policy remains visible even when its source configuration has

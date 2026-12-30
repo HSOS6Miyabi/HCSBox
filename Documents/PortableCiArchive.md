@@ -1,5 +1,7 @@
 # Windows portable CI archive
 
+> Exact ordinary product evidence for source 54356ab (2026-12-30) is in [current handoff](Handoff-20261230.zh-CN.md): host functional artifact 18164037099 and portable 18163936420 have different sizes/digests/test scope. The latter was exercised for standard-user Help only; neither is a formal release or native acceptance.
+
 Development-lane GitHub Actions can assemble the ordinary Windows x64 and ARM64
 builds into a portable ZIP without installing WinFsp. The assembly uses the 9P
 client linked against the extracted pinned SDK, not a running driver. The

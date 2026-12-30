@@ -1,5 +1,7 @@
 # Guest Tool maintenance and serial terminals
 
+> Current source note (2026-12-30): fd1de9a preserves positive pending maintenance evidence across transient unloading/reloading of the same view; a stale or unsuccessful read does not clear it. This is not persistence across a destroyed/recreated view or host restart. See [the current handoff](Handoff-20261230.zh-CN.md) for scoped ordinary tests and outstanding real guest acceptance.
+
 See the [December 2026 acceptance summary](ImplementationStatus.md) and [maintainer handoff](MaintainerHandoff.zh-CN.md) for evidence and remaining work.
 
 ## Serial console
